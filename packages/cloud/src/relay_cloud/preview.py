@@ -98,7 +98,9 @@ def prepare_platform(run: Run, *, real: bool, local_state: str | None = None) ->
     return runner
 
 
-def plan_platform(run: Run, package: Path, *, state: str | None) -> tuple[Plan, list[str]]:
+def plan_platform(
+    run: Run, package: Path, broker: Path, *, state: str | None
+) -> tuple[Plan, list[str]]:
     """The platform's plan against what is really there, and the resources an earlier run left
     half made, which the plan treats as whole."""
     left = states.tainted(state) if state is not None else []
@@ -107,7 +109,8 @@ def plan_platform(run: Run, package: Path, *, state: str | None) -> tuple[Plan, 
     else:
         runner = prepare_platform(run, real=state is not None)
     variables = run.write_json(
-        "preview.tfvars.json", run.platform_variables({"filename": str(package)})
+        "preview.tfvars.json",
+        run.platform_variables({"filename": str(package)}, {"filename": str(broker)}),
     )
     try:
         shown = runner.plan(

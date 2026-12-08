@@ -55,13 +55,14 @@ def upload(
     *,
     attempts: int = VERSION_ATTEMPTS,
     pause: float = VERSION_PAUSE_SECONDS,
+    name: str = "relay-api",
 ) -> tuple[str, str]:
-    """The key and version id of the package, uploaded in parts unless it is already there.
+    """The key and version id of the package, named `name`, uploaded in parts unless it is already there.
 
     A bucket that has only just become versioned can store an upload with no version id for a
     while, so an upload that comes back without a real one is made again, up to `attempts` times.
     """
-    key = f"artifacts/relay-api-{_digest(package)}.zip"
+    key = f"artifacts/{name}-{_digest(package)}.zip"
     try:
         for attempt in range(attempts):
             version = _version(s3, bucket, key, account)

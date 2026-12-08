@@ -52,7 +52,7 @@ def test_a_terminal_is_asked_for_what_the_flags_left_out(world: tuple[Moto, Sand
     terminal.wait_for("Monthly limit on model spend, in USD [5]")
     terminal.send("")
     terminal.wait_for("Type yes to go ahead")
-    assert "Month limit on model spend: $5" in terminal.output
+    assert "Limit on model spend: $5 a month" in terminal.output
     terminal.send("no")
     assert terminal.finish().code == 1
     assert moto.client("s3").list_buckets()["Buckets"] == []

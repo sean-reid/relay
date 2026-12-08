@@ -1,0 +1,77 @@
+"""The release the worker installs: this checkout's HEAD, which the machine downloads from the
+public repository, so it must be a commit on that repository's main."""
+
+import json
+import re
+import subprocess
+import urllib.error
+import urllib.request
+from collections.abc import Mapping
+from pathlib import Path
+
+from relay_cloud.aws import without_aws
+from relay_cloud.errors import CloudError
+
+REPOSITORY = "sean-reid/relay"
+API = "https://api.github.com"
+SHA = re.compile(r"^[0-9a-f]{40}$")
+ON_MAIN = ("identical", "behind")
+SECONDS = 20
+
+
+def head(root: Path, environ: Mapping[str, str]) -> str:
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+            env=without_aws(environ),
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise CloudError(f"I couldn't read the commit {root} is at.") from None
+    found = done.stdout.strip()
+    if not SHA.match(found):
+        raise CloudError(f"{root} is at {found!r}, which is not a commit I can name.")
+    return found
+
+
+def _compare(sha: str, api: str) -> str | None:
+    """GitHub's word for how the commit sits against main, or None when the repository has no
+    such commit. The repository is public, so no credentials are sent."""
+    request = urllib.request.Request(
+        f"{api}/repos/{REPOSITORY}/compare/main...{sha}",
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "relay-cloud"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=SECONDS) as reply:
+            return str(json.load(reply).get("status"))
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        raise CloudError(
+            f"GitHub answered {error.code} when I asked whether {sha[:12]} is on {REPOSITORY} "
+            "main, so I can't tell. I changed nothing. Wait a few minutes and run me again."
+        ) from None
+    except (urllib.error.URLError, OSError, ValueError):
+        raise CloudError(
+            f"I couldn't reach GitHub to check that {sha[:12]} is on {REPOSITORY} main. "
+            "The worker downloads that commit, so I won't go on without checking. "
+            "I changed nothing. Run me again when you are online."
+        ) from None
+
+
+def require_on_main(sha: str, api: str = API) -> None:
+    status = _compare(sha, api)
+    if status in ON_MAIN:
+        return
+    if status is None:
+        problem = f"which is not on github.com/{REPOSITORY} at all. Push it, or"
+    else:
+        problem = f"which is not on {REPOSITORY} main (GitHub says it is {status}). Merge it, or"
+    raise CloudError(
+        f"This checkout is at {sha[:12]}, {problem} check out a commit that is on main. The "
+        "worker machine downloads exactly that commit from GitHub, and would power itself off "
+        "without installing it. I changed nothing."
+    )

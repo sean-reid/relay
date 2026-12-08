@@ -24,6 +24,15 @@ class Plan:
     def of(self, action: str) -> list[str]:
         return sorted(a for a, actions in self.changes.items() if actions == (action,))
 
+    def emails(self) -> list[str]:
+        """The email subscriptions the plan creates, which each wait for the owner to confirm."""
+        return [
+            a
+            for a in self.of("create")
+            if self.types[a] == "aws_sns_topic_subscription"
+            and self.values.get(a, {}).get("protocol") == "email"
+        ]
+
     @property
     def unsafe(self) -> list[str]:
         return sorted(a for a, actions in self.changes.items() if not set(actions) <= SAFE)

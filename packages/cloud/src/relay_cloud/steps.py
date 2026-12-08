@@ -21,10 +21,12 @@ from relay_cloud import (
     plans,
     preview,
     prompts,
+    provider_key,
     screen,
     settings,
     signals,
     tools,
+    worker_step,
 )
 from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
 from relay_cloud.errors import CloudError
@@ -33,6 +35,7 @@ from relay_cloud.plans import Plan
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
 from relay_cloud.standin import StandIn
+from relay_cloud.worker_screen import KEY_KEEP, KEY_REPLACE, KEY_STORE, WorkerFacts
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,8 @@ class Options:
     email: str | None = None
     name_prefix: str = "relay"
     month_limit_usd: str | None = None
+    provider_key_env: str | None = None
+    replace_provider_key: bool = False
 
 
 def _region(options: Options, environ: Mapping[str, str]) -> str:
@@ -94,26 +99,49 @@ def _settle_bucket(run: Run, saved: Path | None, previewed: Plan, left: list[str
 
 
 def _apply_platform(
-    run: Run, s3: Any, package: Path, previewed: Plan, left: list[str]
+    run: Run,
+    s3: Any,
+    packages: tuple[Path, Path],
+    secret: provider_key.Secret | None,
+    replace_key: bool,
+    previewed: Plan,
+    left: list[str],
 ) -> dict[str, Any]:
-    say("Uploading the API package.")
+    package, broker = packages
+    say("Uploading the API package and the token function's package.")
     key, version = artifacts.upload(s3, run.bucket, package, run.account)
+    broker_key, broker_version = artifacts.upload(
+        s3, run.bucket, broker, run.account, name="relay-broker"
+    )
     _stop(run, "packages")
+    worker = run.worker
     stored = settings.Settings(
         account=run.account,
         region=run.region,
         name_prefix=run.prefix,
         owner_email=run.email,
         month_limit_usd=run.month_limit,
+        worker_enabled=worker is not None,
+        worker_release=worker.release if worker else "",
+        worker_zone=worker.zone if worker else "",
     )
     if settings.read(s3, run.bucket, run.account) != stored:
         settings.write(s3, run.bucket, stored)
     _stop(run, "settings")
+    worker_step.store_key(run, secret, replace=replace_key)
+    _stop(run, "secrets")
     runner = preview.prepare_platform(run, real=True)
     for address in left:
         runner.untaint(address)
     artifact = {"s3_bucket": run.bucket, "s3_key": key, "s3_object_version": version}
-    variables = run.write_json("platform.tfvars.json", run.platform_variables(artifact))
+    broker_artifact = {
+        "s3_bucket": run.bucket,
+        "s3_key": broker_key,
+        "s3_object_version": broker_version,
+    }
+    variables = run.write_json(
+        "platform.tfvars.json", run.platform_variables(artifact, broker_artifact)
+    )
     out = run.layout.root / "platform.tfplan"
     shown = runner.plan(variables, out, lock=True, what="planning the install")
     plans.require_same(previewed, plans.summarize(shown), cleared=left)
@@ -161,7 +189,9 @@ def _save_env(run: Run, outputs: Mapping[str, Any], *, missing_note: bool = Fals
     return path
 
 
-def _finish(run: Run, outputs: Mapping[str, Any], *, new_login: bool, new_topic: bool) -> None:
+def _finish(
+    run: Run, outputs: Mapping[str, Any], *, new_login: bool, new_topic: bool, new_worker: bool
+) -> None:
     say("")
     say(f"Dashboard: {outputs['dashboard_url']['value']}")
     if new_login:
@@ -169,9 +199,11 @@ def _finish(run: Run, outputs: Mapping[str, Any], *, new_login: bool, new_topic:
     else:
         say(f"Sign in as {run.email}.")
     if new_topic:
-        say(f"Confirm the subscription email AWS sent to {run.email} to receive notices.")
-    say("Not set up yet: the worker machine, the GitHub App and a model provider key.")
-    say("Until they are, relay accepts nothing it can run.")
+        say(f"Confirm the subscription emails AWS sent to {run.email} to receive notices.")
+    if new_worker:
+        for line in worker_step.first_boot_note(run, outputs["worker_instance_id"]["value"]):
+            say(line)
+    say("Not set up yet: the GitHub App. Until it is, a run has no way to publish to GitHub.")
 
 
 def _env_line(run: Run, extra: Any) -> str | None:
@@ -209,7 +241,10 @@ def up(
     environ: Mapping[str, str] | None = None,
     base: Path | None = None,
 ) -> int:
-    environ = os.environ if environ is None else environ
+    if environ is None:
+        environ = dict(os.environ)
+        if options.provider_key_env:
+            os.environ.pop(options.provider_key_env, None)
     previous = os.umask(0o077)
     try:
         with signals.ending_on_hangup():
@@ -218,8 +253,15 @@ def up(
         os.umask(previous)
 
 
-def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], base: Path) -> int:
-    refuse_endpoint_variables(environ)
+def without_variable(environ: Mapping[str, str], name: str | None) -> dict[str, str]:
+    """The environment every child process gets: the variable that holds the provider key is not
+    in it."""
+    return {k: v for k, v in environ.items() if k != name}
+
+
+def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], base: Path) -> int:
+    refuse_endpoint_variables(given)
+    environ = without_variable(given, options.provider_key_env)
     plain = without_aws(environ)
     tools.require(plain)
     root = checkout.find()
@@ -250,10 +292,24 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
     target = (who.account, connection.region, prefix)
     existing.refuse_if_not_ours(found, stored, platform_state, target)
     email, limit = _answers(options, stored)
-    run = Run(root, base, connection, who, layout, environ, prefix, email, limit, name)
-    say("Building the API package and the dashboard. This changes nothing in AWS.")
+    chosen = worker_step.choose(connection, root, plain, stored, platform_state, stand_in)
+    secret, there = provider_key.obtain(
+        connection.client("ssm"),
+        variable=options.provider_key_env,
+        replace=options.replace_provider_key,
+        environ=given,
+    )
+    mode = KEY_KEEP if secret is None else KEY_REPLACE if there else KEY_STORE
+    run = Run(
+        root, base, connection, who, layout, environ, prefix, email, limit, name, chosen.worker
+    )
+    say(
+        "Building the API package, the token function's package and the dashboard. "
+        "This changes nothing in AWS."
+    )
     reuse = bool(stand_in and stand_in.reuse_build)
     package = build.package_api(root, plain, reuse=reuse)
+    broker = build.package_broker(root, plain, reuse=reuse)
     dist = build.build_dashboard(root, plain, reuse=reuse)
     say(
         "Planning. This only reads, with one exception: in an account that has never used "
@@ -266,7 +322,7 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
     if preview.bootstrap_needed(run, state):
         bucket_plan, saved, bucket_left = preview.plan_bootstrap(run)
     has_state = platform_state is not None
-    platform_plan, left = preview.plan_platform(run, package, state=platform_state)
+    platform_plan, left = preview.plan_platform(run, package, broker, state=platform_state)
     if left:
         preview.prepare_platform(run, real=True)
     for planned in (bucket_plan, platform_plan):
@@ -279,12 +335,14 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
     bucket_idle = bucket_plan is None or bucket_plan.empty
     stale = extra.invalidate if extra else False
     unfinished = [*bucket_left, *left]
-    only_dashboard = bool(extra) and platform_plan.empty and bucket_idle and not unfinished
+    only_dashboard = (
+        bool(extra) and platform_plan.empty and bucket_idle and not unfinished and secret is None
+    )
     if (
         platform_plan.empty
         and bucket_idle
         and extra
-        and not (puts or missing or stale or unfinished)
+        and not (puts or missing or stale or unfinished or secret)
     ):
         layout.harden()
         bucket.require_safe(state)
@@ -295,6 +353,7 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
         say(
             f"Nothing to change: relay is already set up at {extra.outputs['dashboard_url']['value']}"
         )
+        worker_step.say_kept(chosen)
         return 0
     say(
         screen.render(
@@ -312,10 +371,14 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
                 dashboard_files=puts,
                 user_missing=missing,
                 package_bytes=None if only_dashboard else package.stat().st_size,
+                broker_bytes=None if only_dashboard else broker.stat().st_size,
                 store_settings=not only_dashboard,
                 invalidate=stale,
                 env_line=_env_line(run, extra),
                 finish=unfinished,
+                worker=WorkerFacts(
+                    chosen.worker, chosen.kept, chosen.head, mode, chosen.quota, chosen.in_use
+                ),
             )
         )
     )
@@ -330,13 +393,18 @@ def _up(options: Options, stand_in: StandIn | None, environ: Mapping[str, str], 
     outputs = (
         extra.outputs
         if only_dashboard and extra
-        else _apply_platform(run, s3, package, platform_plan, left)
+        else _apply_platform(
+            run, s3, (package, broker), secret, mode == KEY_REPLACE, platform_plan, left
+        )
     )
     new_login = _finish_login(run, outputs)
     _deploy_dashboard(run, outputs, dist)
     _save_env(run, outputs)
-    topic = any(
-        platform_plan.types[a] == "aws_sns_topic_subscription" for a in platform_plan.of("create")
+    _finish(
+        run,
+        outputs,
+        new_login=new_login,
+        new_topic=bool(platform_plan.emails()),
+        new_worker="aws_instance.worker[0]" in platform_plan.of("create"),
     )
-    _finish(run, outputs, new_login=new_login, new_topic=topic)
     return 0

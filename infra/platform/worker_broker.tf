@@ -1,5 +1,6 @@
 locals {
-  broker_name = "${var.name_prefix}-github-token"
+  broker_artifact = var.broker_artifact == null ? var.api_artifact : var.broker_artifact
+  broker_name     = "${var.name_prefix}-github-token"
   broker_parameter_names = [
     "/relay/secrets/github-app-id",
     "/relay/secrets/github-app-key",
@@ -36,11 +37,11 @@ resource "aws_lambda_function" "broker" {
   timeout       = 15
   publish       = true
 
-  filename          = var.api_artifact.filename
-  source_code_hash  = var.api_artifact.filename == null ? null : filebase64sha256(var.api_artifact.filename)
-  s3_bucket         = var.api_artifact.s3_bucket
-  s3_key            = var.api_artifact.s3_key
-  s3_object_version = var.api_artifact.s3_object_version
+  filename          = local.broker_artifact.filename
+  source_code_hash  = local.broker_artifact.filename == null ? null : filebase64sha256(local.broker_artifact.filename)
+  s3_bucket         = local.broker_artifact.s3_bucket
+  s3_key            = local.broker_artifact.s3_key
+  s3_object_version = local.broker_artifact.s3_object_version
 
   environment {
     variables = {

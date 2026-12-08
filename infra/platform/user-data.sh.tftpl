@@ -1,0 +1,19 @@
+#!/bin/bash
+shutdown -P +45
+failed=0
+install -d -m 0755 /var/lib/relay /usr/local/sbin || failed=1
+cat >/etc/systemd/system/relay-first-boot.service <<'RELAY_FIRST_BOOT_UNIT' || failed=1
+${unit}
+RELAY_FIRST_BOOT_UNIT
+systemctl daemon-reload || failed=1
+systemctl enable relay-first-boot.service || failed=1
+printf 'RELAY_RELEASE=%s\nRELAY_DATA_VOLUME_ID=%s\n' ${release} ${volume} >/etc/relay-first-boot.env || failed=1
+cat >/usr/local/sbin/relay-first-boot <<'RELAY_FIRST_BOOT_SCRIPT' || failed=1
+${script}
+RELAY_FIRST_BOOT_SCRIPT
+chmod 0755 /usr/local/sbin/relay-first-boot || failed=1
+systemctl start --no-block relay-first-boot.service || failed=1
+if [ "$failed" != 0 ]; then
+  echo "relay: the first-boot setup was not fully installed; the machine powers itself off in 45 minutes" >&2
+fi
+exit "$failed"

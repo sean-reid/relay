@@ -7,6 +7,7 @@ it, so the module pays for one install and the repeat runs only read and change 
 import dataclasses
 import json
 import stat
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -62,6 +63,14 @@ def installed(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -
     return Installed(stand_in_server, sandbox, first)
 
 
+def head() -> str:
+    root = Path(__file__).resolve().parents[3]
+    done = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    )
+    return done.stdout.strip()
+
+
 def cloud_dir(sandbox: Sandbox) -> Path:
     return sandbox.home / ".relay" / "cloud" / f"{ACCOUNT}-{REGION}-relay"
 
@@ -111,7 +120,11 @@ def test_a_fresh_install_builds_everything_and_records_it(installed: Installed) 
         s3.get_object(Bucket=STATE_BUCKET, Key="settings/platform.json")["Body"].read()
     )
     assert settings["owner_email"] == "owner@example.com"
-    assert settings["worker_enabled"] is False
+    assert settings["worker_enabled"] is True
+    assert settings["worker_release"] == head()
+    assert settings["worker_zone"] == "us-west-2a"
+    assert "RELAY_TEST_PROVIDER_KEY" not in json.dumps(settings)
+    assert sandbox.env["RELAY_TEST_PROVIDER_KEY"] not in json.dumps(settings)
     names = [b["Name"] for b in s3.list_buckets()["Buckets"]]
     dashboard = next(n for n in names if n.startswith("relay-dashboard-"))
     assert "index.html" in [o["Key"] for o in s3.list_objects_v2(Bucket=dashboard)["Contents"]]

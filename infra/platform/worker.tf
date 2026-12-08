@@ -137,21 +137,12 @@ resource "aws_instance" "worker" {
   iam_instance_profile                 = aws_iam_instance_profile.worker[0].name
   associate_public_ip_address          = true
   instance_initiated_shutdown_behavior = "stop"
-  user_data = join("\n", [
-    "#!/bin/bash",
-    "set -euo pipefail",
-    "shutdown -P +45",
-    "dnf install -y --setopt=install_weak_deps=False git",
-    "src=/var/lib/relay/src",
-    "install -d -m 0755 /var/lib/relay \"$src\"",
-    "git -C \"$src\" init --quiet",
-    "git -C \"$src\" fetch --quiet --depth 1 https://github.com/sean-reid/relay.git ${var.worker_release}",
-    "git -C \"$src\" checkout --quiet FETCH_HEAD",
-    "[ \"$(git -C \"$src\" rev-parse HEAD)\" = ${var.worker_release} ]",
-    "RELAY_DATA_VOLUME_ID=${aws_ebs_volume.worker_data[0].id} \"$src/infra/worker/bootstrap.sh\"",
-    "shutdown -c",
-    "",
-  ])
+  user_data = templatefile("${path.module}/user-data.sh.tftpl", {
+    release = var.worker_release
+    volume  = aws_ebs_volume.worker_data[0].id
+    unit    = file("${path.module}/first-boot.service")
+    script  = file("${path.module}/first-boot.sh")
+  })
 
   metadata_options {
     http_endpoint               = "enabled"

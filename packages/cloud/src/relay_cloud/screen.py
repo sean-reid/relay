@@ -4,8 +4,23 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from relay_cloud import worker_screen
 from relay_cloud.costs import cost_lines
 from relay_cloud.plans import Plan
+from relay_cloud.worker_screen import WorkerFacts
+
+WORKER_TYPES = (
+    "aws_instance",
+    "aws_ebs_volume",
+    "aws_volume_attachment",
+    "aws_vpc",
+    "aws_subnet",
+    "aws_internet_gateway",
+    "aws_route_table",
+    "aws_route_table_association",
+    "aws_security_group",
+    "aws_default_security_group",
+)
 
 
 def _dashboard(type_: str, address: str) -> bool:
@@ -15,6 +30,11 @@ def _dashboard(type_: str, address: str) -> bool:
 
 
 GROUPS: tuple[tuple[str, str, Callable[[str, str], bool]], ...] = (
+    (
+        "Worker",
+        "the machine, its data volume and a network with no inbound access",
+        lambda t, a: t in WORKER_TYPES,
+    ),
     ("Dashboard", "a CloudFront site and the bucket behind it", _dashboard),
     (
         "Sign-in",
@@ -23,7 +43,7 @@ GROUPS: tuple[tuple[str, str, Callable[[str, str], bool]], ...] = (
     ),
     (
         "API",
-        "a Lambda function behind an HTTP API, with its log groups",
+        "Lambda functions behind an HTTP API, with their log groups and alarms",
         lambda t, a: t.startswith(("aws_lambda_", "aws_apigatewayv2_", "aws_cloudwatch_")),
     ),
     (
@@ -33,10 +53,16 @@ GROUPS: tuple[tuple[str, str, Callable[[str, str], bool]], ...] = (
     ),
     (
         "Access",
-        "IAM roles and policies for the API, the controller and the lifecycle function",
+        "IAM roles and policies for the API, the controller, the worker and the other functions",
         lambda t, a: t.startswith("aws_iam_"),
     ),
-    ("Notices", "an SNS topic that emails you", lambda t, a: t.startswith("aws_sns_")),
+    ("Notices", "SNS topics that email you", lambda t, a: t.startswith("aws_sns_")),
+    (
+        "Settings",
+        "Parameter Store entries the worker reads when it starts",
+        lambda t, a: t == "aws_ssm_parameter",
+    ),
+    ("Budget", "an AWS budget that emails you", lambda t, a: t == "aws_budgets_budget"),
     ("Names", "a random suffix for globally unique names", lambda t, a: t.startswith("random_")),
 )
 
@@ -56,10 +82,12 @@ class Facts:
     dashboard_files: int
     user_missing: bool
     package_bytes: int | None = None
+    broker_bytes: int | None = None
     store_settings: bool = False
     invalidate: bool = False
     env_line: str | None = None
     finish: list[str] = field(default_factory=list)
+    worker: WorkerFacts | None = None
 
 
 def _count(number: int, noun: str) -> str:
@@ -107,9 +135,13 @@ def _emails(facts: Facts) -> list[str]:
     parts = []
     if facts.user_missing:
         parts.append("a temporary password from Cognito")
-    creates = facts.plan.of("create")
-    if any(facts.plan.types[a] == "aws_sns_topic_subscription" for a in creates):
-        parts.append("an SNS subscription to confirm")
+    emails = facts.plan.emails()
+    if emails:
+        parts.append(
+            "an SNS subscription to confirm"
+            if len(emails) == 1
+            else f"{len(emails)} SNS subscriptions to confirm"
+        )
     if not parts:
         return []
     return ["", f"Emails to {facts.email}: " + " and ".join(parts) + "."]
@@ -145,9 +177,14 @@ def render(facts: Facts) -> str:
         lines += _groups(facts.plan)
         lines.append(f"  Platform: {_changes(facts.plan)}.")
         lines += _updated(facts.plan)
+    if facts.worker is not None:
+        lines += worker_screen.lines(facts.worker)
     if facts.package_bytes:
         size = f"{facts.package_bytes / 1048576:.1f} MB"
         lines.append(f"  API package: upload it ({size}) to the state bucket, in parts.")
+    if facts.broker_bytes:
+        size = f"{facts.broker_bytes / 1048576:.1f} MB"
+        lines.append(f"  Token function package: upload it ({size}) the same way.")
     if facts.store_settings:
         lines.append("  Settings: store your answers, with no secret, in the state bucket.")
     if facts.dashboard_files:
@@ -159,11 +196,26 @@ def render(facts: Facts) -> str:
     if facts.env_line:
         lines.append(f"  {facts.env_line}")
     lines += ["", "Cost:"]
-    lines += [f"  {line}" for line in cost_lines([p for p in (facts.bucket_plan, facts.plan) if p])]
     lines += [
-        "",
-        f"Month limit on model spend: ${facts.month_limit}. The worker is off, so nothing spends "
-        "yet, and the API only reports this figure; nothing enforces it.",
+        f"  {line}"
+        for line in cost_lines(
+            [p for p in (facts.bucket_plan, facts.plan) if p],
+            frozenset(worker_screen.MACHINE_TYPES) if facts.worker else frozenset(),
+        )
+    ]
+    if facts.worker is not None:
+        lines += [
+            f"  {line}" for line in worker_screen.cost(facts.worker, facts.plan, facts.region)
+        ]
+        lines += [
+            "",
+            *worker_screen.limits(
+                facts.email, facts.month_limit, facts.plan, kept=facts.worker.kept
+            ),
+        ]
+    else:
+        lines += ["", f"Month limit on model spend: ${facts.month_limit}."]
+    lines += [
         *_emails(facts),
         "",
         "Nothing has been changed in AWS so far, apart from the free managed key described above "

@@ -10,6 +10,7 @@ from typing import Any
 from relay_cloud.aws import Connection
 from relay_cloud.identity import Identity
 from relay_cloud.layout import Layout
+from relay_cloud.prices import BUDGET_USD, Worker
 from relay_cloud.prompts import say
 from relay_cloud.standin import StandIn
 from relay_cloud.tofu import Tofu
@@ -27,6 +28,7 @@ class Run:
     email: str
     month_limit: str
     bucket: str
+    worker: Worker | None = None
 
     @property
     def env_tag(self) -> str:
@@ -54,17 +56,31 @@ class Run:
             say=lambda line: say(f"  {line}"),
         )
 
-    def platform_variables(self, artifact: dict[str, str]) -> dict[str, Any]:
-        return {
+    def platform_variables(
+        self, artifact: dict[str, str], broker: dict[str, str] | None = None
+    ) -> dict[str, Any]:
+        values: dict[str, Any] = {
             "region": self.region,
             "name_prefix": self.prefix,
             "owner_email": self.email,
             "controller_principal_arn": self.identity.principal_arn,
             "month_limit_usd": self.month_limit,
             "worker_month_limit_usd": self.month_limit,
-            "worker_enabled": False,
+            "worker_enabled": self.worker is not None,
             "api_artifact": artifact,
         }
+        if broker is not None:
+            values["broker_artifact"] = broker
+        if self.worker is not None:
+            values |= {
+                "worker_release": self.worker.release,
+                "worker_availability_zone": self.worker.zone,
+                "worker_instance_type": self.worker.instance_type,
+                "worker_data_volume_gb": self.worker.data_volume_gb,
+                "lifecycle_schedule_enabled": True,
+                "budget_usd": BUDGET_USD,
+            }
+        return values
 
     def bootstrap_variables(self) -> dict[str, Any]:
         return {"region": self.region, "state_bucket_name": self.bucket}

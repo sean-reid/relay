@@ -1,0 +1,145 @@
+"""What the screen says about the worker machine, the model provider key, and what they cost."""
+
+from dataclasses import dataclass
+from decimal import Decimal
+
+from relay_cloud import prices
+from relay_cloud.plans import Plan
+from relay_cloud.provider_key import PARAMETER
+from relay_cloud.release import REPOSITORY
+
+ALARM = "aws_cloudwatch_metric_alarm"
+BUDGET = "aws_budgets_budget"
+MACHINE_TYPES = ("aws_instance", "aws_ebs_volume", ALARM)
+KEY_STORE, KEY_KEEP, KEY_REPLACE = "store", "keep", "replace"
+
+
+@dataclass(frozen=True)
+class WorkerFacts:
+    worker: prices.Worker
+    kept: bool
+    head: str
+    key: str
+    vcpu_quota: Decimal | None = None
+    vcpus_in_use: int = 0
+
+
+def _machine(facts: WorkerFacts) -> list[str]:
+    worker = facts.worker
+    size = worker.instance_type + (
+        f" ({prices.SIZE})" if worker.instance_type == prices.INSTANCE_TYPE else ""
+    )
+    where = f"in {worker.zone}, with a {worker.data_volume_gb} GB data volume"
+    if facts.kept:
+        return [
+            f"  Worker machine: already there, a {size} {where}. I leave it, its disks and the "
+            f"release it runs ({worker.release[:12]}) alone. This checkout is at "
+            f"{facts.head[:12]}; updating a worker is not something `up` does yet.",
+        ]
+    lines = [
+        f"  Worker machine: a {size} {where}, installing release {worker.release[:12]} of "
+        f"github.com/{REPOSITORY} main, which is this checkout's commit.",
+    ]
+    if facts.vcpu_quota is not None:
+        lines.append(
+            f"    Quota: this account allows {facts.vcpu_quota.normalize():f} vCPUs of standard instances here, "
+            f"{facts.vcpus_in_use} in use, and the machine needs 2."
+        )
+    return lines
+
+
+def _key(facts: WorkerFacts) -> str:
+    where = f"{PARAMETER} in Parameter Store, encrypted with the account's default key"
+    if facts.key == KEY_KEEP:
+        return f"  Provider key: the one already at {PARAMETER} stays. I never read it."
+    verb = "replace the one at" if facts.key == KEY_REPLACE else "store it at"
+    text = (
+        f"  Provider key: after you type yes I {verb} {where}. It goes nowhere else: not a "
+        "variable, a file, the state or a log."
+    )
+    if facts.key == KEY_REPLACE:
+        text += " A worker that is running keeps the old key until it next starts."
+    return text
+
+
+def lines(facts: WorkerFacts) -> list[str]:
+    out = [*_machine(facts), _key(facts)]
+    out.append(
+        "  When it runs: it starts when a run needs it, from a check every 5 minutes and when "
+        "you submit work, and it powers itself off after about 10 minutes with nothing to do."
+    )
+    if not facts.kept:
+        out.append(
+            "  It starts right away, as soon as it is made, to set itself up; that first start "
+            "bills like any other."
+        )
+    if not facts.kept:
+        out.append(
+            "  I do not wait for its first boot, which installs relay on the machine. "
+            "At the end I say how to read its boot log."
+        )
+    return out
+
+
+def cost(facts: WorkerFacts, plan: Plan, region: str) -> list[str]:
+    alarms = sum(1 for t in plan.types.values() if t == ALARM)
+    worker = facts.worker
+    awake = prices.awake_per_hour()
+    machine = prices.money(prices.INSTANCE_HOURLY)
+    known = worker.instance_type == prices.INSTANCE_TYPE
+    out = [
+        (
+            f"Worker, while awake: {prices.money(awake)} an hour ({machine} for the "
+            f"{worker.instance_type}, {prices.money(prices.PUBLIC_IPV4_HOURLY)} for its public "
+            f"IPv4 address), or {prices.money(awake * prices.HOURS_PER_MONTH)} for a month it "
+            "never slept."
+            if known
+            else f"Worker, while awake: I do not know the price of a {worker.instance_type}."
+        ),
+        f"Worker, while stopped: {prices.money(prices.stopped_per_month(worker.data_volume_gb))} a month for the "
+        f"disks ({worker.data_volume_gb} GB data and {prices.ROOT_VOLUME_GB} GB root, gp3 at "
+        f"{prices.money(prices.GP3_GB_MONTH)} a GB-month). They bill every day, awake or not.",
+    ]
+    if known:
+        out.append(
+            "CPU credits: a t4g runs in unlimited mode, so use above its baseline for long "
+            f"enough is billed at {prices.money(prices.CPU_CREDIT_VCPU_HOUR)} per vCPU-hour "
+            "on top of the hourly price."
+        )
+    if alarms:
+        total = prices.money(prices.ALARM_MONTH * alarms)
+        out.append(
+            f"CloudWatch alarms: {alarms} at {prices.money(prices.ALARM_MONTH)} a month, {total}."
+        )
+    note = f"These are AWS list prices for {prices.REGION}, as of {prices.DATE}."
+    if region != prices.REGION:
+        note += (
+            f" This install is in {region}, where they can differ; these are for {prices.REGION}."
+        )
+    return [*out, note]
+
+
+def limits(email: str, month_limit: str, plan: Plan, *, kept: bool) -> list[str]:
+    out = [
+        f"Limit on model spend: ${month_limit} a month. The worker counts what the models cost "
+        "through its own gateway, reserving the most a request can cost before it is sent, and "
+        "holds every run when the month cannot fund the next one.",
+    ]
+    if kept:
+        out[0] = (
+            f"Limit on model spend: The API reports ${month_limit}; the worker keeps the limit "
+            "in its Parameter Store setting /relay/config/month_limit_usd, which `up` sets once "
+            "and then leaves for you to edit. The worker counts what the models cost through "
+            "its own gateway and holds every run when the month cannot fund the next one."
+        )
+    out += [
+        "That limit does not cover anything else that uses the same provider key, the "
+        "provider's own billing, or AWS charges. Set a limit with the provider too.",
+    ]
+    if any(t == BUDGET for t in plan.types.values()):
+        out.append(
+            f"AWS budget: ${prices.BUDGET_USD} a month for the whole account, not only relay. "
+            f"It emails {email} at 80 percent of actual spend and 100 percent of forecast "
+            "spend. It stops nothing."
+        )
+    return out

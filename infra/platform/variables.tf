@@ -48,6 +48,25 @@ variable "api_artifact" {
   }
 }
 
+variable "broker_artifact" {
+  description = "Where the GitHub token function's package comes from when the function is first created, in the same form as api_artifact. Null uses api_artifact. Later changes are ignored here. The package comes from scripts/package-broker.sh."
+  type = object({
+    filename          = optional(string)
+    s3_bucket         = optional(string)
+    s3_key            = optional(string)
+    s3_object_version = optional(string)
+  })
+  default = null
+
+  validation {
+    condition = var.broker_artifact == null || (
+      (var.broker_artifact.filename != null && var.broker_artifact.s3_bucket == null && var.broker_artifact.s3_key == null && var.broker_artifact.s3_object_version == null) ||
+      (var.broker_artifact.filename == null && var.broker_artifact.s3_bucket != null && var.broker_artifact.s3_key != null && var.broker_artifact.s3_object_version != null)
+    )
+    error_message = "Set either filename, or all of s3_bucket, s3_key, and s3_object_version."
+  }
+}
+
 variable "api_handler" {
   description = "Lambda handler for the control API (the Mangum entry point)."
   type        = string
@@ -298,7 +317,7 @@ variable "lifecycle_schedule_enabled" {
 }
 
 variable "broker_handler" {
-  description = "Handler of the GitHub token function, which holds the GitHub App's key so the worker machine does not. It reads RELAY_TABLE_NAME and RELAY_INPUTS_BUCKET, and gets the names of three parameters, RELAY_GITHUB_APP_ID_PARAMETER, RELAY_GITHUB_APP_KEY_PARAMETER and RELAY_BROKER_REPOSITORIES_PARAMETER, which it reads at run time. The function is created from api_artifact, which carries no key-signing code, and its real package, from scripts/package-broker.sh, goes out by hand with scripts/deploy_api.py because code deployed to it can read the key. The CI deploy role has no permission on it."
+  description = "Handler of the GitHub token function, which holds the GitHub App's key so the worker machine does not. It reads RELAY_TABLE_NAME and RELAY_INPUTS_BUCKET, and gets the names of three parameters, RELAY_GITHUB_APP_ID_PARAMETER, RELAY_GITHUB_APP_KEY_PARAMETER and RELAY_BROKER_REPOSITORIES_PARAMETER, which it reads at run time. The function is created from broker_artifact, or from api_artifact when that is null, which carries no key-signing code; its real package, from scripts/package-broker.sh, goes out by hand with scripts/deploy_api.py because code deployed to it can read the key. The CI deploy role has no permission on it."
   type        = string
   default     = "relay_broker.handler.handle"
 }

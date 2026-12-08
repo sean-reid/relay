@@ -3,7 +3,8 @@
 
 moto 5.2 cannot list cache policies, hold response headers policies or publish a function, and
 the dashboard's distribution uses all three. They are added here the way moto's own origin access control
-is, with the config stored as sent and returned as stored. Run as
+is, with the config stored as sent and returned as stored. The same goes for the budget calls that
+the worker's budget reads back. Run as
 `python stand_in_server.py --host 127.0.0.1 --port N`.
 """
 
@@ -14,6 +15,7 @@ import re
 import secrets
 import socket
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -21,12 +23,17 @@ from urllib.parse import parse_qs
 
 import xmltodict
 from moto.awslambda.models import LambdaFunction
+from moto.budgets.responses import BudgetsResponse
 from moto.cloudfront.models import DefaultCacheBehaviour, ViewerCertificate
 from moto.cloudfront.responses import CloudFrontResponse
+from moto.core.exceptions import JsonRESTError
 from moto.core.responses import ActionResult, EmptyResult
+from moto.ec2.models.instances import Instance
+from moto.kms.models import KmsBackend
 from moto.s3.models import S3Backend
 from moto.s3.responses import S3Response
 from moto.server import DomainDispatcherApplication, main
+from moto.servicequotas.responses import ServiceQuotasResponse
 
 CACHING_OPTIMIZED = "658327ea-f89d-4fab-a63d-7e88639e58f6"
 _MANAGED_CONFIG = {
@@ -109,6 +116,101 @@ def publish_function(self: CloudFrontResponse) -> ActionResult:
     return ActionResult({"FunctionSummary": function.function_summary})
 
 
+def describe_subscribers_for_notification(self: BudgetsResponse) -> str:
+    wanted = self._get_param("Notification")
+    budget = self.backend.budgets[self._get_param("AccountId")][self._get_param("BudgetName")]
+    found = [n.subscribers for n in budget.notifications if n.details == wanted]
+    return json.dumps({"Subscribers": found[0] if found else []})
+
+
+def _quota(name: str) -> str | None:
+    """A quota file in the control directory, which a test writes to say what the account has."""
+    path = os.path.join(os.environ.get("STAND_IN_CONTROL_DIR", ""), name)
+    return open(path).read().strip() if os.path.exists(path) else None
+
+
+def _quota_reply(self: ServiceQuotasResponse, value: str) -> str:
+    params = json.loads(self.body)
+    return json.dumps(
+        {
+            "Quota": {
+                "ServiceCode": params.get("ServiceCode"),
+                "QuotaCode": params.get("QuotaCode"),
+                "QuotaName": "Running On-Demand Standard instances",
+                "Value": float(value),
+            }
+        }
+    )
+
+
+def get_service_quota(self: ServiceQuotasResponse) -> str:
+    applied = _quota("quota-applied")
+    if applied is None:
+        raise JsonRESTError("NoSuchResourceException", "The account has no applied value.")
+    return _quota_reply(self, applied)
+
+
+def get_aws_default_service_quota(self: ServiceQuotasResponse) -> str:
+    return _quota_reply(self, _quota("quota") or "32")
+
+
+ServiceQuotasResponse.get_service_quota = get_service_quota
+ServiceQuotasResponse.get_aws_default_service_quota = get_aws_default_service_quota
+
+
+_BUDGET_TAGS: dict[str, dict[str, str]] = {}
+_create_budget = BudgetsResponse.create_budget
+
+
+def _budget_name(self: BudgetsResponse) -> str:
+    return str(self._get_param("ResourceARN")).rsplit("/", 1)[-1]
+
+
+def create_budget(self: BudgetsResponse) -> str:
+    done = _create_budget(self)
+    name = self._get_param("Budget")["BudgetName"]
+    _BUDGET_TAGS[name] = {t["Key"]: t["Value"] for t in self._get_param("ResourceTags", [])}
+    return done
+
+
+def tag_resource(self: BudgetsResponse) -> str:
+    tags = {t["Key"]: t["Value"] for t in self._get_param("ResourceTags", [])}
+    _BUDGET_TAGS.setdefault(_budget_name(self), {}).update(tags)
+    return json.dumps({})
+
+
+def untag_resource(self: BudgetsResponse) -> str:
+    for key in self._get_param("ResourceTagKeys", []):
+        _BUDGET_TAGS.get(_budget_name(self), {}).pop(key, None)
+    return json.dumps({})
+
+
+def list_tags_for_resource(self: BudgetsResponse) -> str:
+    tags = _BUDGET_TAGS.get(_budget_name(self), {})
+    return json.dumps({"ResourceTags": [{"Key": k, "Value": v} for k, v in tags.items()]})
+
+
+BudgetsResponse.create_budget = create_budget
+BudgetsResponse.tag_resource = tag_resource
+BudgetsResponse.untag_resource = untag_resource
+BudgetsResponse.describe_subscribers_for_notification = describe_subscribers_for_notification
+BudgetsResponse.list_tags_for_resource = list_tags_for_resource
+
+
+def _groups_of(self: Instance) -> list[Any]:
+    """An instance launched with a network interface lists no security groups of its own, and
+    AWS lists the interface's."""
+    own = self.__dict__.get("_own_groups") or []
+    first = (self.__dict__.get("nics") or {}).get(0)
+    return list(own) or (list(first._group_set) if first is not None else [])
+
+
+def _set_groups(self: Instance, groups: list[Any]) -> None:
+    self.__dict__["_own_groups"] = groups
+
+
+Instance.security_groups = property(_groups_of, _set_groups)
+
 PATCHES = (
     publish_function,
     list_cache_policies,
@@ -142,6 +244,21 @@ def _certificate_init_as_sent(self: ViewerCertificate, config: dict[str, Any]) -
     _certificate_init(self, config)
     self.ssl_support_method = config.get("SSLSupportMethod") or ""
 
+
+_default_key = KmsBackend._generate_default_keys
+_default_key_lock = threading.Lock()
+
+
+def _default_key_once(self: KmsBackend, alias_name: str) -> str | None:
+    """Two calls at once each made a default key, and a lookup of the alias then found two."""
+    with _default_key_lock:
+        for key in self.keys.values():
+            if alias_name in key.aliases:
+                return str(key.id)
+        return _default_key(self, alias_name)
+
+
+KmsBackend._generate_default_keys = _default_key_once
 
 _lambda_init = LambdaFunction.__init__
 _lambda_configuration = LambdaFunction.get_configuration

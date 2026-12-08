@@ -23,7 +23,7 @@ ARGS = [
     "5",
 ]
 STATE_BUCKET = bucket.name_for(ACCOUNT, REGION, "relay")
-STEPS = ["bucket", "packages", "settings", "apply", "login", "dashboard", "env"]
+STEPS = ["bucket", "packages", "settings", "secrets", "apply", "login", "dashboard", "env"]
 
 
 def finished(moto: Moto, sandbox: Sandbox) -> None:
@@ -48,7 +48,7 @@ def test_a_run_that_stops_after_each_step_is_carried_on_by_the_next_one(
         stopped = run_with_yes(sandbox, ARGS, stop_after=step)
         assert stopped.code == 3, f"after {step}: {stopped.output[-3000:]}"
         assert f"stopped after {step}" in stopped.output
-        assert "refus" not in stopped.output.lower()
+        assert "I changed nothing" not in stopped.output
     resumed = run_with_yes(sandbox, ARGS)
     assert resumed.code == 0, resumed.output[-4000:]
     finished(moto, sandbox)

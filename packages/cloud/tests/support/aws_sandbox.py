@@ -13,10 +13,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from github_stand_in import shared_github
+
 PROFILE = "stand-in"
 REGION = "us-west-2"
 FORBIDDEN = ("AWS_ENDPOINT_URL", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
 SHARED = Path(tempfile.gettempdir()) / "relay-cloud-tests"
+PROVIDER_KEY = "sk-test-0123456789abcdefghijklmnopqrstuvwxyz"
 
 
 def require_loopback(endpoint: str) -> str:
@@ -86,6 +89,9 @@ def make_sandbox(home: Path, endpoint: str) -> Sandbox:
         "NPM_CONFIG_CACHE": str(shared / "npm"),
         "UV_CACHE_DIR": os.environ.get("UV_CACHE_DIR", str(shared / "uv")),
         "LANG": "C.UTF-8",
+        "RELAY_TEST_GITHUB": shared_github().endpoint,
+        "RELAY_TEST_KEY_ENV": "RELAY_TEST_PROVIDER_KEY",
+        "RELAY_TEST_PROVIDER_KEY": PROVIDER_KEY,
     }
     sandbox = Sandbox(home, endpoint, env)
     sandbox.use_keys("testing", "testing")

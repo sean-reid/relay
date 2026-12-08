@@ -37,8 +37,8 @@ TOPIC = "aws_sns_topic.owner"
 TABLE = "aws_dynamodb_table.main"
 POOL = "aws_cognito_user_pool.main"
 CASES = {
-    "topic": ("sns:GetTopicAttributes", TOPIC),
-    "table": ("dynamodb:DescribeTable", TABLE),
+    "topic": ("sns:GetTopicAttributes", TOPIC, "aws_sns_topic."),
+    "table": ("dynamodb:DescribeTable", TABLE, TABLE),
 }
 
 
@@ -48,9 +48,15 @@ def platform_state(moto: Moto) -> str:
 
 
 def one_of_everything(moto: Moto) -> None:
-    assert len(moto.client("sns").list_topics()["Topics"]) == 1
+    assert len(moto.client("sns").list_topics()["Topics"]) == 2
     assert moto.client("dynamodb").list_tables()["TableNames"] == ["relay-main"]
-    assert len(moto.client("lambda").list_functions()["Functions"]) == 1
+    names = [f["FunctionName"] for f in moto.client("lambda").list_functions()["Functions"]]
+    assert sorted(names) == [
+        "relay-api",
+        "relay-github-token",
+        "relay-lifecycle",
+        "relay-notify",
+    ]
     assert len(moto.client("cognito-idp").list_user_pools(MaxResults=10)["UserPools"]) == 1
     assert len(moto.client("cloudfront").list_distributions()["DistributionList"]["Items"]) == 1
     assert states.tainted(platform_state(moto)) == []
@@ -74,13 +80,13 @@ def test_a_create_cut_short_by_ctrl_c_is_finished_in_place_by_the_next_run(
     world: tuple[Moto, Sandbox], case: str
 ) -> None:
     moto, sandbox = world
-    action, address = CASES[case]
+    action, address, held = CASES[case]
     terminal = Terminal(sandbox, ARGS)
     terminal.wait_for("Type yes to go ahead")
     moto.hold(action)
     terminal.send("yes")
     moto.wait_held(action)
-    wait_until_only_held_creates_remain(terminal, (address,))
+    wait_until_only_held_creates_remain(terminal, (held,))
     terminal.send("\x03")
     terminal.wait_for("letting it finish first")
     terminal.send("\x03")

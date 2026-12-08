@@ -67,13 +67,14 @@ FREE = frozenset(
 KNOWN = frozenset(BILLED_WHILE_IDLE) | frozenset(PER_USE) | FREE
 
 
-def cost_lines(plans: list[Plan]) -> list[str]:
+def cost_lines(plans: list[Plan], priced: frozenset[str] = frozenset()) -> list[str]:
+    """`priced` holds the types whose price the caller states itself."""
     types = {t for plan in plans for t in plan.types.values()}
-    idle = sorted(BILLED_WHILE_IDLE[t] for t in types if t in BILLED_WHILE_IDLE)
+    idle = sorted(BILLED_WHILE_IDLE[t] for t in types - priced if t in BILLED_WHILE_IDLE)
     lines = [
         "While idle: " + ", ".join(idle) + " bill by the hour or the month."
         if idle
-        else "While idle: nothing in this plan bills by the hour or the month. The worker is off."
+        else "While idle: nothing else in this plan bills by the hour or the month."
     ]
     usage = [PER_USE[t] for t in sorted(types) if t in PER_USE]
     if usage:
