@@ -352,7 +352,7 @@ def test_the_build_prints_its_marker_after_the_trusted_file_and_before_the_candi
     monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: [["t"]])
     monkeypatch.setattr(driver, "_compile", compile_)
     assert driver.build() == driver.EXIT_COMPILE_FAILED
-    assert seen == [("Cand.Proof", True)]
+    assert seen == [("Trusted.Target", True)]
     assert driver.PHASE_LINE == lean_steps.PHASE_LINE
 
 
