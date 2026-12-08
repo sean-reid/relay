@@ -130,13 +130,25 @@ def _pin(destination: Path, account: str, stand_in: StandIn | None) -> None:
 
 
 def prepare(
-    root: Path, relative: str, destination: Path, account: str, stand_in: StandIn | None
+    root: Path,
+    relative: str,
+    destination: Path,
+    account: str,
+    stand_in: StandIn | None,
+    modules: tuple[str, ...] = (),
 ) -> None:
-    """A fresh private copy of an infra directory's tracked files, pinned to the account."""
+    """A fresh private copy of an infra directory's tracked files, pinned to the account. Each
+    module it calls is copied beside it, under the module's own directory name."""
     if destination.exists():
         shutil.rmtree(destination)
     destination.mkdir(mode=0o700, parents=True)
     _copy_tracked(root, relative, destination)
+    for module in modules:
+        beside = destination.parent / Path(module).name
+        if beside.exists():
+            shutil.rmtree(beside)
+        beside.mkdir(mode=0o700)
+        _copy_tracked(root, module, beside)
     _pin(destination, account, stand_in)
 
 

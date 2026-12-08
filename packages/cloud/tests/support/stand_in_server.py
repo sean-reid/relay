@@ -1,5 +1,5 @@
 # mypy: disable-error-code="attr-defined,assignment,import-untyped,index"
-"""The AWS stand-in: a moto server with the CloudFront calls that infra/platform needs.
+"""The AWS stand-in: a moto server with the CloudFront calls that infra/relay needs.
 
 moto 5.2 cannot list cache policies, hold response headers policies or publish a function, and
 the dashboard's distribution uses all three. They are added here the way moto's own origin access control
@@ -507,6 +507,7 @@ REST_ACTIONS = (
         "",
         "UpdateAlias",
     ),
+    ("s3", "PUT", re.compile(r"^/[^/]+/platform/terraform\.tfstate$"), "", "PutState"),
     (
         "lambda",
         "PUT",

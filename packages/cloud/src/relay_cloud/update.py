@@ -13,9 +13,12 @@ from relay_cloud import (
     build,
     checkout,
     commits,
+    finish_outputs,
     identity,
     install,
     lambdas,
+    module_digest,
+    module_record,
     ownership,
     plans,
     preview,
@@ -23,6 +26,7 @@ from relay_cloud import (
     release,
     settings,
     signals,
+    stack_owner,
     states,
     survey,
     tools,
@@ -31,7 +35,7 @@ from relay_cloud import (
 )
 from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
 from relay_cloud.errors import CloudError
-from relay_cloud.inventory import Inventory
+from relay_cloud.inventory import Inventory, Resource
 from relay_cloud.layout import Layout, home_directory
 from relay_cloud.parts import API, BROKER, FUNCTIONS
 from relay_cloud.plans import Plan
@@ -54,6 +58,127 @@ class Options:
     region: str | None = None
     name_prefix: str = "relay"
     allow_older: bool = False
+    outputs: str | None = None
+
+
+@dataclass(frozen=True)
+class Basis:
+    """What `update` needs to know of an install, from its state or from its stack's outputs."""
+
+    inventory: Inventory
+    names: dict[str, str]
+    email: str
+    month_limit: str
+    worker: Worker | None
+    recorded: str
+    installed: str | None
+    state: str | None
+    outputs: dict[str, Any] | None
+    stack: bool
+
+
+STACK_FUNCTIONS = {
+    "broker": "github_token_function_name",
+    "lifecycle": "lifecycle_function_name",
+    "notify": "notify_function_name",
+    "api": "api_function_name",
+}
+
+
+def _of_state(seen: install.Install, connection: Connection, ssm: Any, head: str) -> Basis:
+    inventory = ownership.verify(seen)
+    ownership.verify_parameters(ssm, inventory)
+    names = _refuse_unfinished(seen, inventory, connection)
+    stored = seen.settings
+    assert stored is not None
+    assert seen.state is not None
+    return Basis(
+        inventory,
+        names,
+        stored.owner_email,
+        stored.month_limit_usd,
+        _worker(seen, head),
+        stored.worker_release,
+        _installed(ssm, seen),
+        seen.state,
+        None,
+        False,
+    )
+
+
+def _of_stack(
+    options: Options,
+    seen: install.Install,
+    connection: Connection,
+    ssm: Any,
+    root: Path,
+    head: str,
+    env: Mapping[str, str],
+) -> Basis:
+    """An install the owner's stack looks after. The infrastructure is theirs, so I read what
+    their stack printed, check it as `finish` does, and require the stack's module to be this
+    checkout's."""
+    s3 = connection.client("s3")
+    record = module_record.read(
+        s3, seen.bucket.name, (seen.account, connection.region, seen.prefix)
+    )
+    if record is None:
+        raise CloudError(
+            f"The prefix {seen.prefix} in account {seen.account} is claimed by `module`, which "
+            "has not recorded its answers. Run `uv run relay-cloud module` again. I changed nothing."
+        )
+    if options.outputs is None:
+        raise CloudError(
+            "This install is looked after by your own stack, so I read its outputs and change "
+            "only the code, never the infrastructure.\n"
+            + finish_outputs.how_to_get_them(
+                profile=options.profile,
+                region=options.region,
+                prefix=options.name_prefix,
+                subcommand="update",
+            )
+        )
+    outputs = finish_outputs.check_forms(
+        finish_outputs.parse(finish_outputs.read_source(options.outputs)), record
+    )
+    finish_outputs.check_account(
+        connection, outputs, record, commits.load(connection, seen.bucket.name, seen.account)
+    )
+    if outputs["module_digest"]["value"] != module_digest.of(root, env):
+        raise CloudError(
+            "The infrastructure your stack applied is not this checkout's. Set the block's "
+            f"source to end in ?ref={head}, run your stack's init with the upgrade option and "
+            f"apply it, then run `{AGAIN} --outputs` again from its outputs. I changed nothing."
+        )
+    value = {name: item["value"] for name, item in outputs.items()}
+    names = {part: value[name] for part, name in STACK_FUNCTIONS.items()}
+    waiting = commits.unfinished(connection, names)
+    if waiting:
+        raise CloudError(
+            f"{', '.join(waiting)} has no live alias yet, so the stack's apply did not finish. "
+            "I changed nothing. Apply it again, then run me again."
+        )
+    instance = Resource(
+        "aws_instance", "worker", "module.relay", None, "", {"id": value["worker_instance_id"]}
+    )
+    found = worker_release.read(ssm)
+    if found is None:
+        raise CloudError(
+            f"{worker_release.PARAMETER} is not set, so I can't tell which commit this install "
+            "runs. I changed nothing. Apply your stack again."
+        )
+    return Basis(
+        Inventory((instance,), seen.account, {}),
+        names,
+        record.owner_email,
+        record.month_limit_usd,
+        Worker(head, value["worker_zone"], record.instance_type, record.data_volume_gb),
+        found,
+        found,
+        None,
+        outputs,
+        True,
+    )
 
 
 def _recheck(run: Run) -> None:
@@ -91,7 +216,7 @@ def _refuse_unfinished(
 ) -> dict[str, str]:
     """The function names of an install that `up` finished, else the refusal that says to finish it."""
     assert seen.state is not None
-    left = states.tainted(seen.state)
+    left = states.tainted_names(seen.state)
     if left:
         raise CloudError(
             f"An earlier `uv run relay-cloud up` left {', '.join(left)} half made. I changed "
@@ -460,22 +585,33 @@ def _update(
         options.profile, region_for(options.profile, options.region, environ), stand_in
     )
     seen = install.read(connection, prefix)
-    ownership.require_bucket(seen)
+    by_stack = (
+        seen.bucket.exists
+        and not seen.bucket.problems
+        and stack_owner.owner_of(connection.client("s3"), seen.bucket.name, seen.account)
+        == stack_owner.MODULE
+    )
+    if not by_stack:
+        ownership.require_bucket(seen)
+        if options.outputs is not None:
+            raise CloudError(
+                "`up` looks after this install's infrastructure itself, so --outputs does not "
+                f"apply to it. Run `{AGAIN}` without it. I changed nothing."
+            )
     if seen.removing:
         raise CloudError(f"{REMOVAL} I changed nothing. I don't update an install being removed.")
-    inventory = ownership.verify(seen)
     ssm = connection.client("ssm")
-    ownership.verify_parameters(ssm, inventory)
-    names = _refuse_unfinished(seen, inventory, connection)
-    stored = seen.settings
-    assert stored is not None
-    assert seen.state is not None
     head = release.head(root, plain)
     _on_main(head, stand_in)
-    installed = _installed(ssm, seen)
+    basis = (
+        _of_stack(options, seen, connection, ssm, root, head, plain)
+        if by_stack
+        else _of_state(seen, connection, ssm, head)
+    )
+    names, inventory = basis.names, basis.inventory
     records = commits.recorded(connection, seen.bucket.name, seen.account, names)
     going_back, unsure = _require_forward(
-        root, plain, _known(records, names, installed), head, options.allow_older
+        root, plain, _known(records, names, basis.installed), head, options.allow_older
     )
     layout = Layout.for_target(base, seen.account, connection.region, prefix)
     layout.create()
@@ -487,18 +623,21 @@ def _update(
         layout,
         environ,
         prefix,
-        stored.owner_email,
-        stored.month_limit_usd,
+        basis.email,
+        basis.month_limit,
         seen.bucket.name,
-        _worker(seen, head),
+        basis.worker,
     )
     say("Building and planning. This changes nothing in AWS.")
     reuse = bool(stand_in and stand_in.reuse_build)
     packages = {key: packager(root, plain, reuse=reuse) for key, packager in PACKAGERS.items()}
     dist = build.build_dashboard(root, plain, reuse=reuse)
-    plan, _ = preview.plan_platform(run, packages[API], packages[BROKER], state=seen.state)
-    plans.refuse_removals(plan)
-    outputs = run.tofu("platform").outputs()
+    if basis.stack:
+        plan = Plan({}, {})
+    else:
+        plan, _ = preview.plan_platform(run, packages[API], packages[BROKER], state=basis.state)
+        plans.refuse_removals(plan)
+    outputs = basis.outputs if basis.outputs is not None else run.tofu("platform").outputs()
     if not all(name in outputs for name in NEEDED):
         raise CloudError(
             "The platform state has no outputs for the API, the table or the dashboard, so `up` "
@@ -508,7 +647,7 @@ def _update(
     def read(found: Mapping[str, Any], held: str, *, check: bool) -> survey.Survey:
         return survey.read(run, found, names, packages, dist, held, head, check=check)
 
-    before = read(outputs, stored.worker_release, check=True)
+    before = read(outputs, basis.recorded, check=True)
     facts = Facts(
         seen.account,
         connection.region,
@@ -545,7 +684,13 @@ def _update(
     _recheck(run)
     if touches_code:
         _require_asleep(connection, inventory)
-    recorded = stored.worker_release
+    if plan.empty and plan.moved:
+        say(preview.MOVES_SAID)
+        preview.apply_moves(run)
+        plan = replace(plan, moved=0)
+        _stop(run, "moves")
+        say(preview.MOVES_DONE)
+    recorded = basis.recorded
     try:
         _record(
             connection,
@@ -556,6 +701,7 @@ def _update(
             {f.served.sha for f in before.functions},
         )
         if not plan.empty:
+            assert basis.state is not None
             outputs = _apply_infra(run, packages, plan, connection.client("s3"))
         _stop(run, "infra")
         _recheck(run)
@@ -577,9 +723,13 @@ def _update(
             _deploy_dashboard(run, outputs, dist)
         _stop(run, "dashboard")
         if recorded != head:
-            settings.write(
-                connection.client("s3"), run.bucket, replace(stored, worker_release=head)
-            )
+            if not basis.stack:
+                assert seen.settings is not None
+                settings.write(
+                    connection.client("s3"),
+                    run.bucket,
+                    replace(seen.settings, worker_release=head),
+                )
             recorded = head
         _stop(run, "settings")
     except CloudError:

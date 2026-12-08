@@ -1,4 +1,4 @@
-"""The worker role's statements, read from `infra/platform/worker_iam.tf`, and what they allow.
+"""The worker role's statements, read from `infra/relay/worker_iam.tf`, and what they allow.
 
 `allows` follows the IAM rules the role relies on: an action on a resource is allowed when a
 statement lists the action and the resource and every condition holds. `ForAllValues` on
@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-WORKER_IAM = ROOT / "infra" / "platform" / "worker_iam.tf"
+WORKER_IAM = ROOT / "infra" / "relay" / "worker_iam.tf"
 LEADING = "dynamodb:LeadingKeys"
 PREFIX = "s3:prefix"
 

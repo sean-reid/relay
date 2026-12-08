@@ -21,7 +21,7 @@ from relay_cloud.github_app import (
 )
 from relay_cloud.github_host import GitHubHost
 from relay_cloud.github_params import ID_PARAMETER, KEY_PARAMETER
-from relay_cloud.github_types import COMMAND as AGAIN
+from relay_cloud.github_types import again
 from relay_cloud.prompts import say, warn
 from relay_cloud.run import Run
 from relay_cloud.standin import StandIn
@@ -168,7 +168,7 @@ def screen_lines(ssm: Any, options: AppOptions) -> list[str]:
     """What the owner is told before typing yes. A skipped App reads nothing."""
     chosen = KINDS.get(options.github_app or "")
     if chosen == "skip":
-        return [f"  GitHub App: skipped, as you asked. Run `{AGAIN}` again to set it up."]
+        return [f"  GitHub App: skipped, as you asked. Run `{again()}` again to set it up."]
     try:
         held = stored(ssm)
     except CloudError:
@@ -191,7 +191,9 @@ def screen_lines(ssm: Any, options: AppOptions) -> list[str]:
             "  GitHub App: only half of its details are stored. After the install I ask what to do."
         ]
     if chosen is None and not prompts.interactive():
-        return [f"  GitHub App: there is no terminal to ask in, so I skip it. Run `{AGAIN}` later."]
+        return [
+            f"  GitHub App: there is no terminal to ask in, so I skip it. Run `{again()}` later."
+        ]
     if chosen == "existing":
         return [
             "  GitHub App: after the install, I check the App you named with GitHub and store "
@@ -228,7 +230,7 @@ def run_step(run: Run, options: AppOptions) -> Step:
     except Exception as error:
         text = (
             f"The GitHub App step stopped on something I didn't expect ({type(error).__name__}). "
-            f"Whatever finished stays finished. Run `{AGAIN}` again."
+            f"Whatever finished stays finished. Run `{again()}` again."
         )
         warn(text)
         return Step(error=text)
@@ -238,9 +240,9 @@ def run_step(run: Run, options: AppOptions) -> Step:
 def closing(step: Step) -> list[str]:
     outcome = step.outcome
     if outcome is None and step.stop is not None:
-        return [f"GitHub App: stopped before it finished. Run `{AGAIN}` again."]
+        return [f"GitHub App: stopped before it finished. Run `{again()}` again."]
     if outcome is None:
-        return [f"GitHub App: not finished, as said above. Run `{AGAIN}` again."]
+        return [f"GitHub App: not finished, as said above. Run `{again()}` again."]
     if outcome.status == "ready":
         where = ", ".join(outcome.repositories)
         return [
@@ -248,39 +250,39 @@ def closing(step: Step) -> list[str]:
             "A publish that was waiting for it is tried again within the hour, or at once with "
             "Try again on the run."
         ]
-    return [_missing[outcome.status].format(name=outcome.name)]
+    return [_missing[outcome.status].format(name=outcome.name, again=again())]
 
 
 _missing = {
     "skipped": (
         "GitHub App: not set up, so relay can't open pull requests by itself. "
-        f"Run `{AGAIN}` again to set it up."
+        "Run `{again}` again to set it up."
     ),
     "not_installed": (
         "GitHub App: '{name}' is made but not installed on any repository. Install it, then "
-        f"run `{AGAIN}` again."
+        "run `{again}` again."
     ),
     "permissions_missing": (
         "GitHub App: '{name}' is installed without the permissions relay needs. Accept them, "
-        f"then run `{AGAIN}` again."
+        "then run `{again}` again."
     ),
     "not_listed": (
         "GitHub App: '{name}' is set up, but relay may not use any repository it is installed "
-        f"on yet. Run `{AGAIN}` again to choose them."
+        "on yet. Run `{again}` again to choose them."
     ),
     "key_rejected": (
-        f"GitHub App: its stored key does not work. Run `{AGAIN}` again to replace it."
+        "GitHub App: its stored key does not work. Run `{again}` again to replace it."
     ),
     "key_lost": (
         "GitHub App: made on GitHub, but relay has no key for it. Delete it as said above, then "
-        f"run `{AGAIN}` again."
+        "run `{again}` again."
     ),
     "clock_skewed": (
         "GitHub App: not checked, because this computer's clock is wrong. Fix it, then run "
-        f"`{AGAIN}` again."
+        "`{again}` again."
     ),
     "unchecked": (
-        f"GitHub App: its details are saved, but GitHub has not confirmed them. Run `{AGAIN}` "
+        "GitHub App: its details are saved, but GitHub has not confirmed them. Run `{again}` "
         "again to check."
     ),
 }

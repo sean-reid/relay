@@ -110,7 +110,7 @@ def require_loopback_only(ports: dict[str, int]) -> None:
 
 
 def csp(idp_url: str) -> str:
-    """The policy infra/platform/dashboard.tf sends, with this run's origins."""
+    """The policy infra/relay/dashboard.tf sends, with this run's origins."""
     return "; ".join(
         [
             "default-src 'none'",

@@ -12,7 +12,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from relay_cloud import prompts
 from relay_cloud.errors import CloudError
-from relay_cloud.github_types import AGAIN, Request, Tools
+from relay_cloud.github_types import Request, Tools, again
 from relay_cloud.prompts import say
 from relay_domain.identifiers import Repository
 
@@ -73,7 +73,7 @@ def add(ssm: Any, seen: Listed, names: list[str]) -> Listed:
     now = read(ssm)
     if now is None or (now.value, now.version) != (seen.value, seen.version):
         raise CloudError(
-            f"{PARAMETER} changed while you were choosing, so I wrote nothing. Run `{AGAIN}` again."
+            f"{PARAMETER} changed while you were choosing, so I wrote nothing. Run `{again()}` again."
         )
     try:
         ssm.put_parameter(Name=PARAMETER, Value=value, Type="String", Overwrite=True)
@@ -113,7 +113,8 @@ def choose(candidates: list[str], request: Request, tools: Tools, *, everything:
     if everything:
         say("The App is installed on every repository you own. Add only the ones you need.")
     say(
-        "relay's list of allowed repositories bounds where a broken worker could open pull requests."
+        "relay can push branches and open pull requests only in the repositories you allow. Protect "
+        "their main branches on GitHub, so nothing gets in without you."
     )
     if not prompts.interactive():
         say("There is no terminal, so I added none.")

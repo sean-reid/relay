@@ -223,7 +223,7 @@ def test_a_taint_alone_is_a_finish_and_not_a_replacement(installed: Installed) -
     assert "Nothing to change" not in terminal.output
     terminal.send("yes")
     assert terminal.finish().code == 0
-    assert states.tainted(platform_state(moto)) == []
+    assert states.tainted_names(platform_state(moto)) == []
     assert subscription_arns(moto) == before
 
 
@@ -239,7 +239,7 @@ def test_a_plan_that_replaces_something_is_refused_and_nothing_moves(
     assert f"aws_sns_topic_subscription.{SUBSCRIPTION.split('.')[1]}" in done.output
     assert "Type yes" not in done.output
     assert subscription_arns(moto) == before
-    assert states.tainted(platform_state(moto)) == []
+    assert states.tainted_names(platform_state(moto)) == []
 
 
 def test_a_restore_puts_back_everything_the_install_made(standard: Standard) -> None:
@@ -312,7 +312,7 @@ def test_a_taint_with_a_real_reason_to_replace_is_still_refused(installed: Insta
         assert SUBSCRIPTION in done.output
         assert "Type yes" not in done.output
         assert subscription_arns(moto) == before
-        assert states.tainted(platform_state(moto)) == [SUBSCRIPTION]
+        assert states.tainted_names(platform_state(moto)) == [SUBSCRIPTION]
     finally:
         set_taint(moto, SUBSCRIPTION, on=False)
 
@@ -339,7 +339,7 @@ def test_an_apply_that_fails_after_the_untaint_is_carried_on_by_the_next_run(
     assert failed.code == 1, failed.output[-3000:]
     assert "Finish:" in failed.output or "Kept as it is:" in failed.output
     assert "OpenTofu failed while applying the plan" in failed.output
-    assert states.tainted(platform_state(moto)) == []
+    assert states.tainted_names(platform_state(moto)) == []
     assert subscription_arns(moto) == before
     resumed = run_with_yes(sandbox, ARGS)
     assert resumed.code == 0, resumed.output[-3000:]

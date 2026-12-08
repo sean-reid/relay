@@ -68,7 +68,7 @@ def test_the_instance_has_no_key_requires_tokens_and_stops_on_shutdown() -> None
     assert re.search(r"root_block_device\s*{[^}]*volume_size\s*=\s*8\b", instance)
 
 
-PLATFORM_DIR = ROOT / "infra" / "platform"
+PLATFORM_DIR = ROOT / "infra" / "relay"
 FIRST_BOOT = (PLATFORM_DIR / "first-boot.sh").read_text("utf-8")
 UNIT = (PLATFORM_DIR / "first-boot.service").read_text("utf-8")
 TEMPLATE = (PLATFORM_DIR / "user-data.sh.tftpl").read_text("utf-8")
@@ -348,7 +348,7 @@ def test_the_instance_role_has_exactly_these_grants() -> None:
     assert resources(kms) == "[data.aws_kms_alias.worker_ssm[0].target_key_arn]"
     assert 'test     = "StringEquals"' in kms
     assert 'variable = "kms:ViaService"' in kms
-    assert 'values   = ["ssm.${var.region}.amazonaws.com"]' in kms
+    assert 'values   = ["ssm.${local.region}.amazonaws.com"]' in kms
     assert 'name  = "alias/aws/ssm"' in block("data", "aws_kms_alias", "worker_ssm")
     guardrails = block("resource", "aws_iam_role_policy", "worker_guardrails")
     assert "role   = aws_iam_role.worker[0].id" in guardrails
@@ -478,7 +478,7 @@ def test_the_schedule_is_off_until_asked_for_and_errors_are_noticed() -> None:
         )
     alarm = block("resource", "aws_cloudwatch_metric_alarm", "lifecycle_errors")
     assert 'metric_name         = "Errors"' in alarm
-    assert "alarm_actions       = [aws_sns_topic.owner.arn]" in alarm
+    assert "alarm_actions       = [local.alarm_topic_arn]" in alarm
 
 
 def test_the_api_may_only_invoke_the_lifecycle_function() -> None:
@@ -536,7 +536,7 @@ def test_the_notify_role_reads_two_parameters_and_counts_in_its_own_partition_on
     )
     kms = parts["DecryptParametersWithTheDefaultKey"]
     assert 'variable = "kms:ViaService"' in kms
-    assert 'values   = ["ssm.${var.region}.amazonaws.com"]' in kms
+    assert 'values   = ["ssm.${local.region}.amazonaws.com"]' in kms
     for banned in ("s3:", "ec2:", "sns:", "lambda:", "*"):
         assert banned not in policy.replace("log-stream:*", "")
     attached = [
@@ -575,8 +575,12 @@ def test_the_owner_topic_feeds_the_function_and_the_function_s_alarms_reach_emai
     assert "source_arn    = aws_sns_topic.owner.arn" in permission
     for name in ("notify_errors", "notify_dropped"):
         alarm = block("resource", "aws_cloudwatch_metric_alarm", name)
-        assert "alarm_actions       = [aws_sns_topic.notify_alarms[0].arn]" in alarm
+        assert "alarm_actions       = [local.notify_alarm_topic_arn]" in alarm
         assert "aws_sns_topic.owner" not in alarm
+    assert (
+        "notify_alarm_topic_arn = var.alarm_topic != null ? var.alarm_topic.arn : one(aws_sns_topic.notify_alarms[*].arn)"
+        in ALL
+    )
     email = block("resource", "aws_sns_topic_subscription", "notify_alarms_email")
     assert 'protocol  = "email"' in email
     assert "topic_arn = aws_sns_topic.notify_alarms[0].arn" in email

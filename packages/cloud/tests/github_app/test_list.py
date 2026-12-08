@@ -179,7 +179,7 @@ def test_a_repository_name_that_is_not_owner_slash_name_is_refused() -> None:
 
 
 def test_the_platform_ignores_the_value_so_a_write_plans_no_change() -> None:
-    text = (ROOT / "infra/platform/worker.tf").read_text()
+    text = (ROOT / "infra/relay/worker.tf").read_text()
     block = re.search(r'resource "aws_ssm_parameter" "worker_hand_edited" \{.*?\n\}\n', text, re.S)
     assert block is not None
     assert "ignore_changes = [value]" in block.group(0)

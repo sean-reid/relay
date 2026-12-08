@@ -127,6 +127,7 @@ class Moto:
     def hold(self, action: str, spare_key: str = "") -> None:
         """Hold every call of service:Action until release, except the calls that carry the
         access key `spare_key`, which is how a second profile's calls go through."""
+        (self.control / f"held-{action}").unlink(missing_ok=True)
         (self.control / f"hold-{action}").write_text(spare_key)
 
     def wait_held(self, action: str, seconds: float = 300) -> None:
@@ -288,11 +289,11 @@ class Result:
     output: str
 
 
-def _take_terminal() -> None:
+def _take_terminal(fd: int = 0) -> None:
     """Make the pseudo-terminal the child's controlling terminal, so Ctrl-C reaches it as it would
     from a shell."""
     os.setsid()
-    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    fcntl.ioctl(fd, termios.TIOCSCTTY, 0)
 
 
 def _descendants(pid: int) -> list[int]:
@@ -342,7 +343,10 @@ class Terminal:
         released: Released | None = None,
         command: str = "up",
         argv: list[str] | None = None,
+        stdin_text: str | None = None,
     ) -> None:
+        """`stdin_text` is what a pipe gives the command on its standard input, while the
+        terminal is still its own, as in `output | relay-cloud finish --outputs -`."""
         assert_sandboxed(sandbox)
         master, slave = pty.openpty()
         self.master = master
@@ -351,14 +355,18 @@ class Terminal:
         self.process = subprocess.Popen(
             argv
             or [sys.executable, str(main), sandbox.endpoint, stop_after or "-", command, *args],
-            stdin=slave,
+            stdin=slave if stdin_text is None else subprocess.PIPE,
             stdout=slave,
             stderr=slave,
             env={**sandbox.env, **(released.env if released else {})},
             close_fds=True,
-            preexec_fn=_take_terminal,
+            preexec_fn=lambda: _take_terminal(0 if stdin_text is None else 1),
         )
         os.close(slave)
+        if stdin_text is not None:
+            assert self.process.stdin is not None
+            self.process.stdin.write(stdin_text.encode())
+            self.process.stdin.close()
         self._changed = time.monotonic()
         self._answered = 0
         OPEN.append(self)
@@ -501,7 +509,7 @@ def in_flight(output: str) -> set[str]:
     applying = output.partition("Applying the plan.")[2]
     started = set(re.findall(r"^\s*(\S+): Creating\.\.\.", applying, re.MULTILINE))
     done = set(re.findall(r"^\s*(\S+): Creation complete", applying, re.MULTILINE))
-    return started - done
+    return {address.removeprefix("module.relay.") for address in started - done}
 
 
 def wait_until_only_held_creates_remain(

@@ -71,7 +71,7 @@ def test_creates_cut_short_by_ctrl_c_are_finished_in_place_by_the_next_run(
     for action, _, _ in CASES.values():
         moto.release(action)
     assert cut.code == 130, cut.output[-3000:]
-    tainted = states.tainted(platform_state(moto))
+    tainted = states.tainted_names(platform_state(moto))
     for _, address, _ in CASES.values():
         assert address in tainted
 
@@ -102,7 +102,7 @@ def test_the_first_ctrl_c_during_an_apply_lets_it_finish_and_stops_before_the_ne
     assert "Stopping an apply halfway is not safe" in interrupted.output
     assert "Stopping OpenTofu now" not in interrupted.output
     assert "Traceback" not in interrupted.output
-    assert states.tainted(platform_state(moto)) == []
+    assert states.tainted_names(platform_state(moto)) == []
     assert len(moto.client("cloudfront").list_distributions()["DistributionList"]["Items"]) == 1
     pool = moto.client("cognito-idp").list_user_pools(MaxResults=10)["UserPools"][0]["Id"]
     assert moto.client("cognito-idp").list_users(UserPoolId=pool)["Users"] == []

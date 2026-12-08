@@ -46,7 +46,7 @@ jobs:
         env:
           HEAVY: ${{ steps.paths.outputs.heavy }}
         run: |
-          jobs=7
+          jobs=8
           if [ "$HEAVY" != true ]; then jobs=11; fi
           matrix="$(python3 scripts/ci_cloud_tests.py --matrix "$jobs")"
           test -n "$matrix"
@@ -214,7 +214,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        dir: [infra/bootstrap, infra/platform]
+        dir: [infra/bootstrap, infra/relay, infra/platform, infra/examples/existing-stack]
     defaults:
       run:
         working-directory: ${{ matrix.dir }}
@@ -252,7 +252,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        dir: [infra/bootstrap, infra/platform]
+        dir: [infra/bootstrap, infra/relay, infra/platform, infra/examples/existing-stack]
     defaults:
       run:
         working-directory: ${{ matrix.dir }}
@@ -276,6 +276,7 @@ jobs:
       matrix: ${{ fromJSON(needs.changes.outputs.cloud_matrix) }}
     env:
       RELAY_REQUIRE_TOFU: "1"
+      RELAY_REQUIRE_TERRAFORM: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -286,12 +287,16 @@ jobs:
         with:
           tofu_version: ${{ matrix.tofu }}
           tofu_wrapper: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ matrix.tofu == '1.12.4' && '1.13.0' || '1.17.2' }}
+          terraform_wrapper: false
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
-      - run: python3 scripts/ci_cloud_tests.py --parallel ${{ matrix.parallel }} --deadline 780 ${{ matrix.paths }}
+      - run: python3 scripts/ci_cloud_tests.py --parallel ${{ matrix.parallel }} --deadline 780 --mirror ${{ matrix.paths }}
 
   dynamodb:
     needs: changes

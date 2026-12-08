@@ -30,10 +30,14 @@ provider "aws" {
   }
 }
 
-resource "random_id" "suffix" {
-  byte_length = 4
-}
+provider "aws" {
+  alias  = "us_east_1"
+  region = "us-east-1"
 
-locals {
-  suffix = random_id.suffix.hex
+  default_tags {
+    tags = {
+      project      = "relay"
+      "managed-by" = "opentofu"
+    }
+  }
 }

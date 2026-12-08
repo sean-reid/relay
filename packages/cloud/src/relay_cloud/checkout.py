@@ -9,7 +9,12 @@ from relay_cloud.aws import without_aws
 from relay_cloud.errors import CloudError
 from relay_cloud.github_types import COMMAND
 
-MARKERS = ("infra/platform/versions.tf", "infra/bootstrap/versions.tf", "scripts/package-api.sh")
+MARKERS = (
+    "infra/platform/versions.tf",
+    "infra/relay/versions.tf",
+    "infra/bootstrap/versions.tf",
+    "scripts/package-api.sh",
+)
 
 
 def find() -> Path:

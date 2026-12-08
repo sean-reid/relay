@@ -3,7 +3,7 @@
 import json
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from relay_cloud import constraint
@@ -19,9 +19,11 @@ INSTALL = {
 }
 
 
-def require(environ: Mapping[str, str], names: tuple[str, ...] = tuple(INSTALL)) -> None:
+def require(environ: Mapping[str, str], names: Iterable[str] | None = None) -> None:
+    """Every program in INSTALL, or only the named ones."""
     path = environ.get("PATH")
-    missing = [name for name in names if shutil.which(name, path=path) is None]
+    wanted = INSTALL if names is None else {name: INSTALL[name] for name in names}
+    missing = [name for name in wanted if shutil.which(name, path=path) is None]
     if missing:
         lines = "".join(f"\n  {name}: {INSTALL[name]}" for name in missing)
         raise CloudError(f"These programs are missing, and I need all of them:{lines}")
@@ -46,9 +48,9 @@ def tofu_version(environ: Mapping[str, str]) -> str:
 
 
 def check_tofu(checkout: Path, environ: Mapping[str, str]) -> str:
-    """The installed version, which both infra directories must accept."""
+    """The installed version, which every infra directory must accept."""
     found = tofu_version(environ)
-    for name in ("bootstrap", "platform"):
+    for name in ("bootstrap", "relay", "platform"):
         wanted = constraint.required(checkout / "infra" / name)
         if not constraint.satisfies(found, wanted):
             raise CloudError(

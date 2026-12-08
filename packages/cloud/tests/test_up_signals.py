@@ -60,7 +60,7 @@ def stop_during_a_held_create(world: tuple[Moto, Sandbox], how: str) -> int:
 
 
 def finished_and_saved(moto: Moto) -> None:
-    assert states.tainted(platform_state(moto)) == []
+    assert states.tainted_names(platform_state(moto)) == []
     assert len(moto.client("sns").list_topics()["Topics"]) == 2
     assert moto.client("dynamodb").list_tables()["TableNames"] == ["relay-main"]
     assert len(moto.client("cloudfront").list_distributions()["DistributionList"]["Items"]) == 1
@@ -79,4 +79,4 @@ def test_the_apply_finishes_and_is_saved_when_the_terminal_closes_or_sigterm_arr
     assert resumed.code == 0, resumed.output[-3000:]
     assert "Finish:" not in resumed.output
     assert len(moto.client("sns").list_topics()["Topics"]) == 2
-    assert states.tainted(platform_state(moto)) == []
+    assert states.tainted_names(platform_state(moto)) == []

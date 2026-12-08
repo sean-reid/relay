@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -35,8 +36,10 @@ def test_a_rule_it_cannot_read_is_an_error() -> None:
         constraint.satisfies("1.12.4", "around 1.12")
 
 
-def test_both_infra_directories_state_one_rule_and_it_is_the_one_the_command_uses() -> None:
-    rules = {constraint.required(ROOT / "infra" / name) for name in ("bootstrap", "platform")}
+def test_every_infra_directory_states_one_rule_and_it_is_the_one_the_command_uses() -> None:
+    rules = {
+        constraint.required(ROOT / "infra" / name) for name in ("bootstrap", "relay", "platform")
+    }
     assert rules == {">= 1.12.4, < 2.0.0"}
     assert checkout.find() == ROOT
 
@@ -65,3 +68,14 @@ def test_ci_checks_the_oldest_and_a_newer_version_the_rule_accepts() -> None:
     rule = constraint.required(ROOT / "infra" / "platform")
     assert versions >= {"1.12.4", "1.13.10"}
     assert all(constraint.satisfies(version, rule) for version in versions)
+
+
+def test_ci_plans_the_example_with_the_oldest_terraform_the_rule_accepts_and_the_newest_here() -> (
+    None
+):
+    text = (ROOT / ".github/workflows/ci.yml").read_text()
+    versions = set(re.findall(r"'(1\.[0-9]+\.[0-9]+)'", text.split("terraform_version:")[1]))
+    rule = constraint.required(ROOT / "infra" / "relay")
+    assert versions - {"1.12.4"} == {"1.13.0", "1.17.2"}
+    assert all(constraint.satisfies(version, rule) for version in versions - {"1.12.4"})
+    assert not constraint.satisfies("1.12.2", rule)

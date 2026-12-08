@@ -22,6 +22,7 @@ PREFIXES = {
         "images/",
         "dashboard/tests/real/",
         "infra/platform/worker",
+        "infra/relay/worker",
         "pyproject.toml",
         "conftest.py",
         "uv.lock",
@@ -35,12 +36,16 @@ PREFIXES = {
         "packages/cli/src/relay_cli/config.py",
         "infra/bootstrap/",
         "infra/platform/",
+        "infra/relay/",
+        "infra/examples/",
         "scripts/package-api.sh",
         "scripts/package-broker.sh",
         "scripts/deploy_dashboard.py",
         "scripts/ci_cloud_tests.py",
+        "scripts/ci_provider_mirror.py",
         "uv.lock",
         ".python-version",
+        ".gitattributes",
     ),
     "pages": ("site/", "skills/", "tests/pages/"),
     "lean": (
@@ -71,6 +76,7 @@ LEAF = (
     "scripts/ci_cloud_tests.py",
     "scripts/tests/test_ci_cloud_groups.py",
     "scripts/tests/test_ci_cloud_tests.py",
+    "scripts/tests/test_ci_provider_mirror.py",
     "scripts/tests/test_cloud_tests_leave_no_aws_variables.py",
 )
 NO_JOBS = frozenset(

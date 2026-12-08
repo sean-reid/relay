@@ -1,49 +1,75 @@
 {
  "joined": [
-  ["test_status.py", "test_up_github_app_existing.py"],
-  ["test_up_changes.py", "test_up_refusals.py"]
+  [
+   "test_status.py",
+   "test_up_github_app_existing.py"
+  ],
+  [
+   "test_up_changes.py",
+   "test_up_refusals.py"
+  ],
+  [
+   "test_module_resume.py",
+   "test_stack_owner.py"
+  ]
+ ],
+ "registry": [
+  "test_up_install.py"
  ],
  "pinned": {
   "tofu": "1.12.4",
   "seconds": {
    "test_down.py": 697,
-   "test_down_cancel.py": 780,
+   "test_down_cancel.py": 400,
+   "test_down_cancel_more.py": 420,
    "test_down_race.py": 705,
    "test_down_refusals.py": 383,
    "test_down_rest.py": 662,
-   "test_down_window.py": 327,
-   "test_platform_plan.py": 366,
+   "test_down_window.py": 464,
+   "test_example_stack.py": 80,
+   "test_finish.py": 566,
+   "test_finish_fresh.py": 89,
+   "test_finish_network.py": 178,
+   "test_finish_refusals.py": 208,
+   "test_module_command.py": 485,
+   "test_module_resume.py": 660,
+   "test_platform_moves.py": 560,
+   "test_platform_moves_options.py": 470,
+   "test_provider_mirror_init.py": 30,
+   "test_relay_inputs.py": 216,
+   "test_stack_owner.py": 10,
    "test_status.py": 558,
    "test_up_apply_failures.py": 461,
-   "test_up_changes.py": 254,
-   "test_up_cut_short.py": 489,
-   "test_up_github_app.py": 408,
+   "test_up_changes.py": 258,
+   "test_up_cut_short.py": 477,
+   "test_up_github_app.py": 363,
    "test_up_github_app_existing.py": 21,
    "test_up_halfway.py": 358,
    "test_up_install.py": 663,
+   "test_up_moves.py": 550,
    "test_up_recovery.py": 428,
-   "test_up_refusals.py": 254,
+   "test_up_refusals.py": 257,
    "test_up_republish.py": 658,
-   "test_up_signals.py": 464,
-   "test_up_upgrade.py": 332,
+   "test_up_signals.py": 482,
+   "test_up_upgrade.py": 409,
    "test_up_whole.py": 479,
    "test_up_whole_function.py": 356,
    "test_up_worker.py": 264,
    "test_up_worker_boot.py": 498,
-   "test_update_current.py": 432,
+   "test_update_current.py": 500,
    "test_update_cuts.py": 418,
    "test_update_edges.py": 571,
-   "test_update_moves.py": 567,
+   "test_update_moves.py": 507,
    "test_update_no_worker.py": 455,
    "test_update_races.py": 662,
-   "test_update_refused.py": 231,
+   "test_update_refused.py": 432,
+   "test_update_stack.py": 270,
    "test_update_unfinished.py": 266
   }
  },
  "newer": {
   "tofu": "1.13.10",
   "seconds": {
-   "test_platform_plan.py": 221,
    "test_up_apply_failures.py": 252,
    "test_up_cut_short.py": 265,
    "test_up_signals.py": 256,

@@ -26,6 +26,7 @@ from relay_cloud import (
     screen,
     settings,
     signals,
+    stack_owner,
     tools,
     worker_step,
 )
@@ -88,6 +89,13 @@ def _settle_bucket(run: Run, saved: Path | None, previewed: Plan, left: list[str
     bucket.require_safe(state)
 
 
+def _move_addresses(run: Run) -> None:
+    say(preview.MOVES_SAID)
+    preview.apply_moves(run)
+    _stop(run, "moves")
+    say(preview.MOVES_DONE)
+
+
 def _apply_platform(
     run: Run,
     s3: Any,
@@ -98,6 +106,7 @@ def _apply_platform(
     left: list[str],
 ) -> dict[str, Any]:
     package, broker = packages
+    stack_owner.claim(s3, run.bucket, run.account, stack_owner.UP, "up")
     say("Uploading the API package and the token function's package.")
     key, version = artifacts.upload(s3, run.bucket, package, run.account)
     broker_key, broker_version = artifacts.upload(
@@ -221,7 +230,20 @@ def _env_line(run: Run, extra: Any) -> str | None:
     return f"Settings file: write {path}."
 
 
-def _answers(options: Options, stored: settings.Settings | None) -> tuple[str, str]:
+def _prefix(options: Options) -> str:
+    return prompts.ask(
+        "Name prefix",
+        "--name-prefix",
+        prompts.PREFIX,
+        "3 to 12 lowercase letters, digits or hyphens, starting with a letter, "
+        "without aws, amazon or cognito in it",
+        given=options.name_prefix,
+    )
+
+
+def _answers(options: Options, stored: Any) -> tuple[str, str]:
+    """The email and month limit, from the flags, else what an earlier run stored (anything with
+    owner_email and month_limit_usd), else a question."""
     email = prompts.ask(
         "Your email address",
         "--email",
@@ -282,15 +304,22 @@ def up(
         options, app=github_step.check(options.app, interactive=prompts.interactive())
     )
     if environ is None:
-        environ = dict(os.environ)
-        if options.provider_key_env:
-            os.environ.pop(options.provider_key_env, None)
+        environ = take_key_out_of_the_environment(options.provider_key_env)
     previous = os.umask(0o077)
     try:
         with signals.ending_on_hangup():
             return _up(options, stand_in, environ, base or home_directory())
     finally:
         os.umask(previous)
+
+
+def take_key_out_of_the_environment(variable: str | None) -> dict[str, str]:
+    """The environment as it was, for reading the key from; the process itself no longer has the
+    variable, so nothing it starts can inherit it."""
+    environ = dict(os.environ)
+    if variable:
+        os.environ.pop(variable, None)
+    return environ
 
 
 def without_variable(environ: Mapping[str, str], name: str | None) -> dict[str, str]:
@@ -308,14 +337,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     tools.check_tofu(root, plain)
     if not (stand_in and stand_in.allow_dirty_checkout):
         checkout.require_clean(root, plain)
-    prefix = prompts.ask(
-        "Name prefix",
-        "--name-prefix",
-        prompts.PREFIX,
-        "3 to 12 lowercase letters, digits or hyphens, starting with a letter, "
-        "without aws, amazon or cognito in it",
-        given=options.name_prefix,
-    )
+    prefix = _prefix(options)
     connection = Connection(options.profile, _region(options, environ), stand_in)
     who = identity.resolve(connection)
     s3 = connection.client("s3")
@@ -327,6 +349,8 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     resuming = state.exists and (layout.root / "bootstrap" / "terraform.tfstate").exists()
     if not resuming:
         bucket.require_safe(state)
+    if state.exists:
+        stack_owner.refuse_if_a_stack_owns(s3, name, who.account, "up")
     stored = settings.read(s3, name, who.account) if state.exists else None
     platform_state = settings.state_text(s3, name, who.account) if state.exists else None
     found = existing.look(connection, prefix)
@@ -370,6 +394,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         if planned is not None:
             plans.refuse_removals(planned)
     plans.refuse_unpublished(platform_plan)
+    moves_only = has_state and not left and platform_plan.empty and bool(platform_plan.moved)
     extra = preview.inspect_existing(run, dist) if has_state else None
     puts = extra.dashboard_puts if extra else sum(f.is_file() for f in dist.rglob("*")) + 1
     missing = extra.user_missing if extra else True
@@ -397,12 +422,28 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     only_dashboard = (
         bool(extra) and platform_plan.empty and bucket_idle and not unfinished and secret is None
     )
-    if (
+    rest_quiet = bool(
         platform_plan.empty
         and bucket_idle
         and extra
         and not (puts or missing or stale or unfinished or api_stale or secret)
-    ):
+    )
+    if rest_quiet and moves_only:
+        say(
+            f"\nAccount {who.account}, region {connection.region}, using "
+            f"{options.profile or environ.get('AWS_PROFILE') or 'the default credentials'} "
+            f"({who.caller_arn}).\n\n  {plans.moves_line(platform_plan.moved)}\n\n"
+            "Nothing has been changed in AWS so far."
+        )
+        if not prompts.confirm():
+            say("You didn't type yes, so I changed nothing.")
+            return 1
+        _recheck(run)
+        stack_owner.refuse_if_a_stack_owns(s3, name, who.account, "up")
+        _move_addresses(run)
+        platform_plan = replace(platform_plan, moved=0)
+        moves_only = False
+    if rest_quiet and extra and not platform_plan.moved:
         layout.harden()
         bucket.require_safe(state)
         if late:
@@ -460,6 +501,10 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         say("You didn't type yes, so I changed nothing.")
         return 1
     _recheck(run)
+    stack_owner.refuse_if_a_stack_owns(s3, name, who.account, "up")
+    if moves_only:
+        _move_addresses(run)
+        platform_plan = replace(platform_plan, moved=0)
     if bucket_plan is not None:
         _settle_bucket(run, saved, bucket_plan, bucket_left)
     _stop(run, "bucket")

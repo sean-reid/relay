@@ -1,6 +1,6 @@
 """Runs the units of one cloud job as separate pytest processes, a few at a time.
 
-    python3 scripts/ci_cloud_tests.py [--parallel N] [--deadline SECONDS] UNIT...
+    python3 scripts/ci_cloud_tests.py [--parallel N] [--deadline SECONDS] [--mirror] UNIT...
     python3 scripts/ci_cloud_tests.py --matrix GROUPS
 
 A unit is a file, or files joined by commas that share one pytest process, because they share
@@ -21,6 +21,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -29,12 +30,16 @@ import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+import ci_provider_mirror as provider_mirror
+
 ROOT = Path(__file__).resolve().parents[1]
 OWNS_THE_BUILD = "test_up_install.py"
 TIMES = ROOT / "packages" / "cloud" / "ci_times.json"
 TESTS = "packages/cloud/tests"
 SIDE_BY_SIDE = 5
 SECONDS: dict[str, int] = json.loads(TIMES.read_text("utf-8"))["pinned"]["seconds"]
+REGISTRY: frozenset[str] = frozenset(json.loads(TIMES.read_text("utf-8"))["registry"])
+MIRROR_VARIABLE = "RELAY_TEST_PROVIDER_MIRROR"
 Running = tuple[str, "subprocess.Popen[bytes]", Path, float]
 Starter = Callable[[str, dict[str, str], Path], "subprocess.Popen[bytes]"]
 
@@ -45,6 +50,11 @@ def weight(unit: str) -> int:
 
 def longest_first(units: Sequence[str]) -> list[str]:
     return sorted(units, key=lambda unit: -weight(unit))
+
+
+def registry_unit(unit: str) -> bool:
+    """Whether a unit installs providers from the registry, the way an owner does."""
+    return any(os.path.basename(path) in REGISTRY for path in unit.split(","))
 
 
 def pytest_command(unit: str) -> list[str]:
@@ -110,6 +120,7 @@ def run(
     build: Callable[[], None] = prebuild,
     poll: float = 0.5,
     deadline: float = 600.0,
+    mirror: Callable[[Path], Path] | None = None,
 ) -> int:
     """Runs the units, longest first, `parallel` at a time, and returns 1 if any failed.
 
@@ -118,7 +129,11 @@ def run(
     without saying the build is done, nothing more starts and the run fails. Without that unit
     the packages are built here before anything starts. A process still running when the
     deadline passes, or when this one is interrupted or ends for any reason, is ended, and what
-    it has written so far is printed."""
+    it has written so far is printed.
+
+    With `mirror`, it is called first to fill a directory with the providers, and every unit but
+    the ones in REGISTRY gets that directory in RELAY_TEST_PROVIDER_MIRROR, so its init installs
+    from there; if the mirror cannot be made, nothing runs and the run fails."""
     if parallel < 1:
         raise ValueError("--parallel must be at least 1")
     ordered = longest_first(units)
@@ -127,6 +142,13 @@ def run(
     )
     folder = Path(tempfile.mkdtemp())
     flag = folder / "built"
+    mirrored: Path | None = None
+    if mirror is not None:
+        try:
+            mirrored = mirror(folder / "providers")
+        except Exception as error:
+            print(f"no provider mirror, so nothing runs: {error}")
+            return 1
     if owner is None:
         build()
         flag.touch()
@@ -156,6 +178,8 @@ def run(
             while index < len(ordered) and len(running) < parallel and (index == 0 or built):
                 path = ordered[index]
                 env = {**os.environ, "RELAY_TEST_PLUGINS": f"plugins-{index}"}
+                if mirrored is not None and not registry_unit(path):
+                    env[MIRROR_VARIABLE] = str(mirrored)
                 if path == owner:
                     env["RELAY_TEST_BUILT_FLAG"] = str(flag)
                 else:
@@ -187,6 +211,9 @@ def run(
             show(path, process, output, began, ", ended with the run")
         for number, handler in previous.items():
             signal.signal(number, handler)
+        if mirrored is not None:
+            provider_mirror.unseal(mirrored)
+            shutil.rmtree(mirrored, ignore_errors=True)
     return 1 if failed else 0
 
 
@@ -274,6 +301,11 @@ def main(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--parallel", type=positive, default=3)
     parser.add_argument("--deadline", type=float, default=600.0, help="seconds before the run ends")
+    parser.add_argument(
+        "--mirror",
+        action="store_true",
+        help="install providers from one mirror made before the units start",
+    )
     parser.add_argument("--matrix", type=positive, help="print the job matrix for this many jobs")
     parser.add_argument("units", nargs="*")
     arguments = parser.parse_args(argv)
@@ -282,7 +314,12 @@ def main(argv: Sequence[str]) -> int:
         return 0
     if not arguments.units:
         parser.error("name the units to run, or ask for --matrix")
-    return run(arguments.units, arguments.parallel, deadline=arguments.deadline)
+    return run(
+        arguments.units,
+        arguments.parallel,
+        deadline=arguments.deadline,
+        mirror=provider_mirror.build if arguments.mirror else None,
+    )
 
 
 if __name__ == "__main__":

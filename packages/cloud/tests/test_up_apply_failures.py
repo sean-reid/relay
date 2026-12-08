@@ -34,7 +34,7 @@ def test_a_create_that_fails_without_ctrl_c_is_finished_by_the_next_run(
     assert "OpenTofu failed while applying the plan" in failed.output
     assert "Whatever it already created stays" in failed.output
     assert "Traceback" not in failed.output
-    assert POOL in states.tainted(platform_state(moto))
+    assert POOL in states.tainted_names(platform_state(moto))
     moto.undrop("cognito-idp:DescribeUserPool")
     resumed = Terminal(sandbox, ARGS)
     resumed.wait_for("Type yes to go ahead")

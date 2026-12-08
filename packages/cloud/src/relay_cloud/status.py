@@ -12,7 +12,17 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from relay_cloud import commits, ownership, prompts, removal, status_read, status_screen
+from relay_cloud import (
+    commits,
+    existing,
+    module_record,
+    ownership,
+    prompts,
+    removal,
+    stack_owner,
+    status_read,
+    status_screen,
+)
 from relay_cloud import install as reading
 from relay_cloud.aws import Connection, refuse_endpoint_variables
 from relay_cloud.errors import CloudError
@@ -116,6 +126,36 @@ def _facts(
     )
 
 
+def _stack_owns(found: reading.Install) -> int | None:
+    """Says what is known of an install the owner's own stack looks after, and whether it is one."""
+    s3 = found.connection.client("s3")
+    name = found.bucket.name
+    if stack_owner.owner_of(s3, name, found.account) != stack_owner.MODULE:
+        return None
+    target = (found.account, found.region, found.prefix)
+    record = module_record.read(s3, name, target)
+    say("Your own Terraform or OpenTofu stack looks after this install.")
+    say(
+        "`status` reads an install from the state `up` keeps, and this one has none there, so it "
+        "can tell you only this:"
+    )
+    if record is not None:
+        say(
+            f"  Recorded by `relay-cloud module`: release {record.release[:12]} in "
+            f"{record.zone}, for {record.owner_email}, with a ${record.month_limit_usd} a month "
+            "limit on model spend."
+        )
+    kinds = {kind for kind, _, _ in found.found.owned()}
+    if kinds:
+        say(f"  In the account, under relay's names: {found.found.describe()}.")
+        return 0 if len(kinds) == len(existing.KEYS) else 3
+    say(
+        "  I found none of its functions, tables, roles, user pools, APIs or distributions under "
+        f"the prefix {found.prefix} in {found.region}."
+    )
+    return 3
+
+
 def status(
     options: StatusOptions,
     *,
@@ -136,6 +176,10 @@ def status(
         options.profile, region_for(options.profile, options.region, environ), stand_in
     )
     found = reading.read(connection, prefix)
+    if found.bucket.exists:
+        told = _stack_owns(found)
+        if told is not None:
+            return told
     ownership.require_bucket(found)
     if found.removing:
         marker = removal.peek(connection.client("s3"), found.bucket.name, found.account)

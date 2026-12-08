@@ -4,7 +4,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from relay_cloud import worker_screen
+from relay_cloud import plans, worker_screen
 from relay_cloud.costs import cost_lines
 from relay_cloud.plans import Plan
 from relay_cloud.worker_screen import WorkerFacts
@@ -96,7 +96,7 @@ def _count(number: int, noun: str) -> str:
     return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
-def _groups(plan: Plan) -> list[str]:
+def groups(plan: Plan) -> list[str]:
     counts: Counter[str] = Counter()
     other: Counter[str] = Counter()
     for address, type_ in plan.types.items():
@@ -191,8 +191,8 @@ def render(facts: Facts) -> str:
         "I will make these changes:",
     ]
     changing = set(facts.plan.changes) | set(facts.bucket_plan.changes if facts.bucket_plan else ())
-    finishing = [a for a in facts.finish if a in changing]
-    kept = [a for a in facts.finish if a not in changing]
+    finishing = [plans.bare(a) for a in facts.finish if plans.bare(a) in changing]
+    kept = [plans.bare(a) for a in facts.finish if plans.bare(a) not in changing]
     if finishing:
         lines.append(f"  Finish: {', '.join(finishing)}, which an earlier run left half made.")
     if kept:
@@ -206,10 +206,12 @@ def render(facts: Facts) -> str:
             f"({_changes(facts.bucket_plan)})"
         )
         lines += _updated(facts.bucket_plan)
+    if facts.plan.moved:
+        lines.append(f"  {plans.moves_line(facts.plan.moved)}")
     if facts.plan.empty:
         lines.append("  Nothing in the platform changes.")
     else:
-        lines += _groups(facts.plan)
+        lines += groups(facts.plan)
         lines.append(f"  Platform: {_changes(facts.plan)}.")
         lines += _updated(facts.plan)
         lines += _restored(facts.plan)

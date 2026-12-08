@@ -39,6 +39,7 @@ from relay_cloud import (
     removal,
     settings,
     signals,
+    stack_owner,
     stub,
     tools,
 )
@@ -634,6 +635,11 @@ def _down(
     connection = Connection(
         options.profile, region_for(options.profile, options.region, environ), stand_in, True
     )
+    who = identity.resolve(connection)
+    owner_s3 = connection.client("s3")
+    owner_bucket = bucket.name_for(who.account, connection.region, prefix)
+    if bucket.inspect(owner_s3, owner_bucket, who.account).exists:
+        stack_owner.refuse_if_a_stack_owns(owner_s3, owner_bucket, who.account, "down")
     if options.cancel:
         return _cancel(connection, prefix)
     resumed = _gone_from_the_state(connection, prefix, base, options.confirm_account)
