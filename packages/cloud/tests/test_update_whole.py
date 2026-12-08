@@ -316,10 +316,7 @@ def test_the_screen_lists_every_change_and_a_no_changes_nothing(installed: Insta
     assert versions(installed.moto) == installed.old
     assert release_parameter(installed.moto) == BASE
     screen = declined.output.replace("\r", "")
-    assert (
-        f"I will bring this install to commit {installed.head[:12]} of github.com/sean-reid/relay"
-        in screen
-    )
+    assert f"I will bring this install to commit {installed.head[:12]} of main." in screen
     assert "Infrastructure      2 to update, 0 to create, 0 to delete" in screen
     assert "aws_lambda_function.lifecycle[0] (environment)" in screen
     for label in ("Token function", "Lifecycle function", "Notify function", "API"):
@@ -381,7 +378,7 @@ def test_a_bad_api_is_rolled_back_and_the_report_says_what_runs_where(installed:
     assert "was rejected (HTTP 500)" in out
     assert "I moved them back" in out
     assert "The token function stays on its new version, since it passed its check." in out
-    assert f"Token function {TOKEN}: version" in out
+    assert f"  Token function      at {installed.head[:12]}" in out
     assert "  API                 BEHIND" in out
     assert "  Lifecycle function  BEHIND" in out
     assert "  Worker release      BEHIND" in out
