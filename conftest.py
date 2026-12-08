@@ -8,6 +8,8 @@ from typing import Any
 
 import pytest
 
+pytest_plugins = ["ci_shard_plugin"]
+
 _WATCHED_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 
