@@ -69,11 +69,14 @@ def validate_move(current: MilestoneState, target: MilestoneState) -> None:
         raise IllegalMilestoneMoveError(current, target)
 
 
+BRANCH_PREFIX = "relay/run-"
+
+
 def run_prefix(run_id: str) -> str:
     """The branch prefix of a run: `relay/run-` and the first eight characters of its id."""
     if not re.fullmatch(RUN_ID_PATTERN, run_id):
         raise ValueError(f"{run_id!r} is not a run id, so it names no branch")
-    return f"relay/run-{run_id[:8]}"
+    return f"{BRANCH_PREFIX}{run_id[:8]}"
 
 
 def integration_branch(run_id: str) -> str:
