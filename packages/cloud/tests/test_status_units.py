@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from relay_cloud import status_screen
-from relay_cloud.status_read import Machine, Notice, SignedOut, Unread
+from relay_cloud.status_read import Machine, Notice, Ran, SignedOut, Unread
 from relay_cloud.status_screen import Facts
 
 ACCOUNT = "123456789012"
@@ -63,7 +63,7 @@ def test_a_healthy_install_reads_as_one_screen() -> None:
             "GitHub App  An App is stored: its id and key are in Parameter Store. "
             "I didn't ask GitHub about it.",
             "            Allowed repositories: sean-reid/relay, sean-reid/site.",
-            "Spend       $1.20 of $5 model spend this month ($0.40 held for work in progress).",
+            "Spend       $1.20 of $5.00 model spend this month ($0.40 held for work in progress).",
             "",
             "Checked at 18:52 UTC. Nothing in AWS was changed.",
         ]
@@ -216,7 +216,7 @@ def test_a_commit_behind_main_and_one_that_main_lacks_are_said_apart() -> None:
 
 def test_spend_says_when_some_records_could_not_be_read() -> None:
     text, needs = screen(spend={"settled_usd": "1.20", "held_usd": "0.00", "unusable": 2})
-    assert "$1.20 of $5 model spend this month. 2 records couldn't be read" in text
+    assert "$1.20 of $5.00 model spend this month. 2 records couldn't be read" in text
     assert needs
 
 
@@ -415,3 +415,89 @@ def test_a_function_with_no_record_says_so_and_needs_the_owner() -> None:
         "Run `uv run relay-cloud update`."
     ) in text
     assert needs
+
+
+OLD = "0639bc59afee" + "0" * 28
+SET = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
+
+
+def took(
+    *, launched: datetime | None, slept: datetime | None, set_at: datetime | None = SET
+) -> tuple[str, bool]:
+    return screen(
+        ran=Ran(OLD, slept, set_at),
+        machine=Machine("stopped", None, launched=launched),
+    )
+
+
+def test_a_worker_that_ran_the_release_it_was_set_to_gets_no_extra_sentence() -> None:
+    plain = screen()
+    assert screen(ran=Ran(SHA, NOW, SET)) == plain
+    assert screen(ran=None) == plain
+    assert screen(ran=Unread("DynamoDB")) == plain
+    off = screen(worker_off=True, release=None, machine=None)
+    assert screen(ran=Ran(OLD, NOW, SET), worker_off=True, release=None, machine=None) == off
+    unset = screen(release=None)
+    assert screen(ran=Ran(OLD, NOW, SET), release=None) == unset
+
+
+def test_a_worker_not_started_since_the_release_was_set_takes_it_at_its_next_start() -> None:
+    text, needs = took(launched=SET - timedelta(hours=1), slept=SET - timedelta(minutes=30))
+    assert f"The worker's loop last ran {OLD[:12]}. It takes {SHA[:12]} at its next start." in text
+    assert not needs
+
+
+def test_a_worker_that_started_after_and_still_ran_the_old_release_failed_its_update() -> None:
+    text, needs = took(launched=SET + timedelta(hours=1), slept=SET + timedelta(hours=2))
+    assert (
+        f"The worker has started since {SHA[:12]} was set, and its loop still ran {OLD[:12]}, "
+        "so its code update failed. It tries again at each start."
+    ) in text
+    assert needs
+
+
+def test_a_worker_that_started_after_and_has_not_slept_since_is_not_judged_yet() -> None:
+    for slept in (SET - timedelta(hours=1), None):
+        text, needs = took(launched=SET + timedelta(hours=1), slept=slept)
+        assert "has not gone to sleep since, so I can't yet tell whether it took it." in text
+        assert f"Its loop last ran {OLD[:12]}." in text
+        assert "failed" not in text
+        assert not needs
+
+
+def test_an_order_that_cannot_be_known_is_said_so_and_is_not_called_a_problem() -> None:
+    for launched, set_at in ((None, SET), (SET, None)):
+        text, needs = took(launched=launched, slept=NOW, set_at=set_at)
+        assert (
+            f"The worker's loop last ran {OLD[:12]}, not {SHA[:12]}. I can't tell whether it "
+            f"has started since {SHA[:12]} was set."
+        ) in text
+        assert not needs
+
+
+def test_a_machine_that_could_not_be_read_leaves_the_order_unknown() -> None:
+    text, _ = screen(ran=Ran(OLD, NOW, SET), machine=Unread("AccessDenied"))
+    assert "I can't tell whether it has started" in text
+
+
+@pytest.mark.parametrize(
+    ("spent", "shown"),
+    [
+        ("0.011299985", "$0.01"),
+        ("0.01", "$0.01"),
+        ("0.009999999", "less than $0.01"),
+        ("0.000000001", "less than $0.01"),
+        ("0", "$0.00"),
+        ("0.00", "$0.00"),
+        ("1.2", "$1.20"),
+        ("12.345", "$12.35"),
+    ],
+)
+def test_spend_is_in_cents_and_a_little_is_never_nothing(spent: str, shown: str) -> None:
+    text, _ = screen(spend={"settled_usd": spent, "held_usd": "0.00", "limit_usd": "5"})
+    assert f"Spend       {shown} of $5.00 model spend this month." in text
+
+
+def test_money_held_is_shown_the_same_way() -> None:
+    text, _ = screen(spend={"settled_usd": "1", "held_usd": "0.004", "limit_usd": "5"})
+    assert "$1.00 of $5.00 model spend this month (less than $0.01 held" in text

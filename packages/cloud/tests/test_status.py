@@ -8,6 +8,7 @@ import json
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,9 @@ from github_stand_in import GitHub
 from aws_sandbox import PROVIDER_KEY, REGION
 from relay_cloud import bucket, settings
 from relay_cloud.status import REMOVAL
+from relay_domain.lifecycle import HostUpdate, Sleep
+from relay_store.dynamo import DynamoRecords
+from relay_store.dynamo_lifecycle import PARTITION, SORT_KEY, DynamoLifecycle
 from stand_in_world import (
     ACCOUNT,
     WORKER_KEY,
@@ -121,7 +125,7 @@ def test_a_real_install_reads_as_one_screen_and_nothing_is_written(
     assert "owner@example.com has confirmed the alarm emails." in out
     assert "An App is stored: its id and key are in Parameter Store." in out
     assert "Allowed repositories: sean-reid/relay, sean-reid/site." in out
-    assert "$1.20 of $5 model spend this month ($0.40 held for work in progress)." in out
+    assert "$1.20 of $5.00 model spend this month ($0.40 held for work in progress)." in out
     assert "Nothing in AWS was changed." in out
     assert APP_SECRET not in out
     assert PROVIDER_KEY not in out
@@ -681,3 +685,48 @@ def test_an_install_made_without_a_worker_is_healthy_and_says_no_worker_was_set_
     assert "Worker      No worker was set up." in done.output
     assert "Worker is set to release" not in done.output
     assert "/worker" not in [p for _, p, _ in api.asked]
+
+
+def test_a_worker_whose_loop_ran_another_release_is_told_apart_by_its_last_start(
+    installed: Installed, api: Api
+) -> None:
+    complete(installed, api)
+    ssm, ec2 = installed.moto.client("ssm"), installed.moto.client("ec2")
+    name = "/relay/host/release"
+    release = ssm.get_parameter(Name=name)["Parameter"]["Value"]
+    machine = installed.output("worker_instance_id")
+    table = installed.output("table_name")
+    dynamodb = installed.moto.client("dynamodb")
+    old = "0639bc59afee0639bc59afee0639bc59afee0639"
+    at = datetime.now(UTC) + timedelta(hours=1)
+    store = DynamoLifecycle(DynamoRecords(table, dynamodb))
+    store.sleep(
+        Sleep(
+            slept_at=at,
+            wake_at=None,
+            cutover_at=at,
+            parked=(),
+            release=old,
+            limit_usd=Decimal("5"),
+            status=10,
+            host_update=HostUpdate.OK,
+        ),
+        at,
+    )
+    try:
+        time.sleep(1.2)
+        ssm.put_parameter(Name=name, Value=release, Type="String", Overwrite=True)
+        waiting = status(installed, api)
+        assert (
+            f"The worker's loop last ran {old[:12]}. It takes {release[:12]} at its next start."
+            in waiting.output
+        )
+        assert waiting.code == 0, waiting.output
+        time.sleep(1.2)
+        ec2.stop_instances(InstanceIds=[machine])
+        ec2.start_instances(InstanceIds=[machine])
+        failed = status(installed, api)
+        assert "so its code update failed. It tries again at each start." in failed.output
+        assert failed.code == 3, failed.output
+    finally:
+        dynamodb.delete_item(TableName=table, Key={"pk": {"S": PARTITION}, "sk": {"S": SORT_KEY}})
