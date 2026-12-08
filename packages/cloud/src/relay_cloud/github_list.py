@@ -113,7 +113,8 @@ def choose(candidates: list[str], request: Request, tools: Tools, *, everything:
     if everything:
         say("The App is installed on every repository you own. Add only the ones you need.")
     say(
-        "relay's list of allowed repositories bounds where a broken worker could open pull requests."
+        "relay can push branches and open pull requests only in the repositories you allow. Protect "
+        "their main branches on GitHub, so nothing gets in without you."
     )
     if not prompts.interactive():
         say("There is no terminal, so I added none.")

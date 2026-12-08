@@ -3,7 +3,6 @@ the stand-in, which models the table's and the pool's deletion protection and a 
 not empty."""
 
 import json
-import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,6 +10,7 @@ from typing import Any
 
 import pytest
 from botocore.exceptions import ClientError
+from help_plain import help_of
 
 from aws_sandbox import Sandbox
 from relay_cloud import (
@@ -790,16 +790,10 @@ def test_the_screen_lists_only_the_keys_that_are_stored_and_a_changed_settings_f
 
 
 def test_down_is_in_the_help_and_has_the_flag_for_the_apps_key() -> None:
-    from typer.testing import CliRunner
-
-    from relay_cloud.main import app
-
-    shown = CliRunner().invoke(app, ["--help"])
-    assert "status" in shown.output
-    assert "down" in shown.output
-    asked = CliRunner().invoke(app, ["down", "--help"])
-    assert asked.exit_code == 0
-    plain = re.sub(r"\x1b\[[0-9;]*m", "", asked.output)
+    shown = help_of()
+    assert "status" in shown
+    assert "down" in shown
+    plain = help_of("down")
     assert "--confirm-account" in plain
     assert "--keep-github-app" in plain
 

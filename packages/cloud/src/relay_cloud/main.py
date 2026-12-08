@@ -1,4 +1,4 @@
-"""relay-cloud: set relay up in an AWS account."""
+"""Run relay in your own AWS account."""
 
 from collections.abc import Callable
 from pathlib import Path
@@ -6,6 +6,7 @@ from typing import Annotated
 
 import typer
 
+from relay_cloud import help_text
 from relay_cloud.down import DownOptions, down
 from relay_cloud.errors import CloudError, Terminated
 from relay_cloud.finish_step import FinishOptions, finish
@@ -25,7 +26,7 @@ app = typer.Typer(
 
 @app.callback()
 def root() -> None:
-    """relay-cloud: set relay up in an AWS account."""
+    """Run relay in your own AWS account."""
 
 
 def _guarded(call: Callable[[], int], carry_on: str) -> int:
@@ -72,7 +73,7 @@ def run_status(options: StatusOptions, stand_in: StandIn | None = None) -> int:
     return _guarded(lambda: status(options, stand_in=stand_in), "I changed nothing.")
 
 
-@app.command("up")
+@app.command("up", help=help_text.of("up"))
 def up_command(
     profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
     region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
@@ -134,13 +135,6 @@ def up_command(
         bool, typer.Option(help="Replace the GitHub App that is already stored.")
     ] = False,
 ) -> None:
-    """Set relay up in an AWS account, or check that it already is.
-
-    It sets up the control API, the dashboard, the worker machine, its provider key and the GitHub
-    App relay opens pull requests with. It looks first, shows what it would create and what it costs, and changes nothing until you type yes
-    at a terminal. The worker installs this checkout's commit, which must be on the public
-    repository's main. Run it again after any failure and it carries on.
-    """
     code = run_command(
         Options(
             profile,
@@ -165,26 +159,81 @@ def up_command(
     raise typer.Exit(code)
 
 
-@app.command("status")
+@app.command("status", help=help_text.of("status"))
 def status_command(
     profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
     region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
     name_prefix: Annotated[str, typer.Option(help="Prefix for every resource name.")] = "relay",
 ) -> None:
-    """Show what relay is doing in an AWS account. It changes nothing.
-
-    It reads the worker, the versions, the dashboard, the notice emails, the GitHub App's
-    parameters and this month's spend. The worker and the spend come from the API, which needs
-    the sign-in `agentctl login` stores; without it they say so.
-
-    Exit 0: every line was read and nothing needs you. Exit 3: something needs you, or a line
-    could not be read. Exit 1: no install was found, it is not proved to be the one up made, or
-    AWS could not be read well enough to tell.
-    """
     raise typer.Exit(run_status(StatusOptions(profile, region, name_prefix)))
 
 
-@app.command("module")
+@app.command("update", help=help_text.of("update"))
+def update_command(
+    profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
+    region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
+    name_prefix: Annotated[str, typer.Option(help="Prefix of the install's names.")] = "relay",
+    allow_older: Annotated[
+        bool,
+        typer.Option(
+            help="Go to this checkout's commit even when it is older than the commit the "
+            "install runs, or the install's commit is not in this checkout."
+        ),
+    ] = False,
+    outputs: Annotated[
+        str | None,
+        typer.Option(
+            help="Only for an install your own stack looks after, one set up with `module`: what "
+            "`terraform output -json relay` (or tofu) printed, from a file or - for standard "
+            "input. Without it I print the command that gets it. Leave it out for an install "
+            "`up` set up."
+        ),
+    ] = None,
+) -> None:
+    raise typer.Exit(run_update(UpdateOptions(profile, region, name_prefix, allow_older, outputs)))
+
+
+@app.command("down", help=help_text.of("down"))
+def down_command(
+    profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
+    region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
+    name_prefix: Annotated[str, typer.Option(help="Prefix for every resource name.")] = "relay",
+    confirm_account: Annotated[
+        str | None,
+        typer.Option(help="The account number, for a run with no terminal to type it in."),
+    ] = None,
+    keep_github_app: Annotated[
+        bool,
+        typer.Option(
+            help="Keep the GitHub App's key in Parameter Store for a later install. "
+            "Without it a terminal is asked, and no terminal means the key is removed."
+        ),
+    ] = False,
+    cancel: Annotated[
+        bool,
+        typer.Option(
+            help="Mark the removal as cancelled, if it has not started deleting. `up` puts back what it turned off."
+        ),
+    ] = False,
+    outputs: Annotated[
+        str | None,
+        typer.Option(
+            help="Only for an install your own stack looks after, one set up with `module`: what "
+            "`terraform output -json relay` (or tofu) printed, from a file or - for standard "
+            "input, the first time. Without it I print the command that gets it."
+        ),
+    ] = None,
+) -> None:
+    raise typer.Exit(
+        run_down(
+            DownOptions(
+                profile, region, name_prefix, confirm_account, cancel, keep_github_app, outputs
+            )
+        )
+    )
+
+
+@app.command("module", help=help_text.of("module"))
 def module_command(
     profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
     region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
@@ -209,13 +258,6 @@ def module_command(
         Path | None, typer.Option(help="Write the block to this file. It must not exist.")
     ] = None,
 ) -> None:
-    """Set relay up inside your own Terraform or OpenTofu stack, instead of with `up`.
-
-    Use it when your own stack should own relay's resources. It asks the same questions as `up`, stores the model provider's key, uploads the packages to a versioned state bucket, and prints a block of Terraform to paste into your stack. It shows what the block will create and what it costs, and changes nothing until you type yes at a terminal. Run it again and it prints the same block. Apply the block with your own tools, then finish from this checkout. Later, `update --outputs` brings the code to a newer commit.
-
-    To finish:
-    terraform -chdir=PATH_TO_YOUR_STACK output -json relay | uv run relay-cloud finish --outputs -
-    """
     options = ModuleOptions(
         profile=profile,
         region=region,
@@ -229,7 +271,7 @@ def module_command(
     raise typer.Exit(run_module(options))
 
 
-@app.command("finish")
+@app.command("finish", help=help_text.of("finish"))
 def finish_command(
     profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
     region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
@@ -282,11 +324,6 @@ def finish_command(
         bool, typer.Option(help="Replace the GitHub App that is already stored.")
     ] = False,
 ) -> None:
-    """Finish setting up relay after your stack applied the block `module` printed.
-
-    Run it from the same checkout, at the commit the block was made from. It reads what your stack's `relay` output printed, checks that it is this install's, shows what it will do, and changes nothing until you type yes at a terminal. It makes the first sign-in, uploads the dashboard, writes the command line's settings file, sets up the GitHub App and waits for the worker's first beat. It never runs Terraform or OpenTofu and changes nothing your stack owns. Run it again after any stop and it carries on. Without --outputs it prints the command that gets them:
-    terraform -chdir=PATH_TO_YOUR_STACK output -json relay | uv run relay-cloud finish --outputs -
-    """
     options = FinishOptions(
         profile=profile,
         region=region,
@@ -304,80 +341,3 @@ def finish_command(
         ),
     )
     raise typer.Exit(run_finish(options))
-
-
-@app.command("down")
-def down_command(
-    profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
-    region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
-    name_prefix: Annotated[str, typer.Option(help="Prefix for every resource name.")] = "relay",
-    confirm_account: Annotated[
-        str | None,
-        typer.Option(help="The account number, for a run with no terminal to type it in."),
-    ] = None,
-    keep_github_app: Annotated[
-        bool,
-        typer.Option(
-            help="Keep the GitHub App's key in Parameter Store for a later install. "
-            "Without it a terminal is asked, and no terminal means the key is removed."
-        ),
-    ] = False,
-    cancel: Annotated[
-        bool,
-        typer.Option(
-            help="Mark the removal as cancelled, if it has not started deleting. `up` puts back what it turned off."
-        ),
-    ] = False,
-    outputs: Annotated[
-        str | None,
-        typer.Option(
-            help="Only for an install your own stack looks after, one set up with `module`: what "
-            "`terraform output -json relay` (or tofu) printed, from a file or - for standard "
-            "input, the first time. Without it I print the command that gets it."
-        ),
-    ] = None,
-) -> None:
-    """Remove what up made in an AWS account, after you type the account number.
-
-    For an install your own stack looks after (set up with `module`), I empty the data and turn off what starts the worker, then you take the module block out of your stack and apply, and run me again to remove the rest.
-
-    It removes the platform, the keys under /relay/secrets/, this install's files under ~/.relay and
-    the state bucket last, then checks AWS for anything left. It never removes the GitHub App on
-    GitHub. Run it again if it stops; it carries on from where it was.
-    """
-    raise typer.Exit(
-        run_down(
-            DownOptions(
-                profile, region, name_prefix, confirm_account, cancel, keep_github_app, outputs
-            )
-        )
-    )
-
-
-@app.command("update")
-def update_command(
-    profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
-    region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
-    name_prefix: Annotated[str, typer.Option(help="Prefix of the install's names.")] = "relay",
-    allow_older: Annotated[
-        bool,
-        typer.Option(
-            help="Go to this checkout's commit even when it is older than the commit the "
-            "install runs, or the install's commit is not in this checkout."
-        ),
-    ] = False,
-    outputs: Annotated[
-        str | None,
-        typer.Option(
-            help="Only for an install your own stack looks after, one set up with `module`: what "
-            "`terraform output -json relay` (or tofu) printed, from a file or - for standard "
-            "input. Without it I print the command that gets it. Leave it out for an install "
-            "`up` set up."
-        ),
-    ] = None,
-) -> None:
-    """Bring an install to this checkout's commit.
-
-    For an install `up` set up, it brings the infrastructure, the functions, the dashboard and the worker's release to that one commit. For an install your own stack looks after (set up with `module`), it brings only the code, and you pass --outputs: set the block's ?ref= to this checkout's commit and apply your stack first, then run the command that `update` prints without --outputs. It shows every change and asks first: nothing changes until you type yes at a terminal. It refuses while the worker machine is awake, and it never starts or stops it. A function that fails its check after it moves is put back. If it stops, run it again and it carries on. It won't go back to an older commit unless you pass --allow-older. The commit must be on the public repository's main.
-    """
-    raise typer.Exit(run_update(UpdateOptions(profile, region, name_prefix, allow_older, outputs)))

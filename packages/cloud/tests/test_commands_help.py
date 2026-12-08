@@ -1,38 +1,31 @@
 """What a new user sees: every command is listed, each with a line that says what it is for."""
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from help_plain import help_of
 from sample_record import record
-from typer.testing import CliRunner
 
-from relay_cloud import finish_command, finish_outputs, main, module_block
-
-EXPECTED = {
-    "module": "Set relay up inside your own Terraform or OpenTofu stack, instead of with `up`.",
-    "finish": "Finish setting up relay after your stack applied the block `module` printed.",
-}
+from relay_cloud import finish_command, finish_outputs, help_text, main, module_block
 
 
 def listing() -> str:
-    done = CliRunner().invoke(main.app, ["--help"])
-    assert done.exit_code == 0, done.output
-    return " ".join(done.output.replace("│", " ").split())
+    return help_of()
 
 
-def test_module_and_finish_are_listed_with_one_line_each() -> None:
+def test_every_command_is_listed_with_its_summary_in_the_order_they_are_needed() -> None:
     text = listing()
-    for name in ("up", "status", "module", "finish"):
-        assert f" {name} " in text, name
-    for name, line in EXPECTED.items():
-        assert line in text, name
+    places = [text.index(f" {name} {line}") for name, line in help_text.SUMMARIES.items()]
+    assert places == sorted(places)
+    assert len(main.app.registered_commands) == len(help_text.SUMMARIES)
 
 
-def test_each_help_says_what_the_command_asks_for_and_that_it_changes_nothing_before_yes() -> None:
-    module = " ".join(CliRunner().invoke(main.app, ["module", "--help"]).output.split())
-    finish = " ".join(CliRunner().invoke(main.app, ["finish", "--help"]).output.split())
-    assert "--out" in module
-    assert "changes nothing until you type yes" in module
-    assert "--outputs" in finish
-    assert "never runs Terraform or OpenTofu" in finish
-    assert "changes nothing until you type yes" in finish
+@pytest.mark.parametrize("name", ["up", "update", "module", "finish"])
+def test_a_command_that_changes_aws_says_it_waits_for_a_yes(name: str) -> None:
+    assert "nothing until you type yes" in help_text.of(name)
 
 
 def test_the_command_that_runs_finish_is_the_same_wherever_it_is_named() -> None:
@@ -41,12 +34,8 @@ def test_the_command_that_runs_finish_is_the_same_wherever_it_is_named() -> None
         "terraform -chdir=PATH_TO_YOUR_STACK output -json relay | uv run relay-cloud finish "
         "--outputs -"
     )
-    module_help = " ".join(
-        CliRunner().invoke(main.app, ["module", "--help"]).output.replace("│", " ").split()
-    )
-    finish_help = " ".join(
-        CliRunner().invoke(main.app, ["finish", "--help"]).output.replace("│", " ").split()
-    )
+    module_help = help_of("module")
+    finish_help = help_of("finish")
     assert base in module_help
     assert base in finish_help
     assert base in finish_outputs.how_to_get_them()
@@ -61,3 +50,26 @@ def test_the_command_that_runs_finish_is_the_same_wherever_it_is_named() -> None
 
 def test_a_flag_with_a_space_in_it_is_quoted() -> None:
     assert finish_command.command(profile="my profile").endswith("--profile 'my profile'")
+
+
+def test_help_is_plain_words_where_the_runner_forces_colour() -> None:
+    code = (
+        "from help_plain import help_of\n"
+        "text = help_of('update')\n"
+        "assert '--allow-older' in text, text\n"
+        "assert '\\x1b' not in text and '│' not in text and '\\n' not in text, repr(text)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        env={
+            **os.environ,
+            "GITHUB_ACTIONS": "true",
+            "FORCE_COLOR": "1",
+            "PYTHONPATH": str(Path(__file__).parent / "support"),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr + done.stdout
