@@ -42,6 +42,7 @@ PREFIXES = {
         "scripts/package-broker.sh",
         "scripts/deploy_dashboard.py",
         "scripts/ci_cloud_tests.py",
+        "scripts/ci_provider_mirror.py",
         "uv.lock",
         ".python-version",
         ".gitattributes",
@@ -75,6 +76,7 @@ LEAF = (
     "scripts/ci_cloud_tests.py",
     "scripts/tests/test_ci_cloud_groups.py",
     "scripts/tests/test_ci_cloud_tests.py",
+    "scripts/tests/test_ci_provider_mirror.py",
     "scripts/tests/test_cloud_tests_leave_no_aws_variables.py",
 )
 NO_JOBS = frozenset(

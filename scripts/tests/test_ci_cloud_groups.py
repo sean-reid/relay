@@ -12,7 +12,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 TESTS = ROOT / "packages" / "cloud" / "tests"
-SIZES = (7, 11)
+SIZES = (8, 11)
 
 
 def jobs() -> dict[str, Any]:
@@ -110,7 +110,7 @@ def test_a_list_that_cannot_fill_the_groups_or_misses_a_joined_file_is_an_error(
     path = tmp_path / "times.json"
     path.write_text(json.dumps(broken))
     with pytest.raises(ValueError, match=r"test_up_refusals\.py have no seconds"):
-        runner.matrix(7, path)
+        runner.matrix(8, path)
     with pytest.raises(ValueError, match="share a process"):
         runner.merged({"test_up_changes.py": 1}, times()["joined"])
 
@@ -121,7 +121,7 @@ def test_seconds_for_a_file_that_is_not_there_are_an_error(tmp_path: Path) -> No
     path = tmp_path / "times.json"
     path.write_text(json.dumps(extra))
     with pytest.raises(ValueError, match=r"test_gone\.py in ci_times\.json are not"):
-        runner.matrix(7, path)
+        runner.matrix(8, path)
 
 
 def test_asking_for_a_matrix_prints_json_and_a_failure_prints_nothing() -> None:
@@ -143,7 +143,7 @@ def test_the_changes_job_picks_nine_jobs_when_only_cloud_runs_and_five_otherwise
     step = next(step for step in steps if step.get("id") == "matrix")
     assert step["env"] == {"HEAVY": "${{ steps.paths.outputs.heavy }}"}
     script = step["run"]
-    assert "jobs=7" in script
+    assert "jobs=8" in script
     assert 'if [ "$HEAVY" != true ]; then jobs=11; fi' in script
     assert 'matrix="$(python3 scripts/ci_cloud_tests.py --matrix "$jobs")"' in script
     assert 'test -n "$matrix"' in script
@@ -151,7 +151,7 @@ def test_the_changes_job_picks_nine_jobs_when_only_cloud_runs_and_five_otherwise
     assert (
         jobs()["changes"]["outputs"]["cloud_matrix"] == "${{ steps.matrix.outputs.cloud_matrix }}"
     )
-    assert len(runner.matrix(7)["include"]) == 8
+    assert len(runner.matrix(8)["include"]) == 9
     assert len(runner.matrix(11)["include"]) == 12
 
 
@@ -161,7 +161,7 @@ def test_the_cloud_job_takes_its_matrix_from_the_changes_job_and_runs_one_group(
     assert job["strategy"]["matrix"] == "${{ fromJSON(needs.changes.outputs.cloud_matrix) }}"
     commands = [step["run"] for step in job["steps"] if "run" in step]
     assert (
-        "python3 scripts/ci_cloud_tests.py --parallel ${{ matrix.parallel }} --deadline 780 ${{ matrix.paths }}"
+        "python3 scripts/ci_cloud_tests.py --parallel ${{ matrix.parallel }} --deadline 780 --mirror ${{ matrix.paths }}"
         in commands
     )
 
