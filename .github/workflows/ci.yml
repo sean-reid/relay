@@ -51,9 +51,34 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
-      - run: uv run pytest -q -m "not docker and not tofu"
       - run: uv run relay-schema export --check schemas
       - run: uv run relay-schema validate fixtures/handoffs/finite-model-demo/run.yaml
+
+  tests:
+    name: tests (${{ matrix.shard }})
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1/4
+          - shard: 2/4
+          - shard: 3/4
+          - shard: 4/4
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run pytest -q -m "not docker and not tofu" --shard tests:${{ matrix.shard }} --shard-record timings.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: timings-tests-${{ strategy.job-index }}
+          path: timings.json
+          retention-days: 7
+          if-no-files-found: ignore
 
   pages:
     needs: changes
