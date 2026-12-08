@@ -597,3 +597,74 @@ def test_down_is_there_to_run_and_not_in_the_help() -> None:
     asked = CliRunner().invoke(app, ["down", "--help"])
     assert asked.exit_code == 0
     assert "--confirm-account" in asked.output
+
+
+def test_the_checks_and_the_stub_read_a_state_whose_addresses_start_with_a_module() -> None:
+    root = Path(__file__).resolve().parents[3]
+    aws = 'module.relay.provider["registry.opentofu.org/hashicorp/aws"]'
+    held = inventory.parse(
+        json.dumps(
+            {
+                "resources": [
+                    {
+                        "module": "module.relay",
+                        "mode": "managed",
+                        "type": "aws_s3_bucket",
+                        "name": "data",
+                        "provider": aws,
+                        "instances": [
+                            {"index_key": key, "attributes": {"id": f"relay-{key}-ab12cd34"}}
+                            for key in ("inputs", "evidence")
+                        ],
+                    },
+                    {
+                        "module": "module.relay",
+                        "mode": "managed",
+                        "type": "aws_acm_certificate",
+                        "name": "dashboard",
+                        "provider": f"{aws}.us_east_1",
+                        "instances": [{"attributes": {"id": "cert"}}],
+                    },
+                ]
+            }
+        )
+    )
+    shown = plan(
+        (
+            'module.relay.aws_s3_bucket.data["inputs"]',
+            "aws_s3_bucket",
+            "relay-inputs-ab12cd34",
+            ["delete"],
+            "managed",
+        ),
+        (
+            'module.relay.aws_s3_bucket.data["evidence"]',
+            "aws_s3_bucket",
+            "relay-evidence-ab12cd34",
+            ["delete"],
+            "managed",
+        ),
+        (
+            "module.relay.aws_acm_certificate.dashboard",
+            "aws_acm_certificate",
+            "cert",
+            ["delete"],
+            "managed",
+        ),
+    )
+    assert destroy_plan.require_only_recorded_deletions(shown, held) == 3
+    assert held.aliases() == ["us_east_1"]
+    assert 'alias = "us_east_1"' in stub.text(root, held, ACCOUNT, "us-west-2", None)
+    with pytest.raises(CloudError, match="is not in the state"):
+        destroy_plan.require_only_recorded_deletions(
+            plan(
+                (
+                    "aws_s3_bucket.data",
+                    "aws_s3_bucket",
+                    "relay-inputs-ab12cd34",
+                    ["delete"],
+                    "managed",
+                )
+            ),
+            held,
+        )
