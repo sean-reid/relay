@@ -210,7 +210,7 @@ jobs:
           - group: boot
             paths: packages/cloud/tests/test_up_worker_boot.py
           - group: upgrade
-            paths: packages/cloud/tests/test_up_upgrade.py
+            paths: packages/cloud/tests/test_up_upgrade.py packages/cloud/tests/test_up_moves.py
           - group: republish
             paths: packages/cloud/tests/test_up_republish.py
           - group: app
