@@ -1,7 +1,7 @@
 """The tests `go test` runs, read from trusted `_test.go` files without running Go."""
 
 import posixpath
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from relay_controller.expected_files import ExpectedTest, Reader, Trust
 
@@ -257,7 +257,8 @@ def declares_test_main(source: str) -> bool:
     return False
 
 
-def _module(reader: Reader) -> str | None:
+def module_path(reader: Reader) -> str | None:
+    """The module path of the tree's go.mod, or None with no go.mod, a go.work or no module line."""
     if reader.exists("go.work"):
         return None
     text = reader.read("go.mod")
@@ -268,6 +269,93 @@ def _module(reader: Reader) -> str | None:
         if len(words) == 2 and words[0] == "module":
             return words[1].strip('"`')
     return None
+
+
+def _test_main_body(code: list[Token]) -> list[Token] | None:
+    depth = 0
+    for at, (kind, text) in enumerate(code):
+        if kind == "sym" and text in "({[":
+            depth += 1
+        elif kind == "sym" and text in ")}]":
+            depth -= 1
+        elif (
+            depth == 0
+            and (kind, text) == ("id", "func")
+            and code[at + 1 : at + 3]
+            == [
+                ("id", "TestMain"),
+                ("sym", "("),
+            ]
+        ):
+            parens, end = 0, at + 2
+            while end < len(code):
+                if code[end] == ("sym", "("):
+                    parens += 1
+                elif code[end] == ("sym", ")"):
+                    parens -= 1
+                    if parens == 0:
+                        break
+                end += 1
+            while end < len(code) and code[end] != ("sym", "{"):
+                end += 1
+            braces, stop = 0, end
+            while stop < len(code):
+                braces += (code[stop] == ("sym", "{")) - (code[stop] == ("sym", "}"))
+                if braces == 0:
+                    break
+                stop += 1
+            return code[end + 1 : stop]
+    return None
+
+
+def test_main_can_leave_early(source: str) -> bool:
+    """Whether the `TestMain` of a Go test file can end the process or return before `m.Run()` has
+    run on every path: a leave in front of the first unconditional `m.Run()`, a `m.Run()` only in
+    a branch, or none. A file without a readable `TestMain` is not."""
+    code = [token for token in _lex(source) if token[0] != "comment"]
+    body = _test_main_body(code)
+    if body is None:
+        return False
+    depth = 0
+    for at, (kind, text) in enumerate(body):
+        previous = body[at - 1] if at else ("", "")
+        if (kind, text) == ("sym", "{"):
+            depth += 1
+        elif (kind, text) == ("sym", "}"):
+            depth -= 1
+        elif kind == "id" and text == "Run" and previous == ("sym", "."):
+            return depth > 0
+        elif kind == "id" and (
+            text in ("return", "panic")
+            or (
+                text in ("Exit", "Fatal", "Fatalf")
+                and previous == ("sym", ".")
+                and body[at + 4 : at + 5] != [("id", "Run")]
+            )
+        ):
+            return True
+    return True
+
+
+def early_exit_packages(
+    reader: Reader, trust: Trust, module: str, landed: Collection[str] = ()
+) -> tuple[frozenset[str], frozenset[str]]:
+    """The import paths of the packages whose `TestMain` can leave before the tests run, as one
+    that skips a package without its database does: those whose file is trusted, and those whose
+    file the task may write. A package of the first kind reports ok without a PASS on an honest
+    run; one of the second may. `landed` is the paths a held-out overlay put there."""
+    trusted: set[str] = set()
+    writable: set[str] = set()
+    seen = reader.walk(_skipped)
+    for path in [*seen, *(path for path in landed if path not in seen)]:
+        directory, _, name = path.rpartition("/")
+        if not name.endswith("_test.go") or name[0] in "._":
+            continue
+        source = reader.read(path)
+        if source is not None and test_main_can_leave_early(source):
+            package = f"{module}/{directory}" if directory else module
+            (trusted if trust(path) else writable).add(package)
+    return frozenset(trusted), frozenset(writable)
 
 
 def _selection(args: Sequence[str], module: str) -> list[tuple[str, bool]] | None:
@@ -324,7 +412,7 @@ def go_tests(reader: Reader, trust: Trust, args: Sequence[str]) -> tuple[Expecte
     Left out: files with a build constraint or a GOOS or GOARCH name suffix, every package with a
     `TestMain` in any of its test files, or a test file that cannot be read, and
     packages in nested modules, vendor and testdata directories."""
-    module = _module(reader)
+    module = module_path(reader)
     if module is None:
         return None
     selected = _selection(args, module)

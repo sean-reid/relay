@@ -79,6 +79,85 @@ def test_a_go_package_whose_test_binary_exited_before_the_harness_is_incomplete(
     assert note == "go test reported ok for 3 packages and its output shows PASS 2 times"
 
 
+PRINTED_OK = "ok  \texample.org/elsewhere/tool\t0.010s\n"
+
+
+def printed_ok_log(tmp_path: Path, module: str | None) -> tuple[Path, Path]:
+    """The recorded honest log with a line a test printed that reads as go's own ok line."""
+    log = (
+        log_of("go_honest_packages")
+        .decode()
+        .replace("=== RUN   TestB\n", "=== RUN   TestB\n" + PRINTED_OK, 1)
+    )
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    if module:
+        (tree / "go.mod").write_text(f"module {module}\n\ngo 1.22\n")
+    stored = tmp_path / "log"
+    stored.write_text(log)
+    return tree, stored
+
+
+def test_an_ok_line_a_test_prints_for_a_package_outside_the_module_is_not_counted(
+    tmp_path: Path,
+) -> None:
+    tree, stored = printed_ok_log(tmp_path, "example.test/toy")
+    assert incomplete(go("-v", "./..."), tree, stored, never) is None
+
+
+def test_without_a_module_path_an_ok_line_a_test_prints_is_counted(tmp_path: Path) -> None:
+    tree, stored = printed_ok_log(tmp_path, None)
+    note = incomplete(go("-v", "./..."), tree, stored, never)
+    assert note is not None
+    assert note.startswith("go test reported ok for 8 packages")
+
+
+@pytest.mark.parametrize(
+    ("mod", "note"),
+    [
+        (
+            'module "example.test/toy"',
+            "go test reported ok for 3 packages and its output shows PASS 2 times",
+        ),
+        (
+            "module `example.test/toy`",
+            "go test reported ok for 3 packages and its output shows PASS 2 times",
+        ),
+        ("module example.test/toyother", None),
+    ],
+    ids=["a quoted module path", "a raw module path", "a module whose name only starts the same"],
+)
+def test_the_module_path_decides_which_ok_lines_are_go_s_own(
+    mod: str, note: str | None, tmp_path: Path
+) -> None:
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "go.mod").write_text(f"{mod}\n\ngo 1.22\n")
+    stored = tmp_path / "log"
+    stored.write_bytes(log_of("go_init_exit_in_the_middle"))
+    assert incomplete(go("-v", "./b", "./a", "./c"), tree, stored, never) == note
+
+
+def test_a_go_work_file_turns_the_module_filter_off(tmp_path: Path) -> None:
+    tree, stored = printed_ok_log(tmp_path, "example.test/toy")
+    (tree / "go.work").write_text("go 1.22\n\nuse .\n")
+    note = incomplete(go("-v", "./..."), tree, stored, never)
+    assert note is not None
+    assert "PASS" in note
+
+
+def test_a_dead_package_of_the_module_is_still_counted_with_the_module_known(
+    tmp_path: Path,
+) -> None:
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "go.mod").write_text("module example.test/toy\n\ngo 1.22\n")
+    stored = tmp_path / "log"
+    stored.write_bytes(log_of("go_init_exit_in_the_middle"))
+    note = incomplete(go("-v", "./b", "./a", "./c"), tree, stored, never)
+    assert note == "go test reported ok for 3 packages and its output shows PASS 2 times"
+
+
 def test_a_test_main_that_exits_without_running_the_tests_is_incomplete(tmp_path: Path) -> None:
     note = judged(go("-v", "./f"), "go_testmain_exit", tmp_path, never)
     assert note == "go test reported ok for 1 package and its output shows PASS 0 times"
