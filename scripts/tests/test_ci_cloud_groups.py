@@ -63,7 +63,10 @@ def test_a_group_name_is_used_once_for_each_opentofu() -> None:
 
 def test_the_cloud_job_runs_the_files_of_its_group_and_nothing_else() -> None:
     commands = [step["run"] for step in job()["steps"] if "run" in step]
-    assert "python3 scripts/ci_cloud_tests.py --parallel 3 ${{ matrix.paths }}" in commands
+    assert (
+        "python3 scripts/ci_cloud_tests.py --parallel 3 --deadline 600 ${{ matrix.paths }}"
+        in commands
+    )
 
 
 def test_the_cloud_job_cannot_hang_for_hours() -> None:

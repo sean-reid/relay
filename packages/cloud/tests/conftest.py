@@ -1,12 +1,19 @@
 import dataclasses
 import os
-import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from app_github import FakeGitHub
-from stand_in_state import STANDARD, Standard, build_once, digest, snapshot, without_key
+from stand_in_state import (
+    STANDARD,
+    Standard,
+    build_once,
+    digest,
+    make_shims,
+    snapshot,
+    without_key,
+)
 
 from aws_sandbox import PROVIDER_KEY, REGION, Sandbox, make_sandbox
 from stand_in_world import (
@@ -104,22 +111,6 @@ STANDARD_ARGS = [
 ]
 
 
-def _shims(folder: Path, records: Path) -> Path:
-    """Stand-ins for the programs `up` starts, which write their arguments and environment to a
-    file and then run the real program."""
-    folder.mkdir()
-    records.mkdir()
-    for name in ("git", "tofu", "node", "npm", "uv", "zip"):
-        real = shutil.which(name)
-        assert real
-        shim = folder / name
-        shim.write_text(
-            f'#!/bin/bash\n{{ echo "ARGS: $*"; env; }} >"{records}/{name}.$$"\nexec "{real}" "$@"\n'
-        )
-        shim.chmod(0o755)
-    return folder
-
-
 @pytest.fixture(scope="session")
 def standard(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -> Standard:
     """The first install of a session builds the packages itself, which is the command's own
@@ -140,7 +131,7 @@ def standard(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) ->
     if shared_build:
         sandbox.env["RELAY_TEST_REUSE_BUILD"] = "1"
     records = tmp_path_factory.mktemp("records") / "first"
-    shims = _shims(tmp_path_factory.mktemp("shims") / "bin", records)
+    shims = make_shims(tmp_path_factory.mktemp("shims") / "bin", records)
     plain = sandbox.env["PATH"]
     sandbox.env["PATH"] = f"{shims}:{plain}"
     stand_in_server.beats = False

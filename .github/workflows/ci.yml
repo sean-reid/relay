@@ -224,7 +224,7 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
-      - run: python3 scripts/ci_cloud_tests.py --parallel 3 ${{ matrix.paths }}
+      - run: python3 scripts/ci_cloud_tests.py --parallel 3 --deadline 600 ${{ matrix.paths }}
 
   dynamodb:
     needs: changes

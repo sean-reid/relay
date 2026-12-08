@@ -50,7 +50,7 @@ def test_without_a_terminal_it_shows_the_plan_and_stops_before_any_change(
 
 def test_an_answer_other_than_yes_changes_nothing(world: tuple[Moto, Sandbox]) -> None:
     moto, sandbox = world
-    for answer in ("YES", "no", ""):
+    for answer in ("y", "YES", "no", ""):
         done = run_with_yes(sandbox, ARGS, answer=answer)
         assert done.code == 1, done.output[-2000:]
         assert "you didn't type yes" in done.output.lower()

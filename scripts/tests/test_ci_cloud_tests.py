@@ -18,7 +18,12 @@ def fake(script: str, record: list[tuple[str, dict[str, str]]]) -> runner.Starte
             "FLAG", repr(env.get("RELAY_TEST_BUILT_FLAG"))
         )
         with output.open("wb") as handle:
-            return subprocess.Popen([sys.executable, "-c", code], stdout=handle, stderr=handle)
+            return subprocess.Popen(
+                [sys.executable, "-c", code],
+                stdout=handle,
+                stderr=handle,
+                start_new_session=True,
+            )
 
     return start
 
@@ -58,6 +63,8 @@ def test_a_failed_unit_fails_the_run_and_its_output_is_printed_whole(
     code = runner.run(units, 2, fake(script, []), lambda: None, poll=0.01)
     out = capsys.readouterr().out
     assert code == 1
+    assert "::group::packages/cloud/tests/test_up_upgrade.py" in out
+    assert "::group::packages/cloud/tests/test_up_signals.py" not in out
     assert "boom from packages/cloud/tests/test_up_signals.py" in out
     assert "boom from packages/cloud/tests/test_up_upgrade.py" in out
 
@@ -98,3 +105,62 @@ def test_without_the_unit_that_builds_the_packages_are_built_before_anything_sta
 
     runner.run([T + "test_up_signals.py"], 3, start, lambda: order.append("build"), poll=0.01)
     assert order == ["build", "start"]
+
+
+def test_when_the_unit_that_builds_ends_without_the_flag_nothing_more_starts_and_it_fails(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    record: list[tuple[str, dict[str, str]]] = []
+    owner = T + "test_up_install.py"
+    script = "import sys; sys.exit(1 if UNIT.endswith('install.py') else 0)"
+    units = [T + "test_up_signals.py", T + "test_up_upgrade.py", owner]
+    assert runner.run(units, 1, fake(script, record), lambda: None, poll=0.01) == 1
+    assert [unit for unit, _ in record] == [owner]
+    assert "ended without finishing the build" in capsys.readouterr().out
+
+
+def test_a_process_still_running_at_the_deadline_is_ended_and_what_it_wrote_is_shown(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    script = "import time; print('so far', flush=True); time.sleep(60)"
+    started = time.monotonic()
+    code = runner.run(
+        [T + "test_up_signals.py"], 1, fake(script, []), lambda: None, poll=0.05, deadline=1.0
+    )
+    out = capsys.readouterr().out
+    assert code == 1
+    assert time.monotonic() - started < 30
+    assert "so far" in out
+    assert "ended at the deadline" in out
+
+
+def test_an_interrupt_ends_the_children_and_shows_what_each_has_written(
+    tmp_path: Path,
+) -> None:
+    script = tmp_path / "interrupted.py"
+    script.write_text(
+        "import sys, subprocess, time, pathlib\n"
+        "sys.path.insert(0, 'scripts')\n"
+        "import ci_cloud_tests as r\n"
+        "def start(unit, env, output):\n"
+        "    with output.open('wb') as h:\n"
+        "        return subprocess.Popen([sys.executable, '-c', 'import time; print(\"working\", flush=True); time.sleep(60)'], stdout=h, stderr=h, start_new_session=True)\n"
+        "r.run(['packages/cloud/tests/test_up_signals.py'], 1, start, lambda: None, poll=0.05)\n"
+    )
+    root = Path(runner.__file__).resolve().parents[1]
+    child = subprocess.Popen(
+        [sys.executable, str(script)], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+    )
+    time.sleep(2)
+    child.terminate()
+    out = child.communicate(timeout=30)[0].decode()
+    assert child.returncode == 128 + 15
+    assert "working" in out
+    assert "ended with the run" in out
+
+
+def test_parallel_below_one_is_refused() -> None:
+    with pytest.raises(ValueError, match="at least 1"):
+        runner.run([T + "test_up_signals.py"], 0, fake("print(1)", []), lambda: None)
+    with pytest.raises(SystemExit):
+        runner.main(["--parallel", "0", T + "test_up_signals.py"])

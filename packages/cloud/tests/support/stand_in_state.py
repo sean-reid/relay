@@ -148,3 +148,19 @@ def digest(moto: Moto) -> str:
         "apis": _names(moto.client("apigatewayv2").get_apis, "Items", "ApiId"),
     }
     return json.dumps(found, sort_keys=True, default=str)
+
+
+def make_shims(folder: Path, records: Path) -> Path:
+    """Stand-ins for the programs `up` starts, which write their arguments and environment to a
+    file and then run the real program."""
+    folder.mkdir()
+    records.mkdir()
+    for name in ("git", "tofu", "node", "npm", "uv", "zip"):
+        real = shutil.which(name)
+        assert real
+        shim = folder / name
+        shim.write_text(
+            f'#!/bin/bash\n{{ echo "ARGS: $*"; env; }} >"{records}/{name}.$$"\nexec "{real}" "$@"\n'
+        )
+        shim.chmod(0o755)
+    return folder

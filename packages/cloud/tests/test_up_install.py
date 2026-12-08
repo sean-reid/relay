@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from stand_in_state import Standard, digest
+from stand_in_state import Standard, digest, make_shims
 
 from aws_sandbox import PROVIDER_KEY, REGION, Sandbox
 from relay_cloud import bucket, states
@@ -274,6 +274,26 @@ def test_no_program_the_first_install_started_saw_the_key_and_an_apply_was_among
     assert len(seen) > 10
     applies = [p for p in seen if p.name.startswith("tofu.") and "ARGS: apply" in p.read_text()]
     assert len(applies) >= 2, "the bucket's apply and the platform's apply were not both seen"
+    for path in seen:
+        assert PROVIDER_KEY not in path.read_text(), path.name
+
+
+def test_no_child_of_a_run_sees_the_variable_that_holds_the_key(
+    installed: Installed, tmp_path: Path
+) -> None:
+    sandbox = installed.sandbox
+    shims = make_shims(tmp_path / "bin", tmp_path / "records")
+    env = {**sandbox.env, "PATH": f"{shims}:{sandbox.env['PATH']}"}
+    assert env["RELAY_TEST_PROVIDER_KEY"] == PROVIDER_KEY
+    flags = ["--provider-key-env", "RELAY_TEST_PROVIDER_KEY", "--replace-provider-key"]
+    done = run_with_yes(dataclasses.replace(sandbox, env=env), [*ARGS, *flags])
+    assert done.code == 0, done.output[-3000:]
+    ssm = installed.moto.client("ssm")
+    stored = ssm.get_parameter(Name="/relay/secrets/provider-api-key", WithDecryption=True)
+    assert stored["Parameter"]["Version"] == 2
+    seen = sorted((tmp_path / "records").iterdir())
+    assert {path.name.split(".")[0] for path in seen} >= {"git", "tofu"}
+    assert len(seen) > 10
     for path in seen:
         text = path.read_text()
         assert "RELAY_TEST_PROVIDER_KEY=" not in text, path.name
