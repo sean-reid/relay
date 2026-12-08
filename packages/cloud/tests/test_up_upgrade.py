@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from aws_sandbox import REGION, Sandbox, make_sandbox
-from relay_cloud import bucket
+from relay_cloud import bucket, build
 from relay_cloud.checkout import find
 from stand_in_world import ACCOUNT, Moto, Released, Terminal, require_programs, run_with_yes
 
@@ -62,8 +62,12 @@ def unpack_base(root: Path, destination: Path) -> Released:
     subprocess.run(["git", "init", "-q"], cwd=destination, check=True)
     subprocess.run(["git", "add", "-A"], cwd=destination, check=True)
     (destination / "dist").mkdir()
-    shutil.copy2(root / "dist" / "relay-api.zip", destination / "dist" / "relay-api.zip")
-    (destination / "dashboard" / "dist").symlink_to(root / "dashboard" / "dist")
+    shutil.copy2(
+        build.package_api(root, os.environ, reuse=True), destination / "dist" / "relay-api.zip"
+    )
+    (destination / "dashboard" / "dist").symlink_to(
+        build.build_dashboard(root, os.environ, reuse=True)
+    )
     main = destination / "packages" / "cloud" / "tests" / "support" / "stand_in_main.py"
     return Released(main, {"PYTHONPATH": str(destination / "packages" / "cloud" / "src")})
 
