@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +48,7 @@ def _tofu_versions(node: Any) -> set[str]:
             if key == "tofu_version":
                 found.add(str(value))
             elif key == "tofu":
-                found.update(str(v) for v in value)
+                found.update(str(v) for v in (value if isinstance(value, list) else [value]))
             else:
                 found |= _tofu_versions(value)
     elif isinstance(node, list):
@@ -58,7 +59,9 @@ def _tofu_versions(node: Any) -> set[str]:
 
 def test_ci_checks_the_oldest_and_a_newer_version_the_rule_accepts() -> None:
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    times = json.loads((ROOT / "packages/cloud/ci_times.json").read_text())
     versions = _tofu_versions(workflow) - {"${{ matrix.tofu }}"}
+    versions |= {times["pinned"]["tofu"], times["newer"]["tofu"]}
     rule = constraint.required(ROOT / "infra" / "platform")
     assert versions >= {"1.12.4", "1.13.10"}
     assert all(constraint.satisfies(version, rule) for version in versions)

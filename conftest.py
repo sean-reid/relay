@@ -19,7 +19,17 @@ def pytest_cmdline_main(config: pytest.Config) -> None:
         config.option.dist = "loadgroup"
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    group = parser.getgroup("shard")
+    group.addoption("--shard", metavar="NAME:K/N", help="run shard K of N of the table NAME")
+    group.addoption("--shard-record", metavar="PATH", help="write the seconds each file took")
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    if spec := config.getoption("shard"):
+        from ci_shard_plugin import Shard
+
+        config.pluginmanager.register(Shard(config, spec), "shard-run")
     # A shell starts a background job with SIGINT ignored, and every child inherits that.
     if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
         signal.signal(signal.SIGINT, signal.default_int_handler)

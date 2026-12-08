@@ -215,9 +215,12 @@ def test_dropping_clients_and_collecting_while_the_registry_changes_does_not_han
             harness.client()
             gc.collect()
 
+    # Collections then skip what earlier tests left, which alone can take them past the limit.
+    gc.freeze()
     try:
         run_with_timeout(drop_clients, 20)
     finally:
+        gc.unfreeze()
         stop.set()
         thread.join(5)
     gc.collect()

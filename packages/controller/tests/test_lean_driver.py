@@ -2,6 +2,7 @@
 
 import json
 import re
+import resource
 import shutil
 import signal
 import subprocess
@@ -41,6 +42,19 @@ def test_the_checker_is_believed_only_when_it_exits_cleanly(
     monkeypatch.setattr(driver, "CHECKER", checker(tmp_path, body))
     budget = driver.Budget(30)
     assert driver._nanoda(tmp_path / "x.export", [], tmp_path / "n.json", budget) is accepted
+
+
+def test_the_checker_gets_the_same_stack_whatever_this_process_has(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hard = resource.getrlimit(resource.RLIMIT_STACK)[1]
+    size = 32 * 1024 * 1024
+    assert hard == resource.RLIM_INFINITY or hard >= size
+    monkeypatch.setattr(driver, "CHECKER_STACK_BYTES", size)
+    monkeypatch.setattr(
+        driver, "CHECKER", checker(tmp_path, f'[ "$(ulimit -s)" = {size // 1024} ]')
+    )
+    assert driver._nanoda(tmp_path / "x.export", [], tmp_path / "n.json", driver.Budget(30))
 
 
 def test_a_checker_that_runs_past_the_budget_is_killed_and_judges_nothing(
@@ -352,7 +366,7 @@ def test_the_build_prints_its_marker_after_the_trusted_file_and_before_the_candi
     monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: [["t"]])
     monkeypatch.setattr(driver, "_compile", compile_)
     assert driver.build() == driver.EXIT_COMPILE_FAILED
-    assert seen == [("Cand.Proof", True)]
+    assert seen == [("Trusted.Target", True)]
     assert driver.PHASE_LINE == lean_steps.PHASE_LINE
 
 

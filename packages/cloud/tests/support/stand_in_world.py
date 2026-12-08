@@ -1,5 +1,6 @@
 """A moto server on loopback, the command run as a child process, and a terminal for it."""
 
+import contextlib
 import fcntl
 import json
 import os
@@ -7,6 +8,7 @@ import pty
 import re
 import select
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -33,6 +35,7 @@ MAIN = HERE / "stand_in_main.py"
 ACCOUNT = "123456789012"
 REQUIRED = ("tofu", "node", "npm", "uv", "zip", "git")
 COMMAND_SECONDS = int(os.environ.get("RELAY_TEST_COMMAND_SECONDS", "900"))
+ASKING_SECONDS = float(os.environ.get("RELAY_TEST_ASKING_SECONDS", "3"))
 
 
 def require_programs() -> None:
@@ -139,6 +142,7 @@ class Moto:
         if abandon:
             (self.control / f"abandon-{action}").touch()
         (self.control / f"hold-{action}").unlink(missing_ok=True)
+        (self.control / f"held-{action}").unlink(missing_ok=True)
 
     def drop(self, action: str) -> None:
         """Do every call of service:Action and close the connection without the answer."""
@@ -182,6 +186,23 @@ class Moto:
         worker use their own access key and are not the command's."""
         return [c for c in self.calls() if is_write(c) and c.get("key") != WORKER_KEY]
 
+    def set_answer(self, function: str, body: str | None) -> None:
+        """What an invoke of the function answers, as the stand-in cannot run its code. Without
+        one, the token function's refusal for a run that does not exist."""
+        path = self.control / f"answer-{function}"
+        if body is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(body)
+
+    def make_unreadable(self, text: str | None) -> None:
+        """Every GET of a path that holds `text` fails with a server error until None is given."""
+        path = self.control / "unreadable"
+        if text is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(text)
+
     def deny(self, action: str) -> None:
         """Answer every call of service:Action as a profile that may not make it."""
         (self.control / f"deny-{action}").touch()
@@ -199,6 +220,8 @@ class Moto:
     def reset(self) -> None:
         self.beats = True
         self.forget_calls()
+        for path in self.control.glob("answer-*"):
+            path.unlink()
         for path in self.control.glob("confirmed-*"):
             path.unlink()
         self._beaten.clear()
@@ -239,7 +262,7 @@ class Moto:
 
 
 WORKER_KEY = "stand-in-worker"
-READS = re.compile(r"^(Get|Describe|List|Head|BatchGet|TransactGet|Query|Scan)")
+READS = re.compile(r"^(Get|Describe|List|Head|BatchGet|TransactGet|AdminGet|Query|Scan|Invoke)")
 
 
 def is_write(call: dict[str, str]) -> bool:
@@ -272,6 +295,41 @@ def _take_terminal() -> None:
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 
+def _descendants(pid: int) -> list[int]:
+    listing = subprocess.run(
+        ["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, check=False
+    ).stdout
+    children: dict[int, list[int]] = {}
+    for line in listing.splitlines():
+        child, parent = (int(field) for field in line.split())
+        children.setdefault(parent, []).append(child)
+    found, queue = [], [pid]
+    while queue:
+        for child in children.get(queue.pop(), []):
+            found.append(child)
+            queue.append(child)
+    return found
+
+
+def end_tree(process: "subprocess.Popen[bytes]") -> None:
+    """Ends a command and everything it started. OpenTofu runs in a session of its own, so the
+    command's own process group does not reach it."""
+    if process.poll() is None:
+        for pid in [*_descendants(process.pid), process.pid]:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+    process.wait()
+
+
+OPEN: "list[Terminal]" = []
+
+
+def end_open_terminals() -> None:
+    """Ends every command a test started and left running, however the test ended."""
+    while OPEN:
+        OPEN.pop().end()
+
+
 class Terminal:
     """The command on a pseudo-terminal, so it can ask and the test can answer."""
 
@@ -283,6 +341,7 @@ class Terminal:
         *,
         released: Released | None = None,
         command: str = "up",
+        argv: list[str] | None = None,
     ) -> None:
         assert_sandboxed(sandbox)
         master, slave = pty.openpty()
@@ -290,7 +349,8 @@ class Terminal:
         self.output = ""
         main = released.main if released else MAIN
         self.process = subprocess.Popen(
-            [sys.executable, str(main), sandbox.endpoint, stop_after or "-", command, *args],
+            argv
+            or [sys.executable, str(main), sandbox.endpoint, stop_after or "-", command, *args],
             stdin=slave,
             stdout=slave,
             stderr=slave,
@@ -299,8 +359,13 @@ class Terminal:
             preexec_fn=_take_terminal,
         )
         os.close(slave)
+        self._changed = time.monotonic()
+        self._answered = 0
+        OPEN.append(self)
 
     def _read(self, wait: float) -> bool:
+        if self.master < 0:
+            return False
         ready, _, _ = select.select([self.master], [], [], wait)
         if not ready:
             return False
@@ -309,18 +374,49 @@ class Terminal:
         except OSError:
             return False
         self.output += data.decode(errors="replace")
+        self._changed = time.monotonic()
         return bool(data)
 
+    def asking(self) -> bool:
+        """The command is alive, has been quiet for a few seconds, and its last line is a question
+        with no answer typed yet, so nothing more will come until someone answers."""
+        return (
+            self.process.poll() is None
+            and len(self.output) > self._answered
+            and time.monotonic() - self._changed >= ASKING_SECONDS
+            and self.output.rsplit("\n", 1)[-1].endswith(": ")
+        )
+
+    def end(self) -> None:
+        end_tree(self.process)
+        if self.master >= 0:
+            os.close(self.master)
+            self.master = -1
+
     def wait_for(self, text: str, seconds: float = COMMAND_SECONDS) -> None:
+        """Fails, and ends the command, when the text cannot come: the time is up, the command
+        has ended, or it sits at a question that is not the one the test expects."""
         deadline = time.monotonic() + seconds
         while text not in self.output:
-            if time.monotonic() > deadline or (
-                self.process.poll() is not None and not self._read(0.2)
-            ):
-                raise AssertionError(f"never saw {text!r}; got:\n{self.output[-3000:]}")
+            gone = self.process.poll() is not None and not self._read(0.2)
+            if gone or time.monotonic() > deadline or self.asking():
+                why = (
+                    "the command ended"
+                    if gone
+                    else "the command is waiting at its last line"
+                    if self.asking()
+                    else f"{seconds:.0f} seconds passed"
+                )
+                shown = self.output[-3000:]
+                self.end()
+                raise AssertionError(f"never saw {text!r}: {why}. The last screen:\n{shown}")
             self._read(0.5)
 
     def send(self, line: str) -> None:
+        """An answer starts the quiet clock again, so the question it answers is not taken for
+        one that is still waiting."""
+        self._changed = time.monotonic()
+        self._answered = len(self.output)
         os.write(self.master, line.encode() + b"\n")
 
     def hangup(self) -> None:
@@ -330,24 +426,21 @@ class Terminal:
 
     def wait(self) -> Result:
         deadline = time.monotonic() + COMMAND_SECONDS
-        while self.process.poll() is None and time.monotonic() < deadline:
+        while self.process.poll() is None and time.monotonic() < deadline and not self.asking():
             if self.master >= 0:
                 self._read(0.2)
             else:
                 time.sleep(0.2)
-        if self.process.poll() is None:
-            self.process.kill()
+        end_tree(self.process)
         return Result(self.process.wait(), self.output)
 
     def finish(self) -> Result:
         deadline = time.monotonic() + COMMAND_SECONDS
-        while self.process.poll() is None and time.monotonic() < deadline:
+        while self.process.poll() is None and time.monotonic() < deadline and not self.asking():
             self._read(0.5)
         while self._read(0.2):
             pass
-        os.close(self.master)
-        if self.process.poll() is None:
-            self.process.kill()
+        self.end()
         return Result(self.process.wait(), self.output)
 
 
@@ -374,8 +467,9 @@ def run_with_yes(
     answer: str = "yes",
     *,
     released: Released | None = None,
+    command: str = "up",
 ) -> Result:
-    terminal = Terminal(sandbox, args, stop_after, released=released)
+    terminal = Terminal(sandbox, args, stop_after, released=released, command=command)
     try:
         terminal.wait_for("Type yes to go ahead")
     except AssertionError:

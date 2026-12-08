@@ -168,9 +168,32 @@ def test_the_build_compiles_the_candidates_modules_after_the_marker_in_a_root_of
         ("trusted", "Trusted.Target", True, "-- target\n"),
         ("candidate", "Lib.Defs", False, "-- candidate Lib.Defs\n"),
         ("candidate", "Lib.A", False, "-- candidate Lib.A\n"),
-        ("candidate", "Cand.Proof", False, "-- proof\n"),
+        ("candidate", "Trusted.Target", False, "-- proof\n"),
     ]
     assert after_marker == [False] * 3 + [True] * 3
+
+
+def test_the_candidates_export_is_of_the_module_name_the_trusted_file_has_in_its_own_root(
+    driver: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provide(driver, ["Lib.Defs"])
+    (driver.IN / "Trusted.lean").write_text("-- target\n")
+    (driver.IN / "Proof.lean").write_text("-- proof\n")
+    seen = record(driver, monkeypatch)
+    exported: list[tuple[str, str, str]] = []
+
+    def export(
+        root: Path, module: str, names: Any, destination: Path, *rest: Any, **more: Any
+    ) -> bool:
+        exported.append((root.name, module, (root / "Trusted" / "Target.lean").read_text()))
+        destination.write_text("")
+        return True
+
+    monkeypatch.setattr(driver, "_export", export)
+    assert driver.build() == 0
+    assert exported == [("candidate", "Trusted.Target", "-- proof\n")]
+    roots = {(root, module) for root, module, _, _ in seen if module == "Trusted.Target"}
+    assert roots == {("trusted", "Trusted.Target"), ("candidate", "Trusted.Target")}
 
 
 def test_a_candidate_module_that_does_not_compile_stops_the_build_before_the_proof(
@@ -189,7 +212,7 @@ def test_a_candidate_module_that_does_not_compile_stops_the_build_before_the_pro
     monkeypatch.setattr(driver, "_targets", lambda root, budget=None: [["t"]])
     assert driver.build() == driver.EXIT_COMPILE_FAILED
     assert compiled[-2:] == [("candidate", "Lib.Defs"), ("candidate", "Lib.A")]
-    assert ("candidate", "Cand.Proof") not in compiled
+    assert ("candidate", "Trusted.Target") not in compiled
 
 
 def test_a_candidate_file_missing_from_the_input_is_the_images_fault(

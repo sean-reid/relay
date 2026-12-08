@@ -10,7 +10,7 @@ import ci_changes
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
-ALL = dict.fromkeys(("python", "dashboard", "infra", "cloud", "pages"), True)
+ALL = dict.fromkeys(("python", "dashboard", "infra", "cloud", "pages", "lean"), True)
 NONE = dict.fromkeys(ALL, False)
 
 
@@ -19,12 +19,43 @@ NONE = dict.fromkeys(ALL, False)
     [
         (["packages/store/src/relay_store/s3.py"], NONE | {"python": True}),
         (["uv.lock"], NONE | {"python": True, "cloud": True}),
-        (["pyproject.toml", "schemas/run-summary.schema.json"], NONE | {"python": True}),
+        (
+            ["pyproject.toml", "schemas/run-summary.schema.json"],
+            NONE | {"python": True},
+        ),
         (["scripts/package-api.sh"], NONE | {"python": True, "cloud": True}),
         (["scripts/package-broker.sh"], NONE | {"python": True, "cloud": True}),
+        (["scripts/ci_cloud_tests.py"], NONE | {"python": True, "cloud": True}),
         (["packages/cloud/tests/conftest.py"], NONE | {"python": True, "cloud": True}),
         (["infra/worker/relay-disk"], NONE | {"infra": True}),
         (["images/python/Dockerfile"], NONE | {"python": True}),
+        (["images/lean/Dockerfile"], NONE | {"python": True, "lean": True}),
+        (["images/lean/relay-lean/driver.py"], NONE | {"python": True, "lean": True}),
+        (
+            ["packages/controller/src/relay_controller/lean_steps.py"],
+            NONE | {"python": True, "lean": True},
+        ),
+        (
+            ["packages/controller/src/relay_controller/container.py"],
+            NONE | {"python": True, "lean": True},
+        ),
+        (["packages/controller/tests/test_lean_private.py"], NONE | {"python": True, "lean": True}),
+        (
+            ["packages/controller/tests/support/lean_image.py"],
+            NONE | {"python": True, "lean": True},
+        ),
+        (
+            ["packages/domain/src/relay_domain/lean_imports.py"],
+            NONE | {"python": True, "lean": True},
+        ),
+        (["packages/worker/tests/test_script_lean.py"], NONE | {"python": True, "lean": True}),
+        (
+            ["packages/controller/src/relay_controller/sandbox_net.py"],
+            NONE | {"python": True, "lean": True},
+        ),
+        (["packages/controller/src/relay_controller/loop.py"], NONE | {"python": True}),
+        (["packages/worker/src/relay_worker/main.py"], NONE | {"python": True}),
+        (["packages/domain/src/relay_domain/manifest.py"], NONE | {"python": True}),
         ([".python-version"], NONE | {"python": True, "cloud": True}),
         (["site/index.html", "README.md"], NONE | {"pages": True}),
         (["skills/handoff/SKILL.md"], NONE | {"pages": True}),
@@ -71,6 +102,8 @@ def test_the_script_prints_every_group() -> None:
         "infra=true",
         "cloud=true",
         "pages=false",
+        "lean=false",
+        "heavy=false",
     ]
 
 
@@ -78,23 +111,26 @@ def test_each_job_runs_for_the_groups_it_depends_on() -> None:
     workflow = yaml.safe_load(WORKFLOW.read_text("utf-8"))
     jobs = workflow["jobs"]
     assert jobs["changes"]["outputs"] == {
-        group: f"${{{{ steps.paths.outputs.{group} }}}}" for group in ci_changes.GROUPS
-    }
+        group: f"${{{{ steps.paths.outputs.{group} }}}}" for group in (*ci_changes.GROUPS, "heavy")
+    } | {"cloud_matrix": "${{ steps.matrix.outputs.cloud_matrix }}"}
     python = "needs.changes.outputs.python == 'true'"
     dashboard = "needs.changes.outputs.dashboard == 'true'"
     infra = "needs.changes.outputs.infra == 'true'"
+    heavy = "needs.changes.outputs.heavy == 'true'"
     expected = {
         "check": python,
-        "agent": python,
-        "dynamodb": python,
-        "stores": python,
-        "api": python,
-        "container": f"{python} || {dashboard}",
-        "dashboard": f"{python} || {dashboard}",
+        "tests": python,
+        "agent": heavy,
+        "dynamodb": heavy,
+        "stores": heavy,
+        "api": heavy,
+        "container": f"{heavy} || {dashboard}",
+        "dashboard": f"{heavy} || {dashboard}",
         "infra": infra,
         "pages": "needs.changes.outputs.pages == 'true'",
         "infra-latest": infra,
         "cloud": "needs.changes.outputs.cloud == 'true'",
+        "lean": "needs.changes.outputs.lean == 'true'",
     }
     gated = {name: job for name, job in jobs.items() if name != "changes"}
     assert {name: job.get("if") for name, job in gated.items()} == expected
@@ -164,3 +200,63 @@ def test_a_push_diffs_against_the_commit_before_it() -> None:
     steps = yaml.safe_load(WORKFLOW.read_text("utf-8"))["jobs"]["changes"]["steps"]
     env = next(step["env"] for step in steps if step.get("id") == "paths")
     assert env["BASE"] == "${{ github.event.pull_request.base.sha || github.event.before }}"
+
+
+CLOUD_ONLY = ["packages/cloud/src/relay_cloud/up.py", "packages/cloud/tests/test_up_whole.py"]
+
+
+@pytest.mark.parametrize(
+    ("paths", "narrow", "expected"),
+    [
+        (CLOUD_ONLY, True, False),
+        (CLOUD_ONLY, False, True),
+        ([*CLOUD_ONLY, "README.md"], True, False),
+        (["scripts/ci_cloud_tests.py", "scripts/tests/test_ci_cloud_groups.py"], True, False),
+        ([*CLOUD_ONLY, "packages/store/src/relay_store/s3.py"], True, True),
+        ([*CLOUD_ONLY, "uv.lock"], True, True),
+        ([*CLOUD_ONLY, "scripts/package-api.sh"], True, True),
+        ([*CLOUD_ONLY, "packages/cli/src/relay_cli/config.py"], True, True),
+        ([*CLOUD_ONLY, "infra/platform/api.tf"], True, False),
+        ([*CLOUD_ONLY, "infra/platform/worker.tf"], True, True),
+        ([*CLOUD_ONLY, "Makefile"], True, True),
+        ([*CLOUD_ONLY, ".github/workflows/ci.yml"], True, True),
+        (["dashboard/src/views/runs.ts"], True, False),
+        (["dashboard/src/views/runs.ts"], False, False),
+        (["packages/store/src/relay_store/s3.py"], False, True),
+        (["README.md"], True, False),
+        ([], True, False),
+    ],
+)
+def test_only_a_change_confined_to_the_leaf_turns_the_heavy_jobs_off(
+    paths: list[str], narrow: bool, expected: bool
+) -> None:
+    assert ci_changes.heavy(paths, narrow) is expected
+    if not narrow:
+        assert ci_changes.heavy(paths) is ci_changes.needed(paths)["python"]
+
+
+def test_the_heavy_line_follows_the_narrow_flag() -> None:
+    def run(*flags: str) -> list[str]:
+        done = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "ci_changes.py"), *flags],
+            input="packages/cloud/tests/test_up_whole.py\n",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return done.stdout.splitlines()
+
+    assert run()[-1] == "heavy=true"
+    assert run("--narrow")[-1] == "heavy=false"
+    assert run("--narrow")[:-1] == run()[:-1]
+
+
+def test_only_a_pull_request_that_is_not_a_release_narrows_the_jobs() -> None:
+    steps = yaml.safe_load(WORKFLOW.read_text("utf-8"))["jobs"]["changes"]["steps"]
+    env = next(step["env"] for step in steps if step.get("id") == "paths")
+    assert env["NARROW"] == (
+        "${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, "
+        "'release-please') && '--narrow' || '' }}"
+    )
+    script = next(step["run"] for step in steps if step.get("id") == "paths")
+    assert script.count("python3 scripts/ci_changes.py $NARROW") == 2

@@ -25,7 +25,7 @@ from relay_store.local import LocalStore
 from relay_worker.main import main
 from relay_worker.scripted_attempts import STARTED
 
-pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
+pytestmark = [pytest.mark.docker, pytest.mark.lean_image, pytest.mark.lean_mathlib]
 
 SECOND_TASK = "even-add-again"
 SECOND_FILE = "Proofs/EvenAddAgain.lean"
