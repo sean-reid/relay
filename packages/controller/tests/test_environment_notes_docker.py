@@ -198,6 +198,7 @@ def test_the_node_note_is_true_of_its_sandbox(node_box: DockerSandbox, tmp_path:
 
 
 @pytest.mark.lean_image
+@pytest.mark.lean_mathlib
 def test_the_lean_note_is_true_of_its_sandbox(lean_sandboxes: Sandboxes, tmp_path: Path) -> None:
     lean_sandboxes.ready(["lean@4.36.0"])
     check(lean_sandboxes.get("lean@4.36.0"), "lean@4.36.0", LEAN_TOOLS, tmp_path)
