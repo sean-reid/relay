@@ -185,8 +185,8 @@ def harness_off(tree: Path, protected: Collection[str]) -> Sources | None:
     manifest without the setting, as in a key or a comment that only contains the word, changes
     nothing. Directories named in `SKIPPED` are not read unless a workspace lists a member in one.
 
-    A target with its harness off that prints its own `test result:` line makes up for a missing
-    one in another binary, so such a run can hide an early exit."""
+    A target with its harness off that prints a `running N tests` line and a `test result:` line of
+    its own makes up for a missing one in another binary; one that prints only the result does not."""
     scan = _Scan(tree)
     if not scan.walk(""):
         return None

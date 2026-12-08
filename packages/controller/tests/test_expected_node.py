@@ -260,7 +260,6 @@ def test_node_test_lists_the_files_it_is_given(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "arguments",
     [
-        (),
         ("test",),
         ("test/*.test.mjs",),
         ("missing.test.mjs",),
@@ -276,6 +275,24 @@ def test_node_test_without_named_files_or_with_a_filter_gives_no_list(
 ) -> None:
     tree = {"test/a.test.mjs": NODE_TEST + 'test("a", () => {});\n'}
     assert listed(tmp_path, tree, ("node", "--test", *arguments), NODE) is None
+
+
+def test_a_bare_node_test_lists_the_files_its_default_search_runs(tmp_path: Path) -> None:
+    source = NODE_TEST + 'test("a", () => {});\n'
+    tree = {
+        "test/a.test.mjs": source,
+        "src/b.test.mjs": source,
+        "c_test.mjs": source,
+        "notatest.mjs": source,
+        "x.test.ts": source,
+        "node_modules/m/y.test.mjs": source,
+        ".hidden/z.test.mjs": source,
+    }
+    assert listed(tmp_path, tree, ("node", "--test"), NODE) == [
+        "c_test.mjs::a",
+        "src/b.test.mjs::a",
+        "test/a.test.mjs::a",
+    ]
 
 
 def test_node_test_leaves_nested_tests_out_because_it_prints_only_their_own_title() -> None:

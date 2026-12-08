@@ -122,15 +122,20 @@ def test_a_report_in_another_format_is_not_judged(tmp_path: Path) -> None:
     assert incomplete(check("a.test.js"), tree, stored, lambda _: None) is None
 
 
-def test_a_log_the_summary_does_not_account_for_is_not_judged(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "text",
+    ["{m} a.test.js (3ms)\n{i} tests 3\n{i} suites 0\n", "{m} a.test.js (3ms)\n{i} tests 1\n"],
+)
+def test_a_log_the_summary_does_not_account_for_is_not_judged(text: str, tmp_path: Path) -> None:
     tree = tree_of("exits_in_import", tmp_path)
     stored = tmp_path / "log"
-    mark, info = chr(0x2714), chr(0x2139)
-    stored.write_text(f"{mark} a.test.js (3ms)\n{mark} b (1ms)\n{info} tests 1\n{info} suites 0\n")
-    assert incomplete(check("a.test.js"), tree, stored, lambda _: None) is None
+    stored.write_text(text.format(m=chr(0x2714), i=chr(0x2139)))
+    why: list[str] = []
+    assert incomplete(check("a.test.js"), tree, stored, lambda _: None, None, why) is None
+    assert why == ["the summary does not account for the result lines"]
 
 
-@pytest.mark.parametrize("args", [(), ("test",), ("--test-name-pattern=x", "a.test.js")])
+@pytest.mark.parametrize("args", [("test",), ("--test-name-pattern=x", "a.test.js")])
 def test_arguments_that_select_by_anything_but_a_file_give_no_list(
     args: tuple[str, ...], tmp_path: Path
 ) -> None:
@@ -138,6 +143,17 @@ def test_arguments_that_select_by_anything_but_a_file_give_no_list(
     stored = tmp_path / "log"
     stored.write_bytes(node_log("exits_in_import"))
     assert incomplete(check(*args), tree, stored, lambda _: None) is None
+
+
+def test_a_bare_run_is_judged_against_the_files_node_searches_out(tmp_path: Path) -> None:
+    tree = tree_of("exits_in_import", tmp_path)
+    stored = tmp_path / "log"
+    stored.write_bytes(node_log("exits_in_import"))
+    found = incomplete(check(), tree, stored, lambda _: None)
+    assert (
+        found
+        == "node --test printed no result for 2 of 2 listed tests: adds in a.test.js, subtracts in a.test.js"
+    )
 
 
 class Replay:

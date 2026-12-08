@@ -81,6 +81,7 @@ DENIED_NODE_FLAGS = (
     "--watch",
     "--run",
 )
+DEFAULT_EXTENSIONS = frozenset(["js", "mjs", "cjs"])
 LISTED_MEMBERS = frozenset(["skip", "only", "todo", "concurrent", "sequential", "fails"])
 GLOBAL_CALLS = {"it": "test", "test": "test", "describe": "describe", "suite": "describe"}
 NAME_SEPARATOR = " > "
@@ -615,14 +616,44 @@ def vitest_tests(
     return tuple(sorted(set(found)))
 
 
+def _unsearched(directory: str) -> bool:
+    return directory.startswith(".") or directory == "node_modules"
+
+
+def _searched(path: str) -> bool:
+    """Whether a bare `node --test` runs the file: JavaScript named like a test, or under a
+    `test` directory, outside dot directories and node_modules."""
+    parts = path.split("/")
+    name = parts[-1]
+    stem, _, extension = name.rpartition(".")
+    if extension not in DEFAULT_EXTENSIONS or not stem or name.startswith("."):
+        return False
+    if any(_unsearched(part) for part in parts[:-1]):
+        return False
+    return (
+        stem.endswith((".test", "-test", "_test"))
+        or stem.startswith("test-")
+        or stem == "test"
+        or "test" in parts[:-1]
+    )
+
+
+def default_files(reader: Reader) -> list[str]:
+    """The files a bare `node --test` searches out, which are the ones of Node's default
+    patterns present in every version that has them. TypeScript is left out."""
+    return [path for path in reader.walk(_unsearched) if _searched(path)]
+
+
 def node_test_tests(
     reader: Reader, trust: Trust, args: Sequence[str]
 ) -> tuple[ExpectedTest, ...] | None:
-    """The tests of the trusted files `node --test` is given by name, or None when it is given
-    none, a pattern, a directory or any flag that selects tests."""
+    """The tests of the trusted files `node --test` is given by name, or found by its default
+    search when it is given none. None for a pattern, a directory or any flag that selects tests."""
     files = [arg for arg in args if not arg.startswith("-")]
-    if not files or any(arg.startswith(DENIED_NODE_FLAGS) for arg in args):
+    if any(arg.startswith(DENIED_NODE_FLAGS) for arg in args):
         return None
+    if not files:
+        files = default_files(reader)
     found: list[ExpectedTest] = []
     for item in files:
         path = posixpath.normpath(item)

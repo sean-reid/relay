@@ -241,13 +241,19 @@ def fails_with(error: BaseException) -> Callable[[], Executed | None]:
     return raising
 
 
+UNJUDGED = (
+    b"relay: evidence not judged: the log is missing, was cut, or the run with -v did not pass\n"
+)
+
+
 def settled(record: CheckRecord, log: Path) -> None:
     assert record.outcome is CheckOutcome.PASSED
     assert record.detail == ""
     assert record.exit_status == 0
     assert record.output_sha256 == hashlib.sha256(log.read_bytes()).hexdigest()
     assert noted(log) is None
-    assert log.read_bytes() == (LOGS / f"{PLAIN_GO}.log").read_bytes()
+    plain = (LOGS / f"{PLAIN_GO}.log").read_bytes()
+    assert log.read_bytes().removeprefix(plain) in (b"", UNJUDGED)
 
 
 REPEATS = [

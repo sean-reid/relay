@@ -45,6 +45,7 @@ FORMATS = ("pretty", "terse")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 STARTED = re.compile(r"^(?: {5}Running (?!`)| {3}Doc-tests ).")
 RESULT = re.compile(r"test result: ")
+OPENING = re.compile(r"running \d+ tests?$")
 RUNNING = re.compile(r"^ {5}Running (?:unittests )?(.+?) \(([^()]+)\)$")
 
 
@@ -87,20 +88,37 @@ def _exempt(line: str, exempt: Collection[str]) -> bool:
     return found is not None and posixpath.normpath(found.group(1)) in exempt
 
 
-def incomplete(text: str, exempt: Collection[str] = ()) -> str | None:
+def _finished(lines: Sequence[str]) -> int:
+    """How many result lines have a `running N tests` line before them that no other result line
+    has used. The harness prints one before its result, so a line a test or a target without the
+    harness prints on its own does not make up for a binary that printed neither."""
+    opened = finished = 0
+    for line in lines:
+        if OPENING.search(line):
+            opened += 1
+        elif RESULT.search(line) and opened:
+            opened -= 1
+            finished += 1
+    return finished
+
+
+def incomplete(text: str, exempt: Collection[str] = (), why: list[str] | None = None) -> str | None:
     """What the report lacks when more test binaries started than printed a result, else None.
     Cargo's headers go to stderr and the results to stdout, which the log interleaves in no
     fixed order, so the lines are counted and never paired. A binary named in `exempt` has its
     harness off and is not counted when it starts. When something is exempt and a `Running` line
-    does not read as `Running <path> (<binary>)`, which binary it is cannot be told: no judgment."""
+    does not read as `Running <path> (<binary>)`, which binary it is cannot be told: no judgment.
+    A target with its harness off that prints a whole harness report is not told from a run."""
     clean = ANSI.sub("", text)
     lines = [line for line in clean.splitlines() if STARTED.match(line)]
     if exempt and any(
         line.startswith("     Running") and RUNNING.match(line) is None for line in lines
     ):
+        if why is not None:
+            why.append("a Running line does not name its binary, so the exempt ones are unknown")
         return None
     started = sum(1 for line in lines if not _exempt(line, exempt))
-    finished = len(RESULT.findall(clean))
+    finished = _finished(clean.splitlines())
     if finished >= started:
         return None
     return (

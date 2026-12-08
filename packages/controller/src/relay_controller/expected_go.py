@@ -257,7 +257,8 @@ def declares_test_main(source: str) -> bool:
     return False
 
 
-def _module(reader: Reader) -> str | None:
+def module_path(reader: Reader) -> str | None:
+    """The module path of the tree's go.mod, or None with no go.mod, a go.work or no module line."""
     if reader.exists("go.work"):
         return None
     text = reader.read("go.mod")
@@ -268,6 +269,27 @@ def _module(reader: Reader) -> str | None:
         if len(words) == 2 and words[0] == "module":
             return words[1].strip('"`')
     return None
+
+
+def _exits_first(source: str) -> bool:
+    body = source[source.find("func TestMain") :].replace("os.Exit(m.Run())", "m.Run()")
+    leaves, runs = body.find("os.Exit("), body.find("m.Run()")
+    return leaves != -1 and (runs == -1 or leaves < runs)
+
+
+def early_exit_packages(reader: Reader, trust: Trust, module: str) -> frozenset[str]:
+    """The import paths of the packages whose trusted `TestMain` calls `os.Exit` before it runs
+    the tests, as one that skips a package without its database does. Such a package reports ok
+    without a PASS and is no sign of a test binary that ended early."""
+    found: set[str] = set()
+    for path in reader.walk(_skipped):
+        directory, _, name = path.rpartition("/")
+        if not name.endswith("_test.go") or name[0] in "._" or not trust(path):
+            continue
+        source = reader.read(path)
+        if source is not None and declares_test_main(source) and _exits_first(source):
+            found.add(f"{module}/{directory}" if directory else module)
+    return frozenset(found)
 
 
 def _selection(args: Sequence[str], module: str) -> list[tuple[str, bool]] | None:
@@ -324,7 +346,7 @@ def go_tests(reader: Reader, trust: Trust, args: Sequence[str]) -> tuple[Expecte
     Left out: files with a build constraint or a GOOS or GOARCH name suffix, every package with a
     `TestMain` in any of its test files, or a test file that cannot be read, and
     packages in nested modules, vendor and testdata directories."""
-    module = _module(reader)
+    module = module_path(reader)
     if module is None:
         return None
     selected = _selection(args, module)

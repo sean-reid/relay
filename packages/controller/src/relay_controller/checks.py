@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import BinaryIO, Protocol
 
 from relay_controller.check_result import Executed, Fault, blamed, limit_line
-from relay_controller.evidence import Mode, append_note, incomplete, mode
+from relay_controller.evidence import UNJUDGED_PREFIX, Mode, append_note, incomplete, mode
 from relay_controller.held_out import (
     HeldOutFiles,
     OverlayError,
@@ -341,14 +341,18 @@ def _note_evidence(
     try:
         if mode() is Mode.OFF:
             return
+        why: list[str] = []
         note = incomplete(
             definition,
             tree,
             log,
             lambda repeat: _passing_log(repeat, tree, runner, held_out),
             (held_out or {}).get(definition.id),
+            why,
         )
         if note is None:
+            if why:
+                append_note(log, "; ".join(why), UNJUDGED_PREFIX)
             return
         append_note(log, note)
         found = getattr(runner, "found_incomplete", None)
