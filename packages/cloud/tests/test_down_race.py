@@ -50,12 +50,49 @@ def test_credentials_that_stop_working_midway_say_what_was_done_and_not_that_not
     assert "AWS stopped accepting this profile (AccessDenied)." in done.output
     assert (
         "So far I have written the removal marker, turned off the schedule and held the "
-        "lifecycle function, and I stopped there. Sign in again and run me again."
+        "lifecycle function, and I stopped there. Some settings may be turned off. Sign in again and run me again."
     ) in done.output
     assert "I changed nothing" not in done.output.split("AWS stopped accepting")[1]
     assert down(shared, "--cancel").code == 0
     assert run_with_yes(shared.sandbox, ARGS).code == 0
     assert settings_of(shared) == before
+
+
+def cancelled_while_held(shared: Installed, action: str, after: str) -> str:
+    """A down held at one call after its check of the marker, a cancel landing from a second
+    profile, then the call let through. The next check is the one that stops it."""
+    moto = shared.moto
+    other, key = shared.second_profile()
+    before = settings_of(shared)
+    moto.hold(action, key)
+    first = started(shared, READ_ARGS)
+    try:
+        first.wait_for(after)
+        moto.wait_held(action)
+        assert second(shared, other, "--cancel").code == 0
+    finally:
+        moto.release(action)
+    done = first.finish()
+    assert done.code == 1, done.output
+    assert "The removal was cancelled while I was working, so I stopped." in done.output
+    assert "I changed nothing" not in done.output
+    assert "Some settings may be turned off." in done.output
+    assert "Run `uv run relay-cloud up` to put back what was turned off." in done.output
+    assert run_with_yes(shared.sandbox, ARGS).code == 0
+    assert settings_of(shared) == before
+    return done.output
+
+
+def test_a_cancel_after_the_check_of_the_rule_call_says_settings_may_be_off(
+    shared: Installed,
+) -> None:
+    cancelled_while_held(shared, "events:DisableRule", "Turning off the schedule")
+
+
+def test_a_cancel_between_the_two_stops_of_the_worker_says_settings_may_be_off(
+    shared: Installed,
+) -> None:
+    cancelled_while_held(shared, "ec2:StopInstances", "Stopping the worker")
 
 
 def test_killed_in_three_groups_a_down_is_carried_on_and_two_downs_leave_one_to_finish(

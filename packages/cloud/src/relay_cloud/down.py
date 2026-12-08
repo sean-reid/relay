@@ -72,11 +72,19 @@ class Progress:
     """What this run has done, so that a stop after the first change says so."""
 
     done: list[str] = field(default_factory=list)
+    off: bool = False
+
+    @property
+    def touched(self) -> bool:
+        return bool(self.done) or self.off
 
     def sentence(self) -> str:
         if not self.done:
+            if self.off:
+                return "Some settings may be turned off, and I stopped there."
             return "I changed nothing."
-        return f"So far I have {', '.join(self.done)}, and I stopped there."
+        more = " Some settings may be turned off." if self.off else ""
+        return f"So far I have {', '.join(self.done)}, and I stopped there.{more}"
 
 
 @dataclass(frozen=True)
@@ -246,6 +254,8 @@ def _lift(
             said,
             claims.check,
         )
+    except removal.MarkerChanged:
+        raise
     except CloudError as error:
         if deleted:
             raise CloudError(f"{error} {progress.sentence()}") from None
@@ -260,8 +270,10 @@ class Claims:
     if the marker is not the one this run wrote last; of two runs of `down` after deleting began,
     the one whose write lands first at each group goes on, and the other stops there."""
 
-    def __init__(self, run: Run, s3: Any, held: removal.Held, token: str) -> None:
-        self.run, self.s3, self.held, self.token = run, s3, held, token
+    def __init__(
+        self, run: Run, s3: Any, held: removal.Held, token: str, progress: "Progress"
+    ) -> None:
+        self.run, self.s3, self.held, self.token, self.progress = run, s3, held, token, progress
 
     def check(self) -> None:
         """Read right before each call that turns something off, so that a run that stalled after
@@ -271,6 +283,7 @@ class Claims:
         now = removal.read_held(self.s3, run.bucket, run.account)
         if now is None or now.etag != self.held.etag:
             raise removal.MarkerChanged("The marker is not the one this run wrote.")
+        self.progress.off = True
 
     def next(self, *, deleting: bool = False) -> None:
         run = self.run
@@ -283,20 +296,21 @@ def _changed(s3: Any, bucket: str, account: str, progress: Progress, token: str)
     """What the owner is told when the marker is not the one this run wrote."""
     done = progress.sentence()
     again = (
-        "" if progress.done else " Run `uv run relay-cloud down` again to see what it shows now."
+        "" if progress.touched else " Run `uv run relay-cloud down` again to see what it shows now."
     )
-    back = " Run `uv run relay-cloud up` to put back what was turned off." if progress.done else ""
+    back = (
+        " Run `uv run relay-cloud up` to put back what was turned off." if progress.touched else ""
+    )
     now = removal.peek(s3, bucket, account)
     if now is None:
         gone = (
             "The removal marker is gone: another run of down finished the removal, or a cancel "
             "and `up` did. I stopped."
         )
-        if not progress.done:
+        if not progress.touched:
             return CloudError(f"{gone} {done}{again}")
         return CloudError(
-            f"{gone} {done} Some settings may be turned off. Run `uv run relay-cloud up` to put "
-            "back what is."
+            f"{gone} {done} Run `uv run relay-cloud up` to put back what is turned off."
         )
     if now.cancelled_at:
         return CloudError(
@@ -330,7 +344,8 @@ def _removing(run: Run, s3: Any, look: Look, progress: Progress, token: str) -> 
     held, wrote = removal.take(
         s3, run.bucket, run.account, run.region, run.prefix, inventory, token, look.held
     )
-    claims = Claims(run, s3, held, token)
+    progress.off = progress.off or held.marker.settings_off
+    claims = Claims(run, s3, held, token, progress)
     if wrote:
         say(f"Wrote {run.bucket}/settings/removing.json.")
         progress.done.append("written the removal marker")

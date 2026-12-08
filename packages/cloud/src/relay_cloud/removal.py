@@ -42,6 +42,7 @@ class Marker:
     step: int = 0
     deleting_since: str = ""
     cancelled_at: str = ""
+    settings_off: bool = False
 
 
 @dataclass(frozen=True)
@@ -85,8 +86,11 @@ def read_held(s3: Any, bucket: str, account: str) -> Held | None:
         return Held(Marker(**json.loads(found["Body"].read())), str(found["ETag"]))
     except (ValueError, TypeError):
         raise CloudError(
-            f"{REMOVING_KEY} in {bucket} is not something I wrote. I changed nothing. Look at "
-            "it before going on."
+            f"{REMOVING_KEY} in {bucket} is not something I wrote, so I can't tell what a removal "
+            f"began. I changed nothing. If no `down` is running, delete that one object, "
+            f"s3://{bucket}/{REMOVING_KEY}, and run me again. That is safe when no earlier "
+            "removal turned anything off or deleted anything. If one did, run `uv run "
+            "relay-cloud up` after deleting it."
         ) from None
 
 
@@ -186,7 +190,13 @@ def take(
         return made, True
     if shown.marker.cancelled_at:
         fresh = start(inventory, account, region, prefix, token)
-        return write(s3, bucket, account, shown, replace(fresh, step=shown.marker.step + 1)), True
+        return write(
+            s3,
+            bucket,
+            account,
+            shown,
+            replace(fresh, step=shown.marker.step + 1, settings_off=shown.marker.settings_off),
+        ), True
     return shown, False
 
 
@@ -194,7 +204,7 @@ def claim(s3: Any, bucket: str, account: str, held: Held, token: str, *, deletin
     """Written before each group of changes, and before the first file is deleted with
     `deleting`, which is what a cancel can no longer undo. It fails if the marker is not the one
     this run wrote last."""
-    marker = replace(held.marker, token=token, step=held.marker.step + 1)
+    marker = replace(held.marker, token=token, step=held.marker.step + 1, settings_off=True)
     if deleting and not marker.deleting_since:
         marker = replace(marker, deleting_since=_now())
     return write(s3, bucket, account, held, marker)

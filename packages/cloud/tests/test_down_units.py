@@ -1564,3 +1564,141 @@ def test_every_call_that_turns_something_off_is_preceded_by_a_look_at_the_marker
     with pytest.raises(StopError):
         protections._pool_off(pool, "us-west-2_AbCdEf123", guard)
     assert pool.calls == ["DescribeUserPool"]
+
+
+def claims_on(s3: Any, held: removal.Held, progress: Any) -> Any:
+    from types import SimpleNamespace
+
+    from relay_cloud import down
+
+    run = SimpleNamespace(bucket="state", account=ACCOUNT)
+    return down.Claims(run, s3, held, "first", progress)  # type: ignore[arg-type]
+
+
+def test_the_real_check_says_something_may_be_off_only_once_it_passes(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    from relay_cloud import down
+
+    moto, _ = world
+    s3 = state_bucket(moto)
+    held, _ = take(s3)
+    progress = down.Progress()
+    claims = claims_on(s3, held, progress)
+    claims.next()
+    claims.held = held
+    pool = PoolWith()
+    with pytest.raises(removal.MarkerChanged):
+        protections._pool_off(pool, "us-west-2_AbCdEf123", claims.check)
+    assert progress.off is False
+    assert progress.sentence() == "I changed nothing."
+    claims.held = removal.read_held(s3, "state", ACCOUNT)  # type: ignore[assignment]
+    claims.check()
+    assert progress.off is True
+    assert progress.sentence() == "Some settings may be turned off, and I stopped there."
+
+
+def test_a_change_after_the_check_says_settings_may_be_off_and_how_to_put_them_back(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    from relay_cloud import down
+
+    moto, _ = world
+    s3 = state_bucket(moto)
+    held, _ = take(s3)
+    removal.cancel(s3, "state", ACCOUNT, held, "first")
+    message = str(down._changed(s3, "state", ACCOUNT, down.Progress(off=True), "first"))
+    assert "I changed nothing" not in message
+    assert "may be turned off" in message
+    assert "relay-cloud up" in message
+    removal.remove(s3, "state", ACCOUNT, removal.read_held(s3, "state", ACCOUNT))  # type: ignore[arg-type]
+    message = str(down._changed(s3, "state", ACCOUNT, down.Progress(off=True), "first"))
+    assert "I changed nothing" not in message
+    assert "relay-cloud up" in message
+
+
+def test_a_cancel_during_the_protections_group_is_the_changed_marker_not_a_generic_error(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    from types import SimpleNamespace
+
+    from relay_cloud import down
+
+    moto, _ = world
+    ddb = moto.client("dynamodb")
+    ddb.create_table(
+        TableName="relay-main",
+        AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"}],
+        KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
+        BillingMode="PAY_PER_REQUEST",
+        DeletionProtectionEnabled=True,
+    )
+    s3 = state_bucket(moto)
+    held, _ = take(s3)
+    progress = down.Progress()
+    claims = claims_on(s3, held, progress)
+    removal.cancel(s3, "state", ACCOUNT, held, "first")
+    run = SimpleNamespace(
+        bucket="state", account=ACCOUNT, connection=SimpleNamespace(client=moto.client)
+    )
+    with pytest.raises(removal.MarkerChanged):
+        down._lift(
+            run,  # type: ignore[arg-type]
+            state(("aws_dynamodb_table", "main", "relay-main", {"name": "relay-main"})),
+            progress,
+            False,
+            claims,
+        )
+    assert ddb.describe_table(TableName="relay-main")["Table"]["DeletionProtectionEnabled"]
+    assert progress.off is False
+
+
+def test_a_marker_that_is_not_json_names_the_object_to_delete_and_when_that_is_safe(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    s3 = state_bucket(moto)
+    s3.put_object(Bucket="state", Key=removal.REMOVING_KEY, Body=b"not json")
+    with pytest.raises(CloudError) as caught:
+        removal.read_held(s3, "state", ACCOUNT)
+    text = str(caught.value)
+    assert f"s3://state/{removal.REMOVING_KEY}" in text
+    assert "safe when no earlier removal turned anything off or deleted anything" in text
+    assert "relay-cloud up" in text
+
+
+@pytest.mark.parametrize("records", [False, True])
+def test_a_finish_that_cannot_prove_the_removal_returns_false_and_keeps_the_marker(
+    world: tuple[Moto, Sandbox], records: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from types import SimpleNamespace
+
+    from relay_cloud import down, settings
+
+    moto, _ = world
+    s3 = state_bucket(moto)
+    held, _ = take(s3)
+    if records:
+        s3.put_object(
+            Bucket="state",
+            Key=settings.STATE_KEY,
+            Body=json.dumps(
+                {
+                    "resources": [
+                        {
+                            "mode": "managed",
+                            "type": "aws_s3_bucket",
+                            "name": "x",
+                            "provider": AWS,
+                            "instances": [{"attributes": {"id": "x"}}],
+                        }
+                    ]
+                }
+            ).encode(),
+        )
+    run = SimpleNamespace(bucket="state", account=ACCOUNT)
+    found = SimpleNamespace(account=ACCOUNT, bucket=SimpleNamespace(name="state"))
+    assert down._finish(run, s3, found) is False  # type: ignore[arg-type]
+    shown = capsys.readouterr().out
+    assert ("still records 1 resource" if records else "could not read") in shown
+    assert removal.read_held(s3, "state", ACCOUNT) == held
