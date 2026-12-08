@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import signal
@@ -8,7 +9,7 @@ import time
 from pathlib import Path
 
 import pytest
-from sandbox_fixtures import OWN, Run, leftovers, session_env, snapshot
+from sandbox_fixtures import OWN, Run, leftovers, remove_leftovers, session_env, snapshot
 
 from relay_controller.container import DockerSandbox, RefusedError, SandboxError
 from relay_controller.dockerio import docker
@@ -268,12 +269,14 @@ def test_interrupting_the_controller_removes_everything(
     docker_image: str, tree: Path, out: Path, tmp_path: Path, listeners: tuple[int, int]
 ) -> None:
     script = (
-        "import sys\nfrom pathlib import Path\n"
+        "import faulthandler, signal, sys\nfrom pathlib import Path\n"
         "from relay_controller.container import DockerSandbox\n"
+        "faulthandler.register(signal.SIGUSR1, file=open(sys.argv[6], 'w'), all_threads=True)\n"
         "DockerSandbox(sys.argv[1]).run(['sleep', '300'], Path(sys.argv[2]), env={}, files={},"
         " out=Path(sys.argv[3]), gateway_port=int(sys.argv[4]), timeout_seconds=300,"
         " log=Path(sys.argv[5]))\n"
     )
+    stacks = tmp_path / "stacks"
     child = subprocess.Popen(
         [
             sys.executable,
@@ -284,6 +287,7 @@ def test_interrupting_the_controller_removes_everything(
             str(out),
             str(listeners[0]),
             str(tmp_path / "log"),
+            str(stacks),
         ],
         start_new_session=True,
         env={**os.environ, **session_env()},
@@ -298,8 +302,23 @@ def test_interrupting_the_controller_removes_everything(
         else:
             pytest.fail("the sandbox never started")
         os.killpg(child.pid, signal.SIGINT)
-        child.wait(timeout=60)
+        try:
+            child.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            os.kill(child.pid, signal.SIGUSR1)
+            time.sleep(1)
+            listing = docker(
+                "ps", "--all", "--no-trunc", "--format", "{{.Names}} {{.Status}}", *OWN
+            )
+            pytest.fail(
+                "the controller did not end 60 seconds after SIGINT\n"
+                f"its stacks:\n{stacks.read_text() if stacks.exists() else '(none)'}\n"
+                f"docker ps --all:\n{listing}"
+            )
+        assert leftovers() == []
     finally:
         if child.poll() is None:
-            child.kill()
-    assert leftovers() == []
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+        remove_leftovers()

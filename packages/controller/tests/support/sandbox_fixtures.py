@@ -146,6 +146,18 @@ def leftovers() -> list[str]:
     return [*sorted(containers), *sorted(networks), *map(str, socket_directories())]
 
 
+def remove_leftovers() -> None:
+    """Remove what this session's sandboxes left, so that a test that fails with them does not
+    fail the tests after it as well."""
+    containers, networks = sandbox_ids()
+    for name in containers:
+        docker("rm", "--force", "--volumes", name, check=False)
+    for name in networks:
+        docker("network", "rm", name, check=False)
+    for path in socket_directories():
+        shutil.rmtree(path, ignore_errors=True)
+
+
 def named_leftovers(pattern: str = SANDBOX_NAMES) -> list[str]:
     """Containers and networks whose names match `pattern` that this session owns or that carry no
     session label; another session's are not listed."""
