@@ -14,7 +14,7 @@ from typer.testing import CliRunner
 from relay_cloud import ancestry, build, commits, lambdas, update
 from relay_cloud.errors import CloudError
 from relay_cloud.main import app
-from relay_cloud.parts import API, BROKER, FUNCTIONS, SCRIPTS
+from relay_cloud.parts import FUNCTIONS, SCRIPTS
 from relay_cloud.plans import Plan
 from relay_cloud.survey import Function, Machine, Site, Survey
 from relay_cloud.update_screen import Facts, behind, changes, readback, render
@@ -204,7 +204,14 @@ def function(resource: str, version: str, *, current: bool, **more: object) -> F
     }
     served = lambdas.Served(version, SHA if current else OTHER)
     return Function(
-        part, names[resource], served, current, bool(more.get("pending")), None, HEAD, HEAD
+        part,
+        names[resource],
+        served,
+        current,
+        bool(more.get("pending")),
+        None,
+        HEAD if current else None,
+        HEAD,
     )
 
 
@@ -226,83 +233,117 @@ def plan_with_one_update() -> Plan:
     )
 
 
-SCREEN = f"""
-Account 123456789012, region us-west-2, using work (arn:aws:iam::123456789012:user/owner).
-
-I will bring this install to commit {HEAD[:12]} of github.com/sean-reid/relay main. Every part moves to that one commit, and there is no option to leave one behind.
-The worker's release is {BASE[:12]} now.
-
-I will make these changes, in this order:
-  1. Infrastructure: 0 to create, 1 to update in place, 0 to delete.
-     Updates aws_lambda_function.lifecycle[0] (environment)
-     The plan is applied against the packages in the state bucket, so I first upload the API package (21.0 MB) and the token function's package (26.0 MB) there, in parts.
-  2. Token function relay-github-token: publish this commit's package (26.0 MB) as a new version and move its live alias from version 1 to it. I then invoke it for a run that does not exist. It must answer that there is no such run, which shows that it starts and reads the table. That is all the check proves. If it fails, I move the live alias back.
-  3. Lifecycle function relay-lifecycle: publish this commit's package (21.0 MB) as a new version and move its live alias from version 1 to it. I then check that it is active and that its update went through. If it fails, I move the live alias back.
-  4. Notify function relay-notify: publish this commit's package (21.0 MB) as a new version and move its live alias from version 1 to it. I then check that it is active and that its update went through. If it fails, I move the live alias back.
-  5. Worker release: set /relay/host/release to {HEAD[:12]}, just before the API moves. It is {BASE[:12]} now. If the API fails, I put it back.
-  6. API relay-api: publish this commit's package (21.0 MB) as a new version and move its live alias from version 1 to it. I then request /health, which must answer 200 with a version. If it fails, I move the live alias back, and the lifecycle and notify functions with it, since they run its package.
-  7. Dashboard: upload 3 files and remove 1 file this build no longer has, then clear its cache.
-  8. Settings: record release {HEAD[:12]} in the state bucket's settings file.
-
-The token function and the lifecycle function read the manifest of a run, so they move before the API, which is the only way a manifest gets in. The notify function runs the API's package and goes with them. The worker's release is set just before the API moves, so a run submitted to the new API cannot start the worker on the old release. The dashboard goes last.
-
-I will not start, stop or replace the worker machine. It takes the new release the next time it starts, and a run in progress is not touched. The provider key, the GitHub App and the answers you gave `up` stay as they are.
-
-Cost:
-  While idle: nothing else in this plan bills by the hour or the month.
-  Charged only for use: Lambda, per request and second of run time.
-
-Nothing has been changed in AWS so far."""
+def unknown_survey() -> Survey:
+    """Every function runs code the commit file does not know, and the worker is ahead."""
+    items = tuple(
+        Function(p, n, lambdas.Served("1", OTHER), False, False, None, None, HEAD)
+        for p, n in zip(
+            FUNCTIONS,
+            ("relay-github-token", "relay-lifecycle", "relay-notify", "relay-api"),
+            strict=True,
+        )
+    )
+    return Survey(items, Site(1, 0, False), Machine(BASE, None, HEAD))
 
 
-def test_the_screen_before_the_yes_word_for_word() -> None:
-    facts = Facts(
+def facts_for(**more: object) -> Facts:
+    plan = more.pop("plan", plan_with_one_update())
+    survey_ = more.pop("survey", unknown_survey())
+    return Facts(
         "123456789012",
         "us-west-2",
         "work",
         "arn:aws:iam::123456789012:user/owner",
         HEAD,
         BASE,
-        plan_with_one_update(),
-        survey(behind=True),
-        {API: 22_020_096, BROKER: 27_262_976},
+        plan,  # type: ignore[arg-type]
+        survey_,  # type: ignore[arg-type]
+        **more,  # type: ignore[arg-type]
     )
-    assert render(facts) == SCREEN
+
+
+UNKNOWN_SCREEN = f"""
+Account 123456789012, region us-west-2, using work (arn:aws:iam::123456789012:user/owner).
+
+I will bring this install to commit {HEAD[:12]} of main.
+
+  Infrastructure      1 to update, 0 to create, 0 to delete
+                      aws_lambda_function.lifecycle[0] (environment)
+  Token function      commit unknown -> {HEAD[:12]}
+  Lifecycle function  commit unknown -> {HEAD[:12]}
+  Notify function     commit unknown -> {HEAD[:12]}
+  Worker release      {BASE[:12]} -> {HEAD[:12]}, from its next start
+  API                 commit unknown -> {HEAD[:12]}
+  Dashboard           1 file
+
+A part with an unknown commit could be running newer code than this.
+Each function is checked after it moves and put back if the check fails.
+The worker isn't started, and your keys, GitHub App and settings stay as they are.
+This adds no monthly cost.
+
+Nothing has been changed in AWS so far."""
+
+
+def test_the_screen_for_unknown_functions_and_a_newer_worker_release_word_for_word() -> None:
+    assert render(facts_for(unknown=("token function",))) == UNKNOWN_SCREEN
+
+
+def test_the_screen_says_when_it_goes_back_and_when_it_cannot_tell() -> None:
+    shown = render(
+        facts_for(
+            backwards=(("worker release", BASE),),
+            unsure=(("API", "0" * 40),),
+        )
+    )
+    assert (
+        f"Going back, because you passed --allow-older: the worker release from {BASE[:12]}. "
+        "Older code may not read what newer code wrote."
+    ) in shown
+    assert (
+        "This checkout does not hold 000000000000, which the API runs, so I can't tell whether "
+        "this goes back. --allow-older moves it anyway."
+    ) in shown
+    assert "could be running newer code" not in shown
+
+
+def test_a_cost_that_really_changes_is_said_and_a_missing_worker_is_too() -> None:
+    created = Plan(
+        {"aws_cloudwatch_metric_alarm.x": ("create",)},
+        {"aws_cloudwatch_metric_alarm.x": "aws_cloudwatch_metric_alarm"},
+        {},
+        {},
+    )
+    shown = render(facts_for(plan=created))
+    assert "This adds no monthly cost." not in shown
+    assert "Cost:" in shown
+    bare = Survey(
+        unknown_survey().functions[-1:], Site(0, 0, False), Machine(HEAD, None, HEAD, absent=True)
+    )
+    assert "This install has no worker machine." in render(
+        facts_for(survey=bare, plan=Plan({}, {}))
+    )
 
 
 def test_a_screen_has_only_the_changes_that_are_left() -> None:
     done = survey(behind=False)
-    facts = Facts("1", "r", None, "c", HEAD, HEAD, Plan({}, {}), done, {API: 1, BROKER: 1})
+    facts = Facts("1", "r", None, "c", HEAD, HEAD, Plan({}, {}), done)
     assert changes(facts) == []
-    stale = survey(behind=False)
     stale = Survey(
-        (function("api", "2", current=False), *stale.functions[:3]),
-        stale.site,
-        stale.machine,
-    )
-    stale = Survey(
-        tuple(f for f in stale.functions if f.part.resource != "broker"),
-        stale.site,
+        (function("api", "2", current=False), *survey(behind=False).functions[:2]),
+        survey(behind=False).site,
         Machine(BASE, None, HEAD),
     )
-    lines = changes(
-        Facts("1", "r", None, "c", HEAD, BASE, Plan({}, {}), stale, {API: 2, BROKER: 2})
-    )
-    assert [line.split(":")[0] for line in lines] == ["Worker release", "API relay-api"]
+    lines = changes(Facts("1", "r", None, "c", HEAD, BASE, Plan({}, {}), stale))
+    assert [line.split()[0] for line in lines] == ["Worker", "API"]
 
 
 def test_a_part_that_is_behind_is_said_plainly() -> None:
     lines = readback(survey(behind=True), HEAD)
-    assert lines[0] == f"What each part runs now, against commit {HEAD[:12]}:"
-    assert lines[1] == (
-        "  Token function relay-github-token: BEHIND. It serves version 1, code 010203040506, "
-        "which is not this commit's package."
-    )
-    assert lines[5] == (
-        "  Dashboard: BEHIND. It needs 3 files uploaded and 1 file removed to match this "
-        "commit's build."
-    )
-    assert lines[6] == f"  Worker: BEHIND. It takes {BASE[:12]} at its next start, not this commit."
+    assert lines[0] == f"Now, against commit {HEAD[:12]}:"
+    assert lines[1] == "  Token function      BEHIND, runs an unknown commit"
+    assert lines[5] == "  Dashboard           BEHIND, needs 3 files uploaded and 1 file removed"
+    assert lines[6] == f"  Worker release      BEHIND, takes {BASE[:12]} at its next start"
+    assert lines[7] == f"  Settings file       BEHIND, records release {BASE[:12]}"
     assert lines[-1] == (
         f"7 parts behind {HEAD[:12]}: token function relay-github-token, lifecycle function "
         "relay-lifecycle, notify function relay-notify, api relay-api, dashboard, worker "
@@ -313,14 +354,13 @@ def test_a_part_that_is_behind_is_said_plainly() -> None:
 def test_a_part_that_is_current_is_read_back_with_what_the_machine_ran() -> None:
     lines = readback(survey(behind=False), HEAD)
     assert lines == [
-        f"What each part runs now, against commit {HEAD[:12]}:",
-        "  Token function relay-github-token: version 2, code 000102030405, this commit's package.",
-        "  Lifecycle function relay-lifecycle: version 2, code 000102030405, this commit's package.",
-        "  Notify function relay-notify: version 2, code 000102030405, this commit's package.",
-        "  API relay-api: version 2, code 000102030405, this commit's package. /health reports version 0.8.0.",
-        "  Dashboard: its files match this commit's build.",
-        f"  Worker: it takes {HEAD[:12]}, this commit, at its next start.",
-        f"    Its loop last ran {BASE[:12]}, which is behind this commit until the machine next starts.",
+        f"Now, against commit {HEAD[:12]}:",
+        f"  Token function      at {HEAD[:12]}",
+        f"  Lifecycle function  at {HEAD[:12]}",
+        f"  Notify function     at {HEAD[:12]}",
+        f"  API                 at {HEAD[:12]} (/health reports version 0.8.0)",
+        "  Dashboard           current",
+        f"  Worker release      {HEAD[:12]}, from its next start; its loop last ran {BASE[:12]}",
         f"Everything is at {HEAD[:12]}, except that the worker machine takes it at its next start.",
     ]
     assert behind(survey(behind=False), HEAD) == []
@@ -341,10 +381,7 @@ def test_a_current_function_that_fails_its_check_gets_a_way_out_that_works() -> 
     )
     found = Survey((broken,), Site(0, 0, False), Machine(HEAD, None, HEAD))
     lines = readback(found, HEAD)
-    assert lines[1] == (
-        "  Token function relay-github-token: FAILING its check: it raised an error. version 2, "
-        "code 000102030405, this commit's package."
-    )
+    assert lines[1] == "  Token function      FAILING its check: it raised an error"
     assert behind(found, HEAD) == []
     assert lines[-1] == (
         "Token function relay-github-token serves this commit's package and fails its check, so "

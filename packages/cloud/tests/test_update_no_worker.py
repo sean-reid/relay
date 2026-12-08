@@ -82,8 +82,8 @@ def test_update_moves_an_install_with_no_worker(bare: Bare) -> None:
     print(done.output)
     assert done.code == 0, done.output[-4000:]
     out = done.output.replace("\r", "")
-    assert "This install has no worker machine, so there is no worker release to move." in out
-    assert "Worker: this install has none. `uv run relay-cloud up` adds one." in out
+    assert "This install has no worker machine." in out
+    assert "Worker              none; `uv run relay-cloud up` adds one" in out
     assert live_api(bare.moto) == current
     assert instances(bare.moto) == []
     body = bare.moto.client("s3").get_object(Bucket=STATE_BUCKET, Key="settings/commits.json")

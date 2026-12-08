@@ -2,26 +2,13 @@
 
 import base64
 import binascii
-from collections.abc import Mapping
 from dataclasses import dataclass
 
-from relay_cloud import parts, worker_release
 from relay_cloud.costs import cost_lines
 from relay_cloud.plans import Plan
-from relay_cloud.release import REPOSITORY
 from relay_cloud.survey import Function, Site, Survey
 
-TOKEN_CHECK = (
-    "I then invoke it for a run that does not exist. It must answer that there is no such run, "
-    "which shows that it starts and reads the table. That is all the check proves."
-)
-SETTLED_CHECK = "I then check that it is active and that its update went through."
-API_CHECK = "I then request /health, which must answer 200 with a version."
-BACK = " If it fails, I move the live alias back."
-SHARED = (
-    " If it fails, I move the live alias back, and the lifecycle and notify functions with it, "
-    "since they run its package."
-)
+WIDTH = 20
 
 
 @dataclass(frozen=True)
@@ -34,7 +21,6 @@ class Facts:
     installed: str | None
     plan: Plan
     survey: Survey
-    sizes: Mapping[str, int]
     backwards: tuple[tuple[str, str], ...] = ()
     unknown: tuple[str, ...] = ()
     unsure: tuple[tuple[str, str], ...] = ()
@@ -48,165 +34,112 @@ def short(sha: str) -> str:
         return sha[:12]
 
 
-def megabytes(size: int) -> str:
-    return f"{size / 1048576:.1f} MB"
-
-
 def _count(number: int, noun: str) -> str:
     return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
-def _infrastructure(facts: Facts) -> list[str]:
-    plan = facts.plan
-    lines = [
-        f"Infrastructure: {len(plan.of('create'))} to create, {len(plan.of('update'))} to "
-        "update in place, 0 to delete."
-    ]
-    for verb, found in (("Creates", plan.of("create")), ("Updates", plan.of("update"))):
+def _row(label: str, text: str) -> str:
+    return f"  {label:<{WIDTH}}{text}"
+
+
+def _infrastructure(plan: Plan) -> list[str]:
+    counts = f"{len(plan.of('update'))} to update, {len(plan.of('create'))} to create, 0 to delete"
+    rows = [_row("Infrastructure", counts)]
+    for found in (plan.of("create"), plan.of("update")):
         for address in found[:8]:
             attributes = ", ".join(plan.changed.get(address, [])[:6])
-            lines.append(f"  {verb} {address}" + (f" ({attributes})" if attributes else ""))
+            rows.append(_row("", address + (f" ({attributes})" if attributes else "")))
         if len(found) > 8:
-            lines.append(f"  and {len(found) - 8} more {verb.lower()}")
-    lines.append(
-        f"  The plan is applied against the packages in the state bucket, so I first upload the "
-        f"API package ({megabytes(facts.sizes[parts.API])}) and the token function's package "
-        f"({megabytes(facts.sizes[parts.BROKER])}) there, in parts."
-    )
-    return lines
+            rows.append(_row("", f"and {len(found) - 8} more"))
+    return rows
 
 
-def _function(item: Function, facts: Facts) -> str:
-    part = item.part
-    where = f"{part.label} {item.name}"
-    if item.current:
-        what = "publish its current settings as a new version and move its live alias to it."
-    else:
-        size = megabytes(facts.sizes[part.package])
-        what = (
-            f"publish this commit's package ({size}) as a new version and move its live alias "
-            f"from version {item.served.version} to it."
-        )
-    if part.resource == "broker":
-        return f"{where}: {what} {TOKEN_CHECK}{BACK}"
-    if part.resource == "api":
-        return f"{where}: {what} {API_CHECK}{SHARED}"
-    return f"{where}: {what} {SETTLED_CHECK}{BACK}"
-
-
-def _dashboard(facts: Facts) -> str:
-    site = facts.survey.site
+def _site(site: Site) -> str:
     did = []
     if site.puts:
-        did.append(f"upload {_count(site.puts, 'file')}")
+        did.append(_count(site.puts, "file"))
     if site.deleted:
-        did.append(f"remove {_count(site.deleted, 'file')} this build no longer has")
-    if site.invalidate and not did:
-        return "Dashboard: clear its cache, since the last upload was not followed by one."
-    return f"Dashboard: {' and '.join(did)}, then clear its cache."
+        did.append(f"{site.deleted} removed")
+    return ", ".join(did) if did else "cache clear"
 
 
-def _worker_step(facts: Facts) -> str | None:
-    machine = facts.survey.machine
-    if machine.next_start == facts.head:
-        return None
-    return (
-        f"Worker release: set {worker_release.PARAMETER} to {facts.head[:12]}, just before the "
-        f"API moves. It is {(machine.next_start or 'not set')[:12]} now. If the API fails, I "
-        "put it back."
-    )
-
-
-def changes(facts: Facts) -> list[str]:
-    """The numbered changes, in the order they are made."""
+def rows(facts: Facts) -> list[str]:
+    """What changes, one row each, in the order it is made."""
     found: list[str] = []
+    head = facts.head[:12]
     if not facts.plan.empty:
-        found += _infrastructure(facts)
+        found += _infrastructure(facts.plan)
+    machine = facts.survey.machine
     for item in facts.survey.functions:
-        if item.part.resource == "api" and (step := _worker_step(facts)):
-            found.append(step)
+        if item.part.resource == "api" and machine.next_start != facts.head:
+            found.append(
+                _row(
+                    "Worker release",
+                    f"{(machine.next_start or 'not set')[:12]} -> {head}, from its next start",
+                )
+            )
         if item.moves:
-            found.append(_function(item, facts))
+            text = (
+                f"commit {(item.record or 'unknown')[:12]} -> {head}"
+                if not item.current
+                else "new settings go live"
+            )
+            found.append(_row(item.part.label, text))
     if facts.survey.site.behind:
-        found.append(_dashboard(facts))
-    if facts.survey.machine.recorded != facts.head:
-        found.append(
-            f"Settings: record release {facts.head[:12]} in the state bucket's settings file."
-        )
+        found.append(_row("Dashboard", _site(facts.survey.site)))
     return found
 
 
-def _numbered(lines: list[str]) -> list[str]:
-    out: list[str] = []
-    number = 0
-    for line in lines:
-        if line.startswith("  "):
-            out.append(f"     {line.strip()}")
-            continue
-        number += 1
-        out.append(f"  {number}. {line}")
-    return out
+def changes(facts: Facts) -> list[str]:
+    """What there is to do. Empty when every part is already at the commit."""
+    found = rows(facts)
+    if facts.survey.machine.recorded != facts.head:
+        found.append(_row("Settings file", f"records release {facts.head[:12]}"))
+    return found
 
 
-def _installed_line(facts: Facts) -> str:
-    if facts.survey.machine.absent:
-        return "This install has no worker machine, so there is no worker release to move."
-    return f"The worker's release is {(facts.installed or 'not set')[:12]} now."
-
-
-def _backwards(facts: Facts) -> list[str]:
+def _warnings(facts: Facts) -> list[str]:
     lines = []
     if facts.backwards:
         went = ", ".join(f"the {name} from {commit[:12]}" for name, commit in facts.backwards)
         lines.append(
-            f"I am going back, because you passed --allow-older: {went}, to {facts.head[:12]}. "
+            f"Going back, because you passed --allow-older: {went}. "
             "Older code may not read what newer code wrote."
         )
     for name, commit in facts.unsure:
         lines.append(
             f"This checkout does not hold {commit[:12]}, which the {name} runs, so I can't tell "
-            f"whether moving it to {facts.head[:12]} goes back. --allow-older moves it anyway."
+            "whether this goes back. --allow-older moves it anyway."
         )
     if facts.unknown:
-        many = len(facts.unknown) > 1
-        lines.append(
-            f"I can't tell which commit the {' and the '.join(facts.unknown)} "
-            f"{'run' if many else 'runs'}, since {'their code is' if many else 'its code is'} not "
-            f"one I recorded. {'They' if many else 'It'} might run newer code than "
-            f"{facts.head[:12]}, and moving {'them' if many else 'it'} could take "
-            f"{'them' if many else 'it'} backwards. {'They move' if many else 'It moves'} to "
-            "it if you type yes."
-        )
+        lines.append("A part with an unknown commit could be running newer code than this.")
+    if any(item.moves for item in facts.survey.functions):
+        lines.append("Each function is checked after it moves and put back if the check fails.")
+    lines.append(
+        "The worker isn't started, and your keys, GitHub App and settings stay as they are."
+    )
+    if facts.plan.of("create"):
+        lines += ["Cost:", *[f"  {line}" for line in cost_lines([facts.plan])]]
+    else:
+        lines.append("This adds no monthly cost.")
     return lines
 
 
 def render(facts: Facts) -> str:
     who = facts.profile or "the default credentials"
-    head = facts.head[:12]
     lines = [
         "",
         f"Account {facts.account}, region {facts.region}, using {who} ({facts.caller}).",
         "",
-        f"I will bring this install to commit {head} of github.com/{REPOSITORY} main. Every part "
-        "moves to that one commit, and there is no option to leave one behind.",
-        _installed_line(facts),
-        *_backwards(facts),
+        f"I will bring this install to commit {facts.head[:12]} of main.",
+    ]
+    if facts.survey.machine.absent:
+        lines.append("This install has no worker machine.")
+    lines += [
         "",
-        "I will make these changes, in this order:",
-        *_numbered(changes(facts)),
+        *rows(facts),
         "",
-        "The token function and the lifecycle function read the manifest of a run, so they "
-        "move before the API, which is the only way a manifest gets in. The notify function "
-        "runs the API's package and goes with them. The worker's release is set just before the "
-        "API moves, so a run submitted to the new API cannot start the worker on the old "
-        "release. The dashboard goes last.",
-        "",
-        "I will not start, stop or replace the worker machine. It takes the new release the "
-        "next time it starts, and a run in progress is not touched. The provider key, the "
-        "GitHub App and the answers you gave `up` stay as they are.",
-        "",
-        "Cost:",
-        *[f"  {line}" for line in cost_lines([facts.plan])],
+        *_warnings(facts),
         "",
         "Nothing has been changed in AWS so far.",
     ]
@@ -214,43 +147,38 @@ def render(facts: Facts) -> str:
 
 
 def _function_line(item: Function, head: str) -> str:
-    where = f"{item.part.label} {item.name}"
-    served = f"version {item.served.version}, code {short(item.served.sha)}"
+    where = item.part.label
     if not item.current:
-        return f"{where}: BEHIND. It serves {served}, which is not this commit's package."
+        runs = item.record[:12] if item.record else "an unknown commit"
+        return _row(where, f"BEHIND, runs {runs}")
     if item.settings_pending:
-        return f"{where}: BEHIND. {served}, but its settings changed and its live alias still serves the old ones."
+        return _row(where, "BEHIND, its new settings are not live")
     if item.problem is not None:
-        return f"{where}: FAILING its check: {item.problem}. {served}, this commit's package."
-    return f"{where}: {served}, this commit's package."
+        return _row(where, f"FAILING its check: {item.problem}")
+    return _row(where, f"at {head[:12]}")
 
 
 def _machine_lines(survey: Survey, head: str) -> list[str]:
     machine = survey.machine
     if machine.absent:
-        return ["Worker: this install has none. `uv run relay-cloud up` adds one."]
-    lines = []
+        return [_row("Worker", "none; `uv run relay-cloud up` adds one")]
     if machine.next_start != head:
-        lines.append(
-            f"Worker: BEHIND. It takes {(machine.next_start or 'no release')[:12]} at its next "
-            "start, not this commit."
-        )
+        lines = [
+            _row(
+                "Worker release",
+                f"BEHIND, takes {(machine.next_start or 'no release')[:12]} at its next start",
+            )
+        ]
     else:
-        lines.append(f"Worker: it takes {head[:12]}, this commit, at its next start.")
-    if machine.unread:
-        lines.append("  I couldn't read which release its loop last ran.")
-    elif machine.ran is None:
-        lines.append("  Its loop has not recorded a release yet.")
-    elif machine.ran[:12] != head[:12]:
-        lines.append(
-            f"  Its loop last ran {machine.ran[:12]}, which is behind this commit until the "
-            "machine next starts."
+        ran = (
+            f"; its loop last ran {machine.ran[:12]}"
+            if machine.ran and machine.ran[:12] != head[:12]
+            else ""
         )
-    else:
-        lines.append(f"  Its loop last ran {machine.ran[:12]}, this commit.")
+        lines = [_row("Worker release", f"{head[:12]}, from its next start{ran}")]
     if machine.recorded != head:
         lines.append(
-            f"Settings file: BEHIND. It records release {machine.recorded[:12] or 'none'}."
+            _row("Settings file", f"BEHIND, records release {machine.recorded[:12] or 'none'}")
         )
     return lines
 
@@ -263,7 +191,7 @@ def _dashboard_gap(site: Site) -> str:
         needs.append(f"{_count(site.deleted, 'file')} removed")
     if site.invalidate:
         needs.append("its cache cleared")
-    return f"It needs {' and '.join(needs)} to match this commit's build."
+    return f"BEHIND, needs {' and '.join(needs)}"
 
 
 def behind(survey: Survey, head: str) -> list[str]:
@@ -298,18 +226,16 @@ def _way_out(item: Function) -> str:
 
 
 def readback(survey: Survey, head: str) -> list[str]:
-    lines = [f"What each part runs now, against commit {head[:12]}:"]
+    lines = [f"Now, against commit {head[:12]}:"]
     for item in survey.functions:
         text = _function_line(item, head)
         if item.part.resource == "api" and survey.api_version and item.problem is None:
-            text += f" /health reports version {survey.api_version}."
-        lines.append(f"  {text}")
-    site = survey.site
-    if site.behind:
-        lines.append(f"  Dashboard: BEHIND. {_dashboard_gap(site)}")
-    else:
-        lines.append("  Dashboard: its files match this commit's build.")
-    lines += [f"  {line}" for line in _machine_lines(survey, head)]
+            text += f" (/health reports version {survey.api_version})"
+        lines.append(text)
+    lines.append(
+        _row("Dashboard", _dashboard_gap(survey.site) if survey.site.behind else "current")
+    )
+    lines += _machine_lines(survey, head)
     late = behind(survey, head)
     broken = failing(survey)
     if late:

@@ -3,8 +3,10 @@ the function, and move the alias back when the check fails. scripts/deploy_api.p
 two, with its own health probe and rollback for a function that has a URL."""
 
 import base64
+import contextlib
 import hashlib
 import importlib
+import io
 import json
 import sys
 import urllib.error
@@ -221,7 +223,8 @@ def move(
     with deploy_script(root) as script:
         try:
             zipped = script.check_zip(package) if package else None
-            script.deploy(lam, function, ALIAS, zipped, url, expect_sha=expect)
+            with contextlib.redirect_stdout(io.StringIO()):
+                script.deploy(lam, function, ALIAS, zipped, url, expect_sha=expect)
         except Exception as error:
             if _raced(error):
                 raise MoveFailedError(

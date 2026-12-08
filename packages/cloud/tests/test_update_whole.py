@@ -320,22 +320,28 @@ def test_the_screen_lists_every_change_and_a_no_changes_nothing(installed: Insta
         f"I will bring this install to commit {installed.head[:12]} of github.com/sean-reid/relay"
         in screen
     )
-    assert f"The worker's release is {installed.base[:12]} now." in screen
-    assert "there is no option to leave one behind" in screen
-    assert "1. Infrastructure: 0 to create, 2 to update in place, 0 to delete." in screen, screen
-    assert "Updates aws_lambda_function.lifecycle[0] (environment)" in screen
-    for name in ORDER:
-        assert f" {name}: publish this commit's package" in screen
-    assert "Dashboard: upload" in screen
-    assert f"Worker release: set {RELEASE} to {installed.head[:12]}, just before the API" in screen
-    assert f"Settings: record release {installed.head[:12]}" in screen
-    assert "I will not start, stop or replace the worker machine." in screen
-    positions = [screen.index(f"{name}: publish") for name in ORDER]
+    assert "Infrastructure      2 to update, 0 to create, 0 to delete" in screen
+    assert "aws_lambda_function.lifecycle[0] (environment)" in screen
+    for label in ("Token function", "Lifecycle function", "Notify function", "API"):
+        assert f"  {label}" in screen
+    assert (
+        f"Worker release      {installed.base[:12]} -> {installed.head[:12]}, from its next start"
+        in screen
+    )
+    assert "Dashboard           1 file" in screen
+    assert (
+        "The worker isn't started, and your keys, GitHub App and settings stay as they are."
+        in screen
+    )
+    assert "This adds no monthly cost." in screen
+    positions = [
+        screen.index(f"  {label}  ")
+        for label in ("Token", "Lifecycle", "Notify", "Worker release", "API ")
+    ]
     assert positions == sorted(positions)
-    assert screen.index("Worker release: set") > positions[2]
-    assert screen.index("Worker release: set") < positions[3]
-    assert screen.index("Dashboard: upload") > positions[3]
-    assert "That is all the check proves." in screen
+    assert screen.index("Dashboard           1 file") > positions[-1]
+    for gone in ("MB", "version 1", "proves", "just before the API"):
+        assert gone not in screen
 
 
 def test_without_a_terminal_it_changes_nothing(installed: Installed) -> None:
@@ -376,9 +382,9 @@ def test_a_bad_api_is_rolled_back_and_the_report_says_what_runs_where(installed:
     assert "I moved them back" in out
     assert "The token function stays on its new version, since it passed its check." in out
     assert f"Token function {TOKEN}: version" in out
-    assert f"API {API}: BEHIND." in out
-    assert f"Lifecycle function {LIFECYCLE}: BEHIND." in out
-    assert "Worker: BEHIND." in out
+    assert "  API                 BEHIND" in out
+    assert "  Lifecycle function  BEHIND" in out
+    assert "  Worker release      BEHIND" in out
     assert release_parameter(installed.moto) == BASE
     assert index_page(installed.moto) == STALE_PAGE
     done = update(installed)
@@ -402,7 +408,7 @@ def test_a_bad_token_function_is_rolled_back_before_anything_else_moves(
     assert f"{TOKEN} failed its check on the new package" in out
     assert 'it answered {"refused": "internal_error"}' in out
     assert f"I moved its live alias back to version {installed.old[TOKEN]}." in out
-    assert f"Token function {TOKEN}: BEHIND." in out
+    assert "  Token function      BEHIND" in out
     assert release_parameter(installed.moto) == BASE
     done = update(installed)
     assert done.code == 0, done.output[-4000:]
@@ -436,11 +442,11 @@ def test_a_full_update_moves_every_part_to_one_commit(installed: Installed) -> N
     order = [
         out.index(text)
         for text in (
-            f"Token function {TOKEN}: now serves version",
-            f"Lifecycle function {LIFECYCLE}: now serves version",
-            f"Notify function {NOTIFY}: now serves version",
-            f"Worker: {RELEASE} is now {installed.head[:12]}.",
-            f"API {API}: now serves version",
+            f"Token function moved to {installed.head[:12]}.",
+            f"Lifecycle function moved to {installed.head[:12]}.",
+            f"Notify function moved to {installed.head[:12]}.",
+            f"Worker release set to {installed.head[:12]}.",
+            f"API moved to {installed.head[:12]}.",
             "Dashboard: 1 uploaded",
         )
     ]
@@ -578,7 +584,7 @@ def test_a_mixed_install_with_a_stopped_worker_ends_at_one_commit(
     done = update(installed)
     print(done.output)
     assert done.code == 0, done.output[-4000:]
-    assert f"The worker's release is {WORKER_AT[:12]} now." in done.output
+    assert f"Worker release      {WORKER_AT[:12]} -> {installed.head[:12]}" in done.output
     settled(installed, dict.fromkeys(ORDER, True))
     assert lambdas.package_sha(current) == live(moto)[API]["sha"]
     assert release_parameter(moto) == installed.head
@@ -638,8 +644,8 @@ def test_going_back_is_said_on_the_screen_when_it_is_allowed(
         ssm.put_parameter(Name=RELEASE, Value=installed.base, Type="String", Overwrite=True)
     screen = done.output.replace("\r", "")
     assert (
-        f"I am going back, because you passed --allow-older: the worker release from "
-        f"{installed.head[:12]}, to {earlier[:12]}. Older code may not read what newer code wrote."
+        f"Going back, because you passed --allow-older: the worker release from "
+        f"{installed.head[:12]}. Older code may not read what newer code wrote."
     ) in screen
 
 
@@ -654,10 +660,10 @@ def test_a_commit_this_checkout_lacks_is_not_called_going_back_on_the_screen(
     finally:
         ssm.put_parameter(Name=RELEASE, Value=installed.base, Type="String", Overwrite=True)
     screen = done.output.replace("\r", "")
-    assert "I am going back" not in screen
+    assert "Going back" not in screen
     assert (
         "This checkout does not hold 000000000000, which the worker release runs, so I can't "
-        f"tell whether moving it to {installed.head[:12]} goes back. --allow-older moves it anyway."
+        "tell whether this goes back. --allow-older moves it anyway."
     ) in screen
 
 
@@ -666,9 +672,8 @@ def test_a_function_whose_code_was_not_recorded_says_so_before_the_yes(
 ) -> None:
     rewind(installed)
     done = update(installed, answer="no")
-    assert "I can't tell which commit the token function and the lifecycle function" in done.output
-    assert "might run newer code than" in done.output
-    assert "could take them backwards" in done.output
+    assert "commit unknown ->" in done.output
+    assert "A part with an unknown commit could be running newer code than this." in done.output
 
 
 def test_an_alias_moved_by_something_else_stops_the_update_with_a_clear_sentence(
@@ -721,7 +726,7 @@ def test_a_function_killed_between_its_alias_move_and_its_check_is_found_and_has
     assert "Nothing to change" not in out
     assert "Type yes" not in out
     assert written == [], written
-    assert f"Token function {TOKEN}: FAILING its check" in out
+    assert "  Token function      FAILING its check" in out
     assert "running update again would change nothing" in out
     command = (
         f"aws lambda update-alias --function-name {TOKEN} --name live --function-version "

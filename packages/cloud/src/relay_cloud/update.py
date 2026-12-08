@@ -242,7 +242,6 @@ def _worker(seen: install.Install, head: str) -> Worker | None:
 def _apply_infra(
     run: Run, packages: Mapping[str, Path], previewed: Plan, s3: Any
 ) -> dict[str, Any]:
-    say("Uploading the API package and the token function's package.")
     key, version = artifacts.upload(s3, run.bucket, packages[API], run.account)
     broker_key, broker_version = artifacts.upload(
         s3, run.bucket, packages[BROKER], run.account, name="relay-broker"
@@ -258,7 +257,7 @@ def _apply_infra(
     out = run.layout.root / "platform.tfplan"
     shown = runner.plan(variables, out, lock=True, what="planning the update")
     plans.require_same(previewed, plans.summarize(shown))
-    say("Applying the plan.")
+    say("Applying the infrastructure changes.")
     runner.apply(out, what="applying the plan")
     run.layout.harden()
     return runner.outputs()
@@ -289,7 +288,7 @@ def _release_step(run: Run, ssm: Any, head: str, write: bool) -> bool:
     if not write:
         return False
     worker_release.write(ssm, head)
-    say(f"Worker: {worker_release.PARAMETER} is now {head[:12]}.")
+    say(f"Worker release set to {head[:12]}.")
     _stop(run, "worker")
     return True
 
@@ -398,7 +397,7 @@ def _move_functions(
             held.reraise()
             if failure is not None:
                 raise failure
-            say(f"{part.label} {item.name}: now serves version {moved[item.name][0].version}.")
+            say(f"{part.label} moved to {head[:12]}.")
         _stop(run, part.resource)
 
 
@@ -514,14 +513,10 @@ def _update(
         seen.bucket.name,
         _worker(seen, head),
     )
-    say(
-        "Building the API package, the token function's package and the dashboard. "
-        "This changes nothing in AWS."
-    )
+    say("Building and planning. This changes nothing in AWS.")
     reuse = bool(stand_in and stand_in.reuse_build)
     packages = {key: packager(root, plain, reuse=reuse) for key, packager in PACKAGERS.items()}
     dist = build.build_dashboard(root, plain, reuse=reuse)
-    say("Planning. This only reads.")
     plan, _ = preview.plan_platform(run, packages[API], packages[BROKER], state=seen.state)
     plans.refuse_removals(plan)
     outputs = run.tofu("platform").outputs()
@@ -547,7 +542,6 @@ def _update(
         installed,
         plan,
         before,
-        {k: p.stat().st_size for k, p in packages.items()},
         going_back,
         tuple(
             f.part.label.lower() if f.part.resource != "api" else f.part.label
