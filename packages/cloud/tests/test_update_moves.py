@@ -53,7 +53,7 @@ def test_the_screen_lists_every_change_and_a_no_changes_nothing(installed: Insta
     )
     assert "Dashboard           1 file" in screen
     assert (
-        "The worker isn't started, and your keys, GitHub App and settings stay as they are."
+        "The worker isn't started, and your keys, GitHub App and answers stay as they are."
         in screen
     )
     assert "This adds no monthly cost." in screen

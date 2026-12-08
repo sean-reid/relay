@@ -5,6 +5,7 @@ two, with its own health probe and rollback for a function that has a URL."""
 import base64
 import contextlib
 import hashlib
+import http.client
 import importlib
 import io
 import json
@@ -151,7 +152,7 @@ def _health(url: str | None) -> str | None:
             body = reply.read(4096)
     except urllib.error.HTTPError as error:
         return f"/health answered HTTP {error.code}"
-    except (urllib.error.URLError, OSError) as error:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
         raise UnaskedError(f"I couldn't reach /health ({type(error).__name__})") from None
     try:
         found = json.loads(body)

@@ -7,7 +7,9 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 
+import boto3
 import pytest
+from botocore.stub import Stubber
 from typer.testing import CliRunner
 
 from relay_cloud import ancestry, build, commits, lambdas, update
@@ -264,7 +266,7 @@ I will bring this install to commit {HEAD[:12]} of main.
 
 A part with an unknown commit could be running newer code than this.
 Each function is checked after it moves and put back if the check fails.
-The worker isn't started, and your keys, GitHub App and settings stay as they are.
+The worker isn't started, and your keys, GitHub App and answers stay as they are.
 This adds no monthly cost.
 
 Nothing has been changed in AWS so far."""
@@ -461,3 +463,70 @@ def test_up_says_which_parts_are_from_another_commit_and_what_to_run() -> None:
     assert (
         "Run `uv run relay-cloud update` first, then run `uv run relay-cloud up` again." in refused
     )
+
+
+def test_a_settings_file_that_is_the_only_thing_behind_still_gets_its_row() -> None:
+    done = survey(behind=False)
+    only = Survey(done.functions, done.site, Machine(HEAD, None, BASE))
+    shown = render(Facts("1", "r", None, "c", HEAD, Plan({}, {}), only))
+    assert f"  Settings file       notes that the worker takes release {HEAD[:12]}" in shown
+    assert "your keys, GitHub App and answers stay as they are" in shown
+
+
+def test_a_function_that_fails_or_could_not_be_checked_is_named_before_the_yes() -> None:
+    broken = function("broker", "2", current=True)
+    broken = Function(
+        broken.part, broken.name, broken.served, True, False, "it raised an error", HEAD, HEAD
+    )
+    silent = function("notify", "2", current=True)
+    silent = Function(
+        silent.part,
+        silent.name,
+        silent.served,
+        True,
+        False,
+        None,
+        HEAD,
+        HEAD,
+        "I couldn't invoke it",
+    )
+    moving = function("api", "1", current=False)
+    found = Survey((broken, silent, moving), Site(0, 0, False), Machine(HEAD, None, HEAD))
+    shown = render(Facts("1", "r", None, "c", HEAD, Plan({}, {}), found))
+    assert (
+        "The token function runs this commit but fails its check (it raised an error). This "
+        "update won't repair it."
+    ) in shown
+    assert (
+        "The notify function could not be checked (I couldn't invoke it). This update won't "
+        "change that."
+    ) in shown
+    assert "  API                 commit unknown -> " in shown
+
+
+def test_an_unknown_cost_is_not_called_no_cost() -> None:
+    odd = Plan({"aws_odd_thing.x": ("update",)}, {"aws_odd_thing.x": "aws_odd_thing"}, {}, {})
+    shown = render(Facts("1", "r", None, "c", HEAD, odd, survey(behind=True)))
+    assert "This adds no monthly cost." not in shown
+    assert "Cost not known for: aws_odd_thing." in shown
+    quiet = render(Facts("1", "r", None, "c", HEAD, Plan({}, {}), survey(behind=True)))
+    assert "This adds no monthly cost." in quiet
+
+
+def test_a_check_that_fails_twice_and_then_passes_is_a_pass() -> None:
+    lam = boto3.client(
+        "lambda", region_name="us-west-2", aws_access_key_id="x", aws_secret_access_key="x"
+    )
+    with Stubber(lam) as stub:
+        for _ in range(2):
+            stub.add_client_error("get_function_configuration", "TooManyRequestsException")
+        stub.add_response(
+            "get_function_configuration", {"State": "Active", "LastUpdateStatus": "Successful"}
+        )
+        assert lambdas.checked(lam, "notify", "relay-notify", None, pause=0) is None
+        stub.assert_no_pending_responses()
+    with Stubber(lam) as stub:
+        for _ in range(3):
+            stub.add_client_error("get_function_configuration", "TooManyRequestsException")
+        with pytest.raises(lambdas.UnaskedError, match="TooManyRequestsException"):
+            lambdas.checked(lam, "notify", "relay-notify", None, pause=0)

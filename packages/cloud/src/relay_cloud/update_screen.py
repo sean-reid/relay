@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from relay_cloud.costs import cost_lines
+from relay_cloud.costs import KNOWN, cost_lines
 from relay_cloud.plans import Plan
 from relay_cloud.survey import Function, Site, Survey
 
@@ -84,7 +84,9 @@ def changes(facts: Facts) -> list[str]:
     """What there is to do. Empty when every part is already at the commit."""
     found = rows(facts)
     if facts.survey.machine.recorded != facts.head:
-        found.append(_row("Settings file", f"records release {facts.head[:12]}"))
+        found.append(
+            _row("Settings file", f"notes that the worker takes release {facts.head[:12]}")
+        )
     return found
 
 
@@ -105,12 +107,22 @@ def _warnings(facts: Facts) -> list[str]:
         lines.append(facts.gone)
     if facts.unknown:
         lines.append("A part with an unknown commit could be running newer code than this.")
+    for item in failing(facts.survey):
+        lines.append(
+            f"The {_name(item)} runs this commit but fails its check ({item.problem}). This "
+            "update won't repair it."
+        )
+    for item in unchecked(facts.survey):
+        lines.append(
+            f"The {_name(item)} could not be checked ({item.unasked}). This update won't change that."
+        )
     if any(item.moves for item in facts.survey.functions):
         lines.append("Each function is checked after it moves and put back if the check fails.")
     lines.append(
-        "The worker isn't started, and your keys, GitHub App and settings stay as they are."
+        "The worker isn't started, and your keys, GitHub App and answers stay as they are."
     )
-    if facts.plan.of("create"):
+    unknown_cost = any(kind not in KNOWN for kind in facts.plan.types.values())
+    if facts.plan.of("create") or unknown_cost:
         lines += ["Cost:", *[f"  {line}" for line in cost_lines([facts.plan])]]
     else:
         lines.append("This adds no monthly cost.")
@@ -129,7 +141,7 @@ def render(facts: Facts) -> str:
         lines.append("This install has no worker machine.")
     lines += [
         "",
-        *rows(facts),
+        *changes(facts),
         "",
         *_warnings(facts),
         "",

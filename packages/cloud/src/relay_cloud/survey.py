@@ -91,7 +91,7 @@ def _function(
     current = commits.is_current(served.sha, lambdas.package_sha(package), record, head)
     pending = republish.pending(run.connection, name)
     problem = unasked = None
-    if check:
+    if check and current and not pending:
         try:
             problem = lambdas.checked(run.connection.client("lambda"), part.resource, name, api_url)
         except lambdas.UnaskedError as error:

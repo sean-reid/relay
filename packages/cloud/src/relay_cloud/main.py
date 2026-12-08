@@ -184,6 +184,6 @@ def update_command(
 ) -> None:
     """Bring an install to this checkout's commit.
 
-    The token function, the lifecycle and notify functions, the API, the dashboard and the worker's release all move to that one commit. It shows every change and changes nothing until you type yes at a terminal. The functions that read a run's manifest move before the API, which is the only way one gets in, and the worker's release is set just before the API; each function is checked after it moves and put back if the check fails. It never starts, stops or replaces the worker machine, and refuses while it is running: the worker takes the new release the next time it starts. The commit must be on the public repository's main. Run it again after any failure and it carries on.
+    It moves the functions, the dashboard and the worker's release to that one commit. It shows every change and asks first: nothing changes until you type yes at a terminal. It refuses while the worker machine is awake, and it never starts or stops it. A function that fails its check after it moves is put back. If it stops, run it again and it carries on. It won't go back to an older commit unless you pass --allow-older. The commit must be on the public repository's main.
     """
     raise typer.Exit(run_update(UpdateOptions(profile, region, name_prefix, allow_older)))

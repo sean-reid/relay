@@ -59,7 +59,7 @@ def machine_state(connection: Connection, instance_id: str) -> str:
         found = connection.client("ec2").describe_instances(InstanceIds=[instance_id])
         return str(found["Reservations"][0]["Instances"][0]["State"]["Name"])
     except ClientError as error:
-        if str(error.response.get("Error", {}).get("Code", "")).startswith("InvalidInstanceID"):
+        if error.response.get("Error", {}).get("Code") == "InvalidInstanceID.NotFound":
             return "terminated"
         raise CloudError(
             f"I couldn't read whether the worker machine {instance_id} is running."
