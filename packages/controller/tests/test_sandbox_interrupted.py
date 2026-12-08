@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from relay_controller import container, sandbox_net
+from relay_controller import container, container_start, sandbox_net
 from relay_controller.container import DockerSandbox
 from relay_controller.dockerio import SandboxError, docker, remove
 
@@ -372,3 +372,25 @@ def test_closing_the_gateway_half_way_removes_everything(
     assert list(state.glob("container-*"))
     gateway.gen.close()
     assert left(state) == []
+
+
+def test_an_interrupt_that_leaves_the_clients_lock_held_still_ends_the_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Interrupted(subprocess.Popen[bytes]):
+        def wait(self, timeout: float | None = None) -> int:
+            if timeout == 600:
+                self._waitpid_lock.acquire()  # type: ignore[attr-defined]
+                raise KeyboardInterrupt("the stop")
+            assert timeout is not None, "a wait without a limit never returns now"
+            return super().wait(timeout)
+
+    client = tmp_path / "docker"
+    client.write_text("#!/bin/sh\nexec sleep 60\n")
+    client.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    monkeypatch.setattr(container_start, "KILLED_SECONDS", 0.2)
+    monkeypatch.setattr(container_start, "docker", fake([]))
+    monkeypatch.setattr(subprocess, "Popen", Interrupted)
+    with pytest.raises(KeyboardInterrupt, match="the stop"):
+        container_start.start("x", 600, tmp_path / "log", 1000)

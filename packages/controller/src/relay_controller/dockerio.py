@@ -105,10 +105,12 @@ def remove(
 
     `after` is the exception that leaves the block this runs in, None on a normal exit. An error
     in the removal never replaces it, and neither does a later interrupt replace an interrupt;
-    an interrupt does replace an ordinary exception, so that a request to stop is not lost. `creating` says a create of the object was asked for
-    and has not returned. A client that was cut short leaves the daemon to finish it, so the
-    removal is repeated until it removes something or SETTLE_SECONDS pass. `run` is the caller's
-    own `docker`, so that a caller whose docker is replaced has its removals replaced too."""
+    an interrupt does replace an ordinary exception, so that a request to stop is not lost.
+
+    `creating` says a create of the object was asked for and has not returned. A client that was
+    cut short leaves the daemon to finish it, so the removal is repeated until it removes
+    something or SETTLE_SECONDS pass. `run` is the caller's own `docker`, so that a caller whose
+    docker is replaced has its removals replaced too."""
     ask = run or docker
     retry = creating and after is not None and was_cut(after)
     deadline = time.monotonic() + SETTLE_SECONDS
