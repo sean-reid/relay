@@ -50,7 +50,7 @@ def test_the_figures_are_the_gateways_reservations() -> None:
     assert PROMPT_ALLOWANCE_TOKENS == 12_000
     assert least_usd(STANDARD_CODE) == Decimal("0.35")
     assert least_usd(GROUNDED_WRITING) == Decimal("0.19")
-    assert least_usd(SMALL_CODE) == Decimal("0.0475")
+    assert least_usd(SMALL_CODE) == Decimal("0.0875")
     assert least_usd(TOP_CODE) == Decimal("0.70")
     assert set(DEFAULT_ROUTES) == {STANDARD_CODE, GROUNDED_WRITING, SMALL_CODE, TOP_CODE}
 

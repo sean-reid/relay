@@ -28,7 +28,7 @@ USD = 1_000_000_000
 TABLE = {
     "standard-code@1": ("claude-sonnet-5-5", "medium", 60, 32_000),
     "grounded-writing@1": ("claude-sonnet-5-5", "medium", 60, 16_000),
-    "small-code@1": ("claude-haiku-5-5", "medium", 60, 16_000),
+    "small-code@1": ("claude-haiku-5-5", "medium", 60, 32_000),
     "top-code@1": ("claude-opus-5-5", "high", 120, 32_000),
 }
 
@@ -115,15 +115,15 @@ def test_one_top_request_reserves_its_whole_output_ceiling_at_the_output_price()
 
 def test_the_month_floor_is_the_cheapest_routes_reservation() -> None:
     catalog = load_catalog()
-    small = reservation_nanos(0, 16_000, catalog.price("claude-haiku-5-5"))
-    assert small == 40_000_000
+    small = reservation_nanos(0, 32_000, catalog.price("claude-haiku-5-5"))
+    assert small == 80_000_000
     assert least_request(DEFAULT_ROUTES) == small
 
 
 def test_the_routes_output_maxima() -> None:
     maxima = {policy: route.max_output_tokens for policy, route in DEFAULT_ROUTES.items()}
     assert maxima == {
-        "small-code@1": 16_000,
+        "small-code@1": 32_000,
         "standard-code@1": 32_000,
         "top-code@1": 32_000,
         "grounded-writing@1": 16_000,
