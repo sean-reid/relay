@@ -12,6 +12,8 @@ from relay_cloud.prompts import warn
 from relay_cloud.standin import StandIn
 from relay_cloud.status import StatusOptions, status
 from relay_cloud.steps import Options, up
+from relay_cloud.update import Options as UpdateOptions
+from relay_cloud.update import update
 
 app = typer.Typer(
     no_args_is_help=True, add_completion=False, help=__doc__, pretty_exceptions_show_locals=False
@@ -45,6 +47,10 @@ UP_CARRY_ON = "Whatever finished stays finished. Run me again and I'll carry on.
 
 def run_command(options: Options, stand_in: StandIn | None = None) -> int:
     return _guarded(lambda: up(options, stand_in=stand_in), UP_CARRY_ON)
+
+
+def run_update(options: UpdateOptions, stand_in: StandIn | None = None) -> int:
+    return _guarded(lambda: update(options, stand_in=stand_in), UP_CARRY_ON)
 
 
 def run_status(options: StatusOptions, stand_in: StandIn | None = None) -> int:
@@ -161,3 +167,23 @@ def status_command(
     AWS could not be read well enough to tell.
     """
     raise typer.Exit(run_status(StatusOptions(profile, region, name_prefix)))
+
+
+@app.command("update")
+def update_command(
+    profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
+    region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
+    name_prefix: Annotated[str, typer.Option(help="Prefix of the install's names.")] = "relay",
+    allow_older: Annotated[
+        bool,
+        typer.Option(
+            help="Go to this checkout's commit even when it is older than the commit the "
+            "install runs, or the install's commit is not in this checkout."
+        ),
+    ] = False,
+) -> None:
+    """Bring an install to this checkout's commit.
+
+    The API, the token function, the other functions, the dashboard and the worker's release all move to that one commit. It shows every change and changes nothing until you type yes at a terminal. It never starts, stops or replaces the worker machine: the worker takes the new release the next time it starts. The commit must be on the public repository's main. Run it again after any failure and it carries on.
+    """
+    raise typer.Exit(run_update(UpdateOptions(profile, region, name_prefix, allow_older)))
