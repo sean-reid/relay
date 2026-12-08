@@ -111,8 +111,8 @@ def _state(install: Install, inventory: Inventory) -> None:
             )
 
 
-def _names(install: Install, state: str) -> None:
-    held = existing.recorded(state)
+def _names(install: Install, state: str, accepted: frozenset[tuple[str, str]]) -> None:
+    held = existing.recorded(state) | accepted
     unrecorded = [label for kind, key, label in install.found.owned() if (kind, key) not in held]
     if unrecorded:
         raise CloudError(
@@ -125,7 +125,7 @@ def _names(install: Install, state: str) -> None:
         )
 
 
-def verify(install: Install) -> Inventory:
+def verify(install: Install, listed: frozenset[tuple[str, str]] = frozenset()) -> Inventory:
     """The inventory of the install's state when every check passes, else a CloudError."""
     require_bucket(install)
     if install.state is None:
@@ -136,7 +136,7 @@ def verify(install: Install) -> Inventory:
         )
     inventory = parse(install.state)
     _state(install, inventory)
-    _names(install, install.state)
+    _names(install, install.state, frozenset() if inventory.resources else listed)
     return inventory
 
 

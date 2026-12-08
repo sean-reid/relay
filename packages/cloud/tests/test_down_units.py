@@ -269,6 +269,11 @@ def screen(**changes: Any) -> str:
         "resuming": None,
         "cancelled_on": None,
         "state_bucket": "relay-tfstate-ab12cd34ef56",
+        "stored_keys": (
+            "/relay/secrets/provider-api-key",
+            "/relay/secrets/typesafe-api-key",
+            "/relay/secrets/pushover-api-token",
+        ),
     }
     return down_screen.render(down_screen.Facts(**{**found, **changes}))
 
@@ -757,7 +762,10 @@ def test_the_screen_says_what_happens_to_the_apps_key_and_where_the_app_is() -> 
 
     url = "https://github.com/settings/apps/relay-bot"
     removing = screen(app=Choice(True, False, "relay-bot", url))
-    assert f"{KEYS}, and the GitHub App's key." in removing
+    assert (
+        "the model provider key, the routing key, the Pushover keys and the GitHub App's key."
+        in removing
+    )
     assert "stays in AWS" not in removing
     assert (
         f"  The GitHub App 'relay-bot' on GitHub. relay can't delete it. Its settings: {url}\n"
@@ -766,6 +774,17 @@ def test_the_screen_says_what_happens_to_the_apps_key_and_where_the_app_is() -> 
     keeping = screen(app=Choice(True, True, "relay-bot", url))
     assert f"{KEYS}.\n" in keeping
     assert "The GitHub App's key stays in AWS, as you asked." in keeping
+
+
+def test_the_screen_lists_only_the_keys_that_are_stored_and_a_changed_settings_file() -> None:
+    only = screen(stored_keys=("/relay/secrets/typesafe-api-key",))
+    assert "Parameter Store: the routing key." in only
+    assert "model provider key" not in only
+    assert "Pushover" not in only
+    none = screen(stored_keys=())
+    assert "The keys relay uses" not in none
+    assert "left alone" not in none
+    assert "A settings file you changed is left alone." in screen(env_changed=True)
 
 
 def test_down_is_in_the_help_and_has_the_flag_for_the_apps_key() -> None:

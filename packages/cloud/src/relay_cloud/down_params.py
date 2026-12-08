@@ -48,10 +48,12 @@ def remove(ssm: Any, keep_app_key: bool) -> list[str]:
     stack = [n for n in present if n.startswith(STACK_PATHS)]
     if stack:
         raise CloudError(
-            f"There are still parameters under {', '.join(STACK_PATHS)} ({', '.join(stack[:3])}"
-            f"{', ...' if len(stack) > 3 else ''}), which the removal did not make. They belong "
-            "to another install in this account, so I left the keys under /relay/secrets/ "
-            "alone. Nothing else of this install is left in AWS but the state bucket."
+            f"There are still parameters under {' and '.join(STACK_PATHS)} "
+            f"({', '.join(stack[:3])}{', ...' if len(stack) > 3 else ''}). The removal did not "
+            "make them, so the keys under /relay/secrets/ may belong to whatever did, and I left "
+            "them. If those parameters are left from this install, delete them and run me "
+            "again. If they are another install's, delete the keys you want gone yourself, "
+            "and I will not touch them."
         )
     wanted = [n for n in removable(keep_app_key) if n in present]
     for start in range(0, len(wanted), BATCH):

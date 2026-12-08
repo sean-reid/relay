@@ -6,6 +6,9 @@ from datetime import datetime
 from relay_cloud.down_app import Choice
 from relay_cloud.down_read import Count, History
 
+PROVIDER = "/relay/secrets/provider-api-key"
+ROUTING = "/relay/secrets/typesafe-api-key"
+PUSHOVER = ("/relay/secrets/pushover-api-token", "/relay/secrets/pushover-user-key")
 LOGOUT = "uv run agentctl logout"
 
 
@@ -28,6 +31,8 @@ class Facts:
     cancelled_on: str | None
     state_bucket: str
     app: Choice = field(default_factory=Choice)
+    stored_keys: tuple[str, ...] = ()
+    env_changed: bool = False
 
 
 def size(number: int) -> str:
@@ -72,6 +77,21 @@ def _who(facts: Facts) -> str:
     if facts.from_environment:
         return "Credentials: from the environment. "
     return ""
+
+
+def _keys(facts: Facts) -> str:
+    stored = set(facts.stored_keys)
+    names = [
+        text
+        for text, found in (
+            ("the model provider key", PROVIDER in stored),
+            ("the routing key", ROUTING in stored),
+            ("the Pushover keys", bool(stored & set(PUSHOVER))),
+            ("the GitHub App's key", facts.app.stored and not facts.app.keep),
+        )
+        if found
+    ]
+    return _list(names)
 
 
 def _github(app: Choice) -> str:
@@ -136,17 +156,13 @@ def render(facts: Facts) -> str:
         lines.append(f"{_first(_list(serving))}.")
     if watching:
         lines.append(f"{_first(_list(watching, comma=True))}.")
-    keys = (
-        "The keys relay uses in Parameter Store: the model provider key, the routing key and "
-        "the Pushover keys"
-    )
-    if facts.app.stored and not facts.app.keep:
-        keys += ", and the GitHub App's key"
-    lines += [
-        f"{keys}.",
-        "The files of this install under ~/.relay on this computer.",
-        f"The state bucket {facts.state_bucket}, last.",
-    ]
+    keys = _keys(facts)
+    if keys:
+        lines.append(f"The keys relay uses in Parameter Store: {keys}.")
+    files = "The files of this install under ~/.relay on this computer."
+    if facts.env_changed:
+        files += " A settings file you changed is left alone."
+    lines += [files, f"The state bucket {facts.state_bucket}, last."]
     out += ["This will delete, for good:", *(f"  {line}" for line in lines)]
     out.append("")
     if facts.app.stored and facts.app.keep:

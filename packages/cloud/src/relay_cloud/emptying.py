@@ -82,3 +82,47 @@ def empty(s3: Any, bucket: str, account: str, keep: frozenset[str] = frozenset()
             "deleted stays deleted. Run me again."
         ) from None
     return deleted
+
+
+def delete_versions_oldest_first(s3: Any, bucket: str, account: str, key: str) -> int:
+    """Deletes every version of one key, the oldest first and the current one last, so that a
+    run cut anywhere leaves a key whose current version is the one it had when it began."""
+    versions: list[dict[str, Any]] = []
+    after: dict[str, str] = {}
+    try:
+        while True:
+            page = s3.list_object_versions(
+                Bucket=bucket, Prefix=key, MaxKeys=BATCH, ExpectedBucketOwner=account, **after
+            )
+            versions += [
+                {"VersionId": item["VersionId"], "At": item["LastModified"]}
+                for item in (*page.get("Versions", []), *page.get("DeleteMarkers", []))
+                if item["Key"] == key
+            ]
+            if not page.get("IsTruncated"):
+                break
+            after = {
+                "KeyMarker": page["NextKeyMarker"],
+                "VersionIdMarker": page["NextVersionIdMarker"],
+            }
+        versions.sort(key=lambda item: item["At"], reverse=True)
+        for item in reversed(versions):
+            s3.delete_object(
+                Bucket=bucket,
+                Key=key,
+                VersionId=item["VersionId"],
+                ExpectedBucketOwner=account,
+            )
+    except ClientError as error:
+        if _code(error) in ABSENT:
+            return 0
+        raise CloudError(
+            f"S3 refused while I deleted {key} from {bucket} ({_code(error)}). What was deleted "
+            "stays deleted. Allow the profile to delete object versions and run me again."
+        ) from None
+    except BotoCoreError as error:
+        raise CloudError(
+            f"I couldn't reach S3 while I deleted {key} from {bucket} ({type(error).__name__}). "
+            "Run me again."
+        ) from None
+    return len(versions)

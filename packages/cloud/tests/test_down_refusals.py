@@ -458,8 +458,8 @@ def test_a_removal_with_an_empty_state_leaves_the_keys_of_another_install_alone(
             s3.delete_object(Bucket=name, Key=found["Key"], VersionId=found["VersionId"])
         s3.delete_bucket(Bucket=name)
     assert done.code == 1, done.output
-    assert "belong to another install in this account" in done.output
-    assert written == []
+    assert "may belong to whatever did" in done.output
+    assert written == [("PUT", "removing.json")]
     assert taken
     assert set(down_params.names(installed.moto.client("ssm"))) >= {
         "/relay/config/table_name",

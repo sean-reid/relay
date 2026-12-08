@@ -175,7 +175,7 @@ def look(
     after a pause, because they are slow to disappear."""
     left: list[str] = []
     kinds = 0
-    slow = [ident for kind, ident in things if kind in SLOW]
+    slow = [ident for kind, ident in things if kind in SLOW and ident]
     for attempt in range(ATTEMPTS):
         left, kinds = _aws_things(connection, account, things)
         if not any(ident in text for ident in slow for text in left) or attempt + 1 == ATTEMPTS:

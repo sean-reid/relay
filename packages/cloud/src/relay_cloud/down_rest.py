@@ -2,10 +2,12 @@
 this install's files on the computer, the check of what is left in AWS, and the state bucket
 last. Each step does what is still there to do, so a run that stopped anywhere is run again.
 
-The state bucket goes in three parts, so that a rerun finds its way after any of them: every
-object but the settings and the marker; the settings; the marker; then the bucket. While the
-marker is there it says whose removal this is. With no marker and an empty bucket of the derived
-name there is nothing left to say, and the bucket is deleted."""
+Every part writes a claim to the marker first, which fails if another run or an `up` has gone on
+since this run read it, so a run that waited cannot delete what a later install made. While the
+marker is there `up` refuses. The bucket goes in parts: everything but the state, the settings
+and the marker; the state, oldest version first, so that a cut leaves the empty state or none;
+the settings; the marker; then the bucket. Once the marker is gone nothing is emptied: the bucket
+is deleted only if it is empty, and a bucket that is not is left."""
 
 import shutil
 from collections.abc import Callable
@@ -15,16 +17,15 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from relay_cloud import down_check, down_params, emptying, envfile
+from relay_cloud import down_check, down_params, emptying, envfile, removal
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.layout import Layout
 from relay_cloud.prompts import say
-from relay_cloud.removal import Marker
-from relay_cloud.settings import KEY, REMOVING_KEY
+from relay_cloud.removal import Held, Marker
+from relay_cloud.settings import KEY, REMOVING_KEY, STATE_KEY
 
 LOGOUT = "uv run agentctl logout"
-GITHUB_APPS = "https://github.com/settings/apps"
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,17 @@ class Target:
         return Layout.for_target(self.base, self.account, self.region, self.prefix).root
 
 
+class _Claim:
+    def __init__(self, target: Target, held: Held) -> None:
+        self.target, self.held, self.token = target, held, removal.new_token()
+
+    def next(self) -> None:
+        t = self.target
+        self.held = removal.claim(
+            t.connection.client("s3"), t.bucket, t.account, self.held, self.token, deleting=True
+        )
+
+
 def _files(target: Target, marker: Marker) -> None:
     gone, left = envfile.remove(marker.cli_env, target.base, target.tag)
     for path in gone:
@@ -62,6 +74,12 @@ def _delete_bucket(target: Target) -> None:
         s3.delete_bucket(Bucket=target.bucket, ExpectedBucketOwner=target.account)
     except ClientError as error:
         code = str(error.response.get("Error", {}).get("Code"))
+        if code == "BucketNotEmpty":
+            raise CloudError(
+                f"The state bucket {target.bucket} is not empty: something was written to it "
+                "after the removal's marker was deleted, so it may be a new install's. I left "
+                "it and everything in it."
+            ) from None
         if code not in down_check.GONE:
             raise CloudError(
                 f"S3 would not delete the state bucket {target.bucket} ({code}). Everything else "
@@ -73,16 +91,17 @@ def _delete_bucket(target: Target) -> None:
         ) from None
 
 
-def _bucket(target: Target, stop: Callable[[str], None]) -> None:
-    """Every object but the settings and the marker, then the settings, then the marker."""
+def _bucket(target: Target, claim: _Claim, stop: Callable[[str], None]) -> None:
     s3 = target.connection.client("s3")
-    say(f"Deleting the state bucket {target.bucket}, last.")
-    emptying.empty(s3, target.bucket, target.account, frozenset({KEY, REMOVING_KEY}))
+    name, account = target.bucket, target.account
+    say(f"Deleting the state bucket {name}, last.")
+    claim.next()
+    emptying.empty(s3, name, account, frozenset({STATE_KEY, KEY, REMOVING_KEY}))
     stop("objects")
-    emptying.empty(s3, target.bucket, target.account, frozenset({REMOVING_KEY}))
-    stop("settings")
-    emptying.empty(s3, target.bucket, target.account)
-    stop("marker")
+    for key, step in ((STATE_KEY, "state"), (KEY, "settings"), (REMOVING_KEY, "marker")):
+        claim.next()
+        emptying.delete_versions_oldest_first(s3, name, account, key)
+        stop(step)
     _delete_bucket(target)
     stop("bucket")
 
@@ -103,13 +122,8 @@ def _still_there(target: Target) -> bool:
     )
 
 
-def _closing(target: Target, kinds: int, marker: Marker | None) -> None:
-    say("")
-    say(
-        f"Removed. I checked {kinds} kinds of thing in account {target.account} and found "
-        "nothing left."
-    )
-    if marker is not None and marker.app_url:
+def _app(marker: Marker) -> None:
+    if marker.app_url:
         which = f"The GitHub App '{marker.app_name}'" if marker.app_name else "The GitHub App"
         say(
             f'{which} is still on GitHub. To delete it, or to make a new key for "Use an App I '
@@ -117,16 +131,39 @@ def _closing(target: Target, kinds: int, marker: Marker | None) -> None:
         )
         if marker.keep_app_key:
             say("Its key is still in Parameter Store, so the next relay-cloud up reuses it.")
+
+
+def _closing(target: Target, kinds: int) -> None:
+    say("")
+    say(
+        f"Removed. I checked {kinds} kinds of thing in account {target.account} and found "
+        "nothing left."
+    )
     say(f"Your sign-in on this computer is still saved. Run `{LOGOUT}` to remove it.")
 
 
-def finish(target: Target, marker: Marker, stop: Callable[[str], None]) -> bool:
+def finish(target: Target, held: Held, stop: Callable[[str], None]) -> bool:
     """True when the check found nothing left and the state bucket is gone."""
+    try:
+        return _finish(target, held, stop)
+    except removal.MarkerChanged:
+        raise CloudError(
+            "The removal marker changed while I was finishing: another run of down, or an `up`, "
+            "has gone on from here, so I stopped before deleting anything more. Run "
+            "`uv run relay-cloud down` again to see what is left."
+        ) from None
+
+
+def _finish(target: Target, held: Held, stop: Callable[[str], None]) -> bool:
+    marker = held.marker
+    claim = _Claim(target, held)
     ssm = target.connection.client("ssm")
     say("Removing the keys that are not in the platform's state.")
+    claim.next()
     removed = down_params.remove(ssm, marker.keep_app_key)
     say(f"Removed {len(removed)} parameter{'' if len(removed) == 1 else 's'} from Parameter Store.")
     stop("parameters")
+    claim.next()
     _files(target, marker)
     stop("files")
     found = down_check.look(
@@ -136,18 +173,21 @@ def finish(target: Target, marker: Marker, stop: Callable[[str], None]) -> bool:
         say("")
         say(f"Not clean. Still in account {target.account}: {'; '.join(found.left)}.")
         say(
-            f"I kept the state bucket {target.bucket}. Run `uv run relay-cloud down` again "
-            "when they are gone."
+            f"I kept the state bucket {target.bucket}. Delete what is listed, and run "
+            "`uv run relay-cloud down` again."
         )
         return False
     stop("checked")
-    _bucket(target, stop)
+    claim.next()
+    _local(target)
+    stop("local")
+    _app(marker)
+    _bucket(target, claim, stop)
     if _still_there(target):
         say("")
         say(f"Not clean. The state bucket {target.bucket} is still there. Run me again.")
         return False
-    _local(target)
-    _closing(target, found.kinds + 1, marker)
+    _closing(target, found.kinds + 1)
     return True
 
 
@@ -158,28 +198,18 @@ def is_empty(s3: Any, bucket: str, account: str) -> bool:
     return not (found.get("Versions") or found.get("DeleteMarkers") or uploads.get("Uploads"))
 
 
-def finish_empty(target: Target, stop: Callable[[str], None]) -> bool:
-    """A bucket of the derived name that holds nothing: the last part of a removal that stopped
-    after its marker was deleted."""
-    s3 = target.connection.client("s3")
-    say(f"The state bucket {target.bucket} is empty. Deleting it.")
-    emptying.empty(s3, target.bucket, target.account)
-    _delete_bucket(target)
-    stop("bucket")
-    return _clean_up(target)
-
-
-def finish_local(target: Target) -> bool:
-    """The state bucket is gone and this install's files are not."""
-    return _clean_up(target)
-
-
-def _clean_up(target: Target) -> bool:
-    found = down_check.look(target.connection, target.account, target.prefix, [], True)
-    if not found.clean or _still_there(target):
-        say("")
-        say(f"Not clean. Still in account {target.account}: {'; '.join(found.left)}.")
-        return False
-    _local(target)
-    _closing(target, found.kinds + 1, None)
-    return True
+def left_alone(target: Target, bucket_exists: bool) -> None:
+    """What a rerun finds when the marker is gone: the end of a removal, or an `up` that has just
+    begun, and nothing can tell which. Nothing is emptied or deleted."""
+    if bucket_exists:
+        say(
+            f"The state bucket {target.bucket} is empty and has no removal marker. It may be the "
+            "end of a removal that stopped, or an `up` that has just made it, so I left it. An "
+            "empty bucket costs nothing. If no `up` is running, delete it in the S3 console."
+        )
+    else:
+        say(
+            f"There is no state bucket {target.bucket}, and the folder {target.root} is still "
+            "here. It may be left from a removal that stopped, or an `up` may have just made "
+            "it, so I left it. If no `up` is running, delete the folder."
+        )

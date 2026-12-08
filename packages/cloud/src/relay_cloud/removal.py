@@ -26,7 +26,14 @@ from relay_cloud.inventory import Inventory
 from relay_cloud.settings import REMOVING_KEY
 
 FORMAT = 1
-LOST = ("PreconditionFailed", "412", "ConditionalRequestConflict", "NoSuchKey", "404")
+LOST = (
+    "PreconditionFailed",
+    "412",
+    "ConditionalRequestConflict",
+    "NoSuchKey",
+    "NoSuchBucket",
+    "404",
+)
 UNSUPPORTED = ("NotImplemented", "InvalidArgument", "MethodNotAllowed", "XNotImplemented")
 
 
@@ -90,7 +97,7 @@ def read_held(s3: Any, bucket: str, account: str) -> Held | None:
     try:
         found = s3.get_object(Bucket=bucket, Key=REMOVING_KEY, ExpectedBucketOwner=account)
     except ClientError as error:
-        if _code(error) in ("NoSuchKey", "404"):
+        if _code(error) in ("NoSuchKey", "NoSuchBucket", "404"):
             return None
         raise CloudError(f"I couldn't read {REMOVING_KEY} from {bucket}.") from None
     except BotoCoreError:

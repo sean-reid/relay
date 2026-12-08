@@ -82,7 +82,7 @@ def test_cut_after_every_step_of_the_end_and_run_again_nothing_but_the_sign_in_i
     done = terminal.finish()
     assert done.code == 3, done.output
     assert "The GitHub App's key stays in AWS" not in shown
-    assert ", and the GitHub App's key.\n" in shown
+    assert " and the GitHub App's key.\n" in shown
     assert (
         f"The GitHub App 'relay-bot' on GitHub. relay can't delete it. Its settings: {github.url}/{APP_URL}"
         in shown
@@ -113,14 +113,24 @@ def test_cut_after_every_step_of_the_end_and_run_again_nothing_but_the_sign_in_i
 
     done = down(installed, stop="checked")
     assert done.code == 3, done.output
+    assert (home / "cloud" / tag).is_dir()
     assert keys(installed) != []
+
+    done = down(installed, stop="local")
+    assert done.code == 3, done.output
+    assert not (home / "cloud" / tag).exists()
+    assert (home / "cloud" / "plugins").is_dir()
 
     done = down(installed, stop="objects")
     assert done.code == 3, done.output
-    assert keys(installed) == [settings.KEY, settings.REMOVING_KEY]
+    assert keys(installed) == [settings.STATE_KEY, settings.KEY, settings.REMOVING_KEY]
     refused = run_without_terminal(installed.sandbox, ARGS, command="up")
     assert refused.code == 1, refused.output
     assert "A removal of this install is half done in account" in refused.output
+
+    done = down(installed, stop="state")
+    assert done.code == 3, done.output
+    assert keys(installed) == [settings.KEY, settings.REMOVING_KEY]
 
     done = down(installed, stop="settings")
     assert done.code == 3, done.output
@@ -130,21 +140,20 @@ def test_cut_after_every_step_of_the_end_and_run_again_nothing_but_the_sign_in_i
     assert done.code == 3, done.output
     assert keys(installed) == []
     assert not gone(installed)
+    assert "open " + github.url in done.output
 
-    done = down(installed, stop="bucket")
-    assert done.code == 3, done.output
-    assert "is empty. Deleting it." in done.output
-    assert gone(installed)
-    assert (home / "cloud" / tag).is_dir()
+    moto.forget_calls()
+    kept = down(installed)
+    assert kept.code == 1, kept.output
+    assert "is empty and has no removal marker" in kept.output
+    assert "An empty bucket costs nothing." in kept.output
+    assert not gone(installed)
+    assert moto.writes() == []
 
-    done = down(installed)
-    assert done.code == 0, done.output
-    assert f"Removed {home / 'cloud' / tag}." in done.output
-    assert "Removed. I checked " in done.output
-    assert f"in account {ACCOUNT} and found nothing left." in done.output
-    assert "Your sign-in on this computer is still saved." in done.output
-    assert not (home / "cloud" / tag).exists()
-    assert (home / "cloud" / "plugins").is_dir()
+    moto.client("s3").delete_bucket(Bucket=STATE_BUCKET)
+    again = down(installed)
+    assert again.code == 1
+    assert "there is no state bucket" in again.output
     assert (home / "auth" / "tokens").read_text() == "signed in"
     assert (home / "notes").read_text() == "mine"
     assert other.exists()
@@ -152,37 +161,46 @@ def test_cut_after_every_step_of_the_end_and_run_again_nothing_but_the_sign_in_i
         ["auth", "cloud", f"env.{tag}", "notes"]
     )
 
-    moto.forget_calls()
-    again = down(installed)
-    assert again.code == 1
-    assert "there is no state bucket" in again.output
-    assert moto.writes() == []
 
-
-def test_a_kept_key_stays_a_leftover_is_named_and_a_rerun_keeps_the_choice(
+def test_a_leftover_found_by_name_is_told_again_on_a_rerun_until_it_is_gone(
     stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory, github: FakeGitHub
 ) -> None:
     installed = prepared(stand_in_server, tmp_path_factory.mktemp("kept"), github)
     moto = installed.moto
     moto.beats = False
-    ssm = moto.client("ssm")
-    ssm.put_parameter(Name="/relay/secrets/other", Value="x", Type="SecureString")
+    home = installed.sandbox.home / ".relay"
+    tag = f"{ACCOUNT}-us-west-2-relay"
+    ssm, iam = moto.client("ssm"), moto.client("iam")
 
     stopped = run_without_terminal(
-        installed.sandbox, [*READ_ARGS, *CONFIRM, "--keep-github-app"], command="down"
+        installed.sandbox,
+        [*READ_ARGS, *CONFIRM, "--keep-github-app"],
+        stop_after="destroyed",
+        command="down",
     )
-    assert stopped.code == 1, stopped.output[-3000:]
+    assert stopped.code == 3, stopped.output[-3000:]
     assert "The GitHub App's key stays in AWS, as you asked." in stopped.output
-    assert "Not clean. Still in account" in stopped.output
-    assert "the parameter /relay/secrets/other" in stopped.output
-    assert f"I kept the state bucket {STATE_BUCKET}." in stopped.output
-    assert not gone(installed)
-    assert secrets(installed) == {*down_params.APP, "/relay/secrets/other"}
+    ssm.put_parameter(Name="/relay/secrets/other", Value="x", Type="SecureString")
+    iam.create_role(
+        RoleName="relay-api", AssumeRolePolicyDocument='{"Version":"2012-10-17","Statement":[]}'
+    )
+
+    for _ in range(2):
+        refused = down(installed)
+        assert refused.code == 1, refused.output[-3000:]
+        assert "Something else made it" not in refused.output
+        assert "Not clean. Still in account" in refused.output
+        assert "the IAM role relay-api" in refused.output
+        assert "the parameter /relay/secrets/other" in refused.output
+        assert f"I kept the state bucket {STATE_BUCKET}." in refused.output
+        assert not gone(installed)
+        assert secrets(installed) == {*down_params.APP, "/relay/secrets/other"}
     marker = installed.marker()
     assert marker is not None
     assert marker.keep_app_key is True
     assert marker.app_name == "relay-bot"
 
+    iam.delete_role(RoleName="relay-api")
     ssm.delete_parameter(Name="/relay/secrets/other")
     finished = down(installed)
     assert finished.code == 0, finished.output[-3000:]
@@ -194,3 +212,6 @@ def test_a_kept_key_stays_a_leftover_is_named_and_a_rerun_keeps_the_choice(
     )
     assert secrets(installed) == set(down_params.APP)
     assert gone(installed)
+    assert not (home / "cloud" / tag).exists()
+    assert (home / "cloud" / "plugins").is_dir()
+    assert not (home / "env").exists()
