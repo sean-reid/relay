@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from relay_controller import container, sandbox_labels, sandbox_net
-from relay_controller.dockerio import available, build_image, docker
+from relay_controller.dockerio import SandboxError, available, build_image, docker
 
 Run = Callable[..., tuple[int | None, str]]
 
@@ -144,6 +144,24 @@ def sandbox_ids() -> tuple[set[str], set[str]]:
 def leftovers() -> list[str]:
     containers, networks = sandbox_ids()
     return [*sorted(containers), *sorted(networks), *map(str, socket_directories())]
+
+
+def remove_leftovers() -> None:
+    """Remove what this session's own sandboxes left, so that a test that fails with them does
+    not fail the tests after it as well. Only objects with this session's label go, and a docker
+    that cannot be asked says nothing: the failure that matters is the test's."""
+    for command, remove in (
+        (("ps", "--all"), ("rm", "--force", "--volumes")),
+        (("network", "ls"), ("network", "rm")),
+    ):
+        try:
+            found = docker(*command, *OWN, "--format", "{{.ID}}").split()
+            for name in found:
+                docker(*remove, name, check=False)
+        except SandboxError:
+            continue
+    for path in socket_directories():
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def named_leftovers(pattern: str = SANDBOX_NAMES) -> list[str]:

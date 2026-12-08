@@ -22,6 +22,7 @@ class Finished:
     image: str | None = None
 
 
+KILLED_SECONDS = 10.0
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 
 
@@ -115,7 +116,10 @@ def start(name: str, timeout_seconds: float, log: Path, max_log_bytes: int) -> F
             if client.poll() is None:
                 docker("kill", name, check=False)
                 client.kill()
-                client.wait()
+                # An interrupt inside Popen.wait can leave its lock held, and then only a wait
+                # with a limit returns.
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    client.wait(timeout=KILLED_SECONDS)
             reader.join(30)
             client.stdout.close()
             if cut.is_set() and not failed.is_set():
