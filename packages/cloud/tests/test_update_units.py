@@ -8,7 +8,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from health_stand_in import Health
 from typer.testing import CliRunner
 
 from relay_cloud import ancestry, build, commits, lambdas, update
@@ -84,18 +83,6 @@ def test_a_code_hash_is_the_base64_of_the_zips_sha256(tmp_path: Path) -> None:
     package.write_bytes(b"not really a zip" * 200_000)
     expected = base64.b64encode(hashlib.sha256(package.read_bytes()).digest()).decode()
     assert lambdas.package_sha(package) == expected
-
-
-def test_the_apis_health_answer_is_read_for_its_version() -> None:
-    health = Health()
-    try:
-        assert lambdas.served_version(health.url) == "test"
-        health.status = 500
-        assert lambdas.served_version(health.url) is None
-        url = health.url
-    finally:
-        health.stop()
-    assert lambdas.served_version(url) is None
 
 
 @pytest.fixture
@@ -221,7 +208,7 @@ def survey(*, behind: bool, ran: str | None = BASE) -> Survey:
     )
     site = Site(3 if behind else 0, 1 if behind else 0, False)
     machine = Machine(BASE if behind else HEAD, ran, BASE if behind else HEAD)
-    return Survey(items, site, machine, "0.8.0")
+    return Survey(items, site, machine)
 
 
 def plan_with_one_update() -> Plan:
@@ -255,7 +242,6 @@ def facts_for(**more: object) -> Facts:
         "work",
         "arn:aws:iam::123456789012:user/owner",
         HEAD,
-        BASE,
         plan,  # type: ignore[arg-type]
         survey_,  # type: ignore[arg-type]
         **more,  # type: ignore[arg-type]
@@ -326,14 +312,14 @@ def test_a_cost_that_really_changes_is_said_and_a_missing_worker_is_too() -> Non
 
 def test_a_screen_has_only_the_changes_that_are_left() -> None:
     done = survey(behind=False)
-    facts = Facts("1", "r", None, "c", HEAD, HEAD, Plan({}, {}), done)
+    facts = Facts("1", "r", None, "c", HEAD, Plan({}, {}), done)
     assert changes(facts) == []
     stale = Survey(
         (function("api", "2", current=False), *survey(behind=False).functions[:2]),
         survey(behind=False).site,
         Machine(BASE, None, HEAD),
     )
-    lines = changes(Facts("1", "r", None, "c", HEAD, BASE, Plan({}, {}), stale))
+    lines = changes(Facts("1", "r", None, "c", HEAD, Plan({}, {}), stale))
     assert [line.split()[0] for line in lines] == ["Worker", "API"]
 
 
@@ -358,7 +344,7 @@ def test_a_part_that_is_current_is_read_back_with_what_the_machine_ran() -> None
         f"  Token function      at {HEAD[:12]}",
         f"  Lifecycle function  at {HEAD[:12]}",
         f"  Notify function     at {HEAD[:12]}",
-        f"  API                 at {HEAD[:12]} (/health reports version 0.8.0)",
+        f"  API                 at {HEAD[:12]}",
         "  Dashboard           current",
         f"  Worker release      {HEAD[:12]}, from its next start; its loop last ran {BASE[:12]}",
         f"Everything is at {HEAD[:12]}, except that the worker machine takes it at its next start.",

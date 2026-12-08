@@ -181,23 +181,6 @@ def checked(
     return None
 
 
-def served_version(url: str) -> str | None:
-    """The version the API's /health reports, None when it does not answer 200 with one."""
-    try:
-        with urllib.request.urlopen(url, timeout=HEALTH_SECONDS) as reply:
-            body, status = reply.read(4096), int(reply.status)
-    except (urllib.error.URLError, OSError):
-        return None
-    if status != 200:
-        return None
-    try:
-        found = json.loads(body)
-    except ValueError:
-        return None
-    version = found.get("version") if isinstance(found, dict) else None
-    return version if isinstance(version, str) and version else None
-
-
 def _where(lam: Any, function: str) -> str:
     try:
         return f"serves version {served(lam, function).version}"

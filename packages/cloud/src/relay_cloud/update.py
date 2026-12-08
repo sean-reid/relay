@@ -239,21 +239,6 @@ def _require_asleep(connection: Connection, inventory: Inventory) -> None:
         )
 
 
-def _say_if_awake(connection: Connection, inventory: Inventory) -> None:
-    """A machine that started while the update ran has the release it started with."""
-    instance = inventory.attribute("aws_instance", "worker", "id")
-    try:
-        state = worker_release.machine_state(connection, instance) if instance else "stopped"
-    except CloudError:
-        return
-    if state != "stopped" and state not in GONE:
-        say(
-            f"The worker machine {instance} is {state}; it started while I ran, so it runs the "
-            "release it had. It takes the new one when it next starts. Until then a run with a "
-            "field it doesn't know can fail on it."
-        )
-
-
 def _worker(seen: install.Install, head: str) -> Worker | None:
     assert seen.state is not None
     held = states.worker_of(seen.state)
@@ -453,27 +438,6 @@ def _report(run: Run, again: Callable[[], survey.Survey], head: str) -> int:
     return 1 if update_screen.behind(found, head) or broken else 0
 
 
-@dataclass(frozen=True)
-class Reader:
-    run: Run
-    names: Mapping[str, str]
-    packages: Mapping[str, Path]
-    dist: Path
-    head: str
-
-    def read(self, outputs: Mapping[str, Any], recorded: str, *, check: bool) -> survey.Survey:
-        return survey.read(
-            self.run,
-            outputs,
-            self.names,
-            self.packages,
-            self.dist,
-            recorded,
-            self.head,
-            check=check,
-        )
-
-
 def _update(
     options: Options, stand_in: StandIn | None, environ: Mapping[str, str], base: Path
 ) -> int:
@@ -540,15 +504,17 @@ def _update(
             "The platform state has no outputs for the API, the table or the dashboard, so `up` "
             f"did not finish this install. I changed nothing. Run `uv run relay-cloud up`, then `{AGAIN}`."
         )
-    reader = Reader(run, names, packages, dist, head)
-    before = reader.read(outputs, stored.worker_release, check=True)
+
+    def read(found: Mapping[str, Any], held: str, *, check: bool) -> survey.Survey:
+        return survey.read(run, found, names, packages, dist, held, head, check=check)
+
+    before = read(outputs, stored.worker_release, check=True)
     facts = Facts(
         seen.account,
         connection.region,
         options.profile or environ.get("AWS_PROFILE"),
         seen.identity.caller_arn,
         head,
-        installed,
         plan,
         before,
         going_back,
@@ -593,7 +559,7 @@ def _update(
             outputs = _apply_infra(run, packages, plan, connection.client("s3"))
         _stop(run, "infra")
         _recheck(run)
-        current = reader.read(outputs, recorded, check=False)
+        current = read(outputs, recorded, check=False)
         _move_functions(
             run,
             current,
@@ -607,7 +573,7 @@ def _update(
             lambda: _awake(connection, inventory),
         )
         _recheck(run)
-        if reader.read(outputs, recorded, check=False).site.behind:
+        if read(outputs, recorded, check=False).site.behind:
             _deploy_dashboard(run, outputs, dist)
         _stop(run, "dashboard")
         if recorded != head:
@@ -617,11 +583,9 @@ def _update(
             recorded = head
         _stop(run, "settings")
     except CloudError:
-        _report(run, lambda: reader.read(outputs, recorded, check=True), head)
+        _report(run, lambda: read(outputs, recorded, check=True), head)
         raise
-    code = _report(run, lambda: reader.read(outputs, recorded, check=True), head)
-    _say_if_awake(connection, inventory)
-    return code
+    return _report(run, lambda: read(outputs, recorded, check=True), head)
 
 
 def _record(

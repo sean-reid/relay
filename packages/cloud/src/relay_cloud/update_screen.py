@@ -1,7 +1,5 @@
 """What `update` says before the owner types yes, and what it reads back at the end."""
 
-import base64
-import binascii
 from dataclasses import dataclass
 
 from relay_cloud.costs import cost_lines
@@ -18,21 +16,12 @@ class Facts:
     profile: str | None
     caller: str
     head: str
-    installed: str | None
     plan: Plan
     survey: Survey
     backwards: tuple[tuple[str, str], ...] = ()
     unknown: tuple[str, ...] = ()
     unsure: tuple[tuple[str, str], ...] = ()
     gone: str | None = None
-
-
-def short(sha: str) -> str:
-    """A function's code hash as the hex digest, 12 characters of it."""
-    try:
-        return base64.b64decode(sha, validate=True).hex()[:12]
-    except (binascii.Error, ValueError):
-        return sha[:12]
 
 
 def _count(number: int, noun: str) -> str:
@@ -241,10 +230,7 @@ def _unchecked(item: Function) -> str:
 def readback(survey: Survey, head: str) -> list[str]:
     lines = [f"Now, against commit {head[:12]}:"]
     for item in survey.functions:
-        text = _function_line(item, head)
-        if item.part.resource == "api" and survey.api_version and item.problem is None:
-            text += f" (/health reports version {survey.api_version})"
-        lines.append(text)
+        lines.append(_function_line(item, head))
     lines.append(
         _row("Dashboard", _dashboard_gap(survey.site) if survey.site.behind else "current")
     )

@@ -66,7 +66,6 @@ class Survey:
     functions: tuple[Function, ...]
     site: Site
     machine: Machine
-    api_version: str | None = None
 
 
 def health_url(run: Run, outputs: Mapping[str, Any]) -> str | None:
@@ -144,10 +143,7 @@ def read(
         for part in FUNCTIONS
         if part.resource in names
     )
-    version = lambdas.served_version(api_url) if check and api_url else None
-    return Survey(
-        functions, _site(run, outputs, dist), _machine(run, outputs, recorded, head), version
-    )
+    return Survey(functions, _site(run, outputs, dist), _machine(run, outputs, recorded, head))
 
 
 def _machine(run: Run, outputs: Mapping[str, Any], recorded: str, head: str) -> Machine:
