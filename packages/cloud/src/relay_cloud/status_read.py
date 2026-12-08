@@ -33,7 +33,7 @@ from relay_cli.auth import (
 )
 from relay_cli.remote import ApiClient, RemoteError
 from relay_cli.tokenstore import FileStore, default_directory
-from relay_cloud import beat, release
+from relay_cloud import beat, release, worker_release
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.inventory import Inventory
@@ -71,6 +71,17 @@ class Machine:
     state: str
     last: datetime | None
     unread: str | None = None
+    launched: datetime | None = None
+
+
+@dataclass(frozen=True)
+class Ran:
+    """The release the worker's loop last ran and when it went to sleep, and when the release
+    parameter was last written, None when that could not be read."""
+
+    release: str
+    slept_at: datetime
+    set_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -123,7 +134,9 @@ def machine(connection: Connection, inventory: Inventory) -> Machine | Unread | 
         return Unread("the platform state records no table name")
     try:
         found = connection.client("ec2").describe_instances(InstanceIds=[str(instance)])
-        state = str(found["Reservations"][0]["Instances"][0]["State"]["Name"])
+        listed = found["Reservations"][0]["Instances"][0]
+        state = str(listed["State"]["Name"])
+        launched = listed.get("LaunchTime")
     except ClientError as error:
         if error.response.get("Error", {}).get("Code") == "InvalidInstanceID.NotFound":
             return Machine("gone", None)
@@ -133,8 +146,30 @@ def machine(connection: Connection, inventory: Inventory) -> Machine | Unread | 
     try:
         seen = beat.look(connection, str(table), str(instance))
     except CloudError as error:
-        return Machine(state, None, unread=str(error))
-    return Machine(state, seen.last)
+        return Machine(state, None, unread=str(error), launched=launched)
+    return Machine(state, seen.last, launched=launched)
+
+
+def worker_ran(connection: Connection, inventory: Inventory, ssm: Any) -> Ran | Unread | None:
+    """None when the loop never went to sleep or the install records no table."""
+    table = inventory.output("table_name")
+    if not table:
+        return None
+    try:
+        sleep = worker_release.last_sleep(connection, str(table))
+    except CloudError:
+        return Unread("the worker's record could not be read")
+    if sleep is None:
+        return None
+    return Ran(sleep.release, sleep.slept_at, _set_at(ssm))
+
+
+def _set_at(ssm: Any) -> datetime | None:
+    try:
+        found = ssm.get_parameter(Name=RELEASE_PARAMETER)["Parameter"].get("LastModifiedDate")
+    except (ClientError, BotoCoreError, KeyError):
+        return None
+    return found if isinstance(found, datetime) and found.tzinfo else None
 
 
 def api_base(inventory: Inventory, stand_in: StandIn | None) -> str | None:

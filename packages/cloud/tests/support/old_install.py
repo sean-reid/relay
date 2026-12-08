@@ -25,7 +25,8 @@ ARGS = [
 STATE_BUCKET = bucket.name_for(ACCOUNT, REGION, "relay")
 STATE_KEY = "platform/terraform.tfstate"
 NOTICE = "Updating the addresses in the state. Nothing in AWS changes."
-SCREEN = "Addresses: "
+UP_SCREEN = "Addresses: "
+UPDATE_SCREEN = "  Addresses           "
 WRITTEN = {STATE_KEY, f"{STATE_KEY}.tflock"}
 
 

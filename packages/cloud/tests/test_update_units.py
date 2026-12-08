@@ -529,3 +529,12 @@ def test_a_check_that_fails_twice_and_then_passes_is_a_pass() -> None:
             stub.add_client_error("get_function_configuration", "TooManyRequestsException")
         with pytest.raises(lambdas.UnaskedError, match="TooManyRequestsException"):
             lambdas.checked(lam, "notify", "relay-notify", None, pause=0)
+
+
+def test_the_addresses_row_has_its_label_in_the_left_column() -> None:
+    plan = Plan({}, {}, moved=126)
+    rows = render(facts_for(plan=plan)).splitlines()
+    row = next(line for line in rows if line.startswith("  Addresses"))
+    assert row.startswith("  Addresses           126 resources move to the layout of")
+    assert "Addresses: " not in render(facts_for(plan=plan))
+    assert render(facts_for(plan=Plan({}, {}, moved=1))).count("1 resource move to") == 1
