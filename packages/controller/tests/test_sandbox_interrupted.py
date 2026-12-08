@@ -9,12 +9,13 @@ import signal
 import subprocess
 import sys
 import time
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from relay_controller import container, dockerio, sandbox_net
+from relay_controller import container, sandbox_net
 from relay_controller.container import DockerSandbox
 from relay_controller.dockerio import SandboxError, docker, remove
 
@@ -256,25 +257,38 @@ def test_docker_says_when_the_client_was_cut_short(
     assert raised.value.cut is cut
 
 
-def failing(*, on: int, seen: list[tuple[str, ...]]) -> Callable[..., str]:
-    """A docker that finds nothing to remove and is interrupted again on its `on`th call."""
+def fake(seen: list[tuple[str, ...]], **behaviour: Callable[[int], str]) -> Callable[..., str]:
+    """A docker that answers nothing to everything, except where `behaviour` says what to do for
+    a command, by its first word, the nth time it is asked."""
+    counts: Counter[str] = Counter()
 
     def run(*args: str, check: bool = True, timeout: float | None = 120) -> str:
         seen.append(args)
-        if len(seen) == on:
-            raise KeyboardInterrupt
-        return ""
+        key = f"network {args[1]}" if args[0] == "network" else args[0]
+        counts[key] += 1
+        action = behaviour.get(key)
+        return action(counts[key]) if action else ""
 
     return run
 
 
-def test_a_second_interrupt_ends_the_retry_and_not_the_original_exception(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def interrupting(message: str, *, on: int = 1) -> Callable[[int], str]:
+    def act(nth: int) -> str:
+        if nth == on:
+            raise KeyboardInterrupt(message)
+        return ""
+
+    return act
+
+
+def broken(nth: int) -> str:
+    raise SandboxError("the daemon went away")
+
+
+def test_a_second_interrupt_ends_the_retry_and_not_the_original_exception() -> None:
     seen: list[tuple[str, ...]] = []
-    monkeypatch.setattr(dockerio, "docker", failing(on=2, seen=seen))
-    first = KeyboardInterrupt("the first")
-    remove("rm", "--force", "x", after=first, creating=True)
+    run = fake(seen, rm=interrupting("the second", on=2))
+    remove("rm", "--force", "x", after=KeyboardInterrupt("the first"), creating=True, run=run)
     assert len(seen) == 2
 
 
@@ -282,29 +296,52 @@ def test_a_second_interrupt_leaves_the_network_removal_to_be_tried(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: list[tuple[str, ...]] = []
-    monkeypatch.setattr(dockerio, "docker", failing(on=2, seen=seen))
-
-    def cut(*args: str, **options: object) -> str:
-        if args[0] == "create":
-            raise KeyboardInterrupt("the first")
-        return ""
-
-    monkeypatch.setattr(sandbox_net, "docker", cut)
+    monkeypatch.setattr(
+        sandbox_net,
+        "docker",
+        fake(seen, create=interrupting("the first"), rm=interrupting("the second", on=2)),
+    )
     with (
         pytest.raises(KeyboardInterrupt, match="the first"),
         sandbox_net._internal_gateway("stand-in", 45000),
     ):
         pass
-    assert [args[0] for args in seen if args[0] == "network"] == ["network"]
+    assert [args[:2] for args in seen if args[:2] == ("network", "rm")] == [("network", "rm")]
 
 
-def test_an_error_in_a_removal_never_replaces_the_exception_that_is_leaving(
+def test_a_failed_forwarder_removal_on_a_normal_exit_still_leaves_the_network_removed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def broken(*args: str, **options: object) -> str:
-        raise SandboxError("the daemon went away")
+    seen: list[tuple[str, ...]] = []
+    monkeypatch.setattr(sandbox_net, "docker", fake(seen, rm=broken))
+    monkeypatch.setattr(sandbox_net, "_ready", lambda name: None)
+    with pytest.raises(SandboxError), sandbox_net._internal_gateway("stand-in", 45000):
+        pass
+    assert [args[:2] for args in seen if args[:2] == ("network", "rm")] == [("network", "rm")]
 
-    monkeypatch.setattr(dockerio, "docker", broken)
-    remove("rm", "--force", "x", after=ValueError("the original"))
+
+def test_an_error_in_a_removal_never_replaces_the_exception_that_is_leaving() -> None:
+    run = fake([], rm=broken)
+    remove("rm", "--force", "x", after=ValueError("the original"), run=run)
     with pytest.raises(SandboxError):
-        remove("rm", "--force", "x")
+        remove("rm", "--force", "x", run=run)
+
+
+def test_an_interrupt_in_a_removal_on_a_normal_exit_comes_out() -> None:
+    with pytest.raises(KeyboardInterrupt, match="the only"):
+        remove("rm", "--force", "x", run=fake([], rm=interrupting("the only")))
+
+
+@pytest.mark.parametrize("which", ["holder", "forwarder"])
+def test_closing_the_gateway_half_way_removes_everything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, which: str
+) -> None:
+    state = install(tmp_path, monkeypatch)
+    if which == "holder":
+        gateway = sandbox_net._socket_gateway("stand-in", 45000)
+    else:
+        gateway = sandbox_net._internal_gateway("stand-in", 45000)
+    gateway.__enter__()
+    assert list(state.glob("container-*"))
+    gateway.gen.close()
+    assert left(state) == []

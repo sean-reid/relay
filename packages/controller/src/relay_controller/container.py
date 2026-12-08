@@ -430,7 +430,7 @@ class DockerSandbox:
             failure = error
             raise
         finally:
-            remove("rm", "--force", "--volumes", name, after=failure, creating=creating)
+            remove("rm", "--force", "--volumes", name, after=failure, creating=creating, run=docker)
 
     def _create(
         self,

@@ -183,7 +183,9 @@ def _socket_gateway(
             failure = error
             raise
         finally:
-            remove("rm", "--force", "--volumes", holder, after=failure, creating=creating)
+            remove(
+                "rm", "--force", "--volumes", holder, after=failure, creating=creating, run=docker
+            )
 
 
 @contextlib.contextmanager
@@ -242,5 +244,15 @@ def _internal_gateway(
         failure = error
         raise
     finally:
-        remove("rm", "--force", "--volumes", forwarder, after=failure, creating=step == "forwarder")
-        remove("network", "rm", network, after=failure, creating=step == "network")
+        try:
+            remove(
+                "rm",
+                "--force",
+                "--volumes",
+                forwarder,
+                after=failure,
+                creating=step == "forwarder",
+                run=docker,
+            )
+        finally:
+            remove("network", "rm", network, after=failure, creating=step == "network", run=docker)
