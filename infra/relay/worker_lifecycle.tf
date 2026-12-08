@@ -184,6 +184,13 @@ resource "aws_cloudwatch_metric_alarm" "lifecycle_errors" {
   alarm_actions       = [local.alarm_topic_arn]
 
   tags = var.tags
+
+  lifecycle {
+    precondition {
+      condition     = var.alarm_topic == null || split(":", var.alarm_topic.arn)[3] == local.region
+      error_message = "alarm_topic is in another region than the provider (${local.region}); CloudWatch alarms can only publish to a topic in their own region."
+    }
+  }
 }
 
 resource "aws_cloudwatch_event_target" "lifecycle" {

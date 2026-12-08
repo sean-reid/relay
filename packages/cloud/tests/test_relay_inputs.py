@@ -137,6 +137,8 @@ def test_every_alarm_goes_to_the_topic_given_and_the_modules_alarm_topic_is_not_
     assert given["aws_sns_topic.owner"]["name"] == "relay-owner"
 
     assert "must be the ARN of an SNS topic" in call.refused(alarm_topic={"arn": "team-alarms"})
+    far = f"arn:aws:sns:eu-west-1:{ACCOUNT}:team-alarms"
+    assert "alarm_topic is in another region" in call.refused(alarm_topic={"arn": far})
     assert "has no effect unless worker_enabled" in call.refused(
         alarm_topic={"arn": topic}, worker_enabled=False
     )

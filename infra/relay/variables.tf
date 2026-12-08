@@ -272,7 +272,7 @@ variable "worker_availability_zone" {
 }
 
 variable "worker_network" {
-  description = "Existing subnet and security group to launch the worker in. Null makes the worker its own VPC, subnet, internet gateway and security group. The group needs no inbound rule and open outbound access, and must be in the subnet's VPC. The worker needs outbound access to GitHub, the model provider, the package mirrors and the AWS APIs, so a private subnet needs a NAT gateway. The data volume takes the subnet's zone, and worker_availability_zone must be empty or the same, so for a worker that exists the subnet must be in its zone (the worker_zone output). Switching this on for a worker that exists replaces the machine and removes the network it made, so set it from the first apply. This is an object, not two ids, so the module can tell it is set before a subnet made in the same stack has an id."
+  description = "Existing subnet and security group to launch the worker in. Null makes the worker its own VPC, subnet, internet gateway and security group. The group needs no inbound rule and open outbound access, and must be in the subnet's VPC. The worker needs outbound access to GitHub, the model provider, the package mirrors and the AWS APIs, so a private subnet needs a NAT gateway. The data volume takes the subnet's zone, and worker_availability_zone must be empty or the same, so for a worker that exists the subnet must be in its zone (the worker_zone output). Switching this on for a worker that exists replaces the machine and removes the network it made, so set it from the first apply, and read the plan before applying a change to it. This is an object, not two ids, so the module can tell it is set before a subnet made in the same stack has an id."
   type = object({
     subnet_id         = string
     security_group_id = string
@@ -369,7 +369,7 @@ variable "tags" {
 }
 
 variable "permissions_boundary_arn" {
-  description = "ARN of an IAM policy set as the permissions boundary of every role the module makes. Null sets none. A boundary that lacks what a role is granted, such as the worker role or the CI deploy role, stops it from using the grant, so check the boundary before the first apply."
+  description = "ARN of an IAM policy set as the permissions boundary of every role the module makes. Null sets none. A boundary that lacks what a role is granted, such as the worker role or the CI deploy role, stops it from using the grant. Setting it later changes roles that exist in place and can stop what they do from working, so check the boundary and read the plan first."
   type        = string
   default     = null
 
@@ -380,7 +380,7 @@ variable "permissions_boundary_arn" {
 }
 
 variable "alarm_topic" {
-  description = "Existing SNS topic that receives every CloudWatch alarm the module makes. Null sends the lifecycle and token function alarms to the owner topic, and the notify function alarms to a topic of their own that emails owner_email. The topic policy must let cloudwatch.amazonaws.com publish to it, and its subscribers are the caller to arrange. This is an object, not a bare ARN, so the module can tell it is set before a topic made in the same stack has an ARN."
+  description = "Existing SNS topic that receives every CloudWatch alarm the module makes. Null sends the lifecycle and token function alarms to the owner topic, and the notify function alarms to a topic of their own that emails owner_email. The topic must be in the same region, its policy must let cloudwatch.amazonaws.com publish to it, and its subscribers are the caller to arrange. Setting it later on an install that exists removes the module's own alarm topic and the email subscription already confirmed on it, so read the plan first. This is an object, not a bare ARN, so the module can tell it is set before a topic made in the same stack has an ARN."
   type = object({
     arn = string
   })
