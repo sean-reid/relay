@@ -1,5 +1,10 @@
-# The worker's data volume has prevent_destroy, which ends with the module block: removing the
-# block plans to destroy the volume. Run tofu state rm on it first if you mean to keep it.
+# The prevent_destroy guards on the worker's data volume and the data buckets end with the module
+# block: removing the block plans to destroy all of them. Run tofu state rm on what you mean to
+# keep first.
+#
+# A copy of this file needs the module's source as a git address, since the relative one below
+# only works inside this repository:
+#   source = "git::https://github.com/sean-reid/relay.git//infra/relay?ref=<commit or tag>"
 data "aws_caller_identity" "here" {}
 
 data "aws_partition" "here" {}
@@ -25,6 +30,12 @@ resource "aws_internet_gateway" "app" {
   vpc_id = aws_vpc.app.id
 
   tags = merge(var.tags, { Name = "app" })
+}
+
+resource "aws_default_security_group" "app" {
+  vpc_id = aws_vpc.app.id
+
+  tags = merge(var.tags, { Name = "app-default" })
 }
 
 resource "aws_subnet" "relay" {
