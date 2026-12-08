@@ -162,10 +162,12 @@ def _backwards(facts: Facts) -> list[str]:
             "Older code may not read what newer code wrote."
         )
     if facts.unknown:
+        many = len(facts.unknown) > 1
         lines.append(
-            f"I can't tell which commit the {' and the '.join(facts.unknown)} run, since their "
-            f"code is not one I recorded, so I can't tell whether {facts.head[:12]} is older. "
-            "They move to it."
+            f"I can't tell which commit the {' and the '.join(facts.unknown)} "
+            f"{'run' if many else 'runs'}, since {'their code is' if many else 'its code is'} not "
+            f"one I recorded, so I can't tell whether {facts.head[:12]} is older. "
+            f"{'They move' if many else 'It moves'} to it."
         )
     return lines
 
