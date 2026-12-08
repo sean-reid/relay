@@ -53,12 +53,18 @@ def last_ran(connection: Connection, table: str) -> str | None:
 
 
 def machine_state(connection: Connection, instance_id: str) -> str:
-    """The EC2 state of the worker machine: running, stopped, and the others."""
+    """The EC2 state of the worker machine: running, stopped, and the others. A machine EC2 no
+    longer knows is `terminated`."""
     try:
         found = connection.client("ec2").describe_instances(InstanceIds=[instance_id])
         return str(found["Reservations"][0]["Instances"][0]["State"]["Name"])
-    except (ClientError, BotoCoreError, IndexError, KeyError):
+    except ClientError as error:
+        if str(error.response.get("Error", {}).get("Code", "")).startswith("InvalidInstanceID"):
+            return "terminated"
         raise CloudError(
-            f"I couldn't read whether the worker machine {instance_id} is running. I changed "
-            "nothing. Run `uv run relay-cloud update` again."
+            f"I couldn't read whether the worker machine {instance_id} is running."
+        ) from None
+    except (BotoCoreError, IndexError, KeyError):
+        raise CloudError(
+            f"I couldn't read whether the worker machine {instance_id} is running."
         ) from None

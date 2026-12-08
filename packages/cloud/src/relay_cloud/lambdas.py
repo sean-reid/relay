@@ -9,6 +9,7 @@ import importlib
 import io
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
@@ -98,36 +99,85 @@ def deploy_script(root: Path) -> Iterator[ModuleType]:
         sys.path.remove(scripts)
 
 
-def settled(lam: Any, function: str) -> str | None:
-    """What is wrong with the live version's state, None when it is active and its last update
-    went through."""
+class UnaskedError(Exception):
+    """A check could not be made: the network, throttling or permissions stopped the question."""
+
+
+def _code(error: Exception) -> str:
+    if isinstance(error, ClientError):
+        return str(error.response.get("Error", {}).get("Code") or "ClientError")
+    return type(error).__name__
+
+
+def _settled(lam: Any, function: str) -> str | None:
     try:
         config = lam.get_function_configuration(FunctionName=function, Qualifier=ALIAS)
-    except (ClientError, BotoCoreError):
-        return "I couldn't read its state"
+    except (ClientError, BotoCoreError) as error:
+        raise UnaskedError(f"I couldn't read its state ({_code(error)})") from None
     state, status = config.get("State"), config.get("LastUpdateStatus")
     if state not in (None, "Active") or status not in (None, "Successful"):
         return f"it reports state {state} and last update {status}"
     return None
 
 
-def token_answers(lam: Any, function: str) -> str | None:
-    """What is wrong with the token function, None when it answers a request for a run that does
-    not exist with the refusal only a working function gives: it read the table and found none.
-    The request cannot issue a token or write a counter."""
+def _token(lam: Any, function: str) -> str | None:
+    """The request for a run that does not exist cannot issue a token or write a counter. A
+    working function answers it with the refusal it gives when it read the table and found none."""
     try:
         reply = lam.invoke(
             FunctionName=function,
             Qualifier=ALIAS,
             Payload=json.dumps({"run_id": CHECK_RUN}).encode(),
         )
-        body = json.loads(reply["Payload"].read() or b"null")
-    except (ClientError, BotoCoreError, ValueError, KeyError):
-        return "I couldn't invoke it"
+        raw = reply["Payload"].read()
+    except (ClientError, BotoCoreError, KeyError) as error:
+        raise UnaskedError(f"I couldn't invoke it ({_code(error)})") from None
     if reply.get("FunctionError"):
         return "it raised an error"
+    try:
+        body = json.loads(raw or b"null")
+    except ValueError:
+        return "it answered something that is not JSON"
     if body != {"refused": "no_run"}:
         return f"it answered {json.dumps(body)[:80]}, not a refusal for a run that does not exist"
+    return None
+
+
+def _health(url: str | None) -> str | None:
+    if url is None:
+        return None
+    try:
+        with urllib.request.urlopen(url, timeout=HEALTH_SECONDS) as reply:
+            body = reply.read(4096)
+    except urllib.error.HTTPError as error:
+        return f"/health answered HTTP {error.code}"
+    except (urllib.error.URLError, OSError) as error:
+        raise UnaskedError(f"I couldn't reach /health ({type(error).__name__})") from None
+    try:
+        found = json.loads(body)
+    except ValueError:
+        found = None
+    if not (isinstance(found, dict) and isinstance(found.get("version"), str) and found["version"]):
+        return "/health answered 200 without a version"
+    return None
+
+
+def checked(
+    lam: Any, resource: str, function: str, url: str | None, *, tries: int = 3, pause: float = 2.0
+) -> str | None:
+    """What is wrong with a function's live version, None when it passes. A question that
+    could not be asked is tried again after a pause, and raises UnaskedError when it still fails."""
+    for attempt in range(tries):
+        try:
+            if resource == "broker":
+                return _token(lam, function)
+            if resource == "api":
+                return _health(url)
+            return _settled(lam, function)
+        except UnaskedError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(pause)
     return None
 
 
@@ -146,25 +196,6 @@ def served_version(url: str) -> str | None:
         return None
     version = found.get("version") if isinstance(found, dict) else None
     return version if isinstance(version, str) and version else None
-
-
-def previous_version(lam: Any, function: str, served: Served) -> str | None:
-    """The highest published version below the one the alias serves that holds other code, None
-    when there is none or the versions can't be read."""
-    found: dict[int, str] = {}
-    try:
-        for page in lam.get_paginator("list_versions_by_function").paginate(FunctionName=function):
-            for item in page.get("Versions", []):
-                if str(item["Version"]).isdigit():
-                    found[int(item["Version"])] = str(item.get("CodeSha256", ""))
-    except (ClientError, BotoCoreError):
-        return None
-    below = [
-        n
-        for n, sha in found.items()
-        if sha != served.sha and served.version.isdigit() and n < int(served.version)
-    ]
-    return str(max(below)) if below else None
 
 
 def _where(lam: Any, function: str) -> str:
@@ -238,7 +269,10 @@ def move(
                 f"It {_where(lam, function)}; it served version {before.version} before."
             ) from None
     now = served(lam, function)
-    problem = check() if check else None
+    try:
+        problem = check() if check else None
+    except UnaskedError as error:
+        problem = f"it could not be checked: {error}"
     if problem is None:
         return now
     try:

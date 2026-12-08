@@ -189,30 +189,53 @@ def _installed(ssm: Any, seen: install.Install) -> str | None:
     return found
 
 
+GONE = ("terminated", "shutting-down")
+
+
 def _awake(connection: Connection, inventory: Inventory) -> str | None:
-    """What the worker machine is doing when it is anything but stopped, None when it is stopped
-    or the install has no worker."""
+    """What the worker machine is doing when it is up or on its way up or down, None when it is
+    stopped, gone or the install has no worker."""
     instance = inventory.attribute("aws_instance", "worker", "id")
     if instance is None:
         return None
     state = worker_release.machine_state(connection, instance)
-    return None if state == "stopped" else f"The worker machine {instance} is {state}."
+    return (
+        None
+        if state == "stopped" or state in GONE
+        else f"The worker machine {instance} is {state}."
+    )
+
+
+def _gone(connection: Connection, inventory: Inventory) -> str | None:
+    instance = inventory.attribute("aws_instance", "worker", "id")
+    if instance is None:
+        return None
+    try:
+        state = worker_release.machine_state(connection, instance)
+    except CloudError as error:
+        raise CloudError(f"{error} I changed nothing. Run `{AGAIN}` again.") from None
+    if state not in GONE:
+        return None
+    return (
+        f"The worker machine {instance} is gone. Neither `update` nor `up` replaces a worker yet, "
+        "so I move the rest."
+    )
 
 
 def _require_asleep(connection: Connection, inventory: Inventory) -> None:
-    """Refuses while the worker machine is anything but stopped. A machine that is up runs the
-    release it started with and takes a new one only when it next starts, so a run submitted to
-    a new API in between can carry a field it cannot read."""
-    awake = _awake(connection, inventory)
+    """Refuses while the worker machine is up. A machine that is up runs the release it started
+    with and takes a new one only when it next starts, so a run submitted to a new API in
+    between can carry a field it cannot read."""
+    try:
+        awake = _awake(connection, inventory)
+    except CloudError as error:
+        raise CloudError(f"{error} I changed nothing. Run `{AGAIN}` again.") from None
     if awake:
         raise CloudError(
-            f"{awake[:-1]}. It runs the release it started with and "
-            "takes a new one only when it next starts. If this commit's manifest has a field "
-            "that release doesn't know, a run submitted before then fails on it and sits parked "
-            "as damaged for up to 24 hours. I changed nothing. Try again once it has stopped: it "
-            "powers itself off after about 10 minutes with nothing to do, and "
-            "`uv run relay-cloud status` shows its state. Then run "
-            f"`{AGAIN}` again."
+            f"{awake[:-1]}. It takes a new release only when it next starts, and a run with a "
+            "field it doesn't know fails on it and sits parked as damaged for up to 24 hours. "
+            "I changed nothing. Try again once it has stopped: it powers itself off after about "
+            "10 minutes with nothing to do, and `uv run relay-cloud status` shows its state."
         )
 
 
@@ -223,7 +246,7 @@ def _say_if_awake(connection: Connection, inventory: Inventory) -> None:
         state = worker_release.machine_state(connection, instance) if instance else "stopped"
     except CloudError:
         return
-    if state != "stopped":
+    if state != "stopped" and state not in GONE:
         say(
             f"The worker machine {instance} is {state}; it started while I ran, so it runs the "
             "release it had. It takes the new one when it next starts. Until then a run with a "
@@ -263,13 +286,8 @@ def _apply_infra(
     return runner.outputs()
 
 
-def _checks(run: Run, names: Mapping[str, str]) -> dict[str, Callable[[], str | None]]:
-    lam = run.connection.client("lambda")
-    return {
-        "broker": lambda: lambdas.token_answers(lam, names["broker"]),
-        "lifecycle": lambda: lambdas.settled(lam, names["lifecycle"]),
-        "notify": lambda: lambdas.settled(lam, names["notify"]),
-    }
+def _checker(lam: Any, item: survey.Function) -> Callable[[], str | None]:
+    return lambda: lambdas.checked(lam, item.part.resource, item.name, None)
 
 
 def _put_back(run: Run, moved: Mapping[str, tuple[lambdas.Served, str]]) -> list[str]:
@@ -293,10 +311,7 @@ def _release_step(run: Run, ssm: Any, head: str, write: bool) -> bool:
     return True
 
 
-def _woke(
-    awake: str, moved: Mapping[str, Any], wrote: bool, head: str, previous: str | None
-) -> CloudError:
-    done = ", ".join(moved) or "nothing"
+def _woke(awake: str, wrote: bool, head: str, previous: str | None) -> CloudError:
     release_now = (
         f"The worker's release is set to {head[:12]}, and I left it: a new release with the old "
         "API is the safe direction."
@@ -305,9 +320,8 @@ def _woke(
     )
     return CloudError(
         f"{awake} I stopped before moving the API, because a run submitted to the new API could "
-        f"start it on a release that doesn't know the new fields. Moved: {done}. Not moved: the "
-        f"API, the dashboard and the settings file. {release_now} Run `{AGAIN}` again once "
-        "the worker has stopped."
+        f"start it on a release that doesn't know the new fields. {release_now} Run `{AGAIN}` "
+        "again once the worker has stopped."
     )
 
 
@@ -348,17 +362,17 @@ def _move_functions(
     """The functions in order, with the worker's release just before the API. The worker is
     asked again before the release is written and before the API moves. A failed API puts the
     release and its package mates back."""
-    checks = _checks(run, names)
+    lam = run.connection.client("lambda")
     moved: dict[str, tuple[lambdas.Served, str]] = {}
     wrote = False
     for item in current.functions:
         part = item.part
         if part.resource == "api":
             if (write_release or item.moves) and (woke := awake()):
-                raise _woke(woke, moved, False, head, previous)
+                raise _woke(woke, False, head, previous)
             wrote = _release_step(run, ssm, head, write_release)
             if (wrote or item.moves) and (woke := awake()):
-                raise _woke(woke, moved, wrote, head, previous)
+                raise _woke(woke, wrote, head, previous)
         if item.moves:
             package = None if item.current else packages[part.package]
             failure: lambdas.MoveFailedError | None = None
@@ -370,7 +384,7 @@ def _move_functions(
                         item.name,
                         package,
                         url=url if part.resource == "api" else None,
-                        check=checks.get(part.resource),
+                        check=None if part.resource == "api" else _checker(lam, item),
                     )
                     moved[item.name] = (after, item.served.version)
                 except CloudError as error:
@@ -435,7 +449,8 @@ def _report(run: Run, again: Callable[[], survey.Survey], head: str) -> int:
     for line in update_screen.readback(found, head):
         say(line)
     run.layout.harden()
-    return 1 if update_screen.behind(found, head) or any(f.problem for f in found.functions) else 0
+    broken = update_screen.failing(found) or update_screen.unchecked(found)
+    return 1 if update_screen.behind(found, head) or broken else 0
 
 
 @dataclass(frozen=True)
@@ -527,12 +542,6 @@ def _update(
         )
     reader = Reader(run, names, packages, dist, head)
     before = reader.read(outputs, stored.worker_release, check=True)
-    if any(f.failing and not f.moves for f in before.functions):
-        say(
-            "A function that already runs this commit's package fails its check, which update "
-            "cannot repair. I stopped before changing anything."
-        )
-        return _report(run, lambda: before, head)
     facts = Facts(
         seen.account,
         connection.region,
@@ -549,10 +558,12 @@ def _update(
             if not f.current and f.record is None
         ),
         unsure,
+        _gone(connection, inventory),
     )
     if not update_screen.changes(facts):
         _note_current(connection, run, before, packages, root, plain, head)
-        say(f"Nothing to change: every part is already at {head[:12]}.")
+        if not update_screen.failing(before) and not update_screen.unchecked(before):
+            say(f"Nothing to change: every part is already at {head[:12]}.")
         return _report(run, lambda: before, head)
     touches_code = (
         not plan.empty
@@ -649,7 +660,11 @@ def _note_current(
     }
     if not fresh:
         return
-    _record(connection, run, fresh, root, env, {f.served.sha for f in before.functions})
+    try:
+        _record(connection, run, fresh, root, env, {f.served.sha for f in before.functions})
+    except CloudError as error:
+        say(f"Warning: {error}")
+        return
     say(f"I noted in {commits.KEY} that this code is commit {head[:12]}'s.")
 
 

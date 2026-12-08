@@ -24,6 +24,7 @@ class Facts:
     backwards: tuple[tuple[str, str], ...] = ()
     unknown: tuple[str, ...] = ()
     unsure: tuple[tuple[str, str], ...] = ()
+    gone: str | None = None
 
 
 def short(sha: str) -> str:
@@ -111,6 +112,8 @@ def _warnings(facts: Facts) -> list[str]:
             f"This checkout does not hold {commit[:12]}, which the {name} runs, so I can't tell "
             "whether this goes back. --allow-older moves it anyway."
         )
+    if facts.gone:
+        lines.append(facts.gone)
     if facts.unknown:
         lines.append("A part with an unknown commit could be running newer code than this.")
     if any(item.moves for item in facts.survey.functions):
@@ -155,6 +158,8 @@ def _function_line(item: Function, head: str) -> str:
         return _row(where, "BEHIND, its new settings are not live")
     if item.problem is not None:
         return _row(where, f"FAILING its check: {item.problem}")
+    if item.unasked is not None:
+        return _row(where, f"couldn't be checked: {item.unasked}")
     return _row(where, f"at {head[:12]}")
 
 
@@ -210,19 +215,27 @@ def failing(survey: Survey) -> list[Function]:
     return [f for f in survey.functions if f.failing]
 
 
-def _way_out(item: Function) -> str:
-    where = f"{item.part.label} {item.name}"
-    text = (
-        f"{where} serves this commit's package and fails its check, so running update again "
-        "would change nothing: the code is already this commit's."
+def unchecked(survey: Survey) -> list[Function]:
+    return [f for f in survey.functions if f.unasked and not f.moves]
+
+
+def _name(item: Function) -> str:
+    return item.part.label if item.part.resource == "api" else item.part.label.lower()
+
+
+def _failure(item: Function) -> str:
+    return (
+        f"The {_name(item)} runs this commit but fails its check: {item.problem}. Its logs are "
+        f"in /aws/lambda/{item.name}. Run `uv run relay-cloud update` again when a fix is on "
+        "main, or check out an earlier commit and run `uv run relay-cloud update --allow-older`."
     )
-    if item.previous:
-        return (
-            f"{text} To put its live alias back on version {item.previous}, run: aws lambda "
-            f"update-alias --function-name {item.name} --name live --function-version "
-            f"{item.previous}"
-        )
-    return f"{text} It has no earlier version to go back to. Look at its logs."
+
+
+def _unchecked(item: Function) -> str:
+    return (
+        f"The {_name(item)} could not be checked: {item.unasked}. Run "
+        "`uv run relay-cloud update` again to check it again."
+    )
 
 
 def readback(survey: Survey, head: str) -> list[str]:
@@ -243,8 +256,9 @@ def readback(survey: Survey, head: str) -> list[str]:
             f"{_count(len(late), 'part')} behind {head[:12]}: {', '.join(late)}. Run "
             "`uv run relay-cloud update` again."
         )
-    lines += [_way_out(item) for item in broken]
-    if not late and not broken:
+    lines += [_failure(item) for item in broken]
+    lines += [_unchecked(item) for item in unchecked(survey)]
+    if not late and not broken and not unchecked(survey):
         tail = (
             "."
             if survey.machine.absent

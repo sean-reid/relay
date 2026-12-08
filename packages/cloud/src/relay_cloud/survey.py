@@ -21,7 +21,7 @@ class Function:
     problem: str | None = None
     record: str | None = None
     head: str = ""
-    previous: str | None = None
+    unasked: str | None = None
 
     @property
     def moves(self) -> bool:
@@ -34,8 +34,8 @@ class Function:
 
     @property
     def failing(self) -> bool:
-        """Its code is this commit's, or it is not behind, and it fails its check."""
-        return self.problem is not None
+        """It runs this commit and answered its check wrongly."""
+        return self.problem is not None and not self.moves
 
 
 @dataclass(frozen=True)
@@ -77,17 +77,6 @@ def health_url(run: Run, outputs: Mapping[str, Any]) -> str | None:
     return f"{outputs['api_url']['value'].rstrip('/')}/health"
 
 
-def _problem(run: Run, part: Part, name: str, api_url: str | None) -> str | None:
-    lam = run.connection.client("lambda")
-    if part.resource == "broker":
-        return lambdas.token_answers(lam, name)
-    if part.resource == "api":
-        if api_url is None or lambdas.served_version(api_url):
-            return None
-        return "/health did not answer 200 with a version"
-    return lambdas.settled(lam, name)
-
-
 def _function(
     run: Run,
     part: Part,
@@ -102,11 +91,13 @@ def _function(
     served = lambdas.served(run.connection.client("lambda"), name)
     current = commits.is_current(served.sha, lambdas.package_sha(package), record, head)
     pending = republish.pending(run.connection, name)
-    problem = _problem(run, part, name, api_url) if check else None
-    previous = (
-        lambdas.previous_version(run.connection.client("lambda"), name, served) if problem else None
-    )
-    return Function(part, name, served, current, pending, problem, record, head, previous)
+    problem = unasked = None
+    if check:
+        try:
+            problem = lambdas.checked(run.connection.client("lambda"), part.resource, name, api_url)
+        except lambdas.UnaskedError as error:
+            unasked = str(error)
+    return Function(part, name, served, current, pending, problem, record, head, unasked)
 
 
 def _site(run: Run, outputs: Mapping[str, Any], dist: Path) -> Site:

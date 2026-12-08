@@ -366,33 +366,55 @@ def test_a_part_that_is_current_is_read_back_with_what_the_machine_ran() -> None
     assert behind(survey(behind=False), HEAD) == []
 
 
-def test_a_current_function_that_fails_its_check_gets_a_way_out_that_works() -> None:
-    broken = function("broker", "2", current=True)
+def test_a_current_function_that_fails_its_check_says_what_to_do_and_never_run_update() -> None:
+    base = function("broker", "2", current=True)
     broken = Function(
-        broken.part,
-        broken.name,
-        broken.served,
-        True,
-        False,
-        "it raised an error",
-        HEAD,
-        HEAD,
-        "1",
+        base.part, base.name, base.served, True, False, "it raised an error", HEAD, HEAD
     )
     found = Survey((broken,), Site(0, 0, False), Machine(HEAD, None, HEAD))
     lines = readback(found, HEAD)
     assert lines[1] == "  Token function      FAILING its check: it raised an error"
     assert behind(found, HEAD) == []
     assert lines[-1] == (
-        "Token function relay-github-token serves this commit's package and fails its check, so "
-        "running update again would change nothing: the code is already this commit's. To put "
-        "its live alias back on version 1, run: aws lambda update-alias --function-name "
-        "relay-github-token --name live --function-version 1"
+        "The token function runs this commit but fails its check: it raised an error. Its logs "
+        "are in /aws/lambda/relay-github-token. Run `uv run relay-cloud update` again when a fix "
+        "is on main, or check out an earlier commit and run `uv run relay-cloud update "
+        "--allow-older`."
     )
-    assert "Run `uv run relay-cloud update` again" not in "\n".join(lines)
-    alone = Function(broken.part, broken.name, broken.served, True, False, "x", HEAD, HEAD, None)
-    last = readback(Survey((alone,), Site(0, 0, False), Machine(HEAD, None, HEAD)), HEAD)[-1]
-    assert last.endswith("It has no earlier version to go back to. Look at its logs.")
+    assert "aws lambda" not in "\n".join(lines)
+    assert "Everything is at" not in "\n".join(lines)
+
+
+def test_a_part_that_is_behind_never_also_fails_and_one_that_could_not_be_asked_is_not_failing() -> (
+    None
+):
+    base = function("api", "1", current=False)
+    behind_and_wrong = Function(base.part, base.name, base.served, False, False, "x", None, HEAD)
+    found = Survey((behind_and_wrong,), Site(0, 0, False), Machine(HEAD, None, HEAD))
+    text = "\n".join(readback(found, HEAD))
+    assert "BEHIND" in text
+    assert "fails its check" not in text
+    assert "FAILING" not in text
+    unasked = Function(
+        base.part,
+        base.name,
+        lambdas.Served("2", SHA),
+        True,
+        False,
+        None,
+        HEAD,
+        HEAD,
+        "I couldn't reach /health (URLError)",
+    )
+    lines = readback(Survey((unasked,), Site(0, 0, False), Machine(HEAD, None, HEAD)), HEAD)
+    assert (
+        lines[1] == "  API                 couldn't be checked: I couldn't reach /health (URLError)"
+    )
+    assert lines[-1] == (
+        "The API could not be checked: I couldn't reach /health (URLError). Run "
+        "`uv run relay-cloud update` again to check it again."
+    )
+    assert "FAILING" not in "\n".join(lines)
 
 
 def test_the_command_takes_the_flags_it_documents() -> None:

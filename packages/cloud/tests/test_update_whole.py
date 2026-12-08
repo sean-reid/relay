@@ -620,7 +620,7 @@ def test_a_running_worker_is_refused_with_nothing_written(installed: Installed) 
     ec2 = installed.moto.client("ec2")
     ec2.start_instances(InstanceIds=[machine_id(installed.moto)])
     try:
-        done = refused(installed, "is running. It runs the release it started with")
+        done = refused(installed, "is running. It takes a new release only when it next starts")
         assert "Try again once it has stopped" in done.output
         assert "uv run relay-cloud status" in done.output
     finally:
@@ -699,7 +699,7 @@ def test_an_alias_moved_by_something_else_stops_the_update_with_a_clear_sentence
     assert release_parameter(moto) == installed.base
 
 
-def test_a_function_killed_between_its_alias_move_and_its_check_is_found_and_has_a_way_out(
+def test_a_function_killed_between_its_alias_move_and_its_check_is_found_and_the_rest_still_moves(
     installed: Installed,
 ) -> None:
     rewind(installed)
@@ -715,30 +715,88 @@ def test_a_function_killed_between_its_alias_move_and_its_check_is_found_and_has
     assert live(moto)[TOKEN]["version"] != installed.old[TOKEN], killed.output[-2500:]
     assert live(moto)[TOKEN]["sha"] == installed.new[TOKEN]
     moto.set_answer(TOKEN, json.dumps({"refused": "internal_error"}))
-    mark = len(moto.writes())
     try:
         done = update(installed)
-        written = moto.writes()[mark:]
+        assert done.code == 1, done.output[-3000:]
+        out = done.output.replace("\r", "")
+        settled(installed, dict.fromkeys(ORDER, True))
+        assert "The token function runs this commit but fails its check" in out
+        assert f"Its logs are in /aws/lambda/{TOKEN}." in out
+        assert "aws lambda update-alias" not in out
+        assert "--allow-older" in out
+        again = update(installed)
+        assert again.code == 1, again.output[-3000:]
+        assert "Nothing to change" not in again.output
+        assert "The token function runs this commit but fails its check" in again.output
     finally:
         moto.set_answer(TOKEN, None)
+    fixed = update(installed)
+    assert fixed.code == 0, fixed.output[-3000:]
+    assert "Nothing to change" in fixed.output
+
+
+def test_a_check_that_could_not_be_asked_is_not_a_failure_and_after_a_move_it_puts_back(
+    installed: Installed,
+) -> None:
+    moto = installed.moto
+    assert update(installed).code in (0, 1)
+    moto.deny("lambda:Invoke")
+    try:
+        done = update(installed)
+        out = done.output.replace("\r", "")
+        assert done.code == 1, out[-3000:]
+        assert "couldn't be checked" in out
+        assert "FAILING" not in out
+        assert "fails its check" not in out
+        assert "Nothing to change" not in out
+        rewind(installed)
+        moved = update(installed)
+        text = moved.output.replace("\r", "")
+        assert moved.code == 1, text[-3000:]
+        assert "it could not be checked" in text
+        assert f"I moved its live alias back to version {installed.old[TOKEN]}." in text
+        assert live(moto)[TOKEN]["version"] == installed.old[TOKEN]
+    finally:
+        moto.allow("lambda:Invoke")
+    assert update(installed).code == 0
+
+
+def test_a_failed_note_in_the_commit_file_on_the_nothing_to_change_path_is_a_warning(
+    installed: Installed,
+) -> None:
+    moto = installed.moto
+    assert update(installed).code == 0
+    moto.client("s3").delete_object(Bucket=STATE_BUCKET, Key="settings/commits.json")
+    moto.deny("s3:PutCommitsFile")
+    try:
+        done = update(installed)
+    finally:
+        moto.allow("s3:PutCommitsFile")
+    assert done.code == 0, done.output[-3000:]
+    assert "Warning: I couldn't write settings/commits.json" in done.output
+    assert update(installed).code == 0
+
+
+def test_an_error_around_the_api_that_is_not_its_check_says_where_it_and_the_release_stand(
+    installed: Installed,
+) -> None:
+    rewind(installed)
+    moto = installed.moto
+    terminal = Terminal(installed.sandbox, ARGS, command="update")
+    terminal.wait_for("Type yes to go ahead")
+    installed.health.on_ask = lambda: moto.deny("lambda:GetAlias")
+    terminal.send("yes")
+    done = terminal.finish()
+    installed.health.on_ask = None
+    moto.allow("lambda:GetAlias")
     out = done.output.replace("\r", "")
     assert done.code == 1, out[-3000:]
-    assert "Nothing to change" not in out
-    assert "Type yes" not in out
-    assert written == [], written
-    assert "  Token function      FAILING its check" in out
-    assert "running update again would change nothing" in out
-    command = (
-        f"aws lambda update-alias --function-name {TOKEN} --name live --function-version "
-        f"{installed.old[TOKEN]}"
-    )
-    assert command in out
-    moto.client("lambda").update_alias(
-        FunctionName=TOKEN, Name="live", FunctionVersion=installed.old[TOKEN]
-    )
+    assert "I couldn't read which version of relay-api its live alias serves" in out
+    assert "I couldn't read which version the API's alias serves now." in out
+    assert f"The worker's release was left at {installed.head[:12]}." in out
+    assert f"  Token function      at {installed.head[:12]}" in out
     again = update(installed)
     assert again.code == 0, again.output[-3000:]
-    settled(installed, dict.fromkeys(ORDER, True))
 
 
 def test_a_worker_that_wakes_before_the_api_moves_stops_the_update_where_it_is(
@@ -759,8 +817,8 @@ def test_a_worker_that_wakes_before_the_api_moves_stops_the_update_where_it_is(
     ec2.stop_instances(InstanceIds=[machine_id(moto)])
     assert done.code == 1, out[-3000:]
     assert "I stopped before moving the API" in out
-    assert f"Moved: {TOKEN}, {LIFECYCLE}, {NOTIFY}." in out
-    assert "Not moved: the API, the dashboard and the settings file." in out
+    assert f"  Notify function     at {installed.head[:12]}" in out
+    assert "  API                 BEHIND" in out
     assert f"The worker's release is set to {installed.head[:12]}, and I left it" in out
     assert "once the worker has stopped" in out
     settled(installed, {TOKEN: True, LIFECYCLE: True, NOTIFY: True, API: False})
@@ -833,3 +891,17 @@ def test_a_commit_file_that_cannot_be_read_stops_update_before_anything_changes(
     assert "I couldn't read settings/commits.json" in done.output
     assert "Type yes" not in done.output
     assert written == [], written
+
+
+def test_a_machine_that_is_gone_is_said_on_the_screen_and_does_not_stop_the_update(
+    installed: Installed,
+) -> None:
+    rewind(installed)
+    moto = installed.moto
+    moto.client("ec2").terminate_instances(InstanceIds=[machine_id(moto)])
+    done = update(installed)
+    out = done.output.replace("\r", "")
+    assert "is gone. Neither `update` nor `up` replaces a worker yet, so I move the rest." in out
+    assert "started while I ran" not in out
+    assert done.code == 0, out[-3000:]
+    settled(installed, dict.fromkeys(ORDER, True))
