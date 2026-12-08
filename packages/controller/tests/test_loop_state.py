@@ -145,6 +145,30 @@ def test_a_stuck_publish_is_new_once_and_a_wait_after_a_stuck_one_is_not(tmp_pat
     assert other.newly_stuck
 
 
+def test_a_restart_tries_a_stuck_publish_at_once_and_leaves_the_rest_waiting(
+    tmp_path: Path,
+) -> None:
+    state = LoopState.open(tmp_path, T0)
+    asked = T0 - timedelta(minutes=5)
+    other = "b" * 32
+    state.publish_failed(RUN, asked, T0, hold(3600), stuck=True)
+    state.publish_failed(RUN, asked, T0, hold(3600), stuck=True)
+    state.publish_failed(other, asked, T0, hold(3600), stuck=False)
+    state.step_failed(RUN, T0)
+    later = T0 + timedelta(minutes=5)
+    reopened = LoopState.open(tmp_path, later)
+    held = reopened.publish(RUN)
+    assert held is not None
+    assert (held.count, held.stuck, held.not_before) == (2, True, later)
+    assert held.request_at == asked
+    waiting = reopened.publish(other)
+    assert waiting is not None
+    assert waiting.not_before == T0 + timedelta(hours=1)
+    step = reopened.step(RUN)
+    assert step is not None
+    assert step.not_before == T0 + backoff(1)
+
+
 def test_runs_that_are_gone_are_forgotten(tmp_path: Path) -> None:
     state = LoopState.open(tmp_path, T0)
     state.step_failed(RUN, T0)

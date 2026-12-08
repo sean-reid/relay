@@ -51,9 +51,34 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
-      - run: uv run pytest -q -m "not docker and not tofu"
       - run: uv run relay-schema export --check schemas
       - run: uv run relay-schema validate fixtures/handoffs/finite-model-demo/run.yaml
+
+  tests:
+    name: tests (${{ matrix.shard }})
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1/4
+          - shard: 2/4
+          - shard: 3/4
+          - shard: 4/4
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run pytest -q -m "not docker and not tofu" --shard tests:${{ matrix.shard }} --shard-record timings.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: timings-tests-${{ strategy.job-index }}
+          path: timings.json
+          retention-days: 7
+          if-no-files-found: ignore
 
   pages:
     needs: changes
@@ -77,13 +102,38 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: light
-            paths: packages/controller packages/api scripts packages/store packages/cli
+          - shard: sandbox 1/6
+            split: --shard sandbox:1/6 --shard-record timings.json
+            paths: ""
+            ignore: packages/worker
+          - shard: sandbox 2/6
+            split: --shard sandbox:2/6 --shard-record timings.json
+            paths: ""
+            ignore: packages/worker
+          - shard: sandbox 3/6
+            split: --shard sandbox:3/6 --shard-record timings.json
+            paths: ""
+            ignore: packages/worker
+          - shard: sandbox 4/6
+            split: --shard sandbox:4/6 --shard-record timings.json
+            paths: ""
+            ignore: packages/worker
+          - shard: sandbox 5/6
+            split: --shard sandbox:5/6 --shard-record timings.json
+            paths: ""
+            ignore: packages/worker
+          - shard: sandbox 6/6
+            split: --shard sandbox:6/6 --shard-record timings.json
+            paths: ""
+            ignore: packages/worker
+            cap: 'yes'
           - shard: worker-loop
             paths: packages/worker/tests/test_loop_container.py
+            split: ""
           - shard: worker
             paths: packages/worker
             ignore: packages/worker/tests/test_loop_container.py
+            split: ""
     env:
       RELAY_REQUIRE_DOCKER: "1"
       RELAY_S3_ENDPOINT: http://127.0.0.1:9000
@@ -109,9 +159,16 @@ jobs:
       - run: uv run python -c "from relay_controller.container import build_image; print(build_image())"
       - env:
           IGNORE: ${{ matrix.ignore }}
-        run: uv run pytest -q -rs --durations=30 -m docker --deselect packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound $(for path in $IGNORE; do echo "--ignore=$path"; done) ${{ matrix.paths }}
-      - if: matrix.shard == 'light'
+        run: uv run pytest -q -rs --durations=30 -m docker --deselect packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound $(for path in $IGNORE; do echo "--ignore=$path"; done) ${{ matrix.split }} ${{ matrix.paths }}
+      - if: matrix.cap == 'yes'
         run: uv run pytest -q -rP packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: timings-sandbox-${{ strategy.job-index }}
+          path: timings.json
+          retention-days: 7
+          if-no-files-found: ignore
 
   agent:
     needs: changes

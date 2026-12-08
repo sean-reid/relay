@@ -88,6 +88,7 @@ class MemoryLedger:
             scope: Allowance(scope=scope, limit=limit) for scope, limit in limits.items()
         }
         self._requests: dict[str, RequestRecord] = {}
+        self._open: dict[str, dict[str, None]] = {}
         self._by_provider_id: dict[str, str] = {}
 
     def set_limit(self, scope: str, limit: int) -> None:
@@ -148,6 +149,8 @@ class MemoryLedger:
                 request_id=request_id, scopes=scopes, reserved=amount, state=RequestState.RESERVED
             )
             self._requests[request_id] = record
+            for scope in scopes:
+                self._open.setdefault(scope, {})[request_id] = None
             return record
 
     def mark_sent(self, request_id: str) -> RequestRecord:
@@ -243,11 +246,7 @@ class MemoryLedger:
             return self._get(request_id)
 
     def _in_flight(self, scope: str) -> tuple[RequestRecord, ...]:
-        return tuple(
-            record
-            for record in self._requests.values()
-            if scope in record.scopes and record.state in (RequestState.RESERVED, RequestState.SENT)
-        )
+        return tuple(self._requests[request_id] for request_id in self._open.get(scope, ()))
 
     def _get(self, request_id: str) -> RequestRecord:
         try:
@@ -258,6 +257,9 @@ class MemoryLedger:
     def _put(self, record: RequestRecord, **changes: object) -> RequestRecord:
         updated = record.model_copy(update=changes)
         self._requests[record.request_id] = updated
+        if updated.state not in (RequestState.RESERVED, RequestState.SENT):
+            for scope in updated.scopes:
+                self._open.get(scope, {}).pop(updated.request_id, None)
         return updated
 
     def _adjust(self, scope: str, *, reserved: int = 0, settled: int = 0) -> None:

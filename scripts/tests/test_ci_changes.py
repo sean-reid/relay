@@ -86,6 +86,7 @@ def test_each_job_runs_for_the_groups_it_depends_on() -> None:
     infra = "needs.changes.outputs.infra == 'true'"
     expected = {
         "check": python,
+        "tests": python,
         "agent": python,
         "dynamodb": python,
         "stores": python,

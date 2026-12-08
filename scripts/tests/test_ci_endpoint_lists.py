@@ -19,7 +19,18 @@ PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))
 TESTPATHS = PYPROJECT["tool"]["pytest"]["ini_options"]["testpaths"]
 ENDPOINTS = {"RELAY_DYNAMODB_ENDPOINT": "dynamodb_endpoint", "RELAY_S3_ENDPOINT": "s3_endpoint"}
 UV_VALUE_OPTIONS = {"--group", "--with", "--package", "-p", "--extra", "--python", "--project"}
-PYTEST_VALUE_OPTIONS = {"-p", "-c", "-o", "-n", "--maxfail", "--rootdir", "--durations", "--tb"}
+PYTEST_VALUE_OPTIONS = {
+    "-p",
+    "-c",
+    "-o",
+    "-n",
+    "--maxfail",
+    "--rootdir",
+    "--durations",
+    "--tb",
+    "--shard",
+    "--shard-record",
+}
 IGNORE_LOOP = re.compile(r'\$\(for path in \$IGNORE; do echo "--ignore=\$path"; done\)')
 UNRUN = {
     "RELAY_DYNAMODB_ENDPOINT": {

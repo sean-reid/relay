@@ -29,7 +29,10 @@ pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
 
 AXIOM_ADDED = [
     (P, ""),
-    (F, "declarations: changed"),
+    (
+        F,
+        "declarations: changed (keep every declaration the file gives as it is, and put your own helpers below them)",
+    ),
     (F, "axioms: other"),
     (F, "kernel: rejected"),
 ]

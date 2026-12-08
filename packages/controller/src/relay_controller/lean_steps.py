@@ -18,6 +18,10 @@ from relay_domain.acceptance import LEAN_ADAPTERS, CheckAdapter, CheckDefinition
 STANDARD_AXIOMS = ("propext", "Classical.choice", "Quot.sound")
 MESSAGE_LINES = 40
 MESSAGE_CHARS = 2000
+DECLARATIONS_ADVICE = (
+    " (keep every declaration the file gives as it is, and put your own helpers below them)"
+)
+PROOF_AS_COMPILED = (("Trusted/Target", "Cand/Proof"), ("Trusted.Target", "Cand.Proof"))
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 DROPPED = {"Cc", "Cf", "Zl", "Zp"}
 AXIOM_NAMES = {"sorryAx", "Lean.ofReduceBool", "Lean.trustCompiler", "other"}
@@ -42,7 +46,7 @@ EXPORT_LINES = {
 CHALLENGE_LINES = {
     ("kind", "not_a_theorem"): "kind: not a theorem",
     ("statement", "changed"): "statement: changed",
-    ("declarations", "changed"): "declarations: changed",
+    ("declarations", "changed"): f"declarations: changed{DECLARATIONS_ADVICE}",
 }
 
 EXIT_TRUSTED_UNUSABLE = 3
@@ -133,6 +137,8 @@ def shared_steps(definitions: Sequence[CheckDefinition]) -> Plan | None:
 def clip_messages(data: bytes) -> str:
     """The compiler's messages as a worker may read them: no escapes, no controls, clipped."""
     text = ANSI.sub("", RELAY_TIME.sub("", data.decode(errors="replace")))
+    for compiled, shown in PROOF_AS_COMPILED:
+        text = text.replace(compiled, shown)
     kept = "".join(c for c in text if c in "\n\t" or unicodedata.category(c) not in DROPPED)
     lines = kept.strip().splitlines()
     shown = "\n".join(lines[:MESSAGE_LINES])[:MESSAGE_CHARS]
