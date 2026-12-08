@@ -7,6 +7,7 @@ from typing import Annotated
 import typer
 
 from relay_cloud.errors import CloudError, Terminated
+from relay_cloud.finish_step import FinishOptions, finish
 from relay_cloud.github_step import AppOptions
 from relay_cloud.module_step import ModuleOptions, module
 from relay_cloud.prompts import warn
@@ -46,6 +47,10 @@ UP_CARRY_ON = "Whatever finished stays finished. Run me again and I'll carry on.
 
 def run_command(options: Options, stand_in: StandIn | None = None) -> int:
     return _guarded(lambda: up(options, stand_in=stand_in), UP_CARRY_ON)
+
+
+def run_finish(options: FinishOptions, stand_in: StandIn | None = None) -> int:
+    return _guarded(lambda: finish(options, stand_in=stand_in), UP_CARRY_ON)
 
 
 def run_module(options: ModuleOptions, stand_in: StandIn | None = None) -> int:
@@ -212,3 +217,82 @@ def module_command(
         out=out,
     )
     raise typer.Exit(run_module(options))
+
+
+@app.command("finish", hidden=True)
+def finish_command(
+    profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
+    region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
+    name_prefix: Annotated[str, typer.Option(help="Prefix for every resource name.")] = "relay",
+    outputs: Annotated[
+        str | None,
+        typer.Option(
+            help="What `terraform output -json relay` (or tofu) printed: a file, or - for "
+            "standard input. Without it I say the command to run."
+        ),
+    ] = None,
+    github_app: Annotated[
+        str | None,
+        typer.Option(
+            help="The GitHub App relay opens pull requests as: new, existing or skip. Without it "
+            "I ask at a terminal, and skip it when there is none."
+        ),
+    ] = None,
+    github_organization: Annotated[
+        str | None,
+        typer.Option(help="Make the new App under this GitHub organization, not your account."),
+    ] = None,
+    github_personal: Annotated[
+        bool, typer.Option(help="Make the new App under your own GitHub account.")
+    ] = False,
+    github_app_name: Annotated[
+        str | None,
+        typer.Option(
+            help="Name for the new App. Names are unique across GitHub, up to 34 characters."
+        ),
+    ] = None,
+    github_app_id: Annotated[
+        str | None, typer.Option(help="With --github-app existing: the App's ID.")
+    ] = None,
+    github_app_key_file: Annotated[
+        Path | None,
+        typer.Option(
+            help="With --github-app existing: the App's private key file (.pem), readable by "
+            "you alone. It is read once and checked with GitHub before it is stored."
+        ),
+    ] = None,
+    github_allow: Annotated[
+        str | None,
+        typer.Option(
+            help="Which installed repositories relay may publish to: all, none, or names "
+            "(owner/name) separated by commas. Entries already in the list are kept."
+        ),
+    ] = None,
+    replace_github_app: Annotated[
+        bool, typer.Option(help="Replace the GitHub App that is already stored.")
+    ] = False,
+) -> None:
+    """Finish a relay your own stack applied: sign-in, dashboard, GitHub App and the worker.
+
+    Run it after you have applied the block `module` printed. It reads the outputs of your stack,
+    checks that they are this install's, shows what it will do, and changes nothing in AWS until
+    you type yes at a terminal. It never runs Terraform or OpenTofu and changes nothing your stack
+    owns. Run it again after any stop and it carries on.
+    """
+    options = FinishOptions(
+        profile=profile,
+        region=region,
+        name_prefix=name_prefix,
+        outputs=outputs,
+        app=AppOptions(
+            github_app,
+            github_organization,
+            github_personal,
+            github_app_name,
+            github_app_id,
+            github_app_key_file,
+            github_allow,
+            replace_github_app,
+        ),
+    )
+    raise typer.Exit(run_finish(options))

@@ -1,6 +1,6 @@
 """The relay-cloud command with a stand-in endpoint, for the tests. Nothing ships this file.
 
-    python stand_in_main.py ENDPOINT STOP_AFTER|- up|module|status [--email ...] [--region ...]
+    python stand_in_main.py ENDPOINT STOP_AFTER|- up|module|finish|status [--email ...] [--region ...]
 
 It runs the same `run_command` as the installed script, with a StandIn that only accepts a
 loopback address, and it works on the checkout it sits in, uncommitted changes allowed.
@@ -16,8 +16,9 @@ from typing import Any
 
 import typer
 
+from relay_cloud.finish_step import FinishOptions
 from relay_cloud.github_step import AppOptions
-from relay_cloud.main import run_command, run_module, run_status
+from relay_cloud.main import run_command, run_finish, run_module, run_status
 from relay_cloud.module_step import ModuleOptions
 from relay_cloud.standin import StandIn, StoppedForTestError
 from relay_cloud.status import StatusOptions
@@ -132,6 +133,26 @@ def main(argv: list[str]) -> int:
             out=out,
         )
         stopped(lambda: run_module(options, stand_in()))
+
+    @app.command()
+    def finish(
+        profile: str | None = None,
+        region: str | None = None,
+        name_prefix: str = "relay",
+        outputs: str | None = None,
+        github_app: str | None = None,
+        github_allow: str | None = None,
+    ) -> None:
+        options = FinishOptions(
+            profile=profile,
+            region=region,
+            name_prefix=name_prefix,
+            outputs=outputs,
+            app=AppOptions(
+                github_app or os.environ.get("RELAY_TEST_GITHUB_APP"), github_allow=github_allow
+            ),
+        )
+        stopped(lambda: run_finish(options, stand_in()))
 
     @app.command()
     def status(
