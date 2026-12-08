@@ -27,7 +27,7 @@ from moto.core.model_instances import reset_model_data
 from moto.server import DomainDispatcherApplication
 
 PREFIX = "/relay-stand-in/"
-_saved: dict[str, tuple[Any, Any, Any]] = {}
+_saved: dict[str, tuple[bytes, list[Any]]] = {}
 
 
 _ever: dict[str, BackendDict[Any]] = {}
@@ -112,36 +112,48 @@ def _load(data: bytes, known: dict[str, Any], held: list[Any]) -> Any:
     return _Unpickler(io.BytesIO(data), known, held).load()
 
 
+def _culprits(known: dict[str, Any]) -> str:
+    failed = []
+    for backend in known.values():
+        try:
+            _dump(dict(backend.items()), [])
+        except Exception as error:
+            failed.append(f"{backend.service_name}: {type(error).__name__}: {error}")
+    return "; ".join(failed)
+
+
 def snapshot(name: str) -> int:
+    """Everything goes into one pickle, so an object that two backends or a global share is one
+    object again after a restore."""
     with backend_lock:
         known = _backend_dicts()
         held: list[Any] = []
-        failed = []
-        parts: dict[str, bytes] = {}
-        for key, backend in known.items():
-            try:
-                parts[key] = _dump(dict(backend.items()), held)
-            except Exception as error:
-                failed.append(f"{backend.service_name}: {type(error).__name__}: {error}")
-        if failed:
-            raise RuntimeError("cannot keep: " + "; ".join(failed))
-        _saved[name] = (parts, _dump(_globals(), held), held)
-        return sum(len(part) for part in parts.values())
+        everything = {
+            "backends": {key: dict(value.items()) for key, value in known.items()},
+            "globals": _globals(),
+        }
+        try:
+            data = _dump(everything, held)
+        except Exception as error:
+            raise RuntimeError(f"cannot keep: {_culprits(known) or error}") from None
+        _saved[name] = (data, held)
+        return len(data)
 
 
 def restore(name: str) -> None:
-    parts, kept, held = _saved[name]
+    data, held = _saved[name]
     with backend_lock:
         known = _backend_dicts()
+        everything = _load(data, known, held)
         for target in known.values():
             target.clear()
         BackendDict._instances.clear()
         reset_model_data()
-        for key, part in parts.items():
-            known[key].update(_load(part, known, held))
+        for key, accounts in everything["backends"].items():
+            known[key].update(accounts)
             BackendDict._instances.append(known[key])
         current = _globals()
-        for key, value in _load(kept, known, held).items():
+        for key, value in everything["globals"].items():
             if isinstance(value, list):
                 current[key][:] = value
             else:

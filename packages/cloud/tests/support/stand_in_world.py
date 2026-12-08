@@ -324,6 +324,7 @@ class Terminal:
         )
         os.close(slave)
         self._changed = time.monotonic()
+        self._answered = 0
         OPEN.append(self)
 
     def _read(self, wait: float) -> bool:
@@ -345,6 +346,7 @@ class Terminal:
         with no answer typed yet, so nothing more will come until someone answers."""
         return (
             self.process.poll() is None
+            and len(self.output) > self._answered
             and time.monotonic() - self._changed >= ASKING_SECONDS
             and self.output.rsplit("\n", 1)[-1].endswith(": ")
         )
@@ -375,6 +377,10 @@ class Terminal:
             self._read(0.5)
 
     def send(self, line: str) -> None:
+        """An answer starts the quiet clock again, so the question it answers is not taken for
+        one that is still waiting."""
+        self._changed = time.monotonic()
+        self._answered = len(self.output)
         os.write(self.master, line.encode() + b"\n")
 
     def hangup(self) -> None:

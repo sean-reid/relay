@@ -21,6 +21,13 @@ print("got", answer, flush=True)
 sys.exit(0)
 """
 
+HIDDEN = """
+import getpass, time
+getpass.getpass("Key (hidden): ")
+time.sleep(4)
+print("done", flush=True)
+"""
+
 BUSY = """
 import subprocess, time
 child = subprocess.Popen(["sleep", "600"], start_new_session=True)
@@ -114,3 +121,14 @@ def test_a_test_that_leaves_a_command_running_has_it_ended_afterwards(
     end_open_terminals()
     assert terminal.process.poll() is not None
     assert gone(child)
+
+
+def test_a_slow_command_is_not_taken_for_one_still_asking_after_it_was_answered(
+    sandbox: Sandbox, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(stand_in_world, "ASKING_SECONDS", 1.0)
+    terminal = Terminal(sandbox, [], argv=script(tmp_path, HIDDEN))
+    terminal.wait_for("Key (hidden): ")
+    terminal.send("secret")
+    terminal.wait_for("done", seconds=30)
+    assert terminal.finish().code == 0
