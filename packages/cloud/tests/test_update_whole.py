@@ -460,6 +460,19 @@ def test_a_second_run_has_nothing_to_do_and_writes_nothing(installed: Installed)
     assert installed.moto.writes()[mark:] == []
 
 
+def test_a_current_function_that_the_file_does_not_know_is_noted_without_a_yes(
+    installed: Installed,
+) -> None:
+    moto = installed.moto
+    moto.client("s3").delete_object(Bucket=STATE_BUCKET, Key="settings/commits.json")
+    done = update(installed)
+    assert done.code == 0, done.output[-3000:]
+    assert "I noted in settings/commits.json that this code is commit" in done.output
+    assert f"Nothing to change: every part is already at {installed.head[:12]}." in done.output
+    assert "Type yes" not in done.output
+    assert [record(moto, name) for name in ORDER] == [installed.head] * 4
+
+
 def test_a_run_cut_after_each_step_is_finished_by_the_next(installed: Installed) -> None:
     rewind(installed)
     moto = installed.moto
@@ -607,7 +620,31 @@ def test_a_running_worker_is_refused_with_nothing_written(installed: Installed) 
         ec2.stop_instances(InstanceIds=[machine_id(installed.moto)])
 
 
-def test_going_back_is_said_on_the_screen_when_it_is_allowed(installed: Installed) -> None:
+def test_going_back_is_said_on_the_screen_when_it_is_allowed(
+    installed: Installed, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """The install runs this checkout's commit, and the command is run from one before it."""
+    rewind(installed)
+    ssm = installed.moto.client("ssm")
+    earlier = git(installed.root, "rev-parse", "HEAD~1")
+    clone = tmp_path_factory.mktemp("back") / "relay"
+    released = clone_at(installed.root, clone, installed.head)
+    git(clone, "reset", "-q", "--soft", earlier)
+    ssm.put_parameter(Name=RELEASE, Value=installed.head, Type="String", Overwrite=True)
+    try:
+        done = update(installed, "--allow-older", answer="no", released=released)
+    finally:
+        ssm.put_parameter(Name=RELEASE, Value=installed.base, Type="String", Overwrite=True)
+    screen = done.output.replace("\r", "")
+    assert (
+        f"I am going back, because you passed --allow-older: the worker release from "
+        f"{installed.head[:12]}, to {earlier[:12]}. Older code may not read what newer code wrote."
+    ) in screen
+
+
+def test_a_commit_this_checkout_lacks_is_not_called_going_back_on_the_screen(
+    installed: Installed,
+) -> None:
     rewind(installed)
     ssm = installed.moto.client("ssm")
     ssm.put_parameter(Name=RELEASE, Value="0" * 40, Type="String", Overwrite=True)
@@ -616,10 +653,11 @@ def test_going_back_is_said_on_the_screen_when_it_is_allowed(installed: Installe
     finally:
         ssm.put_parameter(Name=RELEASE, Value=installed.base, Type="String", Overwrite=True)
     screen = done.output.replace("\r", "")
-    assert "I am going back, because you passed --allow-older: the worker release from " in screen
-    assert f"000000000000, to {installed.head[:12]}." in screen
-    assert "Older code may not read what newer code wrote." in screen
-    assert "I can't tell which commit the token function and the lifecycle" in screen
+    assert "I am going back" not in screen
+    assert (
+        "This checkout does not hold 000000000000, which the worker release runs, so I can't "
+        f"tell whether moving it to {installed.head[:12]} goes back. --allow-older moves it anyway."
+    ) in screen
 
 
 def test_a_function_whose_code_was_not_recorded_says_so_before_the_yes(
@@ -628,6 +666,8 @@ def test_a_function_whose_code_was_not_recorded_says_so_before_the_yes(
     rewind(installed)
     done = update(installed, answer="no")
     assert "I can't tell which commit the token function and the lifecycle function" in done.output
+    assert "might run newer code than" in done.output
+    assert "could take them backwards" in done.output
 
 
 def test_an_alias_moved_by_something_else_stops_the_update_with_a_clear_sentence(
@@ -651,3 +691,135 @@ def test_an_alias_moved_by_something_else_stops_the_update_with_a_clear_sentence
     assert done.code == 1, done.output[-3000:]
     assert "was changed by something else while I was moving it" in done.output
     assert release_parameter(moto) == installed.base
+
+
+def test_a_function_killed_between_its_alias_move_and_its_check_is_found_and_has_a_way_out(
+    installed: Installed,
+) -> None:
+    rewind(installed)
+    moto = installed.moto
+    moto.hold("lambda:Invoke")
+    terminal = Terminal(installed.sandbox, ARGS, command="update")
+    terminal.wait_for("Type yes to go ahead")
+    terminal.send("yes")
+    moto.wait_held("lambda:Invoke")
+    terminal.process.kill()
+    terminal.finish()
+    moto.release("lambda:Invoke", abandon=True)
+    assert live(moto)[TOKEN]["version"] != installed.old[TOKEN]
+    assert live(moto)[TOKEN]["sha"] == installed.new[TOKEN]
+    moto.set_answer(TOKEN, json.dumps({"refused": "internal_error"}))
+    mark = len(moto.writes())
+    try:
+        done = update(installed)
+        written = moto.writes()[mark:]
+    finally:
+        moto.set_answer(TOKEN, None)
+    out = done.output.replace("\r", "")
+    assert done.code == 1, out[-3000:]
+    assert "Nothing to change" not in out
+    assert "Type yes" not in out
+    assert written == [], written
+    assert f"Token function {TOKEN}: FAILING its check" in out
+    assert "running update again would change nothing" in out
+    command = (
+        f"aws lambda update-alias --function-name {TOKEN} --name live --function-version "
+        f"{installed.old[TOKEN]}"
+    )
+    assert command in out
+    moto.client("lambda").update_alias(
+        FunctionName=TOKEN, Name="live", FunctionVersion=installed.old[TOKEN]
+    )
+    again = update(installed)
+    assert again.code == 0, again.output[-3000:]
+    settled(installed, dict.fromkeys(ORDER, True))
+
+
+def test_a_worker_that_wakes_before_the_api_moves_stops_the_update_where_it_is(
+    installed: Installed,
+) -> None:
+    rewind(installed)
+    moto = installed.moto
+    ec2 = moto.client("ec2")
+    moto.hold("ssm:PutParameter")
+    terminal = Terminal(installed.sandbox, ARGS, command="update")
+    terminal.wait_for("Type yes to go ahead")
+    terminal.send("yes")
+    moto.wait_held("ssm:PutParameter")
+    ec2.start_instances(InstanceIds=[machine_id(moto)])
+    moto.release("ssm:PutParameter")
+    done = terminal.finish()
+    out = done.output.replace("\r", "")
+    ec2.stop_instances(InstanceIds=[machine_id(moto)])
+    assert done.code == 1, out[-3000:]
+    assert "I stopped before moving the API" in out
+    assert f"Moved: {TOKEN}, {LIFECYCLE}, {NOTIFY}." in out
+    assert "Not moved: the API, the dashboard and the settings file." in out
+    assert f"The worker's release is set to {installed.head[:12]}, and I left it" in out
+    assert "once the worker has stopped" in out
+    settled(installed, {TOKEN: True, LIFECYCLE: True, NOTIFY: True, API: False})
+    assert release_parameter(moto) == installed.head
+    again = update(installed)
+    assert again.code == 0, again.output[-3000:]
+    settled(installed, dict.fromkeys(ORDER, True))
+
+
+def test_a_rollback_that_fails_prints_the_command_that_does_it_by_hand(
+    installed: Installed,
+) -> None:
+    rewind(installed)
+    moto = installed.moto
+    installed.health.status = 500
+    installed.health.on_ask = lambda: moto.deny("lambda:UpdateAlias")
+    try:
+        done = update(installed)
+    finally:
+        installed.health.on_ask = None
+        installed.health.status = 200
+        moto.allow("lambda:UpdateAlias")
+    out = done.output.replace("\r", "")
+    assert done.code == 1, out[-3000:]
+    assert (
+        f"I couldn't move {LIFECYCLE} back to version {installed.old[LIFECYCLE]}" in out
+        or "could not be moved back" in out
+    )
+    assert "aws lambda update-alias --function-name" in out
+    again = update(installed)
+    assert again.code == 0, again.output[-3000:]
+    settled(installed, dict.fromkeys(ORDER, True))
+
+
+def test_a_damaged_commit_file_is_replaced_by_update_and_by_up(installed: Installed) -> None:
+    rewind(installed)
+    moto = installed.moto
+    s3 = moto.client("s3")
+    s3.put_object(Bucket=STATE_BUCKET, Key="settings/commits.json", Body=b"{damaged")
+    done = update(installed)
+    assert done.code == 0, done.output[-3000:]
+    assert "settings/commits.json was damaged, so I replaced it with a new one." in done.output
+    assert [record(moto, name) for name in ORDER] == [installed.head] * 4
+    rewind(installed)
+    s3.put_object(Bucket=STATE_BUCKET, Key="settings/commits.json", Body=b"[1, 2")
+    again = run_with_yes(installed.sandbox, UP_ARGS)
+    assert again.code == 0, again.output[-3000:]
+    assert "settings/commits.json was damaged, so I replaced it with a new one." in again.output
+    assert record(moto, API) == installed.head
+    assert update(installed).code == 0
+
+
+def test_a_commit_file_that_cannot_be_read_stops_update_before_anything_changes(
+    installed: Installed,
+) -> None:
+    rewind(installed)
+    moto = installed.moto
+    moto.make_unreadable("settings/commits.json")
+    mark = len(moto.writes())
+    try:
+        done = update(installed)
+        written = moto.writes()[mark:]
+    finally:
+        moto.make_unreadable(None)
+    assert done.code == 1, done.output[-3000:]
+    assert "I couldn't read settings/commits.json" in done.output
+    assert "Type yes" not in done.output
+    assert written == [], written

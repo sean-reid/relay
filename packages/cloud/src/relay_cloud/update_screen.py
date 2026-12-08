@@ -162,11 +162,10 @@ def _backwards(facts: Facts) -> list[str]:
             f"I am going back, because you passed --allow-older: {went}, to {facts.head[:12]}. "
             "Older code may not read what newer code wrote."
         )
-    if facts.unsure:
-        held = ", ".join(f"the {name} run {commit[:12]}" for name, commit in facts.unsure)
+    for name, commit in facts.unsure:
         lines.append(
-            f"This checkout does not hold {held}, so I can't tell whether moving them to "
-            f"{facts.head[:12]} goes back. --allow-older moves them anyway."
+            f"This checkout does not hold {commit[:12]}, which the {name} runs, so I can't tell "
+            f"whether moving it to {facts.head[:12]} goes back. --allow-older moves it anyway."
         )
     if facts.unknown:
         many = len(facts.unknown) > 1
