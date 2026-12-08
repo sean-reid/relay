@@ -15,7 +15,7 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Generator, Iterator
+from collections.abc import Generator, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from concurrent.futures import TimeoutError as FutureTimeout
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
@@ -48,7 +48,10 @@ Key = tuple[str, str, str]
 
 
 class Stamped(BaseModel):
-    """One object's meter and the ETag of the bytes it was made from."""
+    """One object's meter and the ETag of the bytes it was made from.
+
+    `x` is whether the attempt ended accepted. It is filed only once the attempt is in a state it
+    cannot leave, and it belongs to the attempt, not to the bytes, so a new ETag keeps it."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
@@ -56,16 +59,19 @@ class Stamped(BaseModel):
     a: str = Field(max_length=73)
     e: str = Field(min_length=1, max_length=80)
     m: Meter
+    x: bool | None = None
 
 
 def _version() -> str:
     schemas = [model.model_json_schema() for model in (Evidence, Meter, Shown, Stamped)]
+    schemas[3]["properties"].pop("x")
     digest = hashlib.sha256(json.dumps(schemas, sort_keys=True).encode()).hexdigest()
     return f"{FORMAT}.{digest[:10]}"
 
 
 # Raise FORMAT, and record the results in tests/support/meter_results.json again, when a change
 # alters what `meter_of` returns for an object; a change to a schema alone changes the hash.
+# `x` is left out of the hash: this release reads digests filed without it, and an older one reads a document with it as unreadable. Raise FORMAT when what it means changes.
 VERSION = _version()
 
 
@@ -83,6 +89,7 @@ class Seen(NamedTuple):
     task_id: str
     attempt_id: str
     meter: Meter
+    accepted: bool | None = None
 
 
 class Loaded(NamedTuple):
@@ -99,6 +106,11 @@ class DigestStore(Protocol):
     def save(self, run_id: str, documents: list[str], extra: set[int]) -> None:
         """Hold `documents` as the run's chunks 0, 1, ... and drop the chunk numbers in `extra`."""
 
+    def flag(self, flags: Mapping[str, Mapping[tuple[str, str], bool]], until: float) -> None:
+        """Set `x` on the entries that have none, from `flags` by run, then task and attempt id,
+        until `until` on the monotonic clock, when it raises TimeoutError. A chunk that changed
+        since it was read is left as the other writer made it."""
+
 
 def encode(entries: list[Stamped]) -> list[str]:
     """The entries, in order, as documents of about CHUNK_BYTES each."""
@@ -106,7 +118,7 @@ def encode(entries: list[Stamped]) -> list[str]:
     batch: list[str] = []
     size = 0
     for entry in entries:
-        text = entry.model_dump_json()
+        text = entry.model_dump_json(exclude_defaults=True)
         if batch and size + len(text) > CHUNK_BYTES:
             documents.append(_document(batch))
             batch, size = [], 0
@@ -194,6 +206,44 @@ class DynamoDigests:
             key = {"pk": s(PARTITION), "sk": s(sort_key(run_id, number))}
             self.client.delete_item(TableName=self.table, Key=key)
 
+    def flag(self, flags: Mapping[str, Mapping[tuple[str, str], bool]], until: float) -> None:
+        for run in sorted(flags):
+            if time.monotonic() >= until:
+                raise TimeoutError
+            for item in self._items(run):
+                text = _flagged(item, flags[run])
+                if text is None:
+                    continue
+                if time.monotonic() >= until:
+                    raise TimeoutError
+                put: Item = {"pk": item["pk"], "sk": item["sk"], "digest": s(text)}
+                require_fits(put)
+                try:
+                    self.client.put_item(
+                        TableName=self.table,
+                        Item=put,
+                        ConditionExpression="#d = :old",
+                        ExpressionAttributeNames={"#d": "digest"},
+                        ExpressionAttributeValues={":old": item["digest"]},
+                    )
+                except self.client.exceptions.ConditionalCheckFailedException:
+                    continue
+
+
+def _flagged(item: Item, flags: Mapping[tuple[str, str], bool]) -> str | None:
+    """The chunk's document with `flags` set on the entries that have none, None if no entry
+    changes."""
+    entries = _entries(item)
+    flagged = [
+        entry.model_copy(update={"x": flags[entry.t, entry.a]})
+        if entry.x is None and (entry.t, entry.a) in flags
+        else entry
+        for entry in entries
+    ]
+    if flagged == entries:
+        return None
+    return _document([entry.model_dump_json(exclude_defaults=True) for entry in flagged])
+
 
 def _entries(item: Item) -> list[Stamped]:
     text = item.get("digest", {}).get("S")
@@ -215,6 +265,21 @@ class DigestedEvidence:
         self.evidence = evidence
         self.digests = digests
 
+    def file_flags(self, flags: Mapping[str, Mapping[tuple[str, str], bool]]) -> None:
+        """File what the attempt records say of attempts that can no longer change state: `flags`
+        by run, then task and attempt id. It is bounded by WRITE_SECONDS and never raises."""
+        until = clip(time.monotonic() + WRITE_SECONDS)
+        if not flags or time.monotonic() >= until:
+            return
+        job = _WRITERS.submit(contextvars.copy_context().run, self.digests.flag, flags, until)
+        try:
+            job.result(timeout=max(0.0, until - time.monotonic()))
+        except FutureTimeout:
+            job.cancel()
+            LOG.warning("attempt flags were not filed (Timeout)")
+        except Exception as error:
+            LOG.warning("attempt flags were not filed (%s)", type(error).__name__)
+
     def read(self, run_id: str | None = None) -> Generator[Found | Seen]:
         """Every evidence object of one run or of every run, in key order: a `Seen` for one with
         a meter, otherwise its `Found`, as the plain read would give it. A run's digests are filed
@@ -225,7 +290,7 @@ class DigestedEvidence:
 
         def hit(run: str, task: str, attempt: str, etag: str) -> Seen | None:
             known = loaded.entries.get(run, {}).get((task, attempt))
-            return Seen(run, task, attempt, known.m) if known and known.e == etag else None
+            return Seen(run, task, attempt, known.m, known.x) if known and known.e == etag else None
 
         filing = _Filing(self.digests, loaded)
         try:
@@ -243,9 +308,16 @@ class DigestedEvidence:
                     yield found
                     continue
                 task, attempt = str(data["task_id"]), str(data["attempt_id"])
-                stamped = Stamped(t=task, a=attempt, e=item.etag or "", m=meter)
+                prior = loaded.entries.get(found.run_id, {}).get((task, attempt))
+                stamped = Stamped(
+                    t=task,
+                    a=attempt,
+                    e=item.etag or "",
+                    m=meter,
+                    x=None if prior is None else prior.x,
+                )
                 filing.add(found.run_id, task, attempt, stamped)
-                yield Seen(found.run_id, task, attempt, meter)
+                yield Seen(found.run_id, task, attempt, meter, stamped.x)
             filing.finish()
         finally:
             filing.settle()
@@ -297,12 +369,12 @@ class _Filing:
         run = self.run
         if run is None or self.unread:
             return
-        held = {key: entry.e for key, entry in self.loaded.entries.get(run, {}).items()}
+        held = {key: (entry.e, entry.x) for key, entry in self.loaded.entries.get(run, {}).items()}
         old = self.loaded.chunks.get(run, set())
         documents = encode([self.entries[key] for key in sorted(self.entries)])
         if len(documents) > MAX_CHUNKS:
             documents = []
-        same = held == {key: entry.e for key, entry in self.entries.items()}
+        same = held == {key: (entry.e, entry.x) for key, entry in self.entries.items()}
         if same and old == set(range(len(documents))):
             return
         if self.until is None:
