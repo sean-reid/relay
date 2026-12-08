@@ -38,6 +38,10 @@ _DETAILS = {
         "GitHub, where only you can delete it.",
         "If it stops, run it again and it carries on. At the end it looks for anything left in "
         "AWS and names it.",
+        "For an install in your own Terraform stack, it empties the data and turns off what "
+        "starts the worker, then you take the module block out of your stack and apply. Run it "
+        "again after that and it removes the rest. The first time it needs --outputs, and it "
+        "prints the command that gets it.",
     ),
     "module": (
         "Use it instead of `up` when your own stack should own relay's resources. It asks the "

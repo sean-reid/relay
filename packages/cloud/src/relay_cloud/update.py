@@ -24,6 +24,7 @@ from relay_cloud import (
     preview,
     prompts,
     release,
+    removal,
     settings,
     signals,
     stack_owner,
@@ -179,6 +180,14 @@ def _of_stack(
         outputs,
         True,
     )
+
+
+def _way_on(connection: Connection, seen: install.Install, stack: bool) -> str:
+    try:
+        held = removal.read_held(connection.client("s3"), seen.bucket.name, seen.account)
+    except CloudError:
+        return ""
+    return removal.way_on(held.marker if held else None, stack)
 
 
 def _recheck(run: Run) -> None:
@@ -599,7 +608,10 @@ def _update(
                 f"apply to it. Run `{AGAIN}` without it. I changed nothing."
             )
     if seen.removing:
-        raise CloudError(f"{REMOVAL} I changed nothing. I don't update an install being removed.")
+        raise CloudError(
+            f"{REMOVAL} {_way_on(connection, seen, by_stack)} I changed nothing. I don't update "
+            "an install being removed."
+        )
     ssm = connection.client("ssm")
     head = release.head(root, plain)
     _on_main(head, stand_in)

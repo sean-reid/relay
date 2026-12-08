@@ -1,133 +1,36 @@
 """An install made by `up` from the files before infra/relay, then `up` from this checkout with
 nothing else to change: the state moves under module.relay and AWS is left as it was."""
 
-import dataclasses
-import json
 import subprocess
-from pathlib import Path
-from typing import Any
 
 import pytest
-from plan_base import base_commit, unpack
+from old_install import (
+    ARGS,
+    NOTICE,
+    SCREEN,
+    STATE_BUCKET,
+    Installed,
+    install_before_the_module,
+    modules,
+    only_state_written,
+    restore,
+)
 
-from aws_sandbox import REGION, Sandbox, make_sandbox
-from relay_cloud import bucket
-from relay_cloud.checkout import find
 from relay_cloud.standin import StandIn
 from stand_in_world import (
-    ACCOUNT,
     Moto,
     Terminal,
     objects,
-    require_programs,
     run_with_yes,
     run_without_terminal,
 )
 
 pytestmark = pytest.mark.tofu
 
-ARGS = [
-    "--profile",
-    "stand-in",
-    "--region",
-    REGION,
-    "--email",
-    "owner@example.com",
-    "--month-limit-usd",
-    "5",
-]
-STATE_BUCKET = bucket.name_for(ACCOUNT, REGION, "relay")
-STATE_KEY = "platform/terraform.tfstate"
-NOTICE = "Updating the addresses in the state. Nothing in AWS changes."
-SCREEN = "Addresses: "
-WRITTEN = {STATE_KEY, f"{STATE_KEY}.tflock"}
-
-
-@dataclasses.dataclass
-class Installed:
-    moto: Moto
-    sandbox: Sandbox
-    ids: dict[str, Any]
-    objects: dict[str, list[tuple[str, str]]]
-    state: str
-
-
-def inventory(moto: Moto) -> dict[str, Any]:
-    """What the install made, by name and id."""
-    lam = moto.client("lambda")
-    return {
-        "buckets": sorted(b["Name"] for b in moto.client("s3").list_buckets()["Buckets"]),
-        "functions": {
-            f["FunctionName"]: (f["FunctionArn"], f["CodeSha256"])
-            for f in lam.list_functions()["Functions"]
-        },
-        "pools": [
-            p["Id"] for p in moto.client("cognito-idp").list_user_pools(MaxResults=10)["UserPools"]
-        ],
-        "tables": moto.client("dynamodb").list_tables()["TableNames"],
-        "distributions": sorted(
-            d["Id"]
-            for d in moto.client("cloudfront").list_distributions()["DistributionList"]["Items"]
-        ),
-        "topics": sorted(t["TopicArn"] for t in moto.client("sns").list_topics()["Topics"]),
-        "instances": sorted(
-            i["InstanceId"]
-            for r in moto.client("ec2").describe_instances()["Reservations"]
-            for i in r["Instances"]
-        ),
-        "volumes": sorted(v["VolumeId"] for v in moto.client("ec2").describe_volumes()["Volumes"]),
-        "roles": sorted(r["RoleName"] for r in moto.client("iam").list_roles()["Roles"]),
-        "parameters": sorted(
-            p["Name"] for p in moto.client("ssm").describe_parameters()["Parameters"]
-        ),
-    }
-
-
-def modules(moto: Moto) -> set[str | None]:
-    body = moto.client("s3").get_object(Bucket=STATE_BUCKET, Key=STATE_KEY)["Body"].read()
-    return {r.get("module") for r in json.loads(body)["resources"] if r["mode"] == "managed"}
-
 
 @pytest.fixture(scope="module")
 def installed(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -> Installed:
-    require_programs()
-    stand_in_server.reset()
-    iam = stand_in_server.client("iam")
-    iam.create_user(UserName="owner")
-    key = iam.create_access_key(UserName="owner")["AccessKey"]
-    sandbox = make_sandbox(tmp_path_factory.mktemp("moves") / "home", stand_in_server.endpoint)
-    sandbox.use_keys(key["AccessKeyId"], key["SecretAccessKey"])
-    sandbox.env["RELAY_TEST_REUSE_BUILD"] = "1"
-    released = unpack(find(), tmp_path_factory.mktemp("before"), base_commit(find()))
-    old = run_with_yes(sandbox, ARGS, released=released)
-    assert old.code == 0, old.output[-4000:]
-    assert modules(stand_in_server) == {None}
-    state = stand_in_server.client("s3").get_object(Bucket=STATE_BUCKET, Key=STATE_KEY)
-    return Installed(
-        stand_in_server,
-        sandbox,
-        inventory(stand_in_server),
-        objects(stand_in_server),
-        state["Body"].read().decode(),
-    )
-
-
-def restore(installed: Installed) -> None:
-    """The state as the earlier layout left it, with no lock, so a run moves it again."""
-    s3 = installed.moto.client("s3")
-    s3.put_object(Bucket=STATE_BUCKET, Key=STATE_KEY, Body=installed.state.encode())
-    s3.delete_object(Bucket=STATE_BUCKET, Key=f"{STATE_KEY}.tflock")
-    assert modules(installed.moto) == {None}
-
-
-def only_state_written(installed: Installed) -> None:
-    after = objects(installed.moto)
-    assert set(after) == set(installed.objects)
-    for name, before in installed.objects.items():
-        assert set(before) <= set(after[name]), name
-        new = {key for key, _ in set(after[name]) - set(before)}
-        assert new <= (WRITTEN if name == STATE_BUCKET else set()), (name, new)
-    assert inventory(installed.moto) == installed.ids
+    return install_before_the_module(stand_in_server, tmp_path_factory)
 
 
 def test_a_forced_stop_in_the_middle_of_the_move_leaves_the_state_and_aws_as_they_were(
@@ -254,119 +157,3 @@ def test_an_install_from_before_the_owner_object_is_up_s_for_both_commands(
     assert "settings/owner.json" not in keys
     again = run_with_yes(installed.sandbox, ARGS)
     assert again.code == 0, again.output[-2000:]
-
-
-def test_update_moves_the_addresses_of_an_install_made_before_the_module_and_asks_nothing_for_it(
-    installed: Installed,
-) -> None:
-    restore(installed)
-    ec2 = installed.moto.client("ec2")
-    machine = [
-        i["InstanceId"] for r in ec2.describe_instances()["Reservations"] for i in r["Instances"]
-    ]
-    ec2.stop_instances(InstanceIds=machine)
-    args = ["--profile", "stand-in", "--region", REGION]
-    done = run_with_yes(installed.sandbox, args, command="update")
-    assert done.code == 0, done.output[-3000:]
-    assert done.output.index(SCREEN) < done.output.index(NOTICE)
-    assert modules(installed.moto) == {"module.relay"}
-    again = run_with_yes(installed.sandbox, args, command="update")
-    assert again.code == 0, again.output[-3000:]
-    assert "Nothing to change" in again.output
-    assert SCREEN not in again.output
-
-
-def test_update_asks_before_it_moves_the_addresses_and_a_no_changes_nothing(
-    installed: Installed,
-) -> None:
-    restore(installed)
-    args = ["--profile", "stand-in", "--region", REGION]
-    refused = run_with_yes(installed.sandbox, args, command="update", answer="no")
-    assert refused.code == 1, refused.output[-3000:]
-    assert SCREEN in refused.output
-    assert NOTICE not in refused.output
-    assert modules(installed.moto) == {None}
-
-
-def test_outputs_for_an_install_that_up_looks_after_are_refused_without_a_question_or_a_write(
-    installed: Installed, tmp_path: Path
-) -> None:
-    file = tmp_path / "outputs.json"
-    file.write_text("{}")
-    mark = len(installed.moto.writes())
-    done = run_without_terminal(
-        installed.sandbox,
-        ["--profile", "stand-in", "--region", REGION, "--outputs", str(file)],
-        command="update",
-    )
-    assert done.code == 1, done.output[-2000:]
-    text = " ".join(done.output.split())
-    assert (
-        "`up` looks after this install's infrastructure itself, so --outputs does not apply" in text
-    )
-    assert "Type yes" not in done.output
-    assert installed.moto.writes()[mark:] == []
-
-
-@pytest.mark.parametrize("command", ["up", "update"])
-def test_a_move_that_is_all_there_is_is_refused_without_a_terminal_and_the_state_stays(
-    installed: Installed, command: str
-) -> None:
-    restore(installed)
-    args = ARGS if command == "up" else ["--profile", "stand-in", "--region", REGION]
-    mark = len(installed.moto.writes())
-    done = run_without_terminal(installed.sandbox, args, command=command)
-    assert done.code == 1, done.output[-2000:]
-    assert "no terminal to type yes in" in " ".join(done.output.split())
-    assert NOTICE not in done.output
-    assert modules(installed.moto) == {None}
-    assert installed.moto.writes()[mark:] == []
-
-
-DOWN = ["--profile", "stand-in", "--region", REGION]
-WRONG = ["--confirm-account", "000000000000"]
-
-
-def resources_in_state(moto: Moto) -> int:
-    body = moto.client("s3").get_object(Bucket=STATE_BUCKET, Key=STATE_KEY)["Body"].read()
-    return sum(len(r["instances"]) for r in json.loads(body)["resources"] if r["mode"] == "managed")
-
-
-def test_down_checks_an_install_with_old_addresses_before_and_after_the_move(
-    installed: Installed,
-) -> None:
-    ec2 = installed.moto.client("ec2")
-    ids = [
-        i["InstanceId"] for r in ec2.describe_instances()["Reservations"] for i in r["Instances"]
-    ]
-    ec2.stop_instances(InstanceIds=ids)
-    for moved in (False, True):
-        restore(installed)
-        if moved:
-            done = run_with_yes(installed.sandbox, ARGS)
-            assert done.code in (0, 1), done.output[-2000:]
-            assert modules(installed.moto) == {"module.relay"}
-        refused = run_without_terminal(installed.sandbox, [*DOWN, *WRONG], command="down")
-        assert refused.code == 1, refused.output[-3000:]
-        assert f"Remove relay from AWS account {ACCOUNT}" in refused.output
-        assert "That wasn't the account number, so I changed nothing." in refused.output
-        assert modules(installed.moto) == ({"module.relay"} if moved else {None})
-
-
-def test_down_removes_an_install_with_old_addresses_while_the_move_is_pending(
-    installed: Installed,
-) -> None:
-    restore(installed)
-    ec2 = installed.moto.client("ec2")
-    ids = [
-        i["InstanceId"] for r in ec2.describe_instances()["Reservations"] for i in r["Instances"]
-    ]
-    ec2.stop_instances(InstanceIds=ids)
-    count = resources_in_state(installed.moto)
-    done = run_without_terminal(
-        installed.sandbox, [*DOWN, "--confirm-account", ACCOUNT], command="down"
-    )
-    assert done.code == 0, done.output[-3000:]
-    assert f"Removing {count} resources" in done.output
-    assert installed.moto.client("dynamodb").list_tables()["TableNames"] == []
-    assert installed.moto.client("cognito-idp").list_user_pools(MaxResults=10)["UserPools"] == []

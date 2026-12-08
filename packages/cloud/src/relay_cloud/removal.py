@@ -15,7 +15,7 @@ what the run meant to write is the run's own write, and it goes on with that mar
 
 import json
 import secrets
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -54,6 +54,7 @@ class Marker:
     keep_app_key: bool = False
     app_name: str = ""
     app_url: str = ""
+    authenticator: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -228,9 +229,28 @@ def take(
             bucket,
             account,
             shown,
-            replace(fresh, step=shown.marker.step + 1, settings_off=shown.marker.settings_off),
+            replace(
+                fresh,
+                step=shown.marker.step + 1,
+                settings_off=shown.marker.settings_off,
+                authenticator=shown.marker.authenticator,
+            ),
         ), True
     return shown, False
+
+
+def record(
+    s3: Any, bucket: str, account: str, held: Held, things: list[list[str]], cli_env: str
+) -> Held:
+    """The ids a removal works on, written to its marker when they were not known at first."""
+    marker = replace(
+        held.marker,
+        things=things,
+        cli_env=cli_env,
+        token=new_token(),
+        step=held.marker.step + 1,
+    )
+    return write(s3, bucket, account, held, marker)
 
 
 def claim(s3: Any, bucket: str, account: str, held: Held, token: str, *, deleting: bool) -> Held:
@@ -316,14 +336,17 @@ CANCELLED = (
     "Run `uv run relay-cloud up` to put back what it turned off, or `uv run relay-cloud down` "
     "to remove the install after all."
 )
+CANCELLED_IN_A_STACK = (
+    "The cancel did not finish. Run `uv run relay-cloud down --cancel` once more."
+)
 
 
-def way_on(found: Marker | None) -> str:
+def way_on(found: Marker | None, stack: bool = False) -> str:
     """How the owner goes on with a removal that was begun: finish it, and until deleting begins,
     cancel it."""
     finish_it = "Run `uv run relay-cloud down` to finish it"
     if found is not None and found.cancelled_at:
-        return CANCELLED
+        return CANCELLED_IN_A_STACK if stack else CANCELLED
     if found is not None and not found.deleting_since:
         return f"{finish_it}, or `uv run relay-cloud down --cancel` to cancel it."
     return f"{finish_it}."

@@ -13,25 +13,30 @@ what is left in AWS, and the state bucket last.
 
 import os
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from relay_cloud import (
     bucket,
     checkout,
+    commits,
     destroy_plan,
     down_app,
+    down_check,
     down_params,
     down_read,
     down_rest,
     down_screen,
+    down_stack,
     emptying,
     envfile,
     existing,
+    finish_outputs,
     github_step,
     halt,
     identity,
+    module_record,
     ownership,
     preview,
     prompts,
@@ -63,6 +68,14 @@ CANCELLED = (
     f"turned off. {UP}"
 )
 ALREADY = f"The removal is already cancelled. Nothing was deleted. {UP}"
+IN_A_STACK = "Your stack's next apply puts back what the removal turned off."
+CANCELLED_IN_A_STACK = (
+    "Cancelled. Nothing was deleted, and the removal is cancelled. The schedule that wakes the "
+    "worker, the lifecycle function, the worker and the deletion protections may still be "
+    f"turned off. {IN_A_STACK} If the plan still shows a change after that apply, apply once "
+    "more."
+)
+ALREADY_IN_A_STACK = f"The removal is already cancelled. Nothing was deleted. {IN_A_STACK}"
 
 
 @dataclass(frozen=True)
@@ -73,6 +86,7 @@ class DownOptions:
     confirm_account: str | None = None
     cancel: bool = False
     keep_github_app: bool = False
+    outputs: str | None = None
 
 
 @dataclass
@@ -81,6 +95,7 @@ class Progress:
 
     done: list[str] = field(default_factory=list)
     off: bool = False
+    stack: bool = False
 
     @property
     def touched(self) -> bool:
@@ -282,6 +297,9 @@ def _lift(
             inventory,
             said,
             claims.check,
+            protections.Remembered(
+                dict(claims.held.marker.authenticator), claims.keep_authenticator
+            ),
         )
     except removal.MarkerChanged:
         raise
@@ -314,11 +332,34 @@ class Claims:
             raise removal.MarkerChanged("The marker is not the one this run wrote.")
         self.progress.off = True
 
+    def keep_authenticator(self, pool_id: str, settings: dict[str, Any]) -> None:
+        """Writes a pool's authenticator app into the marker, before the pool is updated."""
+        marker = self.held.marker
+        self.held = removal.write(
+            self.s3,
+            self.run.bucket,
+            self.run.account,
+            self.held,
+            replace(
+                marker,
+                authenticator={**marker.authenticator, pool_id: settings},
+                token=self.token,
+                step=marker.step + 1,
+                settings_off=True,
+            ),
+        )
+
     def next(self, *, deleting: bool = False) -> None:
         run = self.run
         self.held = removal.claim(
             self.s3, run.bucket, run.account, self.held, self.token, deleting=deleting
         )
+
+
+def _put_back(stack: bool) -> str:
+    if stack:
+        return "Your stack's next apply puts back what was turned off."
+    return "Run `uv run relay-cloud up` to put back what was turned off."
 
 
 def _changed(s3: Any, bucket: str, account: str, progress: Progress, token: str) -> CloudError:
@@ -327,9 +368,7 @@ def _changed(s3: Any, bucket: str, account: str, progress: Progress, token: str)
     again = (
         "" if progress.touched else " Run `uv run relay-cloud down` again to see what it shows now."
     )
-    back = (
-        " Run `uv run relay-cloud up` to put back what was turned off." if progress.touched else ""
-    )
+    back = f" {_put_back(progress.stack)}" if progress.touched else ""
     now = removal.peek(s3, bucket, account)
     if now is None:
         gone = (
@@ -338,9 +377,7 @@ def _changed(s3: Any, bucket: str, account: str, progress: Progress, token: str)
         )
         if not progress.touched:
             return CloudError(f"{gone} {done}{again}")
-        return CloudError(
-            f"{gone} {done} Run `uv run relay-cloud up` to put back what is turned off."
-        )
+        return CloudError(f"{gone} {done} {_put_back(progress.stack)}")
     if now.cancelled_at:
         return CloudError(
             f"The removal was cancelled while I was working, so I stopped. {done}{back}{again}"
@@ -351,7 +388,7 @@ def _changed(s3: Any, bucket: str, account: str, progress: Progress, token: str)
             f"on. {done} Run `uv run relay-cloud down` again to finish whatever it leaves."
         )
     return CloudError(
-        f"The removal marker changed while I was working, so I stopped. {done} {removal.way_on(now)}{again}"
+        f"The removal marker changed while I was working, so I stopped. {done} {removal.way_on(now, progress.stack)}{again}"
     )
 
 
@@ -374,6 +411,7 @@ def _removing(
     progress: Progress,
     token: str,
     choice: removal.AppChoice,
+    stack: bool = False,
 ) -> removal.Held:
     inventory = look.inventory
     events, lam = run.connection.client("events"), run.connection.client("lambda")
@@ -410,17 +448,21 @@ def _removing(
 
     _recheck(run, progress)
     claims.next()
-    _unchanged(run, s3, inventory, progress)
+    if not stack:
+        _unchanged(run, s3, inventory, progress)
     _lift(run, inventory, progress, bool(claims.held.marker.deleting_since), claims)
     _stop(run, "protections")
 
     _recheck(run, progress)
     claims.next(deleting=True)
-    _unchanged(run, s3, inventory, progress)
+    if not stack:
+        _unchanged(run, s3, inventory, progress)
     _keep_stopped(run, inventory, claims)
     progress.done.append("started deleting")
     _empty(run, inventory, progress)
     _stop(run, "emptied")
+    if stack:
+        return claims.held
 
     _recheck(run, progress)
     claims.next(deleting=True)
@@ -428,6 +470,10 @@ def _removing(
     _destroy(run, inventory)
     _stop(run, "destroyed")
     return claims.held
+
+
+def _stacks(s3: Any, name: str, account: str) -> bool:
+    return stack_owner.owner_of(s3, name, account) == stack_owner.MODULE
 
 
 def _proof(connection: Connection, prefix: str) -> tuple[Any, str, str]:
@@ -443,7 +489,10 @@ def _proof(connection: Connection, prefix: str) -> tuple[Any, str, str]:
         not state.exists
         or state.problems
         or bucket.location(s3, name, who.account) != connection.region
-        or not existing.made_here(stored, who.account, connection.region, prefix)
+        or not (
+            existing.made_here(stored, who.account, connection.region, prefix)
+            or _stacks(s3, name, who.account)
+        )
     ):
         raise CloudError(
             f"Nothing here was set up by relay-cloud up: there is no state bucket {name} of its "
@@ -453,11 +502,20 @@ def _proof(connection: Connection, prefix: str) -> tuple[Any, str, str]:
     return s3, name, who.account
 
 
+def _put_back_authenticator(connection: Connection, marker: removal.Marker) -> None:
+    """Sets the authenticator app of each pool to what the removal saved of it."""
+    cognito = connection.client("cognito-idp")
+    for kind, ident in marker.things:
+        if kind == "aws_cognito_user_pool":
+            protections.restore(cognito, ident, marker.authenticator.get(ident))
+
+
 def _cancel(connection: Connection, prefix: str) -> int:
     """Marks the removal cancelled and undoes nothing: `up` puts back what it turned off. The
     write is conditional, so it lands only if `down` has not started deleting, and `down` then
     stops at its next group. Running it again says the same and changes nothing."""
     s3, bucket_name, account = _proof(connection, prefix)
+    stack = _stacks(s3, bucket_name, account)
     token = removal.new_token()
     for _ in range(5):
         held = removal.read_held(s3, bucket_name, account)
@@ -474,13 +532,22 @@ def _cancel(connection: Connection, prefix: str) -> int:
                 "cancelled. Run `uv run relay-cloud down` to finish it. I changed nothing."
             )
         if marker.cancelled_at:
-            say(ALREADY)
+            _put_back_authenticator(connection, marker)
+            if stack:
+                removal.remove(s3, bucket_name, account, held)
+            say(ALREADY_IN_A_STACK if stack else ALREADY)
             return 0
         try:
-            removal.cancel(s3, bucket_name, account, held, token)
+            cancelled = removal.cancel(s3, bucket_name, account, held, token)
         except removal.MarkerChanged:
             continue
-        say(CANCELLED)
+        _put_back_authenticator(connection, marker)
+        try:
+            if stack:
+                removal.remove(s3, bucket_name, account, cancelled)
+        except removal.MarkerChanged:
+            continue
+        say(CANCELLED_IN_A_STACK if stack else CANCELLED)
         return 0
     raise CloudError("The removal marker kept changing, so I stopped. I changed nothing.")
 
@@ -619,6 +686,162 @@ def _gone_from_the_state(
     return _carry_on(connection, who.account, prefix, name, base, held)
 
 
+def _outputs(
+    options: DownOptions, connection: Connection, name: str, record: Any
+) -> tuple[list[list[str]], str]:
+    assert options.outputs is not None
+    known = commits.load(connection, name, record.account)
+    return down_stack.things_of(
+        connection, finish_outputs.read_source(options.outputs), record, known
+    )
+
+
+def _how_to_get(options: DownOptions, prefix: str) -> str:
+    return "\n" + finish_outputs.how_to_get_them(
+        profile=options.profile, region=options.region, prefix=prefix, subcommand="down"
+    )
+
+
+def _stack(
+    options: DownOptions,
+    connection: Connection,
+    who: identity.Identity,
+    name: str,
+    prefix: str,
+    environ: Mapping[str, str],
+    base: Path,
+) -> int:
+    """An install the owner's own stack looks after: the groups that turn off, lift and empty, and
+    then the owner's stack removes the platform. A rerun checks that it is gone and goes into the
+    end that every removal has."""
+    s3, account = connection.client("s3"), who.account
+    record = module_record.read(s3, name, (account, connection.region, prefix))
+    if record is None:
+        raise CloudError(
+            f"The prefix {prefix} in account {account} is claimed by `module`, which has not "
+            "recorded its answers. Run `uv run relay-cloud module` again. I changed nothing."
+        )
+    if options.cancel:
+        return _cancel(connection, prefix)
+    bucket.require_safe(bucket.inspect(s3, name, account))
+    held = removal.read_held(s3, name, account)
+    marker = held.marker if held else None
+    if marker is not None:
+        removal.require_same_install(marker, account, connection.region, prefix, name)
+    active = marker is not None and not marker.cancelled_at
+    recorded: tuple[list[list[str]], str] | None = None
+    if marker is not None and active:
+        things, cli_env = marker.things, marker.cli_env
+        rerun = False
+        gone = None
+
+        def check() -> down_check.Result:
+            return down_check.look(
+                connection,
+                account,
+                prefix,
+                things,
+                marker.keep_app_key,
+                leave=frozenset(down_params.removable(marker.keep_app_key)),
+            )
+
+        if marker.deleting_since and things:
+            gone = check()
+            if gone.clean:
+                assert held is not None
+                return _carry_on(connection, account, prefix, name, base, held)
+        if options.outputs is not None:
+            try:
+                new, shown = _outputs(options, connection, name, record)
+            except CloudError as error:
+                if not things:
+                    raise
+                raise CloudError(
+                    f"{error} The removal already holds this install's ids, so run `uv run "
+                    "relay-cloud down` without --outputs."
+                ) from None
+            added = [thing for thing in new if thing not in things]
+            if added:
+                recorded = ([*things, *added], cli_env or shown)
+                things, cli_env = recorded
+                say(
+                    f"The outputs name {len(added)} things this removal did not know. I add them "
+                    "after the account number."
+                )
+                rerun = True
+        elif not things and not down_stack.nothing_in_aws(connection, prefix):
+            raise CloudError(down_stack.APPLIED_SINCE + _how_to_get(options, prefix))
+        if marker.deleting_since and not rerun:
+            gone = gone or check()
+            if gone.clean:
+                assert held is not None
+                return _carry_on(connection, account, prefix, name, base, held)
+            back = down_stack.put_back(
+                connection, down_stack.inventory_of(things, prefix, account, cli_env)
+            )
+            if not back:
+                say(f"Not gone yet: {'; '.join(gone.left)}.")
+                say(
+                    "Your stack's apply has not happened, or it did not finish. I changed "
+                    "nothing. Take the module block out of your stack, apply it, and run "
+                    "`uv run relay-cloud down` again."
+                )
+                return 1
+            say(
+                f"An apply that left the block in your stack put back {', '.join(back)}. "
+                "I turn them off again, after the account number."
+            )
+    elif options.outputs is not None:
+        things, cli_env = _outputs(options, connection, name, record)
+    elif down_stack.nothing_in_aws(connection, prefix):
+        things, cli_env = [], ""
+        say(down_stack.NEVER_APPLIED)
+    else:
+        raise CloudError(down_stack.NO_OUTPUTS + _how_to_get(options, prefix))
+    inventory = down_stack.inventory_of(things, prefix, account, cli_env)
+    found = reading.read(connection, prefix)
+    look = Look(found, inventory, held)
+    app = down_app.decide(
+        connection.client("ssm"),
+        github_step.host_for(connection.stand_in),
+        options.keep_github_app,
+        look.marker,
+    )
+    choice = removal.AppChoice(app.keep, app.name, app.url)
+    run = Run(
+        base,
+        base,
+        connection,
+        found.identity,
+        Layout.for_target(base, account, found.region, prefix),
+        environ,
+        prefix,
+        record.owner_email,
+        record.month_limit_usd,
+        name,
+    )
+    facts = _facts(look, options, environ, app, base)
+    say(down_screen.render(replace(facts, stack=bool(things))))
+    if not prompts.confirm_account(account, options.confirm_account):
+        say("That wasn't the account number, so I changed nothing.")
+        return 1
+    progress = Progress(stack=True)
+    _recheck(run, progress)
+    if recorded is not None and held is not None:
+        held = removal.record(s3, name, account, held, *recorded)
+        look = replace(look, held=held)
+    token = removal.new_token()
+    try:
+        done = _removing(run, s3, look, progress, token, choice, stack=True)
+    except removal.MarkerChanged:
+        raise _changed(s3, name, account, progress, token) from None
+    if not things:
+        return _carry_on(connection, account, prefix, name, base, done)
+    say("")
+    say(down_stack.NEXT_STEP)
+    return 3
+
+
 def _down(
     options: DownOptions, stand_in: StandIn | None, environ: Mapping[str, str], base: Path
 ) -> int:
@@ -638,8 +861,11 @@ def _down(
     who = identity.resolve(connection)
     owner_s3 = connection.client("s3")
     owner_bucket = bucket.name_for(who.account, connection.region, prefix)
-    if bucket.inspect(owner_s3, owner_bucket, who.account).exists:
-        stack_owner.refuse_if_a_stack_owns(owner_s3, owner_bucket, who.account, "down")
+    if (
+        bucket.inspect(owner_s3, owner_bucket, who.account).exists
+        and stack_owner.owner_of(owner_s3, owner_bucket, who.account) == stack_owner.MODULE
+    ):
+        return _stack(options, connection, who, owner_bucket, prefix, environ, base)
     if options.cancel:
         return _cancel(connection, prefix)
     resumed = _gone_from_the_state(connection, prefix, base, options.confirm_account)

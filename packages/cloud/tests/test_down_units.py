@@ -17,6 +17,7 @@ from relay_cloud import (
     destroy_plan,
     down_read,
     down_screen,
+    down_stack,
     emptying,
     halt,
     inventory,
@@ -624,6 +625,19 @@ def test_a_new_removal_takes_over_a_cancelled_marker_with_a_conditional_write(
     assert again.marker.step > held.marker.step
     stale = removal.read_held(s3, "state", ACCOUNT)
     assert stale == again
+
+
+def test_a_removal_that_takes_over_a_cancelled_one_keeps_the_authenticator_it_saved(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    s3 = state_bucket(moto)
+    held, _ = take(s3)
+    saved = {"pool": {"MfaConfiguration": "ON"}}
+    held = removal.write(s3, "state", ACCOUNT, held, replace(held.marker, authenticator=saved))
+    cancelled = removal.cancel(s3, "state", ACCOUNT, held, "cancel")
+    again, _ = take(s3, token="new", shown=cancelled)
+    assert again.marker.authenticator == saved
 
 
 @pytest.mark.parametrize("kind", ["create", "claim", "deleting", "cancel", "takeover", "remove"])
@@ -1412,11 +1426,28 @@ def test_a_pool_as_a_real_one_reads_back_is_sent_back_in_what_the_update_accepts
 class PoolWith:
     """A pool, with the calls made on it recorded."""
 
-    def __init__(self, protection: str = "ACTIVE", *, refuses: bool = False) -> None:
+    def __init__(
+        self, protection: str = "ACTIVE", *, refuses: bool = False, resets: bool = False
+    ) -> None:
         self.protection = protection
         self.refuses = refuses
+        self.resets = resets
         self.calls: list[str] = []
         self.sent: dict[str, Any] = {}
+        self.authenticator: dict[str, Any] = {
+            "MfaConfiguration": "OPTIONAL",
+            "SoftwareTokenMfaConfiguration": {"Enabled": True},
+        }
+        self.set_to: dict[str, Any] = {}
+
+    def get_user_pool_mfa_config(self, **kwargs: Any) -> Any:
+        self.calls.append("GetUserPoolMfaConfig")
+        return {**self.authenticator, "ResponseMetadata": {"HTTPStatusCode": 200}}
+
+    def set_user_pool_mfa_config(self, **kwargs: Any) -> None:
+        self.calls.append("SetUserPoolMfaConfig")
+        self.set_to = kwargs
+        self.authenticator = {k: v for k, v in kwargs.items() if k != "UserPoolId"}
 
     def describe_user_pool(self, **kwargs: Any) -> Any:
         self.calls.append("DescribeUserPool")
@@ -1433,16 +1464,37 @@ class PoolWith:
             )
         self.sent = kwargs
         self.protection = kwargs["DeletionProtection"]
+        if self.resets:
+            self.authenticator = {"MfaConfiguration": "OPTIONAL"}
 
 
 def test_the_calls_to_cognito_for_one_pool_are_a_read_and_one_update_with_what_was_read() -> None:
     pool = PoolWith()
     assert protections._pool_off(pool, "us-west-2_AbCdEf123", lambda: None)
-    assert pool.calls == ["DescribeUserPool", "UpdateUserPool"]
+    assert pool.calls == [
+        "DescribeUserPool",
+        "GetUserPoolMfaConfig",
+        "UpdateUserPool",
+        "GetUserPoolMfaConfig",
+    ]
     assert pool.protection == "INACTIVE"
     assert pool.sent["MfaConfiguration"] == "OPTIONAL"
     assert pool.sent["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is True
     assert pool.sent["PoolName"] == "relay-owner"
+
+
+def test_an_authenticator_app_the_update_reset_is_set_again_and_one_it_kept_is_left() -> None:
+    reset = PoolWith(resets=True)
+    assert protections._pool_off(reset, "us-west-2_AbCdEf123", lambda: None)
+    assert reset.calls[-1] == "SetUserPoolMfaConfig"
+    assert reset.set_to == {
+        "UserPoolId": "us-west-2_AbCdEf123",
+        "MfaConfiguration": "OPTIONAL",
+        "SoftwareTokenMfaConfiguration": {"Enabled": True},
+    }
+    kept = PoolWith()
+    assert protections._pool_off(kept, "us-west-2_AbCdEf123", lambda: None)
+    assert "SetUserPoolMfaConfig" not in kept.calls
 
 
 def test_a_pool_that_already_has_the_protection_wanted_is_only_read() -> None:
@@ -1461,7 +1513,7 @@ def test_settings_cognito_refuses_are_named_as_such_and_nothing_in_the_pool_chan
     assert "Nothing in the pool changed." in said
     assert "permission" not in said
     assert pool.protection == "ACTIVE"
-    assert pool.calls == ["DescribeUserPool", "UpdateUserPool"]
+    assert pool.calls == ["DescribeUserPool", "GetUserPoolMfaConfig", "UpdateUserPool"]
 
 
 def test_a_table_that_already_has_the_protection_wanted_is_not_updated(
@@ -1742,3 +1794,45 @@ def test_a_finish_that_cannot_prove_the_removal_returns_false_and_keeps_the_mark
     shown = capsys.readouterr().out
     assert ("still records 1 resource" if records else "could not read") in shown
     assert removal.read_held(s3, "state", ACCOUNT) == held
+
+
+def test_a_stacks_inventory_has_the_names_the_groups_look_for() -> None:
+    things = [
+        ["aws_dynamodb_table", "relay-main"],
+        ["aws_lambda_function", "relay-lifecycle"],
+        ["aws_cognito_user_pool", "us-west-2_abc"],
+        ["aws_s3_bucket", "relay-inputs-1234abcd"],
+        ["aws_s3_bucket", "relay-dashboard-1234abcd"],
+        ["aws_instance", "i-0123456789abcdef0"],
+        ["aws_cloudwatch_event_rule", "relay-lifecycle-schedule"],
+    ]
+    found = down_stack.inventory_of(things, "relay", ACCOUNT, "RELAY_API_URL=x\n")
+    assert found.attribute("aws_dynamodb_table", "main", "name") == "relay-main"
+    assert halt.lifecycle_name(found) == "relay-lifecycle"
+    assert found.one("aws_instance", "worker") is not None
+    assert [r.index for r in found.of("aws_s3_bucket")] == ["inputs", None]
+    assert found.output("cli_env") == "RELAY_API_URL=x\n"
+    assert [[r.type, r.id] for r in found.resources] == things
+
+
+def test_the_screen_for_a_stack_says_who_deletes_what() -> None:
+    from relay_cloud.down_screen import STACK_NOTE
+
+    shown = screen(stack=True)
+    assert STACK_NOTE in shown
+    assert "Your stack deletes this when you take the module block out of it" in shown
+    assert "You can run it again if it stops." in shown
+    assert "25 minutes" not in shown
+    above = shown.split("Your stack deletes this")[0]
+    assert "The worker machine" not in above
+    assert "The worker machine" in shown.split("Your stack deletes this")[1]
+    assert "Your stack deletes" not in screen()
+
+
+def test_the_way_on_after_a_cancel_in_a_stack_is_to_cancel_once_more() -> None:
+    cancelled = replace(
+        removal.Marker("2026-12-01T00:00:00+00:00", ACCOUNT, "us-west-2", "relay", []),
+        cancelled_at="2026-12-01T00:05:00+00:00",
+    )
+    assert "relay-cloud up" in removal.way_on(cancelled)
+    assert "`uv run relay-cloud down --cancel` once more" in removal.way_on(cancelled, stack=True)

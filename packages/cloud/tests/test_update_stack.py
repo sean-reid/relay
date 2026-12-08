@@ -155,7 +155,7 @@ def test_a_cut_after_the_token_function_is_finished_by_the_next_run_and_the_stac
     assert "Nothing to change" in finished.output
 
 
-def test_down_refuses_an_install_a_stack_looks_after_before_any_question_or_write(
+def test_down_without_outputs_prints_the_command_that_gets_them_and_writes_nothing(
     older: tuple[Installed, Applied],
 ) -> None:
     installed, _ = older
@@ -167,11 +167,6 @@ def test_down_refuses_an_install_a_stack_looks_after_before_any_question_or_writ
     )
     text = " ".join(done.output.split())
     assert done.code == 1, done.output[-2000:]
-    assert (
-        "belongs to your own Terraform or OpenTofu stack, and `down` does not remove it yet" in text
-    )
-    assert "prevent_destroy" in text
-    assert "/relay/secrets/" in text
-    assert "~/.relay" in text
-    assert "I changed nothing." in text
+    assert "looked after by your own stack" in text
+    assert "relay-cloud down --outputs -" in text
     assert installed.moto.writes()[mark:] == []
