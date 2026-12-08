@@ -1,17 +1,21 @@
 """Putting a stand-in and a home directory back to a finished install, in well under a second."""
 
 import dataclasses
+import os
 import shutil
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 from aws_sandbox import Sandbox
+from relay_cloud import build, checkout
+from relay_cloud.aws import without_aws
 from stand_in_world import Moto, Result
 
 CONTROL_FILES = ("hold-", "held-", "drop-", "abandon-", "quota")
 STANDARD = "installed"
 _beaten: dict[str, set[tuple[str, str]]] = {}
+_built = False
 
 
 def _call(moto: Moto, action: str, name: str) -> str:
@@ -68,3 +72,16 @@ def without_key(sandbox: Sandbox) -> Sandbox:
     env = {k: v for k, v in sandbox.env.items() if not k.startswith("RELAY_TEST_KEY")}
     env.pop("RELAY_TEST_PROVIDER_KEY")
     return dataclasses.replace(sandbox, env=env)
+
+
+def build_once() -> None:
+    """The API package, the token function's package and the dashboard, made once in a test
+    session and reused by every run of the command in it."""
+    global _built
+    if _built:
+        return
+    root, env = checkout.find(), without_aws(os.environ)
+    build.package_api(root, env, reuse=True)
+    build.package_broker(root, env, reuse=True)
+    build.build_dashboard(root, env, reuse=True)
+    _built = True

@@ -4,9 +4,17 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from app_github import FakeGitHub
+from stand_in_state import STANDARD, Standard, build_once, snapshot, without_key
 
-from aws_sandbox import Sandbox, make_sandbox
-from stand_in_world import ACCOUNT, Moto, end_open_terminals, require_programs
+from aws_sandbox import PROVIDER_KEY, REGION, Sandbox, make_sandbox
+from stand_in_world import (
+    ACCOUNT,
+    Moto,
+    Terminal,
+    end_open_terminals,
+    require_programs,
+)
 
 REQUIRED = ("tofu", "node", "npm", "uv", "zip", "git")
 DEAD_ENDPOINT = "http://127.0.0.1:9"
@@ -24,6 +32,14 @@ def _isolate(monkeypatch: pytest.MonkeyPatch, home: Path) -> Sandbox:
     return box
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _session_sandbox(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """The stand-in server and the shared install are made before any module's own fixtures."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _isolate(monkeypatch, tmp_path_factory.mktemp("session") / "home")
+        yield
+
+
 @pytest.fixture(autouse=True, scope="module")
 def _module_sandbox(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     """Module-scoped fixtures run before any test's own, so they get the same protection."""
@@ -38,7 +54,7 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
     return _isolate(monkeypatch, tmp_path / "home")
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def stand_in_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Moto]:
     folder = tmp_path_factory.mktemp("moto")
     moto = Moto(folder / "server.log", folder)
@@ -58,6 +74,7 @@ def _programs(request: pytest.FixtureRequest) -> None:
     if request.node.get_closest_marker("tofu") is None:
         return
     require_programs()
+    build_once()
 
 
 @pytest.fixture
@@ -71,6 +88,66 @@ def world(stand_in_server: Moto, sandbox: Sandbox) -> tuple[Moto, Sandbox]:
     box.use_keys(key["AccessKeyId"], key["SecretAccessKey"])
     box.env["RELAY_TEST_REUSE_BUILD"] = "1"
     return stand_in_server, box
+
+
+KEY_PARAMETER = "/relay/secrets/provider-api-key"
+STANDARD_ARGS = [
+    "--profile",
+    "stand-in",
+    "--region",
+    REGION,
+    "--email",
+    "owner@example.com",
+    "--month-limit-usd",
+    "5",
+]
+
+
+@pytest.fixture(scope="session")
+def standard(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -> Standard:
+    require_programs()
+    build_once()
+    stand_in_server.reset()
+    iam = stand_in_server.client("iam")
+    iam.create_user(UserName="owner")
+    key = iam.create_access_key(UserName="owner")["AccessKey"]
+    home = tmp_path_factory.mktemp("standard") / "home"
+    sandbox = make_sandbox(home, stand_in_server.endpoint)
+    sandbox.use_keys(key["AccessKeyId"], key["SecretAccessKey"])
+    sandbox.env["RELAY_TEST_REUSE_BUILD"] = "1"
+    sandbox.env["RELAY_TEST_BEAT_POLL"] = "1"
+    stand_in_server.beats = False
+    terminal = Terminal(without_key(sandbox), STANDARD_ARGS)
+    terminal.wait_for("Model provider API key (hidden)")
+    terminal.send(PROVIDER_KEY)
+    terminal.wait_for("Type yes to go ahead")
+    screen = terminal.output
+    ssm = stand_in_server.client("ssm")
+    with pytest.raises(ssm.exceptions.ParameterNotFound):
+        ssm.get_parameter(Name=KEY_PARAMETER, WithDecryption=True)
+    terminal.send("yes")
+    terminal.wait_for("Waiting for the worker's first beat")
+    terminal.wait_for("the machine is running; no beat yet")
+    stand_in_server.beats = True
+    first = terminal.finish()
+    assert first.code == 0, first.output[-4000:]
+    keep = tmp_path_factory.mktemp("standard-kept") / "home"
+    snapshot(stand_in_server, home, STANDARD, keep)
+    return Standard(stand_in_server, sandbox, first, screen, keep)
+
+
+@pytest.fixture
+def github() -> Iterator[FakeGitHub]:
+    fake = FakeGitHub()
+    yield fake
+    fake.stop()
+
+
+@pytest.fixture
+def restored(standard: Standard) -> Standard:
+    """The shared install, put back as it was made."""
+    standard.restore()
+    return standard
 
 
 def account_arn(path: str) -> str:

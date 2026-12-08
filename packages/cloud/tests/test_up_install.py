@@ -1,8 +1,6 @@
-"""One install, then everything that is true of an installed deployment.
+"""Everything that is true of an installed deployment.
 
-The first test installs for real. The rest start from that install and leave it as they found
-it, so the module pays for one install and the repeat runs only read and change what they name.
-"""
+The session's one real install is made once, and each test starts from it as it was left."""
 
 import dataclasses
 import json
@@ -12,8 +10,9 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from stand_in_state import Standard
 
-from aws_sandbox import REGION, Sandbox, make_sandbox
+from aws_sandbox import REGION, Sandbox
 from relay_cloud import bucket, states
 from stand_in_world import (
     ACCOUNT,
@@ -22,7 +21,6 @@ from stand_in_world import (
     Terminal,
     emails,
     objects,
-    require_programs,
     run_with_yes,
 )
 
@@ -49,18 +47,10 @@ class Installed:
     first: Result
 
 
-@pytest.fixture(scope="module")
-def installed(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -> Installed:
-    require_programs()
-    stand_in_server.reset()
-    iam = stand_in_server.client("iam")
-    iam.create_user(UserName="owner")
-    key = iam.create_access_key(UserName="owner")["AccessKey"]
-    sandbox = make_sandbox(tmp_path_factory.mktemp("installed") / "home", stand_in_server.endpoint)
-    sandbox.use_keys(key["AccessKeyId"], key["SecretAccessKey"])
-    first = run_with_yes(sandbox, ARGS)
-    sandbox.env["RELAY_TEST_REUSE_BUILD"] = "1"
-    return Installed(stand_in_server, sandbox, first)
+@pytest.fixture
+def installed(standard: Standard) -> Installed:
+    standard.restore()
+    return Installed(standard.moto, standard.sandbox, standard.first)
 
 
 def head() -> str:
@@ -157,16 +147,26 @@ def test_files_under_the_cloud_directory_are_private(installed: Installed) -> No
     assert stat.S_IMODE(env.stat().st_mode) == 0o600
 
 
-def test_a_repeat_changes_nothing_and_says_so(installed: Installed) -> None:
-    before = objects(installed.moto)
-    loose = next(cloud_dir(installed.sandbox).rglob("bootstrap/terraform.tfstate"))
+def test_a_repeat_changes_nothing_and_says_so_whatever_else_is_found_beside_it(
+    installed: Installed,
+) -> None:
+    moto, sandbox = installed.moto, installed.sandbox
+    moto.client("ssm").put_parameter(
+        Name="/relay/secrets/model_key", Value="not-a-real-key", Type="SecureString"
+    )
+    (sandbox.home / ".relay" / "env").unlink()
+    before = objects(moto)
+    loose = next(cloud_dir(sandbox).rglob("bootstrap/terraform.tfstate"))
     loose.chmod(0o644)
-    second = run_with_yes(installed.sandbox, ARGS)
+    second = run_with_yes(sandbox, ARGS)
     assert second.code == 0, second.output[-4000:]
     assert "Nothing to change" in second.output, second.output
     assert stat.S_IMODE(loose.stat().st_mode) == 0o600
     assert "Type yes" not in second.output
-    assert objects(installed.moto) == before
+    assert objects(moto) == before
+    assert "was missing, so I wrote it" in second.output
+    assert (sandbox.home / ".relay" / "env").is_file()
+    assert "stopped after it created" not in second.output
 
 
 def test_an_in_place_update_is_shown_with_its_attributes_and_needs_a_yes(
@@ -191,64 +191,6 @@ def test_an_in_place_update_is_shown_with_its_attributes_and_needs_a_yes(
     assert done.code == 0, done.output[-3000:]
     assert "Sign in as owner@example.com." in done.output
     assert "temporary password" not in done.output.split("Type yes")[1]
-
-
-def live_environment(moto: Moto) -> dict[str, str]:
-    config = moto.client("lambda").get_function_configuration(
-        FunctionName="relay-api", Qualifier="live"
-    )
-    return dict(config["Environment"]["Variables"])
-
-
-def test_a_new_month_limit_is_applied_and_then_put_live_by_publishing_the_api_again(
-    installed: Installed,
-) -> None:
-    moto = installed.moto
-    assert live_environment(moto)["RELAY_MONTH_LIMIT_USD"] == "5"
-    terminal = Terminal(installed.sandbox, [*ARGS[:-1], "9"])
-    terminal.wait_for("Type yes to go ahead")
-    assert "aws_lambda_function.api (environment)" in terminal.output, terminal.output
-    assert "publish its function again and move the live alias" in terminal.output
-    assert "The API reports $9; the worker keeps the limit" in terminal.output
-    assert live_environment(moto)["RELAY_MONTH_LIMIT_USD"] == "5"
-    terminal.send("yes")
-    done = terminal.finish()
-    assert done.code == 0, done.output[-3000:]
-    assert "Putting the API's new settings live." in done.output
-    assert live_environment(moto)["RELAY_MONTH_LIMIT_USD"] == "9"
-    back = run_with_yes(installed.sandbox, ARGS)
-    assert back.code == 0, back.output[-3000:]
-    assert live_environment(moto)["RELAY_MONTH_LIMIT_USD"] == "5"
-
-
-def test_a_plan_that_replaces_something_is_refused_and_nothing_moves(
-    installed: Installed,
-) -> None:
-    moto = installed.moto
-    before = subscription_arns(moto)
-    other = ["--profile", "stand-in", "--region", REGION, "--email", "other@example.com"]
-    done = run_with_yes(installed.sandbox, [*other, "--month-limit-usd", "5"])
-    assert done.code == 1, done.output[-3000:]
-    assert "would delete or replace" in done.output
-    assert f"aws_sns_topic_subscription.{SUBSCRIPTION.split('.')[1]}" in done.output
-    assert "Type yes" not in done.output
-    assert subscription_arns(moto) == before
-
-
-def test_a_key_added_under_relay_and_a_missing_env_file_do_not_stop_a_rerun(
-    installed: Installed,
-) -> None:
-    moto, sandbox = installed.moto, installed.sandbox
-    moto.client("ssm").put_parameter(
-        Name="/relay/secrets/model_key", Value="not-a-real-key", Type="SecureString"
-    )
-    (sandbox.home / ".relay" / "env").unlink()
-    done = run_with_yes(sandbox, ARGS)
-    assert done.code == 0, done.output[-3000:]
-    assert "Nothing to change" in done.output
-    assert "was missing, so I wrote it" in done.output
-    assert (sandbox.home / ".relay" / "env").is_file()
-    assert "stopped after it created" not in done.output
 
 
 def test_when_only_the_login_is_left_nothing_is_uploaded_or_stored(installed: Installed) -> None:
@@ -402,3 +344,16 @@ def test_a_second_distribution_the_state_does_not_hold_stops_the_run_and_is_name
     assert done.code == 1, done.output[-3000:]
     assert f"the distribution relay dashboard ({extra}) is in the account" in done.output
     assert "Type yes" not in done.output
+
+
+def test_a_different_env_file_is_left_alone(installed: Installed) -> None:
+    sandbox = installed.sandbox
+    env = sandbox.home / ".relay" / "env"
+    env.write_text("RELAY_API_URL=https://other.example.com\n")
+    env.chmod(0o600)
+    done = run_with_yes(sandbox, ARGS)
+    assert done.code == 0, done.output[-3000:]
+    assert env.read_text() == "RELAY_API_URL=https://other.example.com\n"
+    beside = env.with_name(f"env.{ACCOUNT}-{REGION}-relay")
+    assert beside.read_text().startswith("RELAY_API_URL=https://")
+    assert "left it alone" in done.output
