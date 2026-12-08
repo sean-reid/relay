@@ -3,10 +3,10 @@ protection and the user pool's. A call names a table or pool the verified state 
 nothing found by name or tag. Both come off before anything is deleted.
 
 The calls made to Cognito for one pool are DescribeUserPool and, unless DeletionProtection is
-already off, UpdateUserPool with every setting that was read and that the call accepts. The call
-resets what it is not sent, among them whether anyone may sign up, and the authenticator app,
-which it cannot be sent. The pool is about to be deleted, so nothing checks or repairs that; if
-the removal is cancelled, `up` plans the pool back to what the configuration says and applies it.
+already off, UpdateUserPool with every setting that was read and that the call accepts, so that
+nothing it would reset to a default is left out: whether anyone may sign up is one of them. The
+authenticator app cannot be sent in that call, so it is read first and set again if the update
+changed it. A pool of a stack lives for days after this, and must not be weaker meanwhile.
 """
 
 from collections.abc import Callable
@@ -97,6 +97,19 @@ def settings_for_update(pool: dict[str, Any]) -> dict[str, Any]:
     return kept
 
 
+def _authenticator(cognito: Any, pool_id: str) -> dict[str, Any]:
+    """The pool's multi-factor settings in the form the call that sets them takes."""
+    shape = (
+        botocore.session.get_session()
+        .get_service_model("cognito-idp")
+        .operation_model("SetUserPoolMfaConfig")
+        .input_shape
+    )
+    assert shape is not None
+    found = cognito.get_user_pool_mfa_config(UserPoolId=pool_id)
+    return {k: _trim(found[k], shape.members[k]) for k in shape.members if k in found}
+
+
 def _pool_off(cognito: Any, pool_id: str, guard: Callable[[], None]) -> bool:
     """True when the pool's protection was on and is now off."""
     try:
@@ -104,9 +117,12 @@ def _pool_off(cognito: Any, pool_id: str, guard: Callable[[], None]) -> bool:
         if pool.get("DeletionProtection") != "ACTIVE":
             return False
         guard()
+        authenticator = _authenticator(cognito, pool_id)
         cognito.update_user_pool(
             UserPoolId=pool_id, DeletionProtection="INACTIVE", **settings_for_update(pool)
         )
+        if authenticator and _authenticator(cognito, pool_id) != authenticator:
+            cognito.set_user_pool_mfa_config(UserPoolId=pool_id, **authenticator)
     except ClientError as error:
         if _code(error) in GONE:
             return False

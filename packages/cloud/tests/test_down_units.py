@@ -1413,11 +1413,28 @@ def test_a_pool_as_a_real_one_reads_back_is_sent_back_in_what_the_update_accepts
 class PoolWith:
     """A pool, with the calls made on it recorded."""
 
-    def __init__(self, protection: str = "ACTIVE", *, refuses: bool = False) -> None:
+    def __init__(
+        self, protection: str = "ACTIVE", *, refuses: bool = False, resets: bool = False
+    ) -> None:
         self.protection = protection
         self.refuses = refuses
+        self.resets = resets
         self.calls: list[str] = []
         self.sent: dict[str, Any] = {}
+        self.authenticator: dict[str, Any] = {
+            "MfaConfiguration": "OPTIONAL",
+            "SoftwareTokenMfaConfiguration": {"Enabled": True},
+        }
+        self.set_to: dict[str, Any] = {}
+
+    def get_user_pool_mfa_config(self, **kwargs: Any) -> Any:
+        self.calls.append("GetUserPoolMfaConfig")
+        return {**self.authenticator, "ResponseMetadata": {"HTTPStatusCode": 200}}
+
+    def set_user_pool_mfa_config(self, **kwargs: Any) -> None:
+        self.calls.append("SetUserPoolMfaConfig")
+        self.set_to = kwargs
+        self.authenticator = {k: v for k, v in kwargs.items() if k != "UserPoolId"}
 
     def describe_user_pool(self, **kwargs: Any) -> Any:
         self.calls.append("DescribeUserPool")
@@ -1434,16 +1451,37 @@ class PoolWith:
             )
         self.sent = kwargs
         self.protection = kwargs["DeletionProtection"]
+        if self.resets:
+            self.authenticator = {"MfaConfiguration": "OPTIONAL"}
 
 
 def test_the_calls_to_cognito_for_one_pool_are_a_read_and_one_update_with_what_was_read() -> None:
     pool = PoolWith()
     assert protections._pool_off(pool, "us-west-2_AbCdEf123", lambda: None)
-    assert pool.calls == ["DescribeUserPool", "UpdateUserPool"]
+    assert pool.calls == [
+        "DescribeUserPool",
+        "GetUserPoolMfaConfig",
+        "UpdateUserPool",
+        "GetUserPoolMfaConfig",
+    ]
     assert pool.protection == "INACTIVE"
     assert pool.sent["MfaConfiguration"] == "OPTIONAL"
     assert pool.sent["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is True
     assert pool.sent["PoolName"] == "relay-owner"
+
+
+def test_an_authenticator_app_the_update_reset_is_set_again_and_one_it_kept_is_left() -> None:
+    reset = PoolWith(resets=True)
+    assert protections._pool_off(reset, "us-west-2_AbCdEf123", lambda: None)
+    assert reset.calls[-1] == "SetUserPoolMfaConfig"
+    assert reset.set_to == {
+        "UserPoolId": "us-west-2_AbCdEf123",
+        "MfaConfiguration": "OPTIONAL",
+        "SoftwareTokenMfaConfiguration": {"Enabled": True},
+    }
+    kept = PoolWith()
+    assert protections._pool_off(kept, "us-west-2_AbCdEf123", lambda: None)
+    assert "SetUserPoolMfaConfig" not in kept.calls
 
 
 def test_a_pool_that_already_has_the_protection_wanted_is_only_read() -> None:
@@ -1462,7 +1500,7 @@ def test_settings_cognito_refuses_are_named_as_such_and_nothing_in_the_pool_chan
     assert "Nothing in the pool changed." in said
     assert "permission" not in said
     assert pool.protection == "ACTIVE"
-    assert pool.calls == ["DescribeUserPool", "UpdateUserPool"]
+    assert pool.calls == ["DescribeUserPool", "GetUserPoolMfaConfig", "UpdateUserPool"]
 
 
 def test_a_table_that_already_has_the_protection_wanted_is_not_updated(

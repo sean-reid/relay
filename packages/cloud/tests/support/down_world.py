@@ -139,3 +139,16 @@ def second(installed: Installed, args: list[str], *rest: str, stop: str | None =
     return run_without_terminal(
         installed.sandbox, [*args, *CONFIRM, *rest], stop_after=stop, command="down"
     )
+
+
+def pool_settings(moto: Moto, pool_id: str) -> dict[str, Any]:
+    """What an update of the pool would reset, and its authenticator app: the pool must be as
+    secure after the removal turned off its protection as it was before."""
+    from relay_cloud import protections
+
+    idp = moto.client("cognito-idp")
+    pool = idp.describe_user_pool(UserPoolId=pool_id)["UserPool"]
+    return {
+        "sent": {k: v for k, v in protections.settings_for_update(pool).items() if v},
+        "authenticator": protections._authenticator(idp, pool_id),
+    }
