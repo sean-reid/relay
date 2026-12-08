@@ -10,11 +10,10 @@ from pathlib import Path
 import boto3
 import pytest
 from botocore.stub import Stubber
-from typer.testing import CliRunner
+from help_plain import help_of
 
 from relay_cloud import ancestry, build, commits, lambdas, update
 from relay_cloud.errors import CloudError
-from relay_cloud.main import app
 from relay_cloud.parts import FUNCTIONS, SCRIPTS
 from relay_cloud.plans import Plan
 from relay_cloud.survey import Function, Machine, Site, Survey
@@ -406,9 +405,7 @@ def test_a_part_that_is_behind_never_also_fails_and_one_that_could_not_be_asked_
 
 
 def test_the_command_takes_the_flags_it_documents() -> None:
-    result = CliRunner().invoke(app, ["update", "--help"])
-    assert result.exit_code == 0
-    plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    plain = help_of("update")
     for flag in ("--profile", "--region", "--name-prefix", "--allow-older"):
         assert flag in plain
     assert "--email" not in plain

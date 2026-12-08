@@ -143,7 +143,7 @@ def cut_and_finish(
     assert cut.code == 130, cut.output[-3000:]
     if unapplied_first:
         unapplied(moto)
-    cut_kinds = {a.split(".")[0] + "." for a in states.tainted(platform_state(moto))}
+    cut_kinds = {a.split(".")[0] + "." for a in states.tainted_names(platform_state(moto))}
     assert cut_kinds >= set(held.values()), cut_kinds
     time.sleep(1)
 
