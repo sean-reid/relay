@@ -9,6 +9,7 @@ name in the account must be recorded in that state.
 
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -73,9 +74,8 @@ def _expected(prefix: str) -> list[tuple[str, str, str]]:
     ]
 
 
-def _bucket_pattern(prefix: str, resource: Any) -> str:
-    key = resource.index if isinstance(resource.index, str) else "dashboard"
-    return f"{re.escape(prefix)}-{re.escape(key)}-[0-9a-f]{{8}}"
+def _bucket_pattern(prefix: str) -> str:
+    return f"{re.escape(prefix)}-(inputs|evidence|reports|dashboard)-[0-9a-f]{{8}}"
 
 
 def _state(install: Install, inventory: Inventory) -> None:
@@ -99,10 +99,7 @@ def _state(install: Install, inventory: Inventory) -> None:
         (found, attribute, pattern)
         for kind, attribute, pattern in _expected(install.prefix)
         for found in inventory.of(kind)
-    ] + [
-        (found, "id", _bucket_pattern(install.prefix, found))
-        for found in inventory.of("aws_s3_bucket")
-    ]
+    ] + [(found, "id", _bucket_pattern(install.prefix)) for found in inventory.of("aws_s3_bucket")]
     for found, attribute, pattern in named:
         value = str(found.attributes.get(attribute) or "")
         if not re.fullmatch(pattern, value):
@@ -161,7 +158,7 @@ def verify_parameters(ssm: Any, inventory: Inventory) -> None:
     inputs = next((r.id for r in inventory.of("aws_s3_bucket") if r.index == "inputs"), None)
     for name, expected in ((CONFIG_TABLE, table), (CONFIG_INPUTS, inputs)):
         value = _plain(ssm, name)
-        if value is not None and value != expected:
+        if expected is not None and value is not None and value != expected:
             raise CloudError(
                 f"{name} says {value}, and this install's state records {expected}. "
                 "Another install in this account wrote the settings under /relay/, so the "
@@ -227,36 +224,114 @@ def verify_live(connection: Connection, inventory: Inventory, prefix: str) -> No
 
 
 DECLARED = re.compile(r'^\s*resource\s+"([a-z0-9_]+)"\s+"([A-Za-z0-9_-]+)"', re.MULTILINE)
+MOVED = re.compile(r"^\s*moved\s*\{(.*?)\}", re.MULTILINE | re.DOTALL)
+FROM = re.compile(r"\bfrom\s*=\s*([^\s}]+)")
+BUCKET_KEYS = re.compile(r"data_buckets\s*=\s*toset\(\[([^\]]*)\]\)")
 SOURCES = ("infra/platform", "infra/relay")
+PARAMETER_MAPS = {"worker_config": "/relay/config/", "worker_hand_edited": ""}
 
 
-def declared(root: Path) -> set[tuple[str, str]]:
-    """The (type, name) of every resource the checkout's platform configuration declares, read
-    from infra/platform and, where it exists, infra/relay."""
-    found: set[tuple[str, str]] = set()
+@dataclass(frozen=True)
+class Declared:
+    """What the checkout's platform configuration makes: its resources, the addresses its moved
+    blocks say things were renamed from, and the keys it gives its for_each resources."""
+
+    resources: set[tuple[str, str]]
+    renamed_from: set[tuple[str, str]]
+    keys: dict[tuple[str, str], set[str]]
+
+
+def _block(text: str, name: str) -> str | None:
+    """The body of `name = { ... }`, found by matching braces."""
+    found = re.search(rf"\b{name}\s*=\s*\{{", text)
+    if found is None:
+        return None
+    depth, index = 1, found.end()
+    while depth and index < len(text):
+        depth += {"{": 1, "}": -1}.get(text[index], 0)
+        index += 1
+    return text[found.end() : index - 1]
+
+
+def _top_keys(body: str) -> set[str]:
+    keys, depth = set(), 0
+    for line in body.splitlines():
+        if depth == 0:
+            match = re.match(r'\s*"?([A-Za-z0-9_/.-]+)"?\s*=', line)
+            if match:
+                keys.add(match.group(1))
+        depth += line.count("{") - line.count("}")
+    return keys
+
+
+def declared(root: Path) -> Declared:
+    """Read from infra/platform and, where it exists, infra/relay."""
+    resources: set[tuple[str, str]] = set()
+    renamed: set[tuple[str, str]] = set()
+    keys: dict[tuple[str, str], set[str]] = {}
     for relative in SOURCES:
-        for path in sorted((root / relative).rglob("*.tf")) if (root / relative).is_dir() else []:
-            if ".terraform" not in path.parts:
-                found |= {(m.group(1), m.group(2)) for m in DECLARED.finditer(path.read_text())}
-    if not found:
+        folder = root / relative
+        for path in sorted(folder.rglob("*.tf")) if folder.is_dir() else []:
+            if ".terraform" in path.parts:
+                continue
+            text = path.read_text()
+            resources |= {(m.group(1), m.group(2)) for m in DECLARED.finditer(text)}
+            for moved in MOVED.finditer(text):
+                origin = FROM.search(moved.group(1))
+                if origin:
+                    parts = re.sub(r"\[[^\]]*\]", "", origin.group(1)).split(".")
+                    if len(parts) >= 2:
+                        renamed.add((parts[-2], parts[-1]))
+            buckets = BUCKET_KEYS.search(text)
+            if buckets:
+                keys[("aws_s3_bucket", "data")] = set(re.findall(r'"([^"]+)"', buckets.group(1)))
+            for name in PARAMETER_MAPS:
+                body = _block(text, name)
+                if body is not None:
+                    keys[("aws_ssm_parameter", name)] = _top_keys(body)
+    if not resources:
         raise CloudError(
             "I can't read which resources this checkout's infra declares, so I can't tell "
             "whether the state holds anything the owner added. I changed nothing."
         )
-    return found
+    return Declared(resources, renamed, keys)
 
 
-def verify_declared(inventory: Inventory, root: Path) -> None:
-    """Everything the state records must be something the checkout's configuration makes, since a
-    removal deletes everything recorded and empties buckets first. A resource added to the state
-    by hand or by an import is named and stops the run."""
+def verify_declared(inventory: Inventory, root: Path, prefix: str) -> None:
+    """Everything the state records must be something the checkout's configuration makes, or
+    something it renamed, since a removal deletes everything recorded and empties buckets first. A
+    resource added to the state by hand or by an import is named and stops the run, and so is a
+    for_each key the infra does not have: the key is never taken from the state."""
     known = declared(root)
-    extra = [r.address for r in inventory.resources if (r.type, r.name) not in known]
+    allowed = known.resources | known.renamed_from
+    extra = [r.address for r in inventory.resources if (r.type, r.name) not in allowed]
     if extra:
         shown = ", ".join(extra[:5]) + (", ..." if len(extra) > 5 else "")
         raise CloudError(
             f"The platform state records {shown}, which this checkout's infra does not declare. "
-            "Something was added to this state, or this checkout is not the one that made it, and "
-            "a removal deletes everything the state records. I changed nothing. Check out the "
-            "release that made the install, or take the extra resources out of the state."
+            "Something was added to this state, or the state is from before a rename. Run "
+            "`uv run relay-cloud up` first, which applies renames; if this is still said, "
+            "someone added it, and a removal deletes everything the state records. I changed "
+            "nothing."
         )
+    for found in inventory.resources:
+        wanted = known.keys.get((found.type, found.name))
+        if wanted is None or not isinstance(found.index, str):
+            continue
+        if found.index not in wanted:
+            raise CloudError(
+                f"The platform state records {found.address}, and this checkout's infra has no "
+                f"{found.index!r} for it. I changed nothing."
+            )
+        expected = {
+            ("aws_s3_bucket", "data"): f"{prefix}-{found.index}-",
+            ("aws_ssm_parameter", "worker_config"): f"/relay/config/{found.index}",
+            ("aws_ssm_parameter", "worker_hand_edited"): found.index,
+        }[(found.type, found.name)]
+        if not found.id.startswith(expected) or (
+            found.type == "aws_ssm_parameter" and found.id != expected
+        ):
+            raise CloudError(
+                f"The platform state records {found.address} as {found.id}, which is not what "
+                "this checkout's infra names it. I changed nothing."
+            )

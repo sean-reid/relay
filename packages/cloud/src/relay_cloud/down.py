@@ -55,6 +55,7 @@ class DownOptions:
     region: str | None = None
     name_prefix: str = "relay"
     confirm_account: str | None = None
+    cancel: bool = False
 
 
 @dataclass
@@ -87,7 +88,7 @@ def _look(connection: Connection, prefix: str, root: Path) -> Look:
     inventory = ownership.verify(found)
     ownership.verify_parameters(connection.client("ssm"), inventory)
     ownership.verify_live(connection, inventory, prefix)
-    ownership.verify_declared(inventory, root)
+    ownership.verify_declared(inventory, root, prefix)
     marker = removal.read(connection.client("s3"), found.bucket.name, found.account)
     if marker is not None:
         removal.require_same_install(marker, found.account, found.region, prefix, found.bucket.name)
@@ -135,14 +136,18 @@ def _facts(look: Look, options: DownOptions, environ: Mapping[str, str]) -> down
     )
 
 
-def _recheck(run: Run, progress: Progress) -> None:
+def _same_account(connection: Connection, account: str, progress: Progress) -> None:
     """Asks AWS, with a session of its own, who the profile answers as now."""
-    again = identity.current_account(run.connection)
-    if again != run.account:
+    again = identity.current_account(connection)
+    if again != account:
         raise CloudError(
-            f"The profile now answers as account {again}, and you read account {run.account} "
+            f"The profile now answers as account {again}, and you read account {account} "
             f"on the screen. {progress.sentence()} Run me again with the profile you meant."
         )
+
+
+def _recheck(run: Run, progress: Progress) -> None:
+    _same_account(run.connection, run.account, progress)
 
 
 def _unchanged(run: Run, s3: Any, baseline: Inventory, progress: Progress) -> None:
@@ -198,6 +203,26 @@ def _empty(run: Run, inventory: Inventory, progress: Progress) -> None:
             progress.done.append(f"emptied {bucket.id}")
 
 
+def _lift(run: Run, inventory: Inventory, progress: Progress) -> None:
+    """Both protections come off before anything is deleted, so a refusal here leaves every file
+    in place, and the run says so."""
+    try:
+        lifted = protections.lift(
+            run.connection.client("dynamodb"),
+            run.connection.client("cognito-idp"),
+            inventory,
+            run.region,
+        )
+    except CloudError as error:
+        raise CloudError(
+            f"{error} No file has been deleted. {progress.sentence()} A cancel puts the "
+            "protections back."
+        ) from None
+    if lifted:
+        say(f"Lifted the deletion protection on {' and '.join(lifted)}.")
+        progress.done.append("lifted the deletion protection")
+
+
 def _remove(run: Run, s3: Any, look: Look, progress: Progress) -> None:
     inventory = look.inventory
     _recheck(run, progress)
@@ -209,8 +234,12 @@ def _remove(run: Run, s3: Any, look: Look, progress: Progress) -> None:
     _recheck(run, progress)
     say("Turning off the schedule that wakes the worker, and holding the function that starts it.")
     halt.disable_schedule(run.connection.client("events"), inventory)
-    halt.hold_lifecycle(run.connection.client("lambda"), inventory)
-    progress.done.append("turned off the schedule and held the lifecycle function")
+    refused = halt.hold_lifecycle(run.connection.client("lambda"), inventory)
+    if refused:
+        say(f"{refused}, so I rely on stopping the worker again before each step that deletes.")
+    progress.done.append(
+        "turned off the schedule" + ("" if refused else " and held the lifecycle function")
+    )
     _stop(run, "rule")
     _recheck(run, progress)
     say("Stopping the worker.")
@@ -219,22 +248,55 @@ def _remove(run: Run, s3: Any, look: Look, progress: Progress) -> None:
     _stop(run, "worker")
     _recheck(run, progress)
     _unchanged(run, s3, inventory, progress)
-    _keep_stopped(run, inventory)
-    _empty(run, inventory, progress)
-    _stop(run, "emptied")
+    _lift(run, inventory, progress)
+    _stop(run, "protections")
     _recheck(run, progress)
     _unchanged(run, s3, inventory, progress)
-    lifted = protections.lift(
-        run.connection.client("dynamodb"), run.connection.client("cognito-idp"), inventory
-    )
-    if lifted:
-        say(f"Lifted the deletion protection on {' and '.join(lifted)}.")
-        progress.done.append("lifted the deletion protection")
-    _stop(run, "protections")
+    _keep_stopped(run, inventory)
+    marker = removal.read(s3, run.bucket, run.account)
+    if marker is None:
+        raise CloudError(
+            f"settings/removing.json in {run.bucket} is gone, so I stopped before deleting."
+        )
+    removal.begin_deleting(s3, run.bucket, run.account, marker)
+    progress.done.append("started deleting")
+    _empty(run, inventory, progress)
+    _stop(run, "emptied")
     _recheck(run, progress)
     _keep_stopped(run, inventory)
     _destroy(run, inventory)
     _stop(run, "destroyed")
+
+
+def _cancel(connection: Connection, look: Look) -> int:
+    """Undoes a removal that has not started deleting: the marker goes last, so a stop partway
+    leaves a removal that can be cancelled again."""
+    found, inventory = look.found, look.inventory
+    s3 = connection.client("s3")
+    if look.marker is None:
+        raise CloudError(
+            "No removal of this install has begun, so there is nothing to cancel. I changed nothing."
+        )
+    if look.marker.deleting_since:
+        raise CloudError(
+            f"Deletion began on {look.marker.deleting_since[:10]}, so the removal can no longer "
+            "be cancelled. Run `uv run relay-cloud down` to finish it. I changed nothing."
+        )
+    progress = Progress()
+    _same_account(connection, found.account, progress)
+    say("Cancelling the removal.")
+    halt.enable_schedule(connection.client("events"), inventory)
+    halt.release_lifecycle(connection.client("lambda"), inventory)
+    protections.restore(
+        connection.client("dynamodb"), connection.client("cognito-idp"), inventory, found.region
+    )
+    removal.finish(s3, found.bucket.name, found.account)
+    say(
+        "Cancelled. The removal marker is gone, the schedule that wakes the worker is on, the "
+        "lifecycle function has its concurrency back and both deletion protections are on "
+        "again. The worker stays stopped, and starts when there is work."
+    )
+    return 0
 
 
 def down(
@@ -286,6 +348,8 @@ def _down(
         options.profile, region_for(options.profile, options.region, environ), stand_in, True
     )
     look = _look(connection, prefix, root)
+    if options.cancel:
+        return _cancel(connection, look)
     found = look.found
     s3 = connection.client("s3")
     if not look.inventory.resources:

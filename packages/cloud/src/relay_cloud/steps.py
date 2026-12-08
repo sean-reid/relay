@@ -20,6 +20,7 @@ from relay_cloud import (
     preview,
     prompts,
     provider_key,
+    removal,
     republish,
     screen,
     settings,
@@ -290,7 +291,8 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     if state.exists and settings.removal_started(s3, name, who.account):
         raise CloudError(
             f"A removal of this install is half done in account {who.account}. I changed "
-            "nothing. Run `uv run relay-cloud down` to finish it, and then I can set it up again."
+            f"nothing. {removal.way_on(removal.peek(s3, name, who.account))} Then I can set it "
+            "up again."
         )
     layout = Layout.for_target(base, who.account, connection.region, prefix)
     layout.create()

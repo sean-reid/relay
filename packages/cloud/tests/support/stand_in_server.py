@@ -203,6 +203,25 @@ def delete_user_pool_unless_protected(self: CognitoIdpBackend, user_pool_id: str
 
 
 CognitoIdpBackend.delete_user_pool = delete_user_pool_unless_protected
+_update_user_pool = CognitoIdpBackend.update_user_pool
+
+
+def update_user_pool_without_the_pair(
+    self: CognitoIdpBackend, user_pool_id: str, extended_config: dict[str, Any]
+) -> None:
+    """AWS reads a pool back with UnusedAccountValidityDays and the password policy's temporary
+    password validity together, and refuses an update that sends both."""
+    admin = extended_config.get("AdminCreateUserConfig") or {}
+    policy = (extended_config.get("Policies") or {}).get("PasswordPolicy") or {}
+    if "UnusedAccountValidityDays" in admin and "TemporaryPasswordValidityDays" in policy:
+        raise InvalidParameterException(
+            "Please use TemporaryPasswordValidityDays in PasswordPolicy instead of "
+            "UnusedAccountValidityDays."
+        )
+    _update_user_pool(self, user_pool_id, extended_config)
+
+
+CognitoIdpBackend.update_user_pool = update_user_pool_without_the_pair
 
 
 def delete_resource_server(self: CognitoIdpResponse) -> EmptyResult:

@@ -371,7 +371,7 @@ def test_a_half_done_removal_is_said_and_nothing_else_is(installed: Installed, a
     finally:
         s3.delete_object(Bucket=STATE_BUCKET, Key=settings.REMOVING_KEY)
     assert done.code == 3, done.output
-    assert done.output.strip() == REMOVAL
+    assert done.output.strip() == f"{REMOVAL} Run `uv run relay-cloud down` to finish it."
     assert written == []
 
 
@@ -668,14 +668,13 @@ def test_an_install_made_without_a_worker_is_healthy_and_says_no_worker_was_set_
     complete(installed, api)
     machine = installed.output("worker_instance_id")
     with (
-        altered(installed, settings.KEY, '"worker_enabled": true', '"worker_enabled": false'),
-        altered(
-            installed,
+        installed.altered(settings.KEY, '"worker_enabled": true', '"worker_enabled": false'),
+        installed.altered(
             settings.STATE_KEY,
             f'"worker_instance_id":{{"value":"{machine}"',
             '"worker_instance_id":{"value":null',
         ),
-        altered(installed, settings.STATE_KEY, '"type":"aws_instance"', '"type":"aws_box"'),
+        installed.altered(settings.STATE_KEY, '"type":"aws_instance"', '"type":"aws_box"'),
     ):
         done = status(installed, api)
     assert done.code == 0, done.output

@@ -419,3 +419,79 @@ def test_an_install_that_changes_while_the_screen_is_read_is_not_removed(
         "The install changed while you were reading. I changed nothing. Run me again."
         in done.output
     )
+
+
+def test_a_marker_with_an_empty_state_is_finished_and_taken_away(installed: Installed) -> None:
+    """A removal that destroyed everything and stopped before it deleted its marker."""
+    s3 = installed.moto.client("s3")
+    name = installed.make_state_bucket("gone")
+    stored = json.loads(s3.get_object(Bucket=STATE_BUCKET, Key=settings.KEY)["Body"].read())
+    s3.put_object(
+        Bucket=name, Key=settings.KEY, Body=json.dumps({**stored, "name_prefix": "gone"}).encode()
+    )
+    emptied = installed.state() | {"resources": [], "outputs": {}}
+    s3.put_object(Bucket=name, Key=settings.STATE_KEY, Body=json.dumps(emptied).encode())
+    marker = {
+        "started_at": "2026-12-01T00:00:00+00:00",
+        "account": ACCOUNT,
+        "region": REGION,
+        "name_prefix": "gone",
+        "things": [["aws_dynamodb_table", "gone-main"]],
+        "format": 1,
+        "deleting_since": "2026-12-01T00:05:00+00:00",
+    }
+    s3.put_object(Bucket=name, Key=settings.REMOVING_KEY, Body=json.dumps(marker).encode())
+    try:
+        installed.moto.forget_calls()
+        done = run_without_terminal(
+            installed.sandbox, [*READ_ARGS, *CONFIRM, "--name-prefix", "gone"], command="down"
+        )
+        written = [(c["method"], c["path"].rsplit("/", 1)[-1]) for c in installed.moto.writes()]
+        taken = settings.removal_started(s3, name, ACCOUNT)
+    finally:
+        for found in s3.list_object_versions(Bucket=name).get("Versions", []):
+            s3.delete_object(Bucket=name, Key=found["Key"], VersionId=found["VersionId"])
+        for found in s3.list_object_versions(Bucket=name).get("DeleteMarkers", []):
+            s3.delete_object(Bucket=name, Key=found["Key"], VersionId=found["VersionId"])
+        s3.delete_bucket(Bucket=name)
+    assert done.code == 0, done.output
+    assert "Nothing is left in the platform's state." in done.output
+    assert written == [("DELETE", "removing.json")]
+    assert not taken
+
+
+def test_up_and_status_name_the_cancel_only_while_nothing_has_been_deleted(
+    installed: Installed,
+) -> None:
+    s3 = installed.moto.client("s3")
+    marker = {
+        "started_at": "2026-12-01T00:00:00+00:00",
+        "account": ACCOUNT,
+        "region": REGION,
+        "name_prefix": "relay",
+        "things": [],
+        "format": 1,
+        "deleting_since": "",
+    }
+    cancel = "`uv run relay-cloud down --cancel`"
+    try:
+        s3.put_object(
+            Bucket=STATE_BUCKET, Key=settings.REMOVING_KEY, Body=json.dumps(marker).encode()
+        )
+        up = run_without_terminal(installed.sandbox, ARGS, command="up")
+        status = run_without_terminal(installed.sandbox, READ_ARGS, command="status")
+        assert cancel in up.output
+        assert cancel in status.output
+        s3.put_object(
+            Bucket=STATE_BUCKET,
+            Key=settings.REMOVING_KEY,
+            Body=json.dumps({**marker, "deleting_since": "2026-12-01T00:05:00+00:00"}).encode(),
+        )
+        up = run_without_terminal(installed.sandbox, ARGS, command="up")
+        status = run_without_terminal(installed.sandbox, READ_ARGS, command="status")
+    finally:
+        installed.drop_marker()
+    assert cancel not in up.output
+    assert cancel not in status.output
+    assert "Run `uv run relay-cloud down` to finish it." in up.output
+    assert "Run `uv run relay-cloud down` to finish it." in status.output

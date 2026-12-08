@@ -48,24 +48,71 @@ def lifecycle_name(inventory: Inventory) -> str | None:
     return str(found.attributes.get("function_name") or "") or None if found else None
 
 
-def hold_lifecycle(lam: Any, inventory: Inventory) -> None:
+REFUSED = {"InvalidParameterValueException", "LimitExceededException"}
+
+
+def hold_lifecycle(lam: Any, inventory: Inventory) -> str | None:
     """Sets the lifecycle function's reserved concurrency to zero, so no call of it can start the
-    machine again. It stays at zero until the function is destroyed."""
+    machine again, and returns None. A new account has a Lambda limit of 10 in all, which can
+    refuse that; then the reason comes back, and the repeated stop checks carry the run."""
     name = lifecycle_name(inventory)
     if name is None:
-        return
+        return None
     try:
         lam.put_function_concurrency(FunctionName=name, ReservedConcurrentExecutions=0)
     except ClientError as error:
-        if _code(error) not in GONE:
-            raise CloudError(
-                f"Lambda would not hold the function {name} ({_code(error)}). Allow "
-                "lambda:PutFunctionConcurrency and run me again."
-            ) from None
+        if _code(error) in GONE:
+            return None
+        if _code(error) in REFUSED:
+            return f"Lambda would not hold the function {name} ({_code(error)})"
+        raise CloudError(
+            f"Lambda would not hold the function {name} ({_code(error)}). Allow "
+            "lambda:PutFunctionConcurrency and run me again."
+        ) from None
     except BotoCoreError as error:
         raise CloudError(
             f"I couldn't reach Lambda to hold {name} ({type(error).__name__}). Run me again."
         ) from None
+    return None
+
+
+def release_lifecycle(lam: Any, inventory: Inventory) -> None:
+    """Takes the hold off again, for a removal that is cancelled."""
+    name = lifecycle_name(inventory)
+    if name is None:
+        return
+    try:
+        lam.delete_function_concurrency(FunctionName=name)
+    except ClientError as error:
+        if _code(error) not in GONE:
+            raise CloudError(
+                f"Lambda would not give the function {name} its concurrency back "
+                f"({_code(error)}). Allow lambda:DeleteFunctionConcurrency and run me again."
+            ) from None
+    except BotoCoreError as error:
+        raise CloudError(
+            f"I couldn't reach Lambda to release {name} ({type(error).__name__}). Run me again."
+        ) from None
+
+
+def enable_schedule(events: Any, inventory: Inventory) -> None:
+    for rule in inventory.of("aws_cloudwatch_event_rule"):
+        name = str(rule.attributes.get("name") or "")
+        if not name:
+            continue
+        try:
+            events.enable_rule(Name=name)
+        except ClientError as error:
+            if _code(error) not in GONE:
+                raise CloudError(
+                    f"EventBridge would not turn on the rule {name} ({_code(error)}). Allow "
+                    "events:EnableRule and run me again."
+                ) from None
+        except BotoCoreError as error:
+            raise CloudError(
+                f"I couldn't reach EventBridge to turn on {name} ({type(error).__name__}). "
+                "Run me again."
+            ) from None
 
 
 def state_of(ec2: Any, inventory: Inventory) -> str | None:
@@ -98,7 +145,13 @@ def stop_worker(ec2: Any, inventory: Inventory, *, poll: float = STOP_POLL_SECON
     if machine is None or state is None or state in ("stopped", "terminated", "shutting-down"):
         return False
     try:
-        if state in AWAKE:
+        if state == "pending":
+            ec2.get_waiter("instance_running").wait(
+                InstanceIds=[machine.id],
+                WaiterConfig={"Delay": poll, "MaxAttempts": max(int(STOP_SECONDS // poll), 1)},
+            )
+            state = "running"
+        if state == "running":
             ec2.stop_instances(InstanceIds=[machine.id])
         ec2.get_waiter("instance_stopped").wait(
             InstanceIds=[machine.id],

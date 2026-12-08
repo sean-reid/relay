@@ -177,6 +177,9 @@ def down_command(
         str | None,
         typer.Option(help="The account number, for a run with no terminal to type it in."),
     ] = None,
+    cancel: Annotated[
+        bool, typer.Option(help="Undo a removal that has not started deleting anything.")
+    ] = False,
 ) -> None:
     """Remove what up made in an AWS account, after you type the account number."""
-    raise typer.Exit(run_down(DownOptions(profile, region, name_prefix, confirm_account)))
+    raise typer.Exit(run_down(DownOptions(profile, region, name_prefix, confirm_account, cancel)))

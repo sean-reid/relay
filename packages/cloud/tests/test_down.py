@@ -12,7 +12,7 @@ from an_install import READ_ARGS, STATE_BUCKET, Installed, install
 
 from aws_sandbox import REGION
 from relay_cloud import settings
-from stand_in_world import ACCOUNT, Moto, Result, Terminal, run_without_terminal
+from stand_in_world import ACCOUNT, Moto, Result, Terminal, is_write, run_without_terminal
 
 pytestmark = pytest.mark.tofu
 
@@ -149,24 +149,32 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
     assert all(versions(moto, b) for b in all_buckets.values())
 
     machine = fresh.output("worker_instance_id")
-    moto.client("ec2").start_instances(InstanceIds=[machine])
-    assert fresh.machine_state() == "running"
-
-    done = down(fresh, stop="emptied")
-    assert done.code == 3, done.output
-    assert fresh.machine_state() == "stopped"
-    assert [versions(moto, b) for b in all_buckets.values()] == [0] * len(all_buckets)
-    assert (fresh.table_protected(), fresh.pool_protection()) == (True, "ACTIVE")
-    assert left(moto)["tables"]
-
     done = down(fresh, stop="protections")
     assert done.code == 3, done.output
-    assert "The worker is awake" not in done.output
+    assert fresh.machine_state() == "stopped"
     assert (fresh.table_protected(), fresh.pool_protection()) == (False, "INACTIVE")
     pool = fresh.inventory().one("aws_cognito_user_pool", "main")
     assert pool is not None
     kept = moto.client("cognito-idp").describe_user_pool(UserPoolId=pool.id)["UserPool"]
     assert kept["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is True
+    assert all(versions(moto, b) for b in all_buckets.values())
+    assert fresh.marker_versions() == 1
+
+    moto.hold("dynamodb:UpdateTable")
+    terminal = Terminal(fresh.sandbox, [*READ_ARGS, *CONFIRM], "emptied", command="down")
+    try:
+        terminal.wait_for("Stopping the worker")
+        moto.wait_held("dynamodb:UpdateTable")
+        moto.client("ec2").start_instances(InstanceIds=[machine])
+        assert fresh.machine_state() == "running"
+    finally:
+        moto.release("dynamodb:UpdateTable")
+    done = terminal.finish()
+    assert done.code == 3, done.output
+    assert fresh.machine_state() == "stopped"
+    assert [versions(moto, b) for b in all_buckets.values()] == [0] * len(all_buckets)
+    assert fresh.marker_versions() == 2
+    assert left(moto)["tables"]
 
     moto.client("ec2").start_instances(InstanceIds=[machine])
     done = down(fresh, stop="plan")
@@ -182,7 +190,7 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
     final = terminal.finish()
     assert final.code == 0, final.output[-3000:]
     assert "Removed the platform from account" in final.output
-    assert fresh.marker_versions() == 1
+    assert fresh.marker_versions() == 2
     assert not settings.removal_started(moto.client("s3"), STATE_BUCKET, ACCOUNT)
     gone = left(moto)
     assert {k: v for k, v in gone.items() if k != "topics"} == {
@@ -203,7 +211,7 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
     again = down(fresh)
     assert again.code == 0, again.output[-3000:]
     assert "Nothing is left in the platform's state." in again.output
-    assert fresh.marker_versions() == 1
+    assert fresh.marker_versions() == 2
     assert moto.writes() == []
 
 
@@ -217,9 +225,11 @@ def test_a_profile_that_changes_between_two_groups_stops_the_run_and_says_what_w
     try:
         terminal.wait_for("Turning off the schedule")
         moto.wait_held("events:DisableRule")
-        with fresh.in_account("210987654321"):
+        with fresh.in_account("210987654321") as other:
+            moto.forget_calls()
             moto.release("events:DisableRule")
             done = terminal.finish()
+            theirs = [c for c in moto.calls() if c["key"] == other]
     finally:
         moto.release("events:DisableRule")
     assert done.code == 1, done.output
@@ -232,3 +242,72 @@ def test_a_profile_that_changes_between_two_groups_stops_the_run_and_says_what_w
     assert fresh.marker_versions() == 1
     assert fresh.machine_state() == "running"
     assert fresh.rule_state() == "DISABLED"
+    assert [c for c in theirs if is_write(c)] == []
+    assert {c["action"] for c in theirs} <= {"sts:GetCallerIdentity"}
+    held = moto.client("lambda").get_function_concurrency(FunctionName="relay-lifecycle")
+    assert held["ReservedConcurrentExecutions"] == 0
+
+
+def test_a_failed_lift_leaves_every_file_and_a_cancel_undoes_what_was_done_until_deleting_began(
+    fresh: Installed,
+) -> None:
+    moto = fresh.moto
+    moto.beats = False
+    all_buckets = names(fresh)
+    moto.deny("dynamodb:UpdateTable")
+    try:
+        failed = down(fresh)
+    finally:
+        moto.allow("dynamodb:UpdateTable")
+    assert failed.code == 1, failed.output
+    assert "DynamoDB would not change the deletion protection" in failed.output
+    assert "No file has been deleted." in failed.output
+    assert "So far I have written the removal marker, turned off the schedule and held the" in (
+        failed.output
+    )
+    assert all(versions(moto, b) for b in all_buckets.values())
+    assert fresh.marker_versions() == 1
+    assert (fresh.rule_state(), fresh.machine_state()) == ("DISABLED", "stopped")
+
+    status = run_without_terminal(fresh.sandbox, READ_ARGS, command="status")
+    assert status.code == 3, status.output
+    assert (
+        "A removal of this install is half done. Run `uv run relay-cloud down` to finish it, "
+        "or `uv run relay-cloud down --cancel` to undo it."
+    ) in status.output
+
+    cancelled = down(fresh, "--cancel")
+    assert cancelled.code == 0, cancelled.output
+    assert "Cancelled. The removal marker is gone, the schedule that wakes the worker is on" in (
+        cancelled.output
+    )
+    assert not settings.removal_started(moto.client("s3"), STATE_BUCKET, ACCOUNT)
+    assert fresh.rule_state() == "ENABLED"
+    assert (fresh.table_protected(), fresh.pool_protection()) == (True, "ACTIVE")
+    assert "ReservedConcurrentExecutions" not in moto.client("lambda").get_function_concurrency(
+        FunctionName="relay-lifecycle"
+    )
+    assert all(versions(moto, b) for b in all_buckets.values())
+    pool = fresh.inventory().one("aws_cognito_user_pool", "main")
+    assert pool is not None
+    kept = moto.client("cognito-idp").describe_user_pool(UserPoolId=pool.id)["UserPool"]
+    assert kept["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is True
+    nothing = down(fresh, "--cancel")
+    assert nothing.code == 1, nothing.output
+    assert "No removal of this install has begun, so there is nothing to cancel." in nothing.output
+
+    began = down(fresh, stop="emptied")
+    assert began.code == 3, began.output
+    assert [versions(moto, b) for b in all_buckets.values()] == [0] * len(all_buckets)
+    moto.forget_calls()
+    refused = down(fresh, "--cancel")
+    assert refused.code == 1, refused.output
+    assert "so the removal can no longer be cancelled" in refused.output
+    assert "Run `uv run relay-cloud down` to finish it." in refused.output
+    assert moto.writes() == []
+    assert fresh.rule_state() == "DISABLED"
+    again = run_without_terminal(fresh.sandbox, READ_ARGS, command="status")
+    assert (
+        again.output.strip()
+        == "A removal of this install is half done. Run `uv run relay-cloud down` to finish it."
+    )

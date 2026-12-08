@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from relay_cloud import install as reading
-from relay_cloud import ownership, prompts, status_read, status_screen
+from relay_cloud import ownership, prompts, removal, status_read, status_screen
 from relay_cloud.aws import Connection, refuse_endpoint_variables
 from relay_cloud.errors import CloudError
 from relay_cloud.inventory import Inventory
@@ -23,7 +23,7 @@ from relay_cloud.status_read import Unread
 from relay_cloud.status_screen import Facts
 from relay_cloud.target import region_for
 
-REMOVAL = "A removal of this install is half done. Run `uv run relay-cloud down` to finish it."
+REMOVAL = "A removal of this install is half done."
 
 
 @dataclass(frozen=True)
@@ -124,7 +124,8 @@ def status(
     found = reading.read(connection, prefix)
     ownership.require_bucket(found)
     if found.removing:
-        say(REMOVAL)
+        marker = removal.peek(connection.client("s3"), found.bucket.name, found.account)
+        say(f"{REMOVAL} {removal.way_on(marker)}")
         return 3
     facts = _facts(found, environ, stand_in, datetime.now(UTC))
     screen, attention = status_screen.render(facts)

@@ -2,7 +2,7 @@
 the first thing is deleted and never written twice."""
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -23,6 +23,7 @@ class Marker:
     name_prefix: str
     things: list[list[str]]
     format: int = FORMAT
+    deleting_since: str = ""
 
 
 def _code(error: ClientError) -> str:
@@ -123,3 +124,42 @@ def finish(s3: Any, bucket: str, account: str) -> None:
             f"The platform is removed, but I couldn't delete {REMOVING_KEY} from {bucket}, and "
             "`up` refuses while it is there. Run me again, or delete it yourself."
         ) from None
+
+
+def begin_deleting(s3: Any, bucket: str, account: str, found: Marker) -> Marker:
+    """Records in the marker that deletion is about to start, before the first object goes. From
+    then on the removal can be finished and no longer cancelled."""
+    if found.deleting_since:
+        return found
+    marked = replace(found, deleting_since=datetime.now(UTC).isoformat(timespec="seconds"))
+    try:
+        s3.put_object(
+            Bucket=bucket,
+            Key=REMOVING_KEY,
+            Body=json.dumps(asdict(marked), indent=2).encode() + b"\n",
+            ContentType="application/json",
+            ExpectedBucketOwner=account,
+        )
+    except (ClientError, BotoCoreError):
+        raise CloudError(
+            f"I couldn't record in {REMOVING_KEY} that deletion is starting, so I deleted "
+            "nothing. Check the profile's S3 access and run me again."
+        ) from None
+    return marked
+
+
+def way_on(found: Marker | None) -> str:
+    """How the owner goes on with a removal that was begun: finish it, and undo it while nothing
+    has been deleted."""
+    finish = "Run `uv run relay-cloud down` to finish it"
+    if found is not None and not found.deleting_since:
+        return f"{finish}, or `uv run relay-cloud down --cancel` to undo it."
+    return f"{finish}."
+
+
+def peek(s3: Any, bucket: str, account: str) -> Marker | None:
+    """The marker if it can be read, and None when it can't, for a message that only advises."""
+    try:
+        return read(s3, bucket, account)
+    except CloudError:
+        return None

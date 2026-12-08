@@ -90,8 +90,9 @@ class Installed:
             s3.put_object(Bucket=STATE_BUCKET, Key=key, Body=original)
 
     @contextmanager
-    def in_account(self, account: str) -> Iterator[None]:
-        """The profile answers as a role in another account, with the role made there."""
+    def in_account(self, account: str) -> Iterator[str]:
+        """The profile answers as a role in another account, with the role made there. It
+        yields the access key the other account's calls carry in the stand-in's log."""
         keys = self.moto.client("sts").assume_role(
             RoleArn=f"arn:aws:iam::{account}:role/elsewhere", RoleSessionName="swap"
         )["Credentials"]
@@ -106,7 +107,7 @@ class Installed:
         owner = self.sandbox.credentials.read_text()
         self.sandbox.use_keys(keys["AccessKeyId"], keys["SecretAccessKey"], keys["SessionToken"])
         try:
-            yield
+            yield str(keys["AccessKeyId"])
         finally:
             self.sandbox.credentials.write_text(owner)
 

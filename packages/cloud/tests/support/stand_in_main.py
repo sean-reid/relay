@@ -99,8 +99,9 @@ def main(argv: list[str]) -> int:
         region: str | None = None,
         name_prefix: str = "relay",
         confirm_account: str | None = None,
+        cancel: bool = False,
     ) -> None:
-        options = DownOptions(profile, region, name_prefix, confirm_account)
+        options = DownOptions(profile, region, name_prefix, confirm_account, cancel)
         stopped(lambda: run_down(options, stand_in()))
 
     return int(app([command, *rest], standalone_mode=False) or 0)
