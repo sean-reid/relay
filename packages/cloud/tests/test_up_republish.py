@@ -87,6 +87,23 @@ def test_a_new_limit_is_shown_with_what_it_changes_before_the_yes(applied: Appli
     assert f"The API reports ${NEW}; the worker keeps the limit" in applied.screen
 
 
+def test_a_new_limit_goes_live_in_one_uninterrupted_run(standard: Standard) -> None:
+    standard.restore()
+    health = Health()
+    try:
+        env = {**standard.sandbox.env, "RELAY_TEST_HEALTH": health.url}
+        sandbox = dataclasses.replace(standard.sandbox, env=env)
+        assert live(standard.moto) == str(OLD)
+        done = run_with_yes(sandbox, args(NEW))
+        assert done.code == 0, done.output[-3000:]
+        assert "Putting the API's new settings live." in done.output
+        assert "HTTP 200, version test" in done.output
+        assert health.asked > 0
+        assert live(standard.moto) == str(NEW)
+    finally:
+        health.stop()
+
+
 def test_a_cut_after_the_apply_is_finished_by_the_next_run(applied: Applied) -> None:
     assert live(applied.moto) == str(OLD)
     asked = applied.health.asked

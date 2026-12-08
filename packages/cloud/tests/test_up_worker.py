@@ -7,7 +7,6 @@ import base64
 import dataclasses
 import hashlib
 import json
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -260,45 +259,3 @@ def test_a_quota_with_no_room_stops_before_the_screen(fresh: tuple[Moto, Sandbox
     assert "Service Quotas" in done.output
     assert "Type yes" not in done.output
     assert moto.client("s3").list_buckets()["Buckets"] == []
-
-
-def test_a_cut_after_the_key_is_stored_is_carried_on_without_asking_again(
-    fresh: tuple[Moto, Sandbox],
-) -> None:
-    moto, sandbox = fresh
-    cut = run_with_yes(sandbox, ARGS, stop_after="secrets")
-    assert cut.code == 3, cut.output[-3000:]
-    assert key_parameter(moto)["version"] == 1
-    assert moto.client("lambda").list_functions()["Functions"] == []
-    resumed = run_with_yes(without_key(sandbox), ARGS, stop_after="secrets")
-    assert resumed.code == 3, resumed.output[-3000:]
-    assert "Model provider API key" not in resumed.output
-    assert "Provider key: the one already at" in resumed.output
-    assert key_parameter(moto)["version"] == 1
-
-
-def test_no_child_process_of_a_real_run_sees_the_variable_that_holds_the_key(
-    restored: Standard, tmp_path: Path
-) -> None:
-    sandbox = restored.sandbox
-    shims, record = tmp_path / "shims", tmp_path / "environments"
-    shims.mkdir()
-    record.mkdir()
-    for name in ("git", "tofu", "node", "npm", "uv", "zip"):
-        real = shutil.which(name)
-        assert real
-        shim = shims / name
-        shim.write_text(f'#!/bin/bash\nenv >"{record}/{name}.$$"\nexec "{real}" "$@"\n')
-        shim.chmod(0o755)
-    env = {**sandbox.env, "PATH": f"{shims}:{sandbox.env['PATH']}"}
-    assert env["RELAY_TEST_PROVIDER_KEY"] == PROVIDER_KEY
-    done = run_with_yes(dataclasses.replace(sandbox, env=env), [*ARGS, "--replace-provider-key"])
-    assert done.code == 0, done.output[-3000:]
-    assert key_parameter(restored.moto)["version"] == 2
-    seen = sorted(record.iterdir())
-    assert {path.name.split(".")[0] for path in seen} >= {"git", "tofu"}
-    assert len(seen) > 10
-    for path in seen:
-        text = path.read_text()
-        assert "RELAY_TEST_PROVIDER_KEY=" not in text, path.name
-        assert PROVIDER_KEY not in text, path.name

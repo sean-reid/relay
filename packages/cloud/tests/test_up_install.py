@@ -10,9 +10,9 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from stand_in_state import Standard
+from stand_in_state import Standard, digest
 
-from aws_sandbox import REGION, Sandbox
+from aws_sandbox import PROVIDER_KEY, REGION, Sandbox
 from relay_cloud import bucket, states
 from stand_in_world import (
     ACCOUNT,
@@ -224,6 +224,57 @@ def test_a_taint_alone_is_a_finish_and_not_a_replacement(installed: Installed) -
     assert terminal.finish().code == 0
     assert states.tainted(platform_state(moto)) == []
     assert subscription_arns(moto) == before
+
+
+def test_a_plan_that_replaces_something_is_refused_and_nothing_moves(
+    installed: Installed,
+) -> None:
+    moto = installed.moto
+    before = subscription_arns(moto)
+    other = ["--profile", "stand-in", "--region", REGION, "--email", "other@example.com"]
+    done = run_with_yes(installed.sandbox, [*other, "--month-limit-usd", "5"])
+    assert done.code == 1, done.output[-3000:]
+    assert "would delete or replace" in done.output
+    assert f"aws_sns_topic_subscription.{SUBSCRIPTION.split('.')[1]}" in done.output
+    assert "Type yes" not in done.output
+    assert subscription_arns(moto) == before
+    assert states.tainted(platform_state(moto)) == []
+
+
+def test_a_restore_puts_back_everything_the_install_made(standard: Standard) -> None:
+    standard.restore()
+    assert digest(standard.moto) == standard.digest
+    moto = standard.moto
+    moto.client("sns").delete_topic(
+        TopicArn=moto.client("sns").list_topics()["Topics"][0]["TopicArn"]
+    )
+    moto.client("logs").delete_log_group(logGroupName="/aws/lambda/relay-api")
+    moto.client("iam").delete_role_policy(RoleName="relay-api", PolicyName="api")
+    moto.client("ec2").stop_instances(
+        InstanceIds=[
+            i["InstanceId"]
+            for r in moto.client("ec2").describe_instances()["Reservations"]
+            for i in r["Instances"]
+        ]
+    )
+    assert digest(moto) != standard.digest
+    standard.restore()
+    assert digest(moto) == standard.digest
+
+
+def test_no_program_the_first_install_started_saw_the_key_and_an_apply_was_among_them(
+    standard: Standard,
+) -> None:
+    seen = sorted(standard.records.iterdir())
+    names = {path.name.split(".")[0] for path in seen}
+    assert names >= {"git", "tofu", "node", "npm", "uv", "zip"}, names
+    assert len(seen) > 10
+    applies = [p for p in seen if p.name.startswith("tofu.") and "ARGS: apply" in p.read_text()]
+    assert len(applies) >= 2, "the bucket's apply and the platform's apply were not both seen"
+    for path in seen:
+        text = path.read_text()
+        assert "RELAY_TEST_PROVIDER_KEY=" not in text, path.name
+        assert PROVIDER_KEY not in text, path.name
 
 
 def test_a_taint_with_a_real_reason_to_replace_is_still_refused(installed: Installed) -> None:

@@ -19,8 +19,13 @@ def entries() -> list[dict[str, str]]:
     return found
 
 
+PINNED = "1.12.4"
+
+
 def pinned() -> str:
-    return min({entry["tofu"] for entry in entries()}, key=lambda v: tuple(map(int, v.split("."))))
+    versions = {entry["tofu"] for entry in entries()}
+    assert PINNED in versions
+    return PINNED
 
 
 def files(version: str) -> list[str]:
