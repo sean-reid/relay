@@ -1,3 +1,5 @@
+import contextlib
+import random
 import threading
 
 import pytest
@@ -228,3 +230,35 @@ def test_a_seeded_scope_takes_its_limit_later_and_negative_spend_is_refused() ->
     assert ledger.allowance("task:r1/new").available == 1_500
     with pytest.raises(LedgerError):
         ledger.seed("run:r1", -1)
+
+
+def test_the_requests_in_flight_are_those_whose_record_says_reserved_or_sent() -> None:
+    scopes = ("run", "task-a", "task-b")
+    ledger = MemoryLedger(dict.fromkeys(scopes, 10_000))
+    choose = random.Random(7)
+    asked: list[str] = []
+    for step in range(600):
+        if not asked or choose.random() < 0.4:
+            asked.append(f"r{step}")
+            ledger.reserve(asked[-1], ("run", choose.choice(scopes[1:])), 1)
+        else:
+            request = choose.choice(asked)
+            move = choose.choice(
+                (
+                    ledger.mark_sent,
+                    ledger.release_unsent,
+                    lambda r: ledger.mark_unknown(r, "lost"),
+                    lambda r: ledger.settle(r, 1, f"p-{r}"),
+                )
+            )
+            with contextlib.suppress(LedgerError):
+                move(request)
+        records = [ledger.record(request) for request in asked]
+        for scope in scopes:
+            assert ledger.in_flight(scope) == tuple(
+                record
+                for record in records
+                if scope in record.scopes
+                and record.state in (RequestState.RESERVED, RequestState.SENT)
+            )
+    assert {record.state for record in records} == set(RequestState)
