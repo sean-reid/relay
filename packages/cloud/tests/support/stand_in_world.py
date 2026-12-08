@@ -58,7 +58,8 @@ class Moto:
     off."""
 
     def __init__(self, log: Path, control: Path | None = None) -> None:
-        self.beats = True
+        self._beats = True
+        self._beating = threading.Lock()
         self._beaten: set[tuple[str, str]] = set()
         self._ended = threading.Event()
         self.control = control or log.parent
@@ -81,9 +82,21 @@ class Moto:
         self.process.kill()
         raise RuntimeError("the stand-in server did not start")
 
+    @property
+    def beats(self) -> bool:
+        return self._beats
+
+    @beats.setter
+    def beats(self, on: bool) -> None:
+        """Waits for a beat that is under way, so none lands after this is set to False."""
+        with self._beating:
+            self._beats = on
+
     def _play_the_worker(self) -> None:
         while not self._ended.wait(0.5):
-            if self.beats:
+            with self._beating:
+                if not self._beats:
+                    continue
                 try:
                     self._beat_for_running_workers()
                 except Exception:
