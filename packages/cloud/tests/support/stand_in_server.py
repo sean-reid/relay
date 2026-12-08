@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import parse_qs
 
+import stand_in_fast  # noqa: F401
 import stand_in_snapshot  # noqa: F401
 import xmltodict
 from moto.awslambda.models import LambdaFunction
