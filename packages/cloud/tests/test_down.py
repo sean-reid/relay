@@ -129,7 +129,8 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
     assert "The worker is awake. It may be in the middle of a run, and that run is lost." in (
         first.output
     )
-    assert fresh.marker_versions() == 1
+    assert fresh.marker() is not None
+    assert not fresh.marker().deleting_since  # type: ignore[union-attr]
     assert (fresh.rule_state(), fresh.machine_state()) == ("ENABLED", "running")
     assert (fresh.table_protected(), fresh.pool_protection()) == (True, "ACTIVE")
     assert all(versions(moto, b) for b in all_buckets.values())
@@ -137,7 +138,8 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
     done = down(fresh, stop="rule")
     assert done.code == 3, done.output
     assert "A removal of this install began on" in done.output
-    assert fresh.marker_versions() == 1
+    assert fresh.marker() is not None
+    assert not fresh.marker().deleting_since  # type: ignore[union-attr]
     assert (fresh.rule_state(), fresh.machine_state()) == ("DISABLED", "running")
     held = moto.client("lambda").get_function_concurrency(FunctionName="relay-lifecycle")
     assert held["ReservedConcurrentExecutions"] == 0
@@ -158,8 +160,11 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
     kept = moto.client("cognito-idp").describe_user_pool(UserPoolId=pool.id)["UserPool"]
     assert kept["AdminCreateUserConfig"]["AllowAdminCreateUserOnly"] is True
     assert all(versions(moto, b) for b in all_buckets.values())
-    assert fresh.marker_versions() == 1
+    assert fresh.marker() is not None
+    assert not fresh.marker().deleting_since  # type: ignore[union-attr]
 
+    table = fresh.inventory().attribute("aws_dynamodb_table", "main", "name")
+    moto.client("dynamodb").update_table(TableName=table, DeletionProtectionEnabled=True)
     moto.hold("dynamodb:UpdateTable")
     terminal = Terminal(fresh.sandbox, [*READ_ARGS, *CONFIRM], "emptied", command="down")
     try:
@@ -173,7 +178,8 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
     assert done.code == 3, done.output
     assert fresh.machine_state() == "stopped"
     assert [versions(moto, b) for b in all_buckets.values()] == [0] * len(all_buckets)
-    assert fresh.marker_versions() == 2
+    assert fresh.marker() is not None
+    assert fresh.marker().deleting_since  # type: ignore[union-attr]
     assert left(moto)["tables"]
 
     moto.client("ec2").start_instances(InstanceIds=[machine])
@@ -190,7 +196,7 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
     final = terminal.finish()
     assert final.code == 0, final.output[-3000:]
     assert "Removed the platform from account" in final.output
-    assert fresh.marker_versions() == 2
+    assert fresh.marker() is None
     assert not settings.removal_started(moto.client("s3"), STATE_BUCKET, ACCOUNT)
     gone = left(moto)
     assert {k: v for k, v in gone.items() if k != "topics"} == {
@@ -211,7 +217,7 @@ def test_cut_after_every_step_and_run_again_it_ends_with_nothing_of_the_platform
     again = down(fresh)
     assert again.code == 0, again.output[-3000:]
     assert "Nothing is left in the platform's state." in again.output
-    assert fresh.marker_versions() == 2
+    assert fresh.marker() is None
     assert moto.writes() == []
 
 
@@ -239,7 +245,8 @@ def test_a_profile_that_changes_between_two_groups_stops_the_run_and_says_what_w
         "lifecycle function, and I stopped there."
     ) in done.output
     assert "I changed nothing" not in done.output.split("The profile now answers")[1]
-    assert fresh.marker_versions() == 1
+    assert fresh.marker() is not None
+    assert not fresh.marker().deleting_since  # type: ignore[union-attr]
     assert fresh.machine_state() == "running"
     assert fresh.rule_state() == "DISABLED"
     assert [c for c in theirs if is_write(c)] == []
@@ -266,7 +273,8 @@ def test_a_failed_lift_leaves_every_file_and_a_cancel_undoes_what_was_done_until
         failed.output
     )
     assert all(versions(moto, b) for b in all_buckets.values())
-    assert fresh.marker_versions() == 1
+    assert fresh.marker() is not None
+    assert not fresh.marker().deleting_since  # type: ignore[union-attr]
     assert (fresh.rule_state(), fresh.machine_state()) == ("DISABLED", "stopped")
 
     status = run_without_terminal(fresh.sandbox, READ_ARGS, command="status")
@@ -278,9 +286,11 @@ def test_a_failed_lift_leaves_every_file_and_a_cancel_undoes_what_was_done_until
 
     cancelled = down(fresh, "--cancel")
     assert cancelled.code == 0, cancelled.output
-    assert "Cancelled. The removal marker is gone, the schedule that wakes the worker is on" in (
-        cancelled.output
-    )
+    assert (
+        "Cancelled. The removal marker is gone, and the schedule that wakes the worker, the "
+        "lifecycle function's concurrency and both deletion protections are as they were before "
+        "the removal began."
+    ) in cancelled.output
     assert not settings.removal_started(moto.client("s3"), STATE_BUCKET, ACCOUNT)
     assert fresh.rule_state() == "ENABLED"
     assert (fresh.table_protected(), fresh.pool_protection()) == (True, "ACTIVE")
@@ -311,3 +321,152 @@ def test_a_failed_lift_leaves_every_file_and_a_cancel_undoes_what_was_done_until
         again.output.strip()
         == "A removal of this install is half done. Run `uv run relay-cloud down` to finish it."
     )
+
+
+def started(
+    installed: Installed, args: list[str], stop: str | None = None, *, confirm: bool = True
+) -> Terminal:
+    """A run of down on a terminal, to be held and watched while another command runs beside it."""
+    return Terminal(installed.sandbox, [*args, *(CONFIRM if confirm else [])], stop, command="down")
+
+
+def by(installed: Installed, args: list[str], *rest: str) -> Result:
+    return run_without_terminal(installed.sandbox, [*args, *CONFIRM, *rest], command="down")
+
+
+def not_locks(moto: Moto, key: str) -> list[dict[str, str]]:
+    return [
+        c
+        for c in moto.calls()
+        if c["key"] == key and is_write(c) and not c["path"].endswith(".tflock")
+    ]
+
+
+def test_a_cancel_and_a_second_down_wait_while_one_down_works_and_the_cancel_then_puts_back_exactly(
+    fresh: Installed,
+) -> None:
+    moto = fresh.moto
+    moto.beats = False
+    function = "relay-lifecycle"
+    rule = fresh.inventory().one("aws_cloudwatch_event_rule", "lifecycle")
+    assert rule is not None
+    moto.client("events").disable_rule(Name=rule.attributes["name"])
+    moto.client("lambda").put_function_concurrency(
+        FunctionName=function, ReservedConcurrentExecutions=5
+    )
+    other, key = fresh.second_profile()
+
+    moto.hold("events:DisableRule")
+    first = started(fresh, READ_ARGS, "rule")
+    try:
+        first.wait_for("Turning off the schedule")
+        moto.wait_held("events:DisableRule")
+        moto.forget_calls()
+        second = by(fresh, other)
+        assert second.code == 1, second.output
+        assert "Another run of down seems to be working on the schedule and the lifecycle" in (
+            second.output
+        )
+        cancel = by(fresh, other, "--cancel")
+        assert cancel.code == 1, cancel.output
+        assert "Another run of down seems to be working on the schedule" in cancel.output
+        assert not_locks(moto, key) == []
+    finally:
+        moto.release("events:DisableRule")
+    assert first.finish().code == 3
+    assert fresh.marker().group == ""  # type: ignore[union-attr]
+
+    cancelled = by(fresh, other, "--cancel")
+    assert cancelled.code == 0, cancelled.output
+    assert fresh.marker() is None
+    assert fresh.rule_state() == "DISABLED"
+    held = moto.client("lambda").get_function_concurrency(FunctionName=function)
+    assert held["ReservedConcurrentExecutions"] == 5
+    assert (fresh.table_protected(), fresh.pool_protection()) == (True, "ACTIVE")
+    assert fresh.machine_state() == "running"
+
+
+def test_a_cancel_that_finishes_first_stops_a_down_that_was_about_to_go_on(
+    fresh: Installed,
+) -> None:
+    moto = fresh.moto
+    moto.beats = False
+    other, key = fresh.second_profile()
+    cut = down(fresh, stop="marker")
+    assert cut.code == 3, cut.output
+
+    moto.hold("s3:PutMarker", key)
+    first = started(fresh, READ_ARGS)
+    try:
+        first.wait_for("Marking the removal as started.")
+        moto.wait_held("s3:PutMarker")
+        cancelled = by(fresh, other, "--cancel")
+        assert cancelled.code == 0, cancelled.output
+    finally:
+        moto.release("s3:PutMarker")
+    done = first.finish()
+    assert done.code == 1, done.output
+    assert "The removal marker is gone, so a cancel finished while I was working" in done.output
+    assert "I changed nothing." in done.output
+    assert fresh.marker() is None
+    assert (fresh.rule_state(), fresh.machine_state()) == ("ENABLED", "running")
+    assert (fresh.table_protected(), fresh.pool_protection()) == (True, "ACTIVE")
+
+
+def test_two_runs_of_down_at_once_leave_the_second_to_claim_stopped(fresh: Installed) -> None:
+    moto = fresh.moto
+    moto.beats = False
+    other, key = fresh.second_profile()
+
+    moto.hold("s3:PutMarker", key)
+    moto.hold("events:DisableRule")
+    first = started(fresh, READ_ARGS)
+    try:
+        first.wait_for("Marking the removal as started.")
+        moto.wait_held("s3:PutMarker")
+        second = started(fresh, other, "rule")
+        second.wait_for("Turning off the schedule")
+        moto.wait_held("events:DisableRule")
+    finally:
+        moto.release("s3:PutMarker")
+    refused = first.finish()
+    moto.release("events:DisableRule")
+    finished = second.finish()
+    assert refused.code == 1, refused.output
+    assert "Another run of down seems to be working on the schedule and the lifecycle" in (
+        refused.output
+    )
+    assert finished.code == 3, finished.output
+    disabled = [c for c in moto.calls() if c["action"] == "events:DisableRule"]
+    assert len(disabled) == 1
+    assert disabled[0]["key"] == key
+    assert fresh.machine_state() == "running"
+    assert fresh.rule_state() == "DISABLED"
+
+
+def test_settings_cognito_refuses_leave_the_pool_alone_and_a_cancel_puts_the_rest_back(
+    fresh: Installed,
+) -> None:
+    moto = fresh.moto
+    moto.beats = False
+    all_buckets = names(fresh)
+    moto.refuse_settings("cognito-idp:UpdateUserPool")
+    try:
+        failed = down(fresh)
+    finally:
+        moto.accept_settings("cognito-idp:UpdateUserPool")
+    assert failed.code == 1, failed.output
+    assert "Cognito refused the settings I sent back for the user pool" in failed.output
+    assert "Nothing in the pool changed." in failed.output
+    assert "No file has been deleted." in failed.output
+    assert "lifted the deletion protection on the table relay-main" in failed.output
+    assert all(versions(moto, b) for b in all_buckets.values())
+    assert fresh.table_protected() is False
+    assert fresh.pool_protection() == "ACTIVE"
+
+    cancelled = down(fresh, "--cancel")
+    assert cancelled.code == 0, cancelled.output
+    assert fresh.marker() is None
+    assert (fresh.table_protected(), fresh.pool_protection()) == (True, "ACTIVE")
+    assert fresh.rule_state() == "ENABLED"
+    assert fresh.machine_state() == "stopped"

@@ -495,3 +495,41 @@ def test_up_and_status_name_the_cancel_only_while_nothing_has_been_deleted(
     assert cancel not in status.output
     assert "Run `uv run relay-cloud down` to finish it." in up.output
     assert "Run `uv run relay-cloud down` to finish it." in status.output
+
+
+def test_a_cancel_that_stopped_halfway_blocks_down_and_up_and_is_carried_on_by_running_it_again(
+    installed: Installed,
+) -> None:
+    s3 = installed.moto.client("s3")
+    marker = {
+        "started_at": "2026-12-01T00:00:00+00:00",
+        "account": ACCOUNT,
+        "region": REGION,
+        "name_prefix": "relay",
+        "things": [],
+        "format": 1,
+        "deleting_since": "",
+        "cancelling_since": "2026-12-01T00:10:00+00:00",
+        "before": {},
+    }
+    finish = "Run `uv run relay-cloud down --cancel` to finish the cancel."
+    s3.put_object(Bucket=STATE_BUCKET, Key=settings.REMOVING_KEY, Body=json.dumps(marker).encode())
+    try:
+        installed.moto.forget_calls()
+        blocked = run_without_terminal(installed.sandbox, [*READ_ARGS, *CONFIRM], command="down")
+        assert written(installed) == []
+        up = run_without_terminal(installed.sandbox, ARGS, command="up")
+        status = run_without_terminal(installed.sandbox, READ_ARGS, command="status")
+        assert blocked.code == 1, blocked.output
+        assert "A cancel of this removal is half done" in blocked.output
+        assert finish in blocked.output
+        assert finish in up.output
+        assert finish in status.output
+        carried = run_without_terminal(
+            installed.sandbox, [*READ_ARGS, *CONFIRM, "--cancel"], command="down"
+        )
+        assert carried.code == 0, carried.output
+        assert installed.marker() is None
+    finally:
+        installed.drop_marker()
+    installed.intact()

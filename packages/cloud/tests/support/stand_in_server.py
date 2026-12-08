@@ -210,7 +210,9 @@ def update_user_pool_without_the_pair(
     self: CognitoIdpBackend, user_pool_id: str, extended_config: dict[str, Any]
 ) -> None:
     """AWS reads a pool back with UnusedAccountValidityDays and the password policy's temporary
-    password validity together, and refuses an update that sends both."""
+    password validity together, and refuses an update that sends both, and the same for the
+    verification messages and their template. An update also resets the authenticator app, which
+    only SetUserPoolMfaConfig can set."""
     admin = extended_config.get("AdminCreateUserConfig") or {}
     policy = (extended_config.get("Policies") or {}).get("PasswordPolicy") or {}
     if "UnusedAccountValidityDays" in admin and "TemporaryPasswordValidityDays" in policy:
@@ -218,7 +220,21 @@ def update_user_pool_without_the_pair(
             "Please use TemporaryPasswordValidityDays in PasswordPolicy instead of "
             "UnusedAccountValidityDays."
         )
+    if extended_config.get("VerificationMessageTemplate") and any(
+        name in extended_config
+        for name in (
+            "EmailVerificationMessage",
+            "EmailVerificationSubject",
+            "SmsVerificationMessage",
+        )
+    ):
+        raise InvalidParameterException(
+            "Please use VerificationMessageTemplate instead of the separate verification messages."
+        )
     _update_user_pool(self, user_pool_id, extended_config)
+    pool = self.describe_user_pool(user_pool_id)
+    pool.token_mfa_config = None
+    pool.sms_mfa_config = None
 
 
 CognitoIdpBackend.update_user_pool = update_user_pool_without_the_pair
@@ -450,6 +466,8 @@ REST_ACTIONS = (
         "",
         "UpdateAlias",
     ),
+    ("s3", "PUT", re.compile(r"^/[^/]+/settings/removing\.json$"), "", "PutMarker"),
+    ("s3", "DELETE", re.compile(r"^/[^/]+/settings/removing\.json$"), "", "DeleteMarker"),
     ("s3", "PUT", re.compile(r"^/[^/]+$"), "policy", "PutBucketPolicy"),
     ("s3", "PUT", re.compile(r"^/[^/]+$"), "tagging", "PutBucketTagging"),
     ("s3", "POST", re.compile(r"^/v20180820/tags/"), "", "TagResource"),
@@ -543,6 +561,23 @@ def _denied(action: str, environ: dict[str, Any], respond: Any) -> list[bytes]:
     return [data]
 
 
+def _text(path: str) -> str:
+    with open(path) as handle:
+        return handle.read().strip()
+
+
+def _invalid(respond: Any) -> list[bytes]:
+    """The answer of a call whose settings the service refuses, in the JSON form."""
+    data = json.dumps(
+        {"__type": "InvalidParameterException", "message": "The settings do not go together."}
+    ).encode()
+    respond(
+        "400 Bad Request",
+        [("Content-Type", "application/x-amz-json-1.1"), ("Content-Length", str(len(data)))],
+    )
+    return [data]
+
+
 def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], respond: Any) -> Any:
     """A test can hold a call until it removes its hold file, or have a call done and its answer
     dropped by closing the connection, to cut a create short at a known place."""
@@ -551,8 +586,13 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
         _record(environ, action)
     if action and os.path.exists(os.path.join(CONTROL or "", f"deny-{action}")):
         return _denied(action, environ, respond)
+    if action and os.path.exists(os.path.join(CONTROL or "", f"invalid-{action}")):
+        return _invalid(respond)
     if action:
         hold = os.path.join(CONTROL or "", f"hold-{action}")
+        spared = _KEY.search(environ.get("HTTP_AUTHORIZATION", ""))
+        if os.path.exists(hold) and spared and _text(hold) == spared.group(1):
+            return _dispatch(self, environ, respond)
         if os.path.exists(hold):
             open(os.path.join(CONTROL or "", f"held-{action}"), "w").close()
             deadline = time.monotonic() + HOLD_SECONDS

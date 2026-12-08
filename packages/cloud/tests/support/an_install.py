@@ -16,7 +16,7 @@ from botocore.exceptions import ClientError
 from aws_sandbox import REGION, Sandbox, make_sandbox
 from relay_cli.auth import Tokens
 from relay_cli.tokenstore import FileStore
-from relay_cloud import bucket, settings
+from relay_cloud import bucket, removal, settings
 from relay_cloud.inventory import Inventory, parse
 from stand_in_world import ACCOUNT, Moto, Result, require_programs, run_with_yes
 
@@ -166,6 +166,26 @@ class Installed:
         except ClientError:
             return None
         return str(found["Reservations"][0]["Instances"][0]["State"]["Name"])
+
+    def marker(self) -> removal.Marker | None:
+        return removal.read(self.moto.client("s3"), STATE_BUCKET, ACCOUNT)
+
+    def second_profile(self) -> tuple[list[str], str]:
+        """A second user of the same account, as a profile of its own, so that a second command
+        can run beside the first and be told apart in the stand-in's log. The profile's flags,
+        and its access key."""
+        iam = self.moto.client("iam")
+        iam.create_user(UserName="owner-two")
+        key = iam.create_access_key(UserName="owner-two")["AccessKey"]
+        with self.sandbox.credentials.open("a") as handle:
+            handle.write(
+                f"\n[stand-in-two]\naws_access_key_id = {key['AccessKeyId']}\n"
+                f"aws_secret_access_key = {key['SecretAccessKey']}\n"
+            )
+        config = Path(self.sandbox.env["AWS_CONFIG_FILE"])
+        with config.open("a") as handle:
+            handle.write(f"\n[profile stand-in-two]\nregion = {REGION}\n")
+        return ["--profile", "stand-in-two", "--region", REGION], str(key["AccessKeyId"])
 
     def marker_versions(self) -> int:
         found = self.moto.client("s3").list_object_versions(

@@ -76,18 +76,22 @@ def hold_lifecycle(lam: Any, inventory: Inventory) -> str | None:
     return None
 
 
-def release_lifecycle(lam: Any, inventory: Inventory) -> None:
-    """Takes the hold off again, for a removal that is cancelled."""
+def release_lifecycle(lam: Any, inventory: Inventory, before: int | None = None) -> None:
+    """Gives the function the reserved concurrency it had: none, or the number recorded."""
     name = lifecycle_name(inventory)
     if name is None:
         return
     try:
-        lam.delete_function_concurrency(FunctionName=name)
+        if before is None:
+            lam.delete_function_concurrency(FunctionName=name)
+        else:
+            lam.put_function_concurrency(FunctionName=name, ReservedConcurrentExecutions=before)
     except ClientError as error:
         if _code(error) not in GONE:
             raise CloudError(
                 f"Lambda would not give the function {name} its concurrency back "
-                f"({_code(error)}). Allow lambda:DeleteFunctionConcurrency and run me again."
+                f"({_code(error)}). Allow lambda:DeleteFunctionConcurrency and "
+                "lambda:PutFunctionConcurrency and run me again."
             ) from None
     except BotoCoreError as error:
         raise CloudError(
@@ -95,22 +99,63 @@ def release_lifecycle(lam: Any, inventory: Inventory) -> None:
         ) from None
 
 
-def enable_schedule(events: Any, inventory: Inventory) -> None:
+def snapshot(events: Any, lam: Any, inventory: Inventory) -> dict[str, Any]:
+    """The schedule's state and the function's reserved concurrency as they are, for the marker."""
+    rules: dict[str, str] = {}
+    for rule in inventory.of("aws_cloudwatch_event_rule"):
+        name = str(rule.attributes.get("name") or "")
+        try:
+            if name:
+                rules[name] = str(events.describe_rule(Name=name)["State"])
+        except ClientError as error:
+            if _code(error) not in GONE:
+                raise CloudError(
+                    f"EventBridge would not describe the rule {name} ({_code(error)}). Allow "
+                    "events:DescribeRule and run me again."
+                ) from None
+        except BotoCoreError as error:
+            raise CloudError(
+                f"I couldn't reach EventBridge to read {name} ({type(error).__name__})."
+            ) from None
+    concurrency: dict[str, int | None] = {}
+    function = lifecycle_name(inventory)
+    if function:
+        try:
+            held = lam.get_function_concurrency(FunctionName=function)
+            concurrency[function] = held.get("ReservedConcurrentExecutions")
+        except ClientError as error:
+            if _code(error) not in GONE:
+                raise CloudError(
+                    f"Lambda would not tell me the concurrency of {function} ({_code(error)}). "
+                    "Allow lambda:GetFunctionConcurrency and run me again."
+                ) from None
+        except BotoCoreError as error:
+            raise CloudError(
+                f"I couldn't reach Lambda to read {function} ({type(error).__name__})."
+            ) from None
+    return {"rules": rules, "concurrency": concurrency}
+
+
+def restore_schedule(events: Any, inventory: Inventory, rules: dict[str, str]) -> None:
+    """Puts each rule back in the state the marker recorded; one with none recorded goes on."""
     for rule in inventory.of("aws_cloudwatch_event_rule"):
         name = str(rule.attributes.get("name") or "")
         if not name:
             continue
         try:
-            events.enable_rule(Name=name)
+            if rules.get(name, "ENABLED") == "ENABLED":
+                events.enable_rule(Name=name)
+            else:
+                events.disable_rule(Name=name)
         except ClientError as error:
             if _code(error) not in GONE:
                 raise CloudError(
-                    f"EventBridge would not turn on the rule {name} ({_code(error)}). Allow "
-                    "events:EnableRule and run me again."
+                    f"EventBridge would not change the rule {name} ({_code(error)}). Allow "
+                    "events:EnableRule and events:DisableRule and run me again."
                 ) from None
         except BotoCoreError as error:
             raise CloudError(
-                f"I couldn't reach EventBridge to turn on {name} ({type(error).__name__}). "
+                f"I couldn't reach EventBridge to change {name} ({type(error).__name__}). "
                 "Run me again."
             ) from None
 
@@ -137,6 +182,13 @@ def state_of(ec2: Any, inventory: Inventory) -> str | None:
         ) from None
 
 
+def _state_or_unknown(ec2: Any, inventory: Inventory) -> str:
+    try:
+        return state_of(ec2, inventory) or "not there"
+    except CloudError:
+        return "in a state I couldn't read"
+
+
 def stop_worker(ec2: Any, inventory: Inventory, *, poll: float = STOP_POLL_SECONDS) -> bool:
     """Stops the machine the state records and waits for it, at most STOP_SECONDS. True when it
     was awake."""
@@ -157,10 +209,17 @@ def stop_worker(ec2: Any, inventory: Inventory, *, poll: float = STOP_POLL_SECON
             InstanceIds=[machine.id],
             WaiterConfig={"Delay": poll, "MaxAttempts": max(int(STOP_SECONDS // poll), 1)},
         )
-    except WaiterError:
+    except WaiterError as error:
+        if "Max attempts exceeded" in str(error):
+            raise CloudError(
+                f"The worker {machine.id} was still not stopped after {STOP_SECONDS // 60} "
+                "minutes. Run me again."
+            ) from None
+        now = _state_or_unknown(ec2, inventory)
         raise CloudError(
-            f"The worker {machine.id} was still not stopped after {STOP_SECONDS // 60} minutes. "
-            "Run me again."
+            f"EC2 would not let me wait for the worker {machine.id} to stop: it is {now}, "
+            f"which is not a state that ends in stopped ({str(error)[:200]}). Run me again once "
+            "that is cleared."
         ) from None
     except ClientError as error:
         if _code(error) == "InvalidInstanceID.NotFound":

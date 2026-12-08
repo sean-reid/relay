@@ -309,10 +309,11 @@ def verify_declared(inventory: Inventory, root: Path, prefix: str) -> None:
         shown = ", ".join(extra[:5]) + (", ..." if len(extra) > 5 else "")
         raise CloudError(
             f"The platform state records {shown}, which this checkout's infra does not declare. "
-            "Something was added to this state, or the state is from before a rename. Run "
-            "`uv run relay-cloud up` first, which applies renames; if this is still said, "
-            "someone added it, and a removal deletes everything the state records. I changed "
-            "nothing."
+            "Something was added to this state, or this checkout is not the one that made it: a "
+            "state from before a rename needs a checkout that still names the old address in a "
+            "`moved` block. Check out the release that made the install, or take what was added "
+            "out of the state, because a removal deletes everything the state records. I "
+            "changed nothing."
         )
     for found in inventory.resources:
         wanted = known.keys.get((found.type, found.name))
