@@ -13,6 +13,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from botocore.exceptions import BotoCoreError, ClientError
+
 from relay_cloud import (
     bucket,
     build,
@@ -20,6 +22,7 @@ from relay_cloud import (
     finish_outputs,
     github_step,
     identity,
+    login,
     module_record,
     preview,
     prompts,
@@ -70,7 +73,11 @@ def finish(
     base: Path | None = None,
 ) -> int:
     if options.outputs is None:
-        raise CloudError(finish_outputs.how_to_get_them())
+        raise CloudError(
+            finish_outputs.how_to_get_them(
+                profile=options.profile, region=options.region, prefix=options.name_prefix
+            )
+        )
     text = _read(options.outputs)
     options = replace(
         options, app=github_step.check(options.app, interactive=prompts.interactive())
@@ -112,6 +119,43 @@ def _ask_yes(source: str) -> bool:
             "on. Save them with `terraform output -json relay > outputs.json` and run "
             "`finish --outputs outputs.json` in a terminal."
         ) from None
+
+
+def _app_asked(app: github_step.AppOptions) -> bool:
+    return any(
+        (
+            app.github_app,
+            app.github_organization,
+            app.github_personal,
+            app.github_app_name,
+            app.github_app_id,
+            app.github_app_key_file,
+            app.github_allow,
+            app.replace_github_app,
+        )
+    )
+
+
+def _app_needs_asking(connection: Connection, app: github_step.AppOptions) -> bool:
+    """Whether the App step has something to do that the owner should say yes to: it was asked
+    for something, and not to skip, or the App's id and key are not both stored."""
+    if app.github_app == "skip":
+        return False
+    return _app_asked(app) or github_step.stored(connection.client("ssm")) != "both"
+
+
+def _pending_notices(connection: Connection, email: str) -> bool:
+    """Whether the block's notice subscriptions still wait for the owner to confirm."""
+    sns = connection.client("sns")
+    try:
+        pages = sns.get_paginator("list_subscriptions").paginate()
+        return any(
+            item.get("Endpoint") == email and item.get("SubscriptionArn") == "PendingConfirmation"
+            for page in pages
+            for item in page["Subscriptions"]
+        )
+    except (ClientError, BotoCoreError):
+        return False
 
 
 def _record(s3: Any, name: str, target: tuple[str, str, str]) -> Record:
@@ -168,8 +212,8 @@ def _screen(
         f"{WAIT_SECONDS // 60} minutes if it has not beaten yet. Ctrl-C then is safe; run me "
         "again to look again.",
         "",
-        "Cost: this creates nothing in AWS. The dashboard files cost what S3 and CloudFront "
-        "charge for use.",
+        "Cost: nothing this makes bills by the hour or the month. The login and the dashboard "
+        "files are charged only for use, by Cognito, S3 and CloudFront.",
         "",
         "Nothing has been changed in AWS so far.",
     ]
@@ -214,6 +258,11 @@ def _finish_run(
         checkout.require_clean(root, plain)
     outputs = finish_outputs.check_forms(values, record)
     finish_outputs.check_account(connection, outputs, record)
+    outputs["cli_env"] = {
+        "value": finish_outputs.settings_text(
+            {name: item["value"] for name, item in outputs.items()}
+        )
+    }
     layout = Layout.for_target(base, who.account, connection.region, prefix)
     layout.create()
     held = Worker(record.release, record.zone, record.instance_type, record.data_volume_gb)
@@ -236,19 +285,29 @@ def _finish_run(
     extra = preview.read_outputs(run, outputs, dist)
     if extra.api_stale:
         republish.require_sound(connection, outputs["api_function_name"]["value"])
-    quiet = not (extra.dashboard_puts or extra.user_missing or extra.invalidate or extra.api_stale)
+    app_lines = github_step.screen_lines(connection.client("ssm"), options.app)
+    app_to_do = _app_needs_asking(connection, options.app)
+    quiet = not (
+        extra.dashboard_puts
+        or extra.user_missing
+        or extra.invalidate
+        or extra.api_stale
+        or _env_line(run, extra)
+        or app_to_do
+    )
     if quiet:
         layout.harden()
+        if stand_in is None:
+            login.check_health(outputs["api_url"]["value"])
         say(f"Nothing to change: relay is already finished at {outputs['dashboard_url']['value']}")
-        _save_env(run, outputs, missing_note=not (base / "env").exists())
-        return _close(run, outputs, options, new_login=False)
+        return _close(run, outputs, options, new_login=False, worked=False)
     say(
         _screen(
             run,
             who,
             options.profile or environ.get("AWS_PROFILE"),
             extra,
-            github_step.screen_lines(connection.client("ssm"), options.app),
+            app_lines,
         )
     )
     if not _ask_yes(options.outputs or ""):
@@ -264,7 +323,14 @@ def _finish_run(
     new_login = _finish_login(run, outputs)
     _deploy_dashboard(run, outputs, dist)
     _save_env(run, outputs)
-    return _close(run, outputs, options, new_login=new_login, unpublished=unpublished)
+    return _close(
+        run,
+        outputs,
+        options,
+        new_login=new_login,
+        unpublished=unpublished,
+        notices=_pending_notices(connection, record.owner_email),
+    )
 
 
 def _close(
@@ -274,11 +340,13 @@ def _close(
     *,
     new_login: bool,
     unpublished: CloudError | None = None,
+    worked: bool = True,
+    notices: bool = False,
 ) -> int:
     """The App step, the summary and the wait, which end `finish` whether or not it had work."""
     app = github_step.run_step(run, options.app)
-    if new_login:
-        _finish(run, outputs, new_login=new_login, new_topic=new_login, app=app)
+    if worked:
+        _finish(run, outputs, new_login=new_login, new_topic=notices, app=app)
     else:
         say("")
         for line in github_step.closing(app):

@@ -204,7 +204,8 @@ def module_command(
     packages to a versioned state bucket, and prints a block to paste into your stack. It looks
     first, shows what it would create and what it costs, and changes nothing until you type yes at
     a terminal. Run it again and it prints the same block. Apply the block as usual, then run
-    `relay-cloud finish`.
+    from this checkout:
+    terraform -chdir=PATH_TO_YOUR_STACK output -json relay | uv run relay-cloud finish --outputs -
     """
     options = ModuleOptions(
         profile=profile,
@@ -277,7 +278,8 @@ def finish_command(
     Run it after you have applied the block `module` printed. It reads the outputs of your stack,
     checks that they are this install's, shows what it will do, and changes nothing in AWS until
     you type yes at a terminal. It never runs Terraform or OpenTofu and changes nothing your stack
-    owns. Run it again after any stop and it carries on.
+    owns. Run it again after any stop and it carries on. From this checkout:
+    terraform -chdir=PATH_TO_YOUR_STACK output -json relay | uv run relay-cloud finish --outputs -
     """
     options = FinishOptions(
         profile=profile,

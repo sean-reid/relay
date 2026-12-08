@@ -17,6 +17,7 @@ from relay_cloud import (
     build,
     checkout,
     existing,
+    finish_command,
     identity,
     module_block,
     module_record,
@@ -52,6 +53,8 @@ from relay_cloud.steps import (
     without_variable,
 )
 from relay_cloud.worker_screen import KEY_KEEP, KEY_REPLACE, KEY_STORE, WorkerFacts
+
+CLOSING = "Apply it as usual, then, from this checkout, run:"
 
 
 @dataclass(frozen=True)
@@ -192,14 +195,19 @@ def costs_of(work: Work, plan: Plan, facts: WorkerFacts, region: str) -> list[st
     ]
 
 
-def _write_block(record: Record, out: Path | None) -> None:
+def _write_block(record: Record, options: ModuleOptions) -> None:
+    out = options.out
+    then = finish_command.command(
+        profile=options.profile, region=options.region, prefix=record.name_prefix
+    )
     text = module_block.render(record)
     if out is None:
         say("")
         say("Paste this into your Terraform or OpenTofu stack:")
         say("")
         say(text)
-        say("Apply it as usual, then run: uv run relay-cloud finish")
+        say(CLOSING)
+        say(f"  {then}")
         return
     try:
         with out.open("x") as handle:
@@ -209,7 +217,8 @@ def _write_block(record: Record, out: Path | None) -> None:
     except OSError as error:
         raise CloudError(f"I couldn't write {out}: {error.strerror}.") from None
     say(f"Wrote the block to {out}. Paste it into your stack and apply it as usual,")
-    say("then run: uv run relay-cloud finish")
+    say("then, from this checkout, run:")
+    say(f"  {then}")
 
 
 def _module(
@@ -268,7 +277,7 @@ def _module(
     )
     if record is not None and secret is None and state.exists:
         bucket.require_safe(state)
-        _write_block(record, options.out)
+        _write_block(record, options)
         return 0
     packages = _packages(root, plain, stand_in)
     bucket_plan: Plan | None = None
@@ -301,7 +310,7 @@ def _module(
             say(
                 "Another run of this command recorded its answers while you were reading. Its block:"
             )
-            _write_block(recorded, options.out)
+            _write_block(recorded, options)
             return 0
     if bucket_plan is not None:
         _settle_bucket(run, saved, bucket_plan, left)
@@ -313,7 +322,7 @@ def _module(
     worker_step.store_key(run, secret, replace=mode == KEY_REPLACE)
     _stop(run, "secrets")
     run.layout.harden()
-    _write_block(made, options.out)
+    _write_block(made, options)
     return 0
 
 

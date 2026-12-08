@@ -6,6 +6,7 @@ It is made from the record alone, so it is the same every time, and holds no sec
 
 from typing import Any
 
+from relay_cloud import finish_command
 from relay_cloud.errors import CloudError
 from relay_cloud.module_record import Record
 from relay_cloud.prices import Worker
@@ -129,7 +130,9 @@ def render(record: Record) -> str:
     arguments = _rows(values, "  ")
     outputs = _rows({name: Reference(f"module.relay.{name}") for name in FINISH_OUTPUTS}, "    ")
     region = record.region
-    return f"""# Apply this as usual, then run `uv run relay-cloud finish`.
+    then = finish_command.command(region=record.region, prefix=record.name_prefix)
+    return f"""# Apply this as usual, then run this from the relay checkout, adding --profile if you used one:
+#   {then}
 # An account and region hold one relay. The prevent_destroy guards on the worker's data volume
 # and the data buckets last only while this module block exists.
 #
