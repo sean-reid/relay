@@ -385,18 +385,25 @@ def test_a_chunk_another_request_wrote_meanwhile_is_not_overwritten(
     real = evidence_digest._flagged
     assert cloud.digested is not None
     digests = cloud.digested.digests
+    writes: list[str] = []
 
     def raced(item: Any, found: Mapping[tuple[str, str], bool]) -> str | None:
         made = real(item, found)
-        if by_save:
-            digests.save(run, [text], set())
-        else:
-            put_item(cloud, key, text)
+        if item["sk"]["S"] == key and not writes:
+            writes.append(key)
+            if by_save:
+                digests.save(run, [text], set())
+            else:
+                put_item(cloud, key, text)
         return made
 
     monkeypatch.setattr(evidence_digest, "_flagged", raced)
     pair("/budget")
-    assert stored(cloud)[key]["digest"]["S"] == text
+    assert writes == [key]
+    kept = json.loads(stored(cloud)[key]["digest"]["S"])
+    for entry in kept["e"]:
+        entry.pop("x", None)
+    assert kept == theirs
 
 
 def test_an_item_with_no_digest_entry_causes_no_filing(
