@@ -4,7 +4,6 @@ outputs `finish` reads.
 It is made from the record alone, so it is the same every time, and holds no secret.
 """
 
-import json
 from typing import Any
 
 from relay_cloud.module_record import Record
@@ -52,7 +51,24 @@ class Reference(str):
 
 
 def _text(value: str) -> str:
-    return json.dumps(value).replace("${", "$${").replace("%{", "%%{")
+    """A quoted HCL string: quotes, backslashes, line breaks and everything outside printable
+    ASCII are escaped, and a `${` or `%{` is written so it is not a template."""
+    escaped = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+    out = []
+    for index, char in enumerate(value):
+        code = ord(char)
+        following = value[index + 1 : index + 2]
+        if char in escaped:
+            out.append(escaped[char])
+        elif code < 0x20 or 0x7F <= code <= 0xFFFF:
+            out.append(f"\\u{code:04X}")
+        elif code > 0xFFFF:
+            out.append(f"\\U{code:08X}")
+        elif char in "$%" and following == "{":
+            out.append(char * 2)
+        else:
+            out.append(char)
+    return '"' + "".join(out) + '"'
 
 
 def _value(value: Any, indent: str) -> str:
@@ -112,6 +128,9 @@ def render(record: Record) -> str:
     return f"""# Apply this as usual, then run `uv run relay-cloud finish`.
 # An account and region hold one relay. The prevent_destroy guards on the worker's data volume
 # and the data buckets last only while this module block exists.
+#
+# If your stack already has a module or an output called "relay", give these another name.
+# `finish` reads whichever output you pass it with --outputs.
 
 # Use these two providers only if your stack has none for {region} and none for us-east-1.
 # provider "aws" {{
