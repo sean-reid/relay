@@ -627,6 +627,19 @@ def test_a_new_removal_takes_over_a_cancelled_marker_with_a_conditional_write(
     assert stale == again
 
 
+def test_a_removal_that_takes_over_a_cancelled_one_keeps_the_authenticator_it_saved(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, _ = world
+    s3 = state_bucket(moto)
+    held, _ = take(s3)
+    saved = {"pool": {"MfaConfiguration": "ON"}}
+    held = removal.write(s3, "state", ACCOUNT, held, replace(held.marker, authenticator=saved))
+    cancelled = removal.cancel(s3, "state", ACCOUNT, held, "cancel")
+    again, _ = take(s3, token="new", shown=cancelled)
+    assert again.marker.authenticator == saved
+
+
 @pytest.mark.parametrize("kind", ["create", "claim", "deleting", "cancel", "takeover", "remove"])
 def test_a_marker_write_whose_answer_is_lost_is_recognised_as_this_runs_own(
     world: tuple[Moto, Sandbox], kind: str

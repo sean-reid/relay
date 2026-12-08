@@ -229,7 +229,12 @@ def take(
             bucket,
             account,
             shown,
-            replace(fresh, step=shown.marker.step + 1, settings_off=shown.marker.settings_off),
+            replace(
+                fresh,
+                step=shown.marker.step + 1,
+                settings_off=shown.marker.settings_off,
+                authenticator=shown.marker.authenticator,
+            ),
         ), True
     return shown, False
 
