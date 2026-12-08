@@ -190,3 +190,26 @@ def test_one_ctrl_c_lets_the_move_finish_and_the_run_after_it_finds_none_left(
     assert NOTICE not in again.output
     assert "Nothing to change" in again.output
     only_state_written(installed)
+
+
+def test_a_move_with_another_change_is_shown_and_asked_before_the_state_is_touched(
+    installed: Installed,
+) -> None:
+    moto = installed.moto
+    restore(installed)
+    changed = [*ARGS[:-1], "9"]
+    terminal = Terminal(installed.sandbox, changed)
+    terminal.wait_for("Type yes to go ahead")
+    assert NOTICE not in terminal.output
+    assert "Updating the addresses" not in terminal.output
+    assert modules(moto) == {None}
+    terminal.send("no")
+    declined = terminal.finish()
+    assert declined.code == 1, declined.output[-2000:]
+    assert modules(moto) == {None}
+    only_state_written(installed)
+
+    done = run_with_yes(installed.sandbox, changed)
+    assert done.code == 0, done.output[-3000:]
+    assert NOTICE not in done.output
+    assert modules(moto) == {"module.relay"}

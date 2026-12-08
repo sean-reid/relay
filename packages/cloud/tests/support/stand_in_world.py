@@ -123,6 +123,7 @@ class Moto:
 
     def hold(self, action: str) -> None:
         """Hold every call of service:Action until release."""
+        (self.control / f"held-{action}").unlink(missing_ok=True)
         (self.control / f"hold-{action}").touch()
 
     def wait_held(self, action: str, seconds: float = 300) -> None:
