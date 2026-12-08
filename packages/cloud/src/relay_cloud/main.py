@@ -173,7 +173,7 @@ def status_command(
     raise typer.Exit(run_status(StatusOptions(profile, region, name_prefix)))
 
 
-@app.command("module", hidden=True)
+@app.command("module")
 def module_command(
     profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
     region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
@@ -198,7 +198,7 @@ def module_command(
         Path | None, typer.Option(help="Write the block to this file. It must not exist.")
     ] = None,
 ) -> None:
-    """Get a module block for your own Terraform or OpenTofu stack.
+    """Print a block that sets relay up in your own Terraform or OpenTofu stack.
 
     It asks what `up` asks and makes the same checks, then stores the provider key, uploads the
     packages to a versioned state bucket, and prints a block to paste into your stack. It looks
@@ -219,7 +219,7 @@ def module_command(
     raise typer.Exit(run_module(options))
 
 
-@app.command("finish", hidden=True)
+@app.command("finish")
 def finish_command(
     profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
     region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
@@ -272,7 +272,7 @@ def finish_command(
         bool, typer.Option(help="Replace the GitHub App that is already stored.")
     ] = False,
 ) -> None:
-    """Finish a relay your own stack applied: sign-in, dashboard, GitHub App and the worker.
+    """Finish what that block started: sign-in, dashboard, GitHub App and the worker.
 
     Run it after you have applied the block `module` printed. It reads the outputs of your stack,
     checks that they are this install's, shows what it will do, and changes nothing in AWS until
