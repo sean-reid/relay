@@ -272,7 +272,7 @@ variable "worker_availability_zone" {
 }
 
 variable "worker_network" {
-  description = "Existing subnet and security group to launch the worker in. Null makes the worker its own VPC, subnet, internet gateway and security group. The group needs no inbound rule and open outbound access, and must be in the subnet's VPC. The worker needs outbound access to GitHub, the model provider, the package mirrors and the AWS APIs, so a private subnet needs a NAT gateway. The data volume takes the subnet's zone, and worker_availability_zone must be empty or the same. This is an object, not two ids, so the module can tell it is set before a subnet made in the same stack has an id."
+  description = "Existing subnet and security group to launch the worker in. Null makes the worker its own VPC, subnet, internet gateway and security group. The group needs no inbound rule and open outbound access, and must be in the subnet's VPC. The worker needs outbound access to GitHub, the model provider, the package mirrors and the AWS APIs, so a private subnet needs a NAT gateway. The data volume takes the subnet's zone, and worker_availability_zone must be empty or the same, so for a worker that exists the subnet must be in its zone (the worker_zone output). Switching this on for a worker that exists replaces the machine and removes the network it made, so set it from the first apply. This is an object, not two ids, so the module can tell it is set before a subnet made in the same stack has an id."
   type = object({
     subnet_id         = string
     security_group_id = string
