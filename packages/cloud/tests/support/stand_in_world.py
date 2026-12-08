@@ -177,6 +177,15 @@ class Moto:
         worker use their own access key and are not the command's."""
         return [c for c in self.calls() if is_write(c) and c.get("key") != WORKER_KEY]
 
+    def set_answer(self, function: str, body: str | None) -> None:
+        """What an invoke of the function answers, as the stand-in cannot run its code. Without
+        one, the token function's refusal for a run that does not exist."""
+        path = self.control / f"answer-{function}"
+        if body is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(body)
+
     def deny(self, action: str) -> None:
         """Answer every call of service:Action as a profile that may not make it."""
         (self.control / f"deny-{action}").touch()
@@ -187,6 +196,8 @@ class Moto:
     def reset(self) -> None:
         self.beats = True
         self.forget_calls()
+        for path in self.control.glob("answer-*"):
+            path.unlink()
         for path in self.control.glob("confirmed-*"):
             path.unlink()
         self._beaten.clear()
@@ -223,7 +234,7 @@ class Moto:
 
 
 WORKER_KEY = "stand-in-worker"
-READS = re.compile(r"^(Get|Describe|List|Head|BatchGet|TransactGet|Query|Scan)")
+READS = re.compile(r"^(Get|Describe|List|Head|BatchGet|TransactGet|AdminGet|Query|Scan|Invoke)")
 
 
 def is_write(call: dict[str, str]) -> bool:

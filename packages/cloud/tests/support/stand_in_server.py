@@ -407,8 +407,17 @@ REST_ACTIONS = (
 )
 
 
+INVOKE = re.compile(r"^/2015-03-31/functions/([^/]+)/invocations$")
+OPERATION = re.compile(r"/operation/([A-Za-z0-9]+)$")
+REFUSAL = {"refused": "no_run"}
+
+
 def _rest_action(service: str, environ: dict[str, Any]) -> str:
     method, path = environ.get("REQUEST_METHOD", ""), environ.get("PATH_INFO", "")
+    if service == "lambda" and method == "POST" and INVOKE.match(path):
+        return "lambda:Invoke"
+    if method == "POST" and (named := OPERATION.search(path)):
+        return f"{service}:{named.group(1)}"
     query = environ.get("QUERY_STRING", "")
     for name, verb, pattern, needs, action in REST_ACTIONS:
         if service == name and method == verb and pattern.match(path) and needs in query:
@@ -490,6 +499,19 @@ def _denied(action: str, environ: dict[str, Any], respond: Any) -> list[bytes]:
     return [data]
 
 
+def _answered(environ: dict[str, Any], respond: Any) -> list[bytes]:
+    """The stand-in cannot run a function's code, so an invoke is answered with what a test set,
+    or the token function's refusal for a run that does not exist."""
+    name = INVOKE.match(environ.get("PATH_INFO", ""))
+    body = json.dumps(REFUSAL).encode()
+    path = os.path.join(CONTROL or "", f"answer-{name.group(1) if name else ''}")
+    if os.path.exists(path):
+        with open(path, "rb") as answer:
+            body = answer.read()
+    respond("200 OK", [("Content-Type", "application/json"), ("Content-Length", str(len(body)))])
+    return [body]
+
+
 def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], respond: Any) -> Any:
     """A test can hold a call until it removes its hold file, or have a call done and its answer
     dropped by closing the connection, to cut a create short at a known place."""
@@ -498,6 +520,8 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
         _record(environ, action)
     if action and os.path.exists(os.path.join(CONTROL or "", f"deny-{action}")):
         return _denied(action, environ, respond)
+    if action == "lambda:Invoke":
+        return _answered(environ, respond)
     if action:
         hold = os.path.join(CONTROL or "", f"hold-{action}")
         if os.path.exists(hold):
