@@ -9,6 +9,7 @@ mark removed, and after the owner's yes `tofu untaint` removes it from the real 
 import json
 from typing import Any
 
+from relay_cloud import plans
 from relay_cloud.errors import CloudError
 
 
@@ -52,6 +53,11 @@ def tainted(text: str) -> list[str]:
             if instance.get("status") == "tainted":
                 found.append(_address(resource, instance))
     return sorted(found)
+
+
+def tainted_names(text: str) -> list[str]:
+    """The same, as plans name them, whichever layout the state is in."""
+    return sorted(plans.bare(address) for address in tainted(text))
 
 
 def _attributes(text: str, kind: str, name: str) -> dict[str, Any]:

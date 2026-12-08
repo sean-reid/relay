@@ -51,6 +51,11 @@ class Plan:
         return sorted(a for a, actions in self.changes.items() if not set(actions) <= SAFE)
 
 
+def bare(address: str) -> str:
+    """An address as plans show it, without the module that infra/platform puts it under."""
+    return address.removeprefix(MODULE)
+
+
 def _known_move(previous: str, address: str) -> bool:
     return address == MODULE + previous or OLD_LIFECYCLE.get(previous) == address
 

@@ -4,7 +4,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from relay_cloud import worker_screen
+from relay_cloud import plans, worker_screen
 from relay_cloud.costs import cost_lines
 from relay_cloud.plans import Plan
 from relay_cloud.worker_screen import WorkerFacts
@@ -158,8 +158,8 @@ def render(facts: Facts) -> str:
         "I will make these changes:",
     ]
     changing = set(facts.plan.changes) | set(facts.bucket_plan.changes if facts.bucket_plan else ())
-    finishing = [a for a in facts.finish if a in changing]
-    kept = [a for a in facts.finish if a not in changing]
+    finishing = [plans.bare(a) for a in facts.finish if plans.bare(a) in changing]
+    kept = [plans.bare(a) for a in facts.finish if plans.bare(a) not in changing]
     if finishing:
         lines.append(f"  Finish: {', '.join(finishing)}, which an earlier run left half made.")
     if kept:
