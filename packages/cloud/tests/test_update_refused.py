@@ -180,7 +180,6 @@ def test_going_back_is_said_on_the_screen_when_it_is_allowed(
     finally:
         ssm.put_parameter(Name=RELEASE, Value=installed.base, Type="String", Overwrite=True)
     screen = done.output.replace("\r", "")
-    assert (
-        f"Going back, because you passed --allow-older: the worker release from "
-        f"{installed.head[:12]}. Older code may not read what newer code wrote."
-    ) in screen
+    assert "Going back, because you passed --allow-older: " in screen
+    assert f"the worker release from {installed.head[:12]}" in screen
+    assert "Older code may not read what newer code wrote." in screen
