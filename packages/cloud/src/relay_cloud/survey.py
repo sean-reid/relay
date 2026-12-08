@@ -104,9 +104,7 @@ def _function(
     pending = republish.pending(run.connection, name)
     problem = _problem(run, part, name, api_url) if check else None
     previous = (
-        lambdas.previous_version(run.connection.client("lambda"), name, served.version)
-        if problem
-        else None
+        lambdas.previous_version(run.connection.client("lambda"), name, served) if problem else None
     )
     return Function(part, name, served, current, pending, problem, record, head, previous)
 

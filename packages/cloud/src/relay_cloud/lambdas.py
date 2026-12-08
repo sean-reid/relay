@@ -146,17 +146,22 @@ def served_version(url: str) -> str | None:
     return version if isinstance(version, str) and version else None
 
 
-def previous_version(lam: Any, function: str, version: str) -> str | None:
-    """The highest published version below `version`, None when there is none or it can't be read."""
-    found: list[int] = []
+def previous_version(lam: Any, function: str, served: Served) -> str | None:
+    """The highest published version below the one the alias serves that holds other code, None
+    when there is none or the versions can't be read."""
+    found: dict[int, str] = {}
     try:
         for page in lam.get_paginator("list_versions_by_function").paginate(FunctionName=function):
-            found += [
-                int(v["Version"]) for v in page.get("Versions", []) if str(v["Version"]).isdigit()
-            ]
+            for item in page.get("Versions", []):
+                if str(item["Version"]).isdigit():
+                    found[int(item["Version"])] = str(item.get("CodeSha256", ""))
     except (ClientError, BotoCoreError):
         return None
-    below = [n for n in found if version.isdigit() and n < int(version)]
+    below = [
+        n
+        for n, sha in found.items()
+        if sha != served.sha and served.version.isdigit() and n < int(served.version)
+    ]
     return str(max(below)) if below else None
 
 
