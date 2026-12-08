@@ -141,6 +141,7 @@ class Moto:
         if abandon:
             (self.control / f"abandon-{action}").touch()
         (self.control / f"hold-{action}").unlink(missing_ok=True)
+        (self.control / f"held-{action}").unlink(missing_ok=True)
 
     def drop(self, action: str) -> None:
         """Do every call of service:Action and close the connection without the answer."""
@@ -180,6 +181,23 @@ class Moto:
         worker use their own access key and are not the command's."""
         return [c for c in self.calls() if is_write(c) and c.get("key") != WORKER_KEY]
 
+    def set_answer(self, function: str, body: str | None) -> None:
+        """What an invoke of the function answers, as the stand-in cannot run its code. Without
+        one, the token function's refusal for a run that does not exist."""
+        path = self.control / f"answer-{function}"
+        if body is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(body)
+
+    def make_unreadable(self, text: str | None) -> None:
+        """Every GET of a path that holds `text` fails with a server error until None is given."""
+        path = self.control / "unreadable"
+        if text is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(text)
+
     def deny(self, action: str) -> None:
         """Answer every call of service:Action as a profile that may not make it."""
         (self.control / f"deny-{action}").touch()
@@ -190,6 +208,8 @@ class Moto:
     def reset(self) -> None:
         self.beats = True
         self.forget_calls()
+        for path in self.control.glob("answer-*"):
+            path.unlink()
         for path in self.control.glob("confirmed-*"):
             path.unlink()
         self._beaten.clear()
@@ -226,7 +246,7 @@ class Moto:
 
 
 WORKER_KEY = "stand-in-worker"
-READS = re.compile(r"^(Get|Describe|List|Head|BatchGet|TransactGet|Query|Scan)")
+READS = re.compile(r"^(Get|Describe|List|Head|BatchGet|TransactGet|AdminGet|Query|Scan|Invoke)")
 
 
 def is_write(call: dict[str, str]) -> bool:
@@ -431,8 +451,9 @@ def run_with_yes(
     answer: str = "yes",
     *,
     released: Released | None = None,
+    command: str = "up",
 ) -> Result:
-    terminal = Terminal(sandbox, args, stop_after, released=released)
+    terminal = Terminal(sandbox, args, stop_after, released=released, command=command)
     try:
         terminal.wait_for("Type yes to go ahead")
     except AssertionError:

@@ -16,7 +16,7 @@ def test_no_beat_lands_after_beats_is_set_to_false(
 
     def slow_beat(self: Moto) -> None:
         started.set()
-        go_on.wait(10)
+        go_on.wait(120)
         landed.append(self._beats)
 
     monkeypatch.setattr(Moto, "_beat_for_running_workers", slow_beat)

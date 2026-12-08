@@ -15,6 +15,7 @@ from stand_in_state import (
     snapshot,
     without_key,
 )
+from update_support import Installed, make_older
 
 from aws_sandbox import PROVIDER_KEY, REGION, Sandbox, make_sandbox
 from stand_in_world import (
@@ -164,6 +165,13 @@ def _make_standard(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFacto
     keep = tmp_path_factory.mktemp("standard-kept") / "home"
     snapshot(stand_in_server, home, STANDARD, keep)
     return Standard(stand_in_server, sandbox, first, screen, keep, digest(stand_in_server), records)
+
+
+@pytest.fixture(scope="session")
+def older(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -> Installed:
+    """An install an older commit made, saved once in this process."""
+    with isolated(tmp_path_factory):
+        return make_older(stand_in_server, tmp_path_factory)
 
 
 @pytest.fixture
