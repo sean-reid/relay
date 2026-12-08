@@ -1,6 +1,6 @@
 """The relay-cloud command with a stand-in endpoint, for the tests. Nothing ships this file.
 
-    python stand_in_main.py ENDPOINT STOP_AFTER|- up|status|update [--email ...] [--region ...]
+    python stand_in_main.py ENDPOINT STOP_AFTER|- up|status|down|update [--email ...] [--region ...]
 
 It runs the same `run_command` as the installed script, with a StandIn that only accepts a
 loopback address, and it works on the checkout it sits in, uncommitted changes allowed.
@@ -13,8 +13,9 @@ from pathlib import Path
 
 import typer
 
+from relay_cloud.down import DownOptions
 from relay_cloud.github_step import AppOptions
-from relay_cloud.main import run_command, run_status, run_update
+from relay_cloud.main import run_command, run_down, run_status, run_update
 from relay_cloud.standin import StandIn, StoppedForTestError
 from relay_cloud.status import StatusOptions
 from relay_cloud.steps import Options
@@ -92,6 +93,20 @@ def main(argv: list[str]) -> int:
     ) -> None:
         options = StatusOptions(profile, region, name_prefix)
         stopped(lambda: run_status(options, stand_in()))
+
+    @app.command()
+    def down(
+        profile: str | None = None,
+        region: str | None = None,
+        name_prefix: str = "relay",
+        confirm_account: str | None = None,
+        cancel: bool = False,
+        keep_github_app: bool = False,
+    ) -> None:
+        options = DownOptions(
+            profile, region, name_prefix, confirm_account, cancel, keep_github_app
+        )
+        stopped(lambda: run_down(options, stand_in()))
 
     @app.command()
     def update(

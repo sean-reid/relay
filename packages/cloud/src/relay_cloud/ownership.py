@@ -8,17 +8,22 @@ name in the account must be recorded in that state.
 """
 
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_cloud import existing
+from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.install import Install
 from relay_cloud.inventory import Inventory, parse
 
 CONFIG_TABLE = "/relay/config/table_name"
 CONFIG_INPUTS = "/relay/config/inputs_bucket"
+GONE = existing.MISSING | {"NotFoundException", "NoSuchDistribution", "InvalidInstanceID.NotFound"}
 
 
 def _nothing(install: Install, why: str) -> CloudError:
@@ -52,16 +57,25 @@ def require_bucket(install: Install) -> None:
         )
 
 
-def _expected(prefix: str) -> list[tuple[str, str, str, str]]:
-    """(type, resource name, attribute, the pattern the attribute must match)."""
+def _expected(prefix: str) -> list[tuple[str, str, str]]:
+    """(type, attribute, the pattern it must match) for every resource of the type, whatever its
+    address. A bucket's pattern names its own key, so a foreign bucket imported at a declared
+    address does not pass as the declared one."""
     quoted = re.escape(prefix)
     return [
-        ("aws_dynamodb_table", "main", "name", f"{quoted}-main"),
-        ("aws_lambda_function", "api", "function_name", f"{quoted}-api"),
-        ("aws_iam_role", "api", "name", f"{quoted}-api"),
-        ("aws_s3_bucket", "data", "id", f"{quoted}-(inputs|evidence|reports)-[0-9a-f]{{8}}"),
-        ("aws_s3_bucket", "dashboard", "id", f"{quoted}-dashboard-[0-9a-f]{{8}}"),
+        ("aws_dynamodb_table", "name", f"{quoted}-main"),
+        ("aws_cloudwatch_event_rule", "name", f"{quoted}-lifecycle-schedule"),
+        ("aws_lambda_function", "function_name", f"{quoted}-[a-z0-9-]+"),
+        ("aws_iam_role", "name", f"{quoted}-[a-z0-9-]+"),
+        ("aws_sns_topic", "name", f"{quoted}-owner(-alarms)?"),
+        ("aws_cognito_user_pool", "name", f"{quoted}-owner"),
+        ("aws_apigatewayv2_api", "name", f"{quoted}-api"),
+        ("aws_cloudfront_distribution", "comment", f"{quoted} dashboard"),
     ]
+
+
+def _bucket_pattern(prefix: str) -> str:
+    return f"{re.escape(prefix)}-(inputs|evidence|reports|dashboard)-[0-9a-f]{{8}}"
 
 
 def _state(install: Install, inventory: Inventory) -> None:
@@ -81,20 +95,24 @@ def _state(install: Install, inventory: Inventory) -> None:
             f"the platform state in {name} records resources in {', '.join(foreign)}, and this "
             f"is {install.region}. It looks copied from another region",
         )
-    for kind, resource, attribute, pattern in _expected(install.prefix):
-        for found in inventory.of(kind):
-            value = str(found.attributes.get(attribute) or "")
-            if found.name == resource and not re.fullmatch(pattern, value):
-                raise _nothing(
-                    install,
-                    f"the platform state in {name} records {kind} {value or '(no name)'}, which "
-                    f"is not named for the prefix {install.prefix}. It looks like another "
-                    "install's",
-                )
+    named = [
+        (found, attribute, pattern)
+        for kind, attribute, pattern in _expected(install.prefix)
+        for found in inventory.of(kind)
+    ] + [(found, "id", _bucket_pattern(install.prefix)) for found in inventory.of("aws_s3_bucket")]
+    for found, attribute, pattern in named:
+        value = str(found.attributes.get(attribute) or "")
+        if not re.fullmatch(pattern, value):
+            raise _nothing(
+                install,
+                f"the platform state in {name} records {found.address} as {value or '(no name)'}, "
+                f"which is not named for the prefix {install.prefix}. It looks like another "
+                "install's, or something added to this one",
+            )
 
 
-def _names(install: Install, state: str) -> None:
-    held = existing.recorded(state)
+def _names(install: Install, state: str, accepted: frozenset[tuple[str, str]]) -> None:
+    held = existing.recorded(state) | accepted
     unrecorded = [label for kind, key, label in install.found.owned() if (kind, key) not in held]
     if unrecorded:
         raise CloudError(
@@ -107,7 +125,7 @@ def _names(install: Install, state: str) -> None:
         )
 
 
-def verify(install: Install) -> Inventory:
+def verify(install: Install, listed: frozenset[tuple[str, str]] = frozenset()) -> Inventory:
     """The inventory of the install's state when every check passes, else a CloudError."""
     require_bucket(install)
     if install.state is None:
@@ -118,7 +136,7 @@ def verify(install: Install) -> Inventory:
         )
     inventory = parse(install.state)
     _state(install, inventory)
-    _names(install, install.state)
+    _names(install, install.state, frozenset() if inventory.resources else listed)
     return inventory
 
 
@@ -140,9 +158,181 @@ def verify_parameters(ssm: Any, inventory: Inventory) -> None:
     inputs = next((r.id for r in inventory.of("aws_s3_bucket") if r.index == "inputs"), None)
     for name, expected in ((CONFIG_TABLE, table), (CONFIG_INPUTS, inputs)):
         value = _plain(ssm, name)
-        if value is not None and value != expected:
+        if expected is not None and value is not None and value != expected:
             raise CloudError(
                 f"{name} says {value}, and this install's state records {expected}. "
                 "Another install in this account wrote the settings under /relay/, so the "
                 "parameters there are not this install's to remove. I changed nothing."
+            )
+
+
+def _live(read: Callable[[str], Any], what: str, ident: str, wanted: str) -> None:
+    """A recorded id whose live thing carries another name is not what the state says it is."""
+    try:
+        name = read(ident)
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") in GONE:
+            return
+        raise CloudError(
+            f"I couldn't read {what} {ident} to check its name. I changed nothing."
+        ) from None
+    except BotoCoreError:
+        raise CloudError(f"I couldn't reach AWS to check the name of {what} {ident}.") from None
+    if name != wanted:
+        raise CloudError(
+            f"The state records {what} {ident}, and in the account it is called {name!r}, not "
+            f"{wanted!r}. The state does not describe what is there, so I won't remove it. "
+            "I changed nothing."
+        )
+
+
+def _tag(found: dict[str, Any]) -> str | None:
+    tags = found["Reservations"][0]["Instances"][0].get("Tags", [])
+    return next((t["Value"] for t in tags if t["Key"] == "Name"), None)
+
+
+def verify_live(connection: Connection, inventory: Inventory, prefix: str) -> None:
+    """The things recorded by an id alone, which carry no prefix, must be called what this
+    prefix calls them in the account."""
+    pools, gateway = connection.client("cognito-idp"), connection.client("apigatewayv2")
+    cloudfront, ec2 = connection.client("cloudfront"), connection.client("ec2")
+    for pool in inventory.of("aws_cognito_user_pool"):
+        _live(
+            lambda i: pools.describe_user_pool(UserPoolId=i)["UserPool"]["Name"],
+            "the user pool",
+            pool.id,
+            f"{prefix}-owner",
+        )
+    for api in inventory.of("aws_apigatewayv2_api"):
+        _live(lambda i: gateway.get_api(ApiId=i)["Name"], "the HTTP API", api.id, f"{prefix}-api")
+    for dist in inventory.of("aws_cloudfront_distribution"):
+        _live(
+            lambda i: cloudfront.get_distribution(Id=i)["Distribution"]["DistributionConfig"][
+                "Comment"
+            ],
+            "the distribution",
+            dist.id,
+            f"{prefix} dashboard",
+        )
+    for machine in inventory.of("aws_instance"):
+        _live(
+            lambda i: _tag(ec2.describe_instances(InstanceIds=[i])),
+            "the worker machine",
+            machine.id,
+            f"{prefix}-worker",
+        )
+
+
+DECLARED = re.compile(r'^\s*resource\s+"([a-z0-9_]+)"\s+"([A-Za-z0-9_-]+)"', re.MULTILINE)
+MOVED = re.compile(r"^\s*moved\s*\{(.*?)\}", re.MULTILINE | re.DOTALL)
+FROM = re.compile(r"\bfrom\s*=\s*([^\s}]+)")
+BUCKET_KEYS = re.compile(r"data_buckets\s*=\s*toset\(\[([^\]]*)\]\)")
+SOURCES = ("infra/platform", "infra/relay")
+PARAMETER_MAPS = {"worker_config": "/relay/config/", "worker_hand_edited": ""}
+
+
+@dataclass(frozen=True)
+class Declared:
+    """What the checkout's platform configuration makes: its resources, the addresses its moved
+    blocks say things were renamed from, and the keys it gives its for_each resources."""
+
+    resources: set[tuple[str, str]]
+    renamed_from: set[tuple[str, str]]
+    keys: dict[tuple[str, str], set[str]]
+
+
+def _block(text: str, name: str) -> str | None:
+    """The body of `name = { ... }`, found by matching braces."""
+    found = re.search(rf"\b{name}\s*=\s*\{{", text)
+    if found is None:
+        return None
+    depth, index = 1, found.end()
+    while depth and index < len(text):
+        depth += {"{": 1, "}": -1}.get(text[index], 0)
+        index += 1
+    return text[found.end() : index - 1]
+
+
+def _top_keys(body: str) -> set[str]:
+    keys, depth = set(), 0
+    for line in body.splitlines():
+        if depth == 0:
+            match = re.match(r'\s*"?([A-Za-z0-9_/.-]+)"?\s*=', line)
+            if match:
+                keys.add(match.group(1))
+        depth += line.count("{") - line.count("}")
+    return keys
+
+
+def declared(root: Path) -> Declared:
+    """Read from infra/platform and, where it exists, infra/relay."""
+    resources: set[tuple[str, str]] = set()
+    renamed: set[tuple[str, str]] = set()
+    keys: dict[tuple[str, str], set[str]] = {}
+    for relative in SOURCES:
+        folder = root / relative
+        for path in sorted(folder.rglob("*.tf")) if folder.is_dir() else []:
+            if ".terraform" in path.parts:
+                continue
+            text = path.read_text()
+            resources |= {(m.group(1), m.group(2)) for m in DECLARED.finditer(text)}
+            for moved in MOVED.finditer(text):
+                origin = FROM.search(moved.group(1))
+                if origin:
+                    parts = re.sub(r"\[[^\]]*\]", "", origin.group(1)).split(".")
+                    if len(parts) >= 2:
+                        renamed.add((parts[-2], parts[-1]))
+            buckets = BUCKET_KEYS.search(text)
+            if buckets:
+                keys[("aws_s3_bucket", "data")] = set(re.findall(r'"([^"]+)"', buckets.group(1)))
+            for name in PARAMETER_MAPS:
+                body = _block(text, name)
+                if body is not None:
+                    keys[("aws_ssm_parameter", name)] = _top_keys(body)
+    if not resources:
+        raise CloudError(
+            "I can't read which resources this checkout's infra declares, so I can't tell "
+            "whether the state holds anything the owner added. I changed nothing."
+        )
+    return Declared(resources, renamed, keys)
+
+
+def verify_declared(inventory: Inventory, root: Path, prefix: str) -> None:
+    """Everything the state records must be something the checkout's configuration makes, or
+    something it renamed, since a removal deletes everything recorded and empties buckets first. A
+    resource added to the state by hand or by an import is named and stops the run, and so is a
+    for_each key the infra does not have: the key is never taken from the state."""
+    known = declared(root)
+    allowed = known.resources | known.renamed_from
+    extra = [r.address for r in inventory.resources if (r.type, r.name) not in allowed]
+    if extra:
+        shown = ", ".join(extra[:5]) + (", ..." if len(extra) > 5 else "")
+        raise CloudError(
+            f"The platform state records {shown}, which this checkout's infra does not declare. "
+            "Something was added to this state, or this checkout is not the one that made it: a "
+            "state from before a rename needs a checkout that still names the old address in a "
+            "`moved` block. Check out the release that made the install, or take what was added "
+            "out of the state, because a removal deletes everything the state records. I "
+            "changed nothing."
+        )
+    for found in inventory.resources:
+        wanted = known.keys.get((found.type, found.name))
+        if wanted is None or not isinstance(found.index, str):
+            continue
+        if found.index not in wanted:
+            raise CloudError(
+                f"The platform state records {found.address}, and this checkout's infra has no "
+                f"{found.index!r} for it. I changed nothing."
+            )
+        expected = {
+            ("aws_s3_bucket", "data"): f"{prefix}-{found.index}-",
+            ("aws_ssm_parameter", "worker_config"): f"/relay/config/{found.index}",
+            ("aws_ssm_parameter", "worker_hand_edited"): found.index,
+        }[(found.type, found.name)]
+        if not found.id.startswith(expected) or (
+            found.type == "aws_ssm_parameter" and found.id != expected
+        ):
+            raise CloudError(
+                f"The platform state records {found.address} as {found.id}, which is not what "
+                "this checkout's infra names it. I changed nothing."
             )

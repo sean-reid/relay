@@ -10,6 +10,8 @@ resource "aws_lambda_function" "lifecycle" {
   timeout       = 30
   publish       = true
 
+  reserved_concurrent_executions = -1
+
   filename          = var.api_artifact.filename
   source_code_hash  = var.api_artifact.filename == null ? null : filebase64sha256(var.api_artifact.filename)
   s3_bucket         = var.api_artifact.s3_bucket

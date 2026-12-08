@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from relay_cloud import commits, ownership, prompts, status_read, status_screen
+from relay_cloud import commits, ownership, prompts, removal, status_read, status_screen
 from relay_cloud import install as reading
 from relay_cloud.aws import Connection, refuse_endpoint_variables
 from relay_cloud.errors import CloudError
@@ -138,7 +138,14 @@ def status(
     found = reading.read(connection, prefix)
     ownership.require_bucket(found)
     if found.removing:
-        say(REMOVAL)
+        marker = removal.peek(connection.client("s3"), found.bucket.name, found.account)
+        if marker is not None and marker.cancelled_at:
+            say(
+                f"A removal of this install was cancelled on {marker.cancelled_at[:10]}. Run "
+                "`uv run relay-cloud up` to put back what it turned off."
+            )
+            return 3
+        say(f"{REMOVAL} {removal.way_on(marker)}")
         return 3
     facts = _facts(found, environ, stand_in, datetime.now(UTC))
     screen, attention = status_screen.render(facts)

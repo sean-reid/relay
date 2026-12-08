@@ -28,6 +28,9 @@ from moto.awslambda.models import LambdaAlias, LambdaBackend, LambdaFunction
 from moto.budgets.responses import BudgetsResponse
 from moto.cloudfront.models import DefaultCacheBehaviour, ViewerCertificate
 from moto.cloudfront.responses import CloudFrontResponse
+from moto.cognitoidp.exceptions import InvalidParameterException
+from moto.cognitoidp.models import CognitoIdpBackend
+from moto.cognitoidp.responses import CognitoIdpResponse
 from moto.core.exceptions import JsonRESTError
 from moto.core.responses import ActionResult, EmptyResult
 from moto.core.utils import utcnow
@@ -186,6 +189,68 @@ def list_subscriptions_by_topic(self: SNSResponse) -> ActionResult:
 ServiceQuotasResponse.get_service_quota = get_service_quota
 ServiceQuotasResponse.get_aws_default_service_quota = get_aws_default_service_quota
 
+
+_delete_user_pool = CognitoIdpBackend.delete_user_pool
+
+
+def delete_user_pool_unless_protected(self: CognitoIdpBackend, user_pool_id: str) -> None:
+    """moto stores a pool's DeletionProtection and ignores it; AWS refuses to delete a pool that
+    has it ACTIVE, until an update sets it INACTIVE."""
+    pool = self.describe_user_pool(user_pool_id)
+    if pool.extended_config.get("DeletionProtection") == "ACTIVE":
+        raise InvalidParameterException(
+            "User pool cannot be deleted while deletion protection is active."
+        )
+    _delete_user_pool(self, user_pool_id)
+
+
+CognitoIdpBackend.delete_user_pool = delete_user_pool_unless_protected
+_update_user_pool = CognitoIdpBackend.update_user_pool
+
+
+def update_user_pool_without_the_pair(
+    self: CognitoIdpBackend, user_pool_id: str, extended_config: dict[str, Any]
+) -> None:
+    """AWS reads a pool back with UnusedAccountValidityDays and the password policy's temporary
+    password validity together, and refuses an update that sends both, and the same for the
+    verification messages and their template. An update also resets the authenticator app, which
+    only SetUserPoolMfaConfig can set."""
+    admin = extended_config.get("AdminCreateUserConfig") or {}
+    policy = (extended_config.get("Policies") or {}).get("PasswordPolicy") or {}
+    if "UnusedAccountValidityDays" in admin and "TemporaryPasswordValidityDays" in policy:
+        raise InvalidParameterException(
+            "Please use TemporaryPasswordValidityDays in PasswordPolicy instead of "
+            "UnusedAccountValidityDays."
+        )
+    if extended_config.get("VerificationMessageTemplate") and any(
+        name in extended_config
+        for name in (
+            "EmailVerificationMessage",
+            "EmailVerificationSubject",
+            "SmsVerificationMessage",
+        )
+    ):
+        raise InvalidParameterException(
+            "Please use VerificationMessageTemplate instead of the separate verification messages."
+        )
+    _update_user_pool(self, user_pool_id, extended_config)
+    pool = self.describe_user_pool(user_pool_id)
+    pool.token_mfa_config = None
+    pool.sms_mfa_config = None
+
+
+CognitoIdpBackend.update_user_pool = update_user_pool_without_the_pair
+
+
+def delete_resource_server(self: CognitoIdpResponse) -> EmptyResult:
+    """moto can make and read a pool's resource servers and answers a delete with a server error."""
+    pool_id, identifier = self._get_param("UserPoolId"), self._get_param("Identifier")
+    self.backend.describe_resource_server(pool_id, identifier)
+    del self.backend.describe_user_pool(pool_id).resource_servers[identifier]
+    return EmptyResult()
+
+
+CognitoIdpResponse.delete_resource_server = delete_resource_server
 
 _BUDGET_TAGS: dict[str, dict[str, str]] = {}
 _create_budget = BudgetsResponse.create_budget
@@ -442,6 +507,16 @@ REST_ACTIONS = (
         "",
         "UpdateAlias",
     ),
+    (
+        "lambda",
+        "PUT",
+        re.compile(r"^/2017-10-31/functions/[^/]+/concurrency$"),
+        "",
+        "PutFunctionConcurrency",
+    ),
+    ("s3", "GET", re.compile(r"^/[^/]+/settings/removing\.json$"), "", "GetMarker"),
+    ("s3", "PUT", re.compile(r"^/[^/]+/settings/removing\.json$"), "", "PutMarker"),
+    ("s3", "DELETE", re.compile(r"^/[^/]+/settings/removing\.json$"), "", "DeleteMarker"),
     ("s3", "PUT", re.compile(r"^/[^/]+/settings/commits\.json$"), "", "PutCommitsFile"),
     ("s3", "PUT", re.compile(r"^/[^/]+$"), "policy", "PutBucketPolicy"),
     ("s3", "PUT", re.compile(r"^/[^/]+$"), "tagging", "PutBucketTagging"),
@@ -542,6 +617,23 @@ def _denied(action: str, environ: dict[str, Any], respond: Any) -> list[bytes]:
     return [data]
 
 
+def _text(path: str) -> str:
+    with open(path) as handle:
+        return handle.read().strip()
+
+
+def _invalid(respond: Any) -> list[bytes]:
+    """The answer of a call whose settings the service refuses, in the JSON form."""
+    data = json.dumps(
+        {"__type": "InvalidParameterException", "message": "The settings do not go together."}
+    ).encode()
+    respond(
+        "400 Bad Request",
+        [("Content-Type", "application/x-amz-json-1.1"), ("Content-Length", str(len(data)))],
+    )
+    return [data]
+
+
 def _unreadable(environ: dict[str, Any], respond: Any) -> list[bytes] | None:
     """A GET of any path that holds the text a test put in the control file `unreadable` fails
     with a server error, as a read that cannot be done does."""
@@ -584,8 +676,13 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
         return _denied(action, environ, respond)
     if (failed := _unreadable(environ, respond)) is not None:
         return failed
+    if action and os.path.exists(os.path.join(CONTROL or "", f"invalid-{action}")):
+        return _invalid(respond)
     if action:
         hold = os.path.join(CONTROL or "", f"hold-{action}")
+        spared = _KEY.search(environ.get("HTTP_AUTHORIZATION", ""))
+        if os.path.exists(hold) and spared and _text(hold) == spared.group(1):
+            return _dispatch(self, environ, respond)
         if os.path.exists(hold):
             open(os.path.join(CONTROL or "", f"held-{action}"), "w").close()
             deadline = time.monotonic() + HOLD_SECONDS
@@ -594,7 +691,13 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
             if os.path.exists(os.path.join(CONTROL or "", f"abandon-{action}")):
                 respond("503 Service Unavailable", [("Content-Length", "0")])
                 return [b""]
-        if os.path.exists(os.path.join(CONTROL or "", f"drop-{action}")):
+        once = os.path.join(CONTROL or "", f"dropone-{action}")
+        if os.path.exists(once):
+            os.unlink(once)
+            dropping = True
+        else:
+            dropping = os.path.exists(os.path.join(CONTROL or "", f"drop-{action}"))
+        if dropping:
             for _ in _dispatch(self, environ, lambda *a, **k: None):
                 pass
             connection = environ.get("werkzeug.socket")
@@ -614,7 +717,30 @@ ViewerCertificate.__init__ = _certificate_init_as_sent
 LambdaFunction.__init__ = _function_init
 LambdaFunction.get_configuration = _function_configuration
 LambdaFunction.update_configuration = _function_update
+_get_code = LambdaFunction.get_code
+
+
+def _code_with_zero_reserved(self: LambdaFunction) -> dict[str, Any]:
+    """GetFunction names a reserved concurrency of zero, which AWS does and moto leaves out."""
+    found = _get_code(self)
+    if self.reserved_concurrency is not None and not self.reserved_concurrency:
+        found["Concurrency"] = {"ReservedConcurrentExecutions": 0}
+    return found
+
+
+LambdaFunction.get_code = _code_with_zero_reserved
 S3Response._bucket_response_put = _bucket_with_tags
 
+
+def _end_with_the_parent() -> None:
+    """A test run that is killed cannot stop its server, so the server stops when it is left
+    without the process that started it."""
+    parent = os.getppid()
+    while os.getppid() == parent:
+        time.sleep(1)
+    os._exit(0)
+
+
 if __name__ == "__main__":
+    threading.Thread(target=_end_with_the_parent, daemon=True).start()
     main(sys.argv[1:])

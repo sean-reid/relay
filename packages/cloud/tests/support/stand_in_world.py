@@ -124,9 +124,10 @@ class Moto:
                     lifecycle.beat(Beat(at=at, host=instance["InstanceId"], started_at=at, cycle=0))
                     self._beaten.add(mark)
 
-    def hold(self, action: str) -> None:
-        """Hold every call of service:Action until release."""
-        (self.control / f"hold-{action}").touch()
+    def hold(self, action: str, spare_key: str = "") -> None:
+        """Hold every call of service:Action until release, except the calls that carry the
+        access key `spare_key`, which is how a second profile's calls go through."""
+        (self.control / f"hold-{action}").write_text(spare_key)
 
     def wait_held(self, action: str, seconds: float = 300) -> None:
         deadline = time.monotonic() + seconds
@@ -146,6 +147,10 @@ class Moto:
     def drop(self, action: str) -> None:
         """Do every call of service:Action and close the connection without the answer."""
         (self.control / f"drop-{action}").touch()
+
+    def drop_once(self, action: str) -> None:
+        """Do the next call of service:Action and close the connection without the answer."""
+        (self.control / f"dropone-{action}").touch()
 
     def undrop(self, action: str) -> None:
         (self.control / f"drop-{action}").unlink(missing_ok=True)
@@ -205,6 +210,13 @@ class Moto:
     def allow(self, action: str) -> None:
         (self.control / f"deny-{action}").unlink(missing_ok=True)
 
+    def refuse_settings(self, action: str) -> None:
+        """Answer every call of service:Action with InvalidParameterException."""
+        (self.control / f"invalid-{action}").touch()
+
+    def accept_settings(self, action: str) -> None:
+        (self.control / f"invalid-{action}").unlink(missing_ok=True)
+
     def reset(self) -> None:
         self.beats = True
         self.forget_calls()
@@ -219,9 +231,13 @@ class Moto:
             path.unlink()
         for path in self.control.glob("deny-*"):
             path.unlink()
+        for path in self.control.glob("invalid-*"):
+            path.unlink()
         for path in self.control.glob("held-*"):
             path.unlink()
         for path in self.control.glob("drop-*"):
+            path.unlink()
+        for path in self.control.glob("dropone-*"):
             path.unlink()
         for path in self.control.glob("abandon-*"):
             path.unlink()
