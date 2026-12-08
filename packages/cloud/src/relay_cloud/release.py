@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
@@ -38,12 +39,18 @@ def head(root: Path, environ: Mapping[str, str]) -> str:
     return found
 
 
-def _fetch(url: str) -> dict[str, Any]:
+MAX_BYTES = 1 << 20
+
+
+def _fetch(url: str, timeout: float = SECONDS) -> dict[str, Any]:
     request = urllib.request.Request(
         url, headers={"Accept": "application/vnd.github+json", "User-Agent": "relay-cloud"}
     )
-    with urllib.request.urlopen(request, timeout=SECONDS) as reply:
-        found = json.load(reply)
+    with urllib.request.urlopen(request, timeout=timeout) as reply:
+        body = reply.read(MAX_BYTES + 1)
+    if len(body) > MAX_BYTES:
+        raise ValueError("the answer is larger than I will read")
+    found = json.loads(body)
     return dict(found) if isinstance(found, dict) else {}
 
 
@@ -82,11 +89,13 @@ def require_on_main(sha: str, api: str = API) -> None:
     )
 
 
-def behind_main(sha: str, api: str = API) -> tuple[str, int] | None:
+def behind_main(sha: str, api: str = API, timeout: float = SECONDS) -> tuple[str, int] | None:
     """How the commit sits against main and how many commits main has that it lacks, or None
-    when the repository has no such commit. Raises OSError, ValueError or HTTPError otherwise."""
+    when the repository has no such commit. Raises OSError, ValueError, HTTPException or
+    HTTPError otherwise."""
+    wanted = urllib.parse.quote(sha, safe="")
     try:
-        found = _fetch(f"{api}/repos/{REPOSITORY}/compare/main...{sha}")
+        found = _fetch(f"{api}/repos/{REPOSITORY}/compare/main...{wanted}?per_page=1", timeout)
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return None
@@ -95,9 +104,9 @@ def behind_main(sha: str, api: str = API) -> tuple[str, int] | None:
     return str(found.get("status")), count if isinstance(count, int) else 0
 
 
-def newest_tag(api: str = API) -> str:
+def newest_tag(api: str = API, timeout: float = SECONDS) -> str:
     """The tag of the repository's latest release, without a leading v."""
-    tag = str(_fetch(f"{api}/repos/{REPOSITORY}/releases/latest").get("tag_name") or "")
+    tag = str(_fetch(f"{api}/repos/{REPOSITORY}/releases/latest", timeout).get("tag_name") or "")
     if not tag:
         raise ValueError("no tag")
     return tag.removeprefix("v")
