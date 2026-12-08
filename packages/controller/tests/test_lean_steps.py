@@ -274,3 +274,8 @@ def test_a_verify_step_whose_trusted_side_failed_is_an_environment_error_for_all
         assert found[check] == Executed(
             CheckOutcome.ENVIRONMENT_ERROR, 3, "the trusted file is not usable"
         )
+
+
+def test_the_module_the_proof_is_compiled_as_is_shown_as_the_proof() -> None:
+    raw = b"Trusted/Target.lean:3:4: error: no\n`_private.Trusted.Target.0.f`\n"
+    assert clip_messages(raw) == "Cand/Proof.lean:3:4: error: no\n`_private.Cand.Proof.0.f`"
