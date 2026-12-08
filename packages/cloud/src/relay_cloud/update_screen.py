@@ -63,6 +63,8 @@ def rows(facts: Facts) -> list[str]:
     head = facts.head[:12]
     if facts.plan.moved:
         found.append(_row("", moves_row(facts.plan.moved)))
+    if not facts.plan.empty or any(not item.current for item in facts.survey.functions):
+        found.append(_row("Packages", "uploaded to the state bucket first"))
     if not facts.plan.empty:
         found += _infrastructure(facts.plan)
     machine = facts.survey.machine

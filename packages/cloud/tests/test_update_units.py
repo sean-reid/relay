@@ -254,6 +254,7 @@ Account 123456789012, region us-west-2, using work (arn:aws:iam::123456789012:us
 
 I will bring this install to commit {HEAD[:12]} of main.
 
+  Packages            uploaded to the state bucket first
   Infrastructure      1 to update, 0 to create, 0 to delete
                       aws_lambda_function.lifecycle[0] (environment)
   Token function      commit unknown -> {HEAD[:12]}
@@ -321,7 +322,7 @@ def test_a_screen_has_only_the_changes_that_are_left() -> None:
         Machine(BASE, None, HEAD),
     )
     lines = changes(Facts("1", "r", None, "c", HEAD, Plan({}, {}), stale))
-    assert [line.split()[0] for line in lines] == ["Worker", "API"]
+    assert [line.split()[0] for line in lines] == ["Packages", "Worker", "API"]
 
 
 def test_a_part_that_is_behind_is_said_plainly() -> None:

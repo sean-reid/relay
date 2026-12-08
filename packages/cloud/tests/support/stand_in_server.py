@@ -519,6 +519,10 @@ REST_ACTIONS = (
         "UpdateAlias",
     ),
     ("s3", "PUT", re.compile(r"^/[^/]+/platform/terraform\.tfstate$"), "", "PutState"),
+    ("s3", "POST", re.compile(r"^/[^/]+/artifacts/.+$"), "uploads", "CreateMultipartUpload"),
+    ("s3", "PUT", re.compile(r"^/[^/]+/artifacts/.+$"), "partNumber", "UploadPart"),
+    ("s3", "POST", re.compile(r"^/[^/]+/artifacts/.+$"), "uploadId", "CompleteMultipartUpload"),
+    ("s3", "DELETE", re.compile(r"^/[^/]+/artifacts/.+$"), "uploadId", "AbortMultipartUpload"),
     (
         "lambda",
         "PUT",
@@ -597,6 +601,7 @@ def _record(environ: dict[str, Any], action: str) -> None:
                 "path": path,
                 "action": action,
                 "body": body,
+                "query": environ.get("QUERY_STRING", ""),
                 "key": key.group(1) if key else "",
             }
         )
@@ -677,6 +682,27 @@ def _answered(environ: dict[str, Any], respond: Any) -> list[bytes]:
     return [body]
 
 
+PARTS_TO_DROP = "dropparts"
+
+
+def _drop_this_part(environ: dict[str, Any]) -> bool:
+    """The part numbers in the control file `dropparts` each lose the answer once, as a line that
+    drops does, and are then taken out of the file."""
+    path = os.path.join(CONTROL or "", PARTS_TO_DROP)
+    number = parse_qs(environ.get("QUERY_STRING", "")).get("partNumber", [""])[0]
+    with _LOG_LOCK:
+        if not os.path.exists(path):
+            return False
+        with open(path) as handle:
+            wanted = [n for n in handle.read().split(",") if n]
+        if number not in wanted:
+            return False
+        wanted.remove(number)
+        with open(path, "w") as handle:
+            handle.write(",".join(wanted))
+    return True
+
+
 CODE_LIMIT = 4 * 1024 * 1024
 TESTS_OWN_KEY = "testing"
 
@@ -718,6 +744,8 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
         once = os.path.join(CONTROL or "", f"dropone-{action}")
         if os.path.exists(once):
             os.unlink(once)
+            dropping = True
+        elif action == "s3:UploadPart" and _drop_this_part(environ):
             dropping = True
         else:
             dropping = os.path.exists(os.path.join(CONTROL or "", f"drop-{action}"))
