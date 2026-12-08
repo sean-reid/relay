@@ -11,10 +11,10 @@ from relay_api.deps import Services, Stores
 from relay_api.pool import fan_out
 from relay_domain.evidence import Evidence
 from relay_domain.money import format_usd, from_nanos
-from relay_domain.states import AttemptState
+from relay_domain.states import AttemptState, is_terminal
 from relay_store.errors import StoreError, StoreUnavailableError, UnknownRunError
 from relay_store.evidence import FAILED, UNAVAILABLE, Found, reading
-from relay_store.evidence_digest import Seen
+from relay_store.evidence_digest import DigestedEvidence, Seen
 
 router = APIRouter()
 Month = Annotated[str | None, Query(pattern=r"^20[0-9]{2}-(0[1-9]|1[0-2])$")]
@@ -37,6 +37,7 @@ class Spend(NamedTuple):
     model: str
     ledger_nanos: int
     held_nanos: int
+    accepted: bool | None = None
 
 
 class _Sum:
@@ -86,6 +87,7 @@ def counted(stores: Services, month: str, now: str) -> tuple[list[Spend], int]:
                             str(shown.model),
                             found.meter.ledger or 0,
                             found.meter.held or 0,
+                            found.accepted,
                         )
                     )
                 continue
@@ -124,6 +126,20 @@ def _spend(found: Found, month: str, now: str) -> tuple[Spend] | tuple[()] | Non
 
 
 def _accepted(stores: Services, items: list[Spend]) -> int:
+    """How many of the items are attempts that were accepted. The digests say for most; the
+    attempt records are read for the rest, and what they show of attempts that cannot change
+    state any more is filed in the digests."""
+    unknown = [item for item in items if item.accepted is None]
+    states = _recorded(stores, unknown)
+    if stores.digested is not None and unknown:
+        _file(stores.digested, unknown, states)
+    return sum(item.accepted is True for item in items) + sum(
+        states.get((item.run_id, item.task_id, item.attempt_id)) is AttemptState.ACCEPTED
+        for item in unknown
+    )
+
+
+def _recorded(stores: Services, items: list[Spend]) -> dict[tuple[str, str, str], AttemptState]:
     tasks: dict[str, set[str]] = defaultdict(set)
     for item in items:
         tasks[item.run_id].add(item.task_id)
@@ -131,14 +147,26 @@ def _accepted(stores: Services, items: list[Spend]) -> int:
     found = fan_out(
         lambda run_id: stores.records.attempts_by_task(run_id, sorted(tasks[run_id])), runs
     )
-    taken = {
-        (attempt.run_id, attempt.task_id, attempt.attempt_id)
+    return {
+        (attempt.run_id, attempt.task_id, attempt.attempt_id): attempt.state
         for by_task in found
         for attempts in by_task.values()
         for attempt in attempts
-        if attempt.state is AttemptState.ACCEPTED
     }
-    return sum((item.run_id, item.task_id, item.attempt_id) in taken for item in items)
+
+
+def _file(
+    digested: DigestedEvidence,
+    items: list[Spend],
+    states: dict[tuple[str, str, str], AttemptState],
+) -> None:
+    final: dict[str, dict[tuple[str, str], bool]] = defaultdict(dict)
+    for item in items:
+        state = states.get((item.run_id, item.task_id, item.attempt_id))
+        if state is not None and is_terminal(state):
+            final[item.run_id][item.task_id, item.attempt_id] = state is AttemptState.ACCEPTED
+    if final:
+        digested.file_flags(final)
 
 
 def _project(stores: Services, run_id: str) -> str | None:

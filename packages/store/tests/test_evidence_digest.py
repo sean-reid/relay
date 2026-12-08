@@ -3,6 +3,7 @@ readers it stands in for."""
 
 import json
 import random
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
@@ -193,6 +194,9 @@ class Saves:
 
     def save(self, run_id: str, documents: list[str], extra: set[int]) -> None:
         self.runs[run_id] = documents
+
+    def flag(self, flags: Mapping[str, Mapping[tuple[str, str], bool]], until: float) -> None:
+        raise AssertionError("not used")
 
 
 @pytest.mark.parametrize(
