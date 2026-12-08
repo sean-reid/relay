@@ -142,3 +142,16 @@ def test_every_alarm_goes_to_the_topic_given_and_the_modules_alarm_topic_is_not_
     assert "has no effect unless worker_enabled" in call.refused(
         alarm_topic={"arn": topic}, worker_enabled=False
     )
+
+
+def test_the_module_refuses_another_account_or_region_than_the_one_it_was_made_for(
+    world: tuple[Moto, Sandbox], tmp_path: Path
+) -> None:
+    call = caller(world, tmp_path)
+    assert created(call.plan(expected_account_id=ACCOUNT, expected_region=REGION))
+    wrong = call.refused(expected_account_id="999999999999")
+    assert f"These credentials are for account {ACCOUNT}" in wrong
+    assert "expected_account_id is 999999999999" in wrong
+    elsewhere = call.refused(expected_region="eu-west-1")
+    assert f"The aws provider is in {REGION}" in elsewhere
+    assert "must be a 12 digit account id" in call.refused(expected_account_id="abc")

@@ -396,3 +396,25 @@ variable "alarm_topic" {
     error_message = "alarm_topic has no effect unless worker_enabled is true, since every alarm belongs to the worker."
   }
 }
+
+variable "expected_account_id" {
+  description = "Account the module is meant to be applied in. Null does not check. A plan made with credentials for another account fails."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.expected_account_id == null || can(regex("^[0-9]{12}$", var.expected_account_id))
+    error_message = "expected_account_id must be a 12 digit account id."
+  }
+}
+
+variable "expected_region" {
+  description = "Region the aws provider passed to the module is meant to be in. Null does not check."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.expected_region == null || can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", var.expected_region))
+    error_message = "expected_region must look like us-west-2."
+  }
+}

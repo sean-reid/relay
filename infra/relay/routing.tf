@@ -2,7 +2,14 @@ locals {
   routing_key_parameter = "/relay/secrets/typesafe-api-key"
 }
 
-data "aws_caller_identity" "routing" {}
+data "aws_caller_identity" "routing" {
+  lifecycle {
+    postcondition {
+      condition     = var.expected_account_id == null || self.account_id == var.expected_account_id
+      error_message = "These credentials are for account ${self.account_id}, and expected_account_id is ${coalesce(var.expected_account_id, "unset")}. Apply this in the account the block was made for."
+    }
+  }
+}
 
 data "aws_partition" "routing" {}
 

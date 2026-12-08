@@ -15,7 +15,14 @@ terraform {
   }
 }
 
-data "aws_region" "current" {}
+data "aws_region" "current" {
+  lifecycle {
+    postcondition {
+      condition     = var.expected_region == null || self.region == var.expected_region
+      error_message = "The aws provider is in ${self.region}, and expected_region is ${coalesce(var.expected_region, "unset")}. Pass the module a provider in that region."
+    }
+  }
+}
 
 resource "random_id" "suffix" {
   byte_length = 4
