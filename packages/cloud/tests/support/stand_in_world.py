@@ -1,6 +1,7 @@
 """A moto server on loopback, the command run as a child process, and a terminal for it."""
 
 import fcntl
+import json
 import os
 import pty
 import re
@@ -57,7 +58,8 @@ class Moto:
     off."""
 
     def __init__(self, log: Path, control: Path | None = None) -> None:
-        self.beats = True
+        self._beats = True
+        self._beating = threading.Lock()
         self._beaten: set[tuple[str, str]] = set()
         self._ended = threading.Event()
         self.control = control or log.parent
@@ -80,19 +82,31 @@ class Moto:
         self.process.kill()
         raise RuntimeError("the stand-in server did not start")
 
+    @property
+    def beats(self) -> bool:
+        return self._beats
+
+    @beats.setter
+    def beats(self, on: bool) -> None:
+        """Waits for a beat that is under way, so none lands after this is set to False."""
+        with self._beating:
+            self._beats = on
+
     def _play_the_worker(self) -> None:
         while not self._ended.wait(0.5):
-            if self.beats:
+            with self._beating:
+                if not self._beats:
+                    continue
                 try:
                     self._beat_for_running_workers()
                 except Exception:
                     continue
 
     def _beat_for_running_workers(self) -> None:
-        dynamodb = self.client("dynamodb")
+        dynamodb = self.client("dynamodb", key=WORKER_KEY)
         if "relay-main" not in dynamodb.list_tables()["TableNames"]:
             return
-        found = self.client("ec2").describe_instances(
+        found = self.client("ec2", key=WORKER_KEY).describe_instances(
             Filters=[
                 {"Name": "tag:Name", "Values": ["relay-worker"]},
                 {"Name": "instance-state-name", "Values": ["running"]},
@@ -139,12 +153,48 @@ class Moto:
         if applied is not None:
             (self.control / "quota-applied").write_text(str(applied))
 
+    def confirm_notices(self, topic: str) -> None:
+        """The owner clicks Confirm in the emails AWS sent for this topic."""
+        (self.control / f"confirmed-{topic}").touch()
+
+    def unconfirm_notices(self) -> None:
+        for path in self.control.glob("confirmed-*"):
+            path.unlink()
+
+    def calls(self) -> list[dict[str, str]]:
+        """Every call that reached the stand-in since the last `forget_calls`."""
+        path = self.control / "calls.log"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines() if line]
+
+    def forget_calls(self) -> None:
+        (self.control / "calls.log").unlink(missing_ok=True)
+
+    def writes(self) -> list[dict[str, str]]:
+        """The calls since the last `forget_calls` that could change something: any call that is
+        not a Get, Describe, List, Head, Query or Scan. The beats the stand-in plays for the
+        worker use their own access key and are not the command's."""
+        return [c for c in self.calls() if is_write(c) and c.get("key") != WORKER_KEY]
+
+    def deny(self, action: str) -> None:
+        """Answer every call of service:Action as a profile that may not make it."""
+        (self.control / f"deny-{action}").touch()
+
+    def allow(self, action: str) -> None:
+        (self.control / f"deny-{action}").unlink(missing_ok=True)
+
     def reset(self) -> None:
         self.beats = True
+        self.forget_calls()
+        for path in self.control.glob("confirmed-*"):
+            path.unlink()
         self._beaten.clear()
         for name in ("quota", "quota-applied"):
             (self.control / name).unlink(missing_ok=True)
         for path in self.control.glob("hold-*"):
+            path.unlink()
+        for path in self.control.glob("deny-*"):
             path.unlink()
         for path in self.control.glob("held-*"):
             path.unlink()
@@ -170,6 +220,18 @@ class Moto:
             region_name=extra.pop("region_name", REGION),
         )
         return session.client(service, endpoint_url=self.endpoint, **extra)
+
+
+WORKER_KEY = "stand-in-worker"
+READS = re.compile(r"^(Get|Describe|List|Head|BatchGet|TransactGet|Query|Scan)")
+
+
+def is_write(call: dict[str, str]) -> bool:
+    """A named action is a read when its name says so. A REST call with no name is a read when
+    its method is GET or HEAD, which is how S3, Lambda, API Gateway and CloudFront read."""
+    if call["action"]:
+        return not READS.match(call["action"].rpartition(":")[2])
+    return call["method"] not in ("GET", "HEAD")
 
 
 @dataclass(frozen=True)
@@ -204,6 +266,7 @@ class Terminal:
         stop_after: str | None = None,
         *,
         released: Released | None = None,
+        command: str = "up",
     ) -> None:
         assert_sandboxed(sandbox)
         master, slave = pty.openpty()
@@ -211,7 +274,7 @@ class Terminal:
         self.output = ""
         main = released.main if released else MAIN
         self.process = subprocess.Popen(
-            [sys.executable, str(main), sandbox.endpoint, stop_after or "-", "up", *args],
+            [sys.executable, str(main), sandbox.endpoint, stop_after or "-", command, *args],
             stdin=slave,
             stdout=slave,
             stderr=slave,
@@ -273,11 +336,11 @@ class Terminal:
 
 
 def run_without_terminal(
-    sandbox: Sandbox, args: list[str], stop_after: str | None = None
+    sandbox: Sandbox, args: list[str], stop_after: str | None = None, command: str = "up"
 ) -> Result:
     assert_sandboxed(sandbox)
     done = subprocess.run(
-        [sys.executable, str(MAIN), sandbox.endpoint, stop_after or "-", "up", *args],
+        [sys.executable, str(MAIN), sandbox.endpoint, stop_after or "-", command, *args],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,

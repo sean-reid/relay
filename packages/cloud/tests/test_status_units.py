@@ -1,0 +1,372 @@
+"""What `status` says for each answer its sources can give."""
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from relay_cloud import status_screen
+from relay_cloud.status_read import Machine, Notice, SignedOut, Unread
+from relay_cloud.status_screen import Facts
+
+ACCOUNT = "123456789012"
+NOW = datetime(2026, 12, 7, 18, 52, tzinfo=UTC)
+SHA = "1a2b3c4d5e6f" + "0" * 28
+
+
+def facts(**changes: Any) -> Facts:
+    base: dict[str, Any] = {
+        "account": ACCOUNT,
+        "region": "us-west-2",
+        "prefix": "relay",
+        "now": NOW,
+        "owner_email": "owner@example.com",
+        "month_limit": "5",
+        "machine": Machine("stopped", NOW - timedelta(minutes=12)),
+        "worker_off": False,
+        "worker": {"state": "asleep", "since": "2026-12-07T18:40:00Z", "reason": "idle"},
+        "api_version": "0.14.2",
+        "newest": "0.15.0",
+        "release": SHA,
+        "behind": ("behind", 12),
+        "dashboard": "https://d111111abcdef8.cloudfront.net/",
+        "dashboard_present": True,
+        "notices": [
+            Notice("notice", "owner@example.com", "confirmed"),
+            Notice("alarm", "owner@example.com", "confirmed"),
+        ],
+        "app": (True, True),
+        "repositories": "sean-reid/relay,sean-reid/site",
+        "spend": {"settled_usd": "1.20", "held_usd": "0.40", "limit_usd": "5", "unusable": 0},
+    }
+    return Facts(**{**base, **changes})
+
+
+def screen(**changes: Any) -> tuple[str, bool]:
+    return status_screen.render(facts(**changes))
+
+
+def test_a_healthy_install_reads_as_one_screen() -> None:
+    text, attention = screen()
+    assert text == "\n".join(
+        [
+            f"relay in account {ACCOUNT}, us-west-2 (prefix relay)",
+            "",
+            "Worker      Asleep since 18:40 UTC today, because it had no work. It wakes when there is work.",
+            "            The machine is stopped. Last heard from 18:40 UTC today.",
+            "Versions    API 0.14.2. The newest release is 0.15.0. Worker is set to release "
+            "1a2b3c4d5e6f, 12 commits behind main.",
+            "Dashboard   https://d111111abcdef8.cloudfront.net/",
+            "Notices     owner@example.com has confirmed the notice emails. "
+            "owner@example.com has confirmed the alarm emails.",
+            "GitHub App  An App is stored: its id and key are in Parameter Store. "
+            "I didn't ask GitHub about it.",
+            "            Allowed repositories: sean-reid/relay, sean-reid/site.",
+            "Spend       $1.20 of $5 model spend this month ($0.40 held for work in progress).",
+            "",
+            "Checked at 18:52 UTC. Nothing in AWS was changed.",
+        ]
+    )
+    assert not attention
+
+
+@pytest.mark.parametrize(
+    ("worker", "says", "attention"),
+    [
+        (
+            {"state": "working", "since": "2026-12-07T18:20:00Z"},
+            "Awake and working since 18:20 UTC today.",
+            False,
+        ),
+        (
+            {"state": "starting", "since": "2026-12-07T18:45:00Z", "late": False},
+            "Starting since 18:45 UTC today.",
+            False,
+        ),
+        (
+            {"state": "starting", "since": "2026-12-07T18:45:00Z", "late": True},
+            "Starting since 18:45 UTC today. It is late.",
+            True,
+        ),
+        (
+            {"state": "silent", "last_seen": "2026-12-06T10:05:00Z"},
+            "Silent. Last heard from 10:05 UTC yesterday. "
+            "If it should be awake, check the alarm email.",
+            True,
+        ),
+        ({"state": "none"}, "Not started yet.", False),
+        (
+            {
+                "state": "asleep",
+                "since": "2026-12-07T18:40:00Z",
+                "reason": "owner",
+                "wake_at": "2026-12-08T09:00:00Z",
+            },
+            "Asleep since 18:40 UTC today, because it is waiting on you. "
+            "It wakes at 09:00 UTC on 2026-12-08.",
+            True,
+        ),
+        (
+            {"state": "asleep", "since": "2026-12-07T18:40:00Z", "reason": "month"},
+            "Asleep since 18:40 UTC today, because this month's spend limit is reached.",
+            True,
+        ),
+        (
+            {"state": "asleep", "since": "2026-12-07T18:40:00Z", "reason": "damaged"},
+            "because the runs it holds are damaged",
+            True,
+        ),
+    ],
+)
+def test_each_state_the_api_can_name_has_its_own_words(
+    worker: dict[str, Any], says: str, attention: bool
+) -> None:
+    text, needs = screen(
+        worker=worker,
+        machine=Machine(
+            "running" if worker["state"] in ("working", "starting") else "stopped",
+            NOW - timedelta(minutes=1),
+        ),
+    )
+    assert says in text
+    assert needs is attention
+
+
+def test_an_alert_is_shown_and_needs_the_owner() -> None:
+    worker = {
+        "state": "asleep",
+        "since": "2026-12-07T18:40:00Z",
+        "reason": "idle",
+        "alert": {"kind": "update_failed", "at": "2026-12-07T17:00:00Z"},
+    }
+    text, needs = screen(worker=worker)
+    assert "Alert: the worker's code update failed, since 17:00 UTC today." in text
+    assert needs
+
+
+def test_without_a_sign_in_the_worker_and_the_spend_say_they_could_not_be_read() -> None:
+    gone = SignedOut("not logged in")
+    text, needs = screen(worker=gone, spend=gone)
+    assert "Couldn't ask the worker what it is doing: not logged in." in text
+    assert "The machine is stopped. Last heard from 18:40 UTC today." in text
+    assert "Couldn't read this month's spend: not logged in. The limit is set to $5." in text
+    assert (
+        "Sign in to see the worker's state and the month's spend: `uv run agentctl login`" in text
+    )
+    assert needs
+    assert "relay login" not in text
+
+
+def test_a_source_that_cannot_be_read_is_never_worded_as_fine() -> None:
+    down = Unread("ConnectionError")
+    unread = {
+        "machine": down,
+        "worker": down,
+        "api_version": down,
+        "newest": down,
+        "release": down,
+        "dashboard_present": down,
+        "notices": [Notice("notice", None, down), Notice("alarm", None, down)],
+        "app": down,
+        "spend": down,
+    }
+    text, needs = screen(**unread)
+    for line in status_screen.lines(facts(**unread)):
+        assert any("Couldn't" in part for part in line.text), line.label
+        assert line.problem, line.label
+    assert "confirmed" not in text
+    assert "Allowed repositories" not in text
+    assert needs
+
+
+def test_an_email_that_is_not_confirmed_says_what_to_click() -> None:
+    text, needs = screen(
+        notices=[
+            Notice("notice", "owner@example.com", "confirmed"),
+            Notice("alarm", "owner@example.com", "pending"),
+        ]
+    )
+    assert (
+        "The alarm emails to owner@example.com are NOT confirmed: open the message from AWS and "
+        "click Confirm."
+    ) in text
+    assert needs
+
+
+def test_an_app_is_stored_or_not_and_no_repository_is_allowed_means_none() -> None:
+    assert "No GitHub App is stored." in screen(app=(False, False))[0]
+    assert "Only half of an App is stored: its key is missing." in screen(app=(True, False))[0]
+    text, needs = screen(repositories=",")
+    assert "No repositories are allowed, so every token request is refused." in text
+    assert needs
+
+
+def test_a_commit_behind_main_and_one_that_main_lacks_are_said_apart() -> None:
+    assert "level with main" in screen(behind=("identical", 0))[0]
+    assert "1 commit behind main" in screen(behind=("behind", 1))[0]
+    text, needs = screen(behind=None)
+    assert "which GitHub's main doesn't have" in text
+    assert needs
+    text, needs = screen(behind=Unread("URLError"))
+    assert "couldn't compare it with main (URLError)" in text
+    assert needs
+
+
+def test_spend_says_when_some_records_could_not_be_read() -> None:
+    text, needs = screen(spend={"settled_usd": "1.20", "held_usd": "0.00", "unusable": 2})
+    assert "$1.20 of $5 model spend this month. 2 records couldn't be read" in text
+    assert needs
+
+
+def test_a_distribution_the_account_lacks_is_not_called_a_dashboard() -> None:
+    text, needs = screen(dashboard_present=False)
+    assert "CloudFront has no distribution with the id the state records." in text
+    assert needs
+
+
+def test_a_machine_that_is_changing_state_is_not_a_disagreement() -> None:
+    asleep = {"state": "asleep", "since": "2026-12-07T18:50:00Z", "reason": "idle"}
+    working = {"state": "working", "since": "2026-12-07T18:00:00Z"}
+    for state in ("stopping", "pending", "shutting-down"):
+        text, _ = screen(worker=working, machine=Machine(state, None))
+        assert "disagree" not in text
+    text, _ = screen(worker=asleep, machine=Machine("running", None))
+    assert "disagree" not in text
+    old = {"state": "asleep", "since": "2026-12-07T16:00:00Z", "reason": "idle"}
+    text, needs = screen(worker=old, machine=Machine("running", None))
+    assert "The API says the worker is asleep, and EC2 says the machine is running." in text
+    assert needs
+    text, needs = screen(worker={"state": "none"}, machine=Machine("terminated", None))
+    assert "The machine is terminated." in text
+    assert needs
+
+
+def test_a_machine_that_is_gone_is_said_without_a_promise_to_try_again() -> None:
+    text, needs = screen(machine=Machine("gone", None))
+    assert "The machine is gone: EC2 no longer knows it." in text
+    assert "try again" not in text
+    assert needs
+
+
+def test_the_address_that_has_not_confirmed_is_the_one_named() -> None:
+    from relay_cloud import status_read
+    from relay_cloud.inventory import parse
+
+    class Pages:
+        def paginate(self, TopicArn: str) -> list[dict[str, Any]]:  # noqa: N803
+            return [
+                {
+                    "Subscriptions": [
+                        {
+                            "Protocol": "email",
+                            "Endpoint": "first@example.com",
+                            "SubscriptionArn": "a",
+                        },
+                        {
+                            "Protocol": "email",
+                            "Endpoint": "second@example.com",
+                            "SubscriptionArn": "PendingConfirmation",
+                        },
+                        {"Protocol": "lambda", "Endpoint": "arn:fn", "SubscriptionArn": "b"},
+                    ]
+                }
+            ]
+
+    class Sns:
+        def get_paginator(self, name: str) -> Pages:
+            return Pages()
+
+    held = parse('{"resources": [], "outputs": {"topic_arn": {"value": "arn:topic"}}}')
+    [found] = status_read.notices(Sns(), held)
+    assert (found.email, found.state) == ("second@example.com", "pending")
+    text, _ = screen(notices=[found])
+    assert "The notice emails to second@example.com are NOT confirmed" in text
+
+
+def test_answers_with_an_odd_shape_are_unread_lines() -> None:
+    from relay_cloud import status_read
+
+    odd = status_read.Unread
+    shapes: list[Any] = [
+        None,
+        [],
+        "text",
+        {"state": "x"},
+        {"state": "asleep"},
+        {"state": "none", "alert": 3},
+    ]
+    for shape in shapes:
+        assert isinstance(status_read.worker(shape), odd), shape
+    assert status_read.worker({"state": "none"}) == {"state": "none"}
+    bad: tuple[Any, ...] = (
+        {},
+        {"settled_usd": 3},
+        {"settled_usd": "1e9"},
+        {"settled_usd": "1", "held_usd": "x"},
+        {"settled_usd": "1", "unusable": -1},
+    )
+    for answer in bad:
+        assert isinstance(status_read.budget(answer), odd), answer
+    assert not isinstance(status_read.budget({"settled_usd": "1.50", "limit_usd": None}), odd)
+    assert isinstance(status_read.commit("not a commit"), odd)
+    assert isinstance(status_read.repositories("a/b,c d"), odd)
+    assert status_read.repositories(",") == ","
+
+
+def test_a_read_that_runs_out_of_time_is_unread_and_asks_nothing() -> None:
+    from relay_cloud import status_read
+
+    spent = status_read.Budget(0)
+    gone = status_read.Unread(status_read.OUT_OF_TIME)
+    assert status_read.health("http://127.0.0.1:9", spent) == gone
+    assert status_read.newest(None, spent) == gone
+    assert status_read.behind("a" * 40, None, spent) == gone
+
+
+def test_a_dropped_http_connection_is_an_unread_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.client
+    import urllib.request
+
+    from relay_cloud import status_read
+
+    def drop(*a: Any, **k: Any) -> Any:
+        raise http.client.RemoteDisconnected("gone")
+
+    monkeypatch.setattr(urllib.request, "urlopen", drop)
+    spent = status_read.Budget()
+    assert isinstance(status_read.health("http://127.0.0.1:9", spent), status_read.Unread)
+    assert isinstance(status_read.newest(None, spent), status_read.Unread)
+    assert isinstance(status_read.behind("a" * 40, None, spent), status_read.Unread)
+
+
+def test_what_is_printed_has_no_control_characters(capsys: pytest.CaptureFixture[str]) -> None:
+    from relay_cloud import prompts
+
+    prompts.say("ok\x1b[31m red‮ evil\x07\tkept\nline")
+    prompts.warn("err\x1b]0;title\x07")
+    shown = capsys.readouterr()
+    assert shown.out == "ok?[31m red? evil?\tkept\nline\n"
+    assert shown.err == "err?]0;title?\n"
+
+
+def test_an_install_with_no_worker_is_healthy_and_says_so_without_a_release() -> None:
+    text, needs = screen(
+        worker_off=True,
+        machine=None,
+        worker=None,
+        release=None,
+        behind=None,
+        spend={"settled_usd": "0.00", "held_usd": "0.00", "limit_usd": "5", "unusable": 0},
+    )
+    assert "Worker      No worker was set up." in text
+    assert "Worker is set to release" not in text
+    assert "release is not set" not in text
+    assert not needs
+
+
+def test_the_app_line_says_what_relay_cannot_do_and_the_command_that_fixes_it() -> None:
+    text, _ = screen(app=(False, False))
+    assert (
+        "No GitHub App is stored. Until one is, relay can't open pull requests by itself. "
+        "Run `uv run relay-cloud up` to set one up."
+    ) in text

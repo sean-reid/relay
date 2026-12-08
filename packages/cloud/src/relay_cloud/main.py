@@ -1,5 +1,6 @@
 """relay-cloud: set relay up in an AWS account."""
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
@@ -9,6 +10,7 @@ from relay_cloud.errors import CloudError, Terminated
 from relay_cloud.github_step import AppOptions
 from relay_cloud.prompts import warn
 from relay_cloud.standin import StandIn
+from relay_cloud.status import StatusOptions, status
 from relay_cloud.steps import Options, up
 
 app = typer.Typer(
@@ -21,24 +23,32 @@ def root() -> None:
     """relay-cloud: set relay up in an AWS account."""
 
 
-def run_command(options: Options, stand_in: StandIn | None = None) -> int:
+def _guarded(call: Callable[[], int], carry_on: str) -> int:
     try:
-        return up(options, stand_in=stand_in)
+        return call()
     except CloudError as error:
         warn(str(error))
         return 1
     except Exception as error:
-        warn(
-            f"Something I didn't expect stopped me ({type(error).__name__}). "
-            "Whatever finished stays finished. Run me again and I'll carry on."
-        )
+        warn(f"Something I didn't expect stopped me ({type(error).__name__}). {carry_on}")
         return 1
     except Terminated as stop:
-        warn("Stopped. Whatever finished stays finished. Run me again and I'll carry on.")
+        warn(f"Stopped. {carry_on}")
         return 128 + stop.signum
     except KeyboardInterrupt:
-        warn("Interrupted. Whatever finished stays finished. Run me again and I'll carry on.")
+        warn(f"Interrupted. {carry_on}")
         return 130
+
+
+UP_CARRY_ON = "Whatever finished stays finished. Run me again and I'll carry on."
+
+
+def run_command(options: Options, stand_in: StandIn | None = None) -> int:
+    return _guarded(lambda: up(options, stand_in=stand_in), UP_CARRY_ON)
+
+
+def run_status(options: StatusOptions, stand_in: StandIn | None = None) -> int:
+    return _guarded(lambda: status(options, stand_in=stand_in), "I changed nothing.")
 
 
 @app.command("up")
@@ -132,3 +142,22 @@ def up_command(
         )
     )
     raise typer.Exit(code)
+
+
+@app.command("status")
+def status_command(
+    profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
+    region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
+    name_prefix: Annotated[str, typer.Option(help="Prefix for every resource name.")] = "relay",
+) -> None:
+    """Show what relay is doing in an AWS account. It changes nothing.
+
+    It reads the worker, the versions, the dashboard, the notice emails, the GitHub App's
+    parameters and this month's spend. The worker and the spend come from the API, which needs
+    the sign-in `agentctl login` stores; without it they say so.
+
+    Exit 0: every line was read and nothing needs you. Exit 3: something needs you, or a line
+    could not be read. Exit 1: no install was found, it is not proved to be the one up made, or
+    AWS could not be read well enough to tell.
+    """
+    raise typer.Exit(run_status(StatusOptions(profile, region, name_prefix)))

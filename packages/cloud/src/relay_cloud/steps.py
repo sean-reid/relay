@@ -6,9 +6,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-import boto3
-from botocore.exceptions import BotoCoreError
-
 from relay_cloud import (
     artifacts,
     bucket,
@@ -37,6 +34,7 @@ from relay_cloud.plans import Plan
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
 from relay_cloud.standin import StandIn
+from relay_cloud.target import region_for
 from relay_cloud.worker_screen import KEY_KEEP, KEY_REPLACE, KEY_STORE, WorkerFacts
 
 
@@ -53,21 +51,7 @@ class Options:
 
 
 def _region(options: Options, environ: Mapping[str, str]) -> str:
-    if options.region:
-        return prompts.ask(
-            "Region", "--region", prompts.REGION, "like us-west-2", given=options.region
-        )
-    try:
-        configured = boto3.session.Session(profile_name=options.profile).region_name
-    except BotoCoreError:
-        raise CloudError(
-            f"The profile {options.profile or environ.get('AWS_PROFILE')} is not in your AWS "
-            "config. "
-            "Check the name, or run `aws configure list-profiles`."
-        ) from None
-    return prompts.ask(
-        "Region", "--region", prompts.REGION, "like us-west-2", given=None, default=configured
-    )
+    return region_for(options.profile, options.region, environ)
 
 
 def _recheck(run: Run) -> None:

@@ -3,6 +3,7 @@
 import os
 import re
 import sys
+import unicodedata
 from collections.abc import Callable
 
 from relay_cloud.errors import CloudError
@@ -21,17 +22,27 @@ def _gone() -> None:
     sys.stderr = open(os.devnull, "w")  # noqa: SIM115
 
 
+def clean(text: str) -> str:
+    """Text from AWS, the API, GitHub or a state is not trusted with a terminal: control and
+    format characters (an escape sequence, a bidirectional override) become a question mark, and
+    only the line break and the tab stay."""
+    return "".join(
+        "?" if unicodedata.category(c) in ("Cc", "Cf", "Cs", "Co") and c not in "\n\t" else c
+        for c in text
+    )
+
+
 def say(text: str = "") -> None:
     """Prints, and carries on when the terminal is gone."""
     try:
-        print(text, flush=True)
+        print(clean(text), flush=True)
     except (OSError, ValueError):
         _gone()
 
 
 def warn(text: str) -> None:
     try:
-        print(text, file=sys.stderr, flush=True)
+        print(clean(text), file=sys.stderr, flush=True)
     except (OSError, ValueError):
         _gone()
 
