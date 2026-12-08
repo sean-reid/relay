@@ -161,7 +161,7 @@ def test_skipping_the_app_does_not_fail_up_and_an_existing_app_can_be_added_late
     assert "Skipped the GitHub App." in first.output
     assert (
         "GitHub App: not set up, so relay can't open pull requests by itself. "
-        "Run uv run relay-cloud up again to set it up."
+        "Run `uv run relay-cloud up` again to set it up."
     ) in first.output
     assert parameter(moto, ID) is None
     quiet = run_without_terminal(owner_box(box, github, None), ARGS)

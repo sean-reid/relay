@@ -132,7 +132,7 @@ def test_skip_reads_nothing_and_says_so() -> None:
     lines = screen_lines(ssm, AppOptions(github_app="skip"))
     assert ssm.asked == 0
     assert lines == [
-        "  GitHub App: skipped, as you asked. Run uv run relay-cloud up again to set it up."
+        "  GitHub App: skipped, as you asked. Run `uv run relay-cloud up` again to set it up."
     ]
 
 
@@ -180,7 +180,7 @@ def test_the_skipped_line_says_what_is_true() -> None:
     (line,) = closing(Step(Outcome("skipped")))
     assert line == (
         "GitHub App: not set up, so relay can't open pull requests by itself. "
-        "Run uv run relay-cloud up again to set it up."
+        "Run `uv run relay-cloud up` again to set it up."
     )
 
 
@@ -217,7 +217,7 @@ def test_a_signal_in_the_step_is_returned_not_raised(
     step = run_step(fake_run(), AppOptions())
     assert step.stop is stop
     assert closing(step) == [
-        "GitHub App: stopped before it finished. Run uv run relay-cloud up again."
+        "GitHub App: stopped before it finished. Run `uv run relay-cloud up` again."
     ]
 
 

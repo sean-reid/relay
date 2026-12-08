@@ -60,13 +60,13 @@ def lambda_invoker(function: str) -> Invoke:
 
 COMMAND = "uv run relay-cloud up"
 NO_APP = (
-    f"No GitHub App is set up, so this run can't be published. Run {COMMAND} to set one up, "
+    f"No GitHub App is set up, so this run can't be published. Run `{COMMAND}` to set one up, "
     "or store its id and key in /relay/secrets/github-app-id and /relay/secrets/github-app-key. "
     "Publishing is tried again every hour by itself; Try again does it now."
 )
 NOT_LISTED = (
-    "The repository {repository} is not in the list of repositories relay may publish to. "
-    f"Run {COMMAND} to add it, or add it to /relay/config/broker_repositories."
+    "Publishing to {repository} is not allowed yet. "
+    f"Run `{COMMAND} --github-allow` with its name, or add it to /relay/config/broker_repositories."
 )
 
 

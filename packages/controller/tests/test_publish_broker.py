@@ -225,7 +225,7 @@ def test_the_controller_path_retries_a_refusal_and_then_publishes(
     assert request is not None
     outcome = publisher.publish(world.cloud.records.run(run.run_id), request)
     assert isinstance(outcome, Retry)
-    assert "is not in the list of repositories relay may publish to" in outcome.problem
+    assert "is not allowed yet" in outcome.problem
     world.list_repositories(UNLISTED)
     world.github.clock.advance(1)
     failed = world.cloud.records.publish_request(run.run_id)
