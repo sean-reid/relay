@@ -12,6 +12,7 @@ from relay_cloud import (
     artifacts,
     build,
     checkout,
+    commits,
     identity,
     install,
     lambdas,
@@ -94,14 +95,10 @@ def _refuse_unfinished(seen: install.Install, inventory: Inventory) -> dict[str,
             "nothing. Run `uv run relay-cloud up` to finish it, then run "
             f"`{AGAIN}`."
         )
-    if not states.worker_of(seen.state)["machine"]:
-        raise CloudError(
-            "This install has no worker machine, so it was made before `up` set one up. I "
-            "changed nothing. Run `uv run relay-cloud up` to add it, then run "
-            f"`{AGAIN}`."
-        )
-    names = survey.function_names(inventory)
-    missing = [p.label.lower() for p in FUNCTIONS if p.resource not in names]
+    names = commits.function_names(inventory)
+    machine = bool(states.worker_of(seen.state)["machine"])
+    needed = FUNCTIONS if machine else FUNCTIONS[-1:]
+    missing = [p.label.lower() for p in needed if p.resource not in names]
     if missing:
         raise CloudError(
             f"The state does not hold the {', '.join(missing)}, so `up` did not finish this "
@@ -141,9 +138,28 @@ def _on_main(head: str, stand_in: StandIn | None) -> None:
     release.require_on_main(head, api)
 
 
-def _worker(seen: install.Install, head: str) -> Worker:
+def _installed(
+    ssm: Any, seen: install.Install, names: Mapping[str, str], connection: Connection
+) -> str | None:
+    """The commit the install says it runs: the worker's release, or for an install with no
+    worker the commit recorded on its API."""
+    assert seen.state is not None
+    if states.worker_of(seen.state)["machine"]:
+        found = worker_release.read(ssm)
+        if found is None:
+            raise CloudError(
+                f"{worker_release.PARAMETER} is not set, so I can't tell which commit this "
+                f"install runs. I changed nothing. Run `uv run relay-cloud up` and then `{AGAIN}`."
+            )
+        return found
+    return commits.recorded(connection, {"api": names["api"]})["api"]
+
+
+def _worker(seen: install.Install, head: str) -> Worker | None:
     assert seen.state is not None
     held = states.worker_of(seen.state)
+    if not held["machine"]:
+        return None
     return Worker(head, str(held["zone"]), str(held["instance_type"]), int(held["volume_gb"]))
 
 
@@ -204,7 +220,7 @@ def _move_functions(
     moved: dict[str, tuple[str, str]] = {}
     for item in current.functions:
         part = item.part
-        if not item.current or item.settings_pending:
+        if item.moves:
             package = None if item.current else packages[part.package]
             failure: lambdas.MoveFailedError | None = None
             with signals.Held() as held:
@@ -216,6 +232,7 @@ def _move_functions(
                         package,
                         url=url if part.resource == "api" else None,
                         check=checks.get(part.resource),
+                        description=commits.label(run.worker.release) if run.worker else None,
                     )
                     moved[item.name] = (after, item.served.version)
                 except lambdas.MoveFailedError as error:
@@ -224,7 +241,7 @@ def _move_functions(
                         group = {
                             n: v
                             for n, v in moved.items()
-                            if n in (names["lifecycle"], names["notify"])
+                            if n in (names.get("lifecycle"), names.get("notify"))
                         }
                         stuck = _put_back(run, group)
                         failure = lambdas.MoveFailedError(_after_api(error, group, stuck))
@@ -265,10 +282,18 @@ class Reader:
     names: Mapping[str, str]
     packages: Mapping[str, Path]
     dist: Path
+    head: str
 
     def read(self, outputs: Mapping[str, Any], recorded: str, *, check: bool) -> survey.Survey:
         return survey.read(
-            self.run, outputs, self.names, self.packages, self.dist, recorded, check=check
+            self.run,
+            outputs,
+            self.names,
+            self.packages,
+            self.dist,
+            recorded,
+            self.head,
+            check=check,
         )
 
 
@@ -310,13 +335,9 @@ def _update(
     assert seen.state is not None
     head = release.head(root, plain)
     _on_main(head, stand_in)
-    installed = worker_release.read(ssm)
-    if installed is None:
-        raise CloudError(
-            f"{worker_release.PARAMETER} is not set, so I can't tell which commit this install "
-            f"runs. I changed nothing. Run `uv run relay-cloud up` and then `{AGAIN}`."
-        )
-    _require_forward(root, plain, installed, head, options.allow_older)
+    installed = _installed(ssm, seen, names, connection)
+    if installed is not None:
+        _require_forward(root, plain, installed, head, options.allow_older)
     layout = Layout.for_target(base, seen.account, connection.region, prefix)
     layout.create()
     run = Run(
@@ -348,7 +369,7 @@ def _update(
             "The platform state has no outputs for the API, the table or the dashboard, so `up` "
             f"did not finish this install. I changed nothing. Run `uv run relay-cloud up`, then `{AGAIN}`."
         )
-    reader = Reader(run, names, packages, dist)
+    reader = Reader(run, names, packages, dist, head)
     before = reader.read(outputs, stored.worker_release, check=False)
     facts = Facts(
         seen.account,

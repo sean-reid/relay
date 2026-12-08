@@ -5,9 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from relay_cloud import build, dashboard, lambdas, republish, worker_release
+from relay_cloud import build, commits, dashboard, lambdas, republish, worker_release
 from relay_cloud.errors import CloudError
-from relay_cloud.inventory import Inventory
 from relay_cloud.parts import FUNCTIONS, Part
 from relay_cloud.run import Run
 
@@ -20,10 +19,22 @@ class Function:
     current: bool
     settings_pending: bool
     problem: str | None = None
+    record: str | None = None
+    head: str = ""
+
+    @property
+    def unrecorded(self) -> bool:
+        """Its code is this commit's, but its live version does not say so."""
+        return self.current and self.record != self.head
+
+    @property
+    def moves(self) -> bool:
+        """Whether update has to publish it again."""
+        return not self.current or self.settings_pending or self.unrecorded
 
     @property
     def behind(self) -> bool:
-        return not self.current or self.settings_pending or self.problem is not None
+        return self.moves or self.problem is not None
 
 
 @dataclass(frozen=True)
@@ -46,6 +57,7 @@ class Machine:
     ran: str | None
     recorded: str
     unread: bool = False
+    absent: bool = False
 
 
 @dataclass(frozen=True)
@@ -54,16 +66,6 @@ class Survey:
     site: Site
     machine: Machine
     api_version: str | None = None
-
-
-def function_names(inventory: Inventory) -> dict[str, str]:
-    """The function name of each part, from the state. A part the state lacks is left out."""
-    found = {}
-    for part in FUNCTIONS:
-        name = inventory.attribute("aws_lambda_function", part.resource, "function_name")
-        if name:
-            found[part.resource] = name
-    return found
 
 
 def health_url(run: Run, outputs: Mapping[str, Any]) -> str | None:
@@ -86,13 +88,21 @@ def _problem(run: Run, part: Part, name: str, api_url: str | None) -> str | None
 
 
 def _function(
-    run: Run, part: Part, name: str, package: Path, api_url: str | None, *, check: bool
+    run: Run,
+    part: Part,
+    name: str,
+    package: Path,
+    api_url: str | None,
+    record: str | None,
+    head: str,
+    *,
+    check: bool,
 ) -> Function:
     served = lambdas.served(run.connection.client("lambda"), name)
-    current = served.sha == lambdas.package_sha(package)
+    current = commits.is_current(served.sha, lambdas.package_sha(package), record, head)
     pending = republish.pending(run.connection, name)
     problem = _problem(run, part, name, api_url) if check else None
-    return Function(part, name, served, current, pending, problem)
+    return Function(part, name, served, current, pending, problem, record, head)
 
 
 def _site(run: Run, outputs: Mapping[str, Any], dist: Path) -> Site:
@@ -118,25 +128,40 @@ def read(
     packages: Mapping[str, Path],
     dist: Path,
     recorded: str,
+    head: str,
     *,
     check: bool,
 ) -> Survey:
     """`check` also asks each function whether it works. The questions read and write nothing."""
     api_url = health_url(run, outputs)
+    records = commits.recorded(run.connection, names)
     functions = tuple(
-        _function(run, part, names[part.resource], packages[part.package], api_url, check=check)
+        _function(
+            run,
+            part,
+            names[part.resource],
+            packages[part.package],
+            api_url,
+            records[part.resource],
+            head,
+            check=check,
+        )
         for part in FUNCTIONS
+        if part.resource in names
     )
+    version = lambdas.served_version(api_url) if check and api_url else None
+    return Survey(
+        functions, _site(run, outputs, dist), _machine(run, outputs, recorded, head), version
+    )
+
+
+def _machine(run: Run, outputs: Mapping[str, Any], recorded: str, head: str) -> Machine:
+    if run.worker is None:
+        return Machine(head, None, head, absent=True)
     ran, unread = None, False
     try:
         ran = worker_release.last_ran(run.connection, outputs["table_name"]["value"])
     except CloudError:
         unread = True
     parameter = worker_release.read(run.connection.client("ssm"))
-    version = lambdas.served_version(api_url) if check and api_url else None
-    return Survey(
-        functions,
-        _site(run, outputs, dist),
-        Machine(parameter, ran, recorded, unread),
-        version,
-    )
+    return Machine(parameter, ran, recorded, unread)

@@ -28,7 +28,7 @@ class Facts:
     profile: str | None
     caller: str
     head: str
-    installed: str
+    installed: str | None
     plan: Plan
     survey: Survey
     sizes: Mapping[str, int]
@@ -75,7 +75,10 @@ def _function(item: Function, facts: Facts) -> str:
     part = item.part
     where = f"{part.label} {item.name}"
     if item.current:
-        what = "publish its current settings as a new version and move its live alias to it."
+        what = (
+            "publish the code it already runs again, with this commit written on the version "
+            "and its current settings, and move its live alias to it."
+        )
     else:
         size = megabytes(facts.sizes[part.package])
         what = (
@@ -107,7 +110,7 @@ def changes(facts: Facts) -> list[str]:
     if not facts.plan.empty:
         found += _infrastructure(facts)
     for item in facts.survey.functions:
-        if not item.current or item.settings_pending:
+        if item.moves:
             found.append(_function(item, facts))
     if facts.survey.site.behind:
         found.append(_dashboard(facts))
@@ -136,6 +139,12 @@ def _numbered(lines: list[str]) -> list[str]:
     return out
 
 
+def _installed_line(facts: Facts) -> str:
+    if facts.survey.machine.absent:
+        return "This install has no worker machine, so there is no worker release to move."
+    return f"The worker's release is {(facts.installed or 'not set')[:12]} now."
+
+
 def render(facts: Facts) -> str:
     who = facts.profile or "the default credentials"
     head = facts.head[:12]
@@ -143,9 +152,9 @@ def render(facts: Facts) -> str:
         "",
         f"Account {facts.account}, region {facts.region}, using {who} ({facts.caller}).",
         "",
-        f"I will bring this install to commit {head} of github.com/{REPOSITORY} main. It is at "
-        f"{facts.installed[:12]} now. Every part moves to that one commit, and there is no "
-        "option to leave one behind.",
+        f"I will bring this install to commit {head} of github.com/{REPOSITORY} main. Every part "
+        "moves to that one commit, and there is no option to leave one behind.",
+        _installed_line(facts),
         "",
         "I will make these changes, in this order:",
         *_numbered(changes(facts)),
@@ -175,6 +184,8 @@ def _function_line(item: Function, head: str) -> str:
         return f"{where}: BEHIND. It serves {served}, which is not this commit's package."
     if item.settings_pending:
         return f"{where}: BEHIND. {served}, but its settings changed and its live alias still serves the old ones."
+    if item.unrecorded:
+        return f"{where}: BEHIND. {served}, but its version does not say which commit it was made from."
     if item.problem is not None:
         return f"{where}: FAILING. {served}, this commit's package, but {item.problem}."
     return f"{where}: {served}, this commit's package."
@@ -182,6 +193,8 @@ def _function_line(item: Function, head: str) -> str:
 
 def _machine_lines(survey: Survey, head: str) -> list[str]:
     machine = survey.machine
+    if machine.absent:
+        return ["Worker: this install has none. `uv run relay-cloud up` adds one."]
     lines = []
     if machine.next_start != head:
         lines.append(
@@ -251,8 +264,10 @@ def readback(survey: Survey, head: str) -> list[str]:
             "`uv run relay-cloud update` again."
         )
     else:
-        lines.append(
-            f"Everything is at {head[:12]}, except that the worker machine takes it at its next "
-            "start."
+        tail = (
+            "."
+            if survey.machine.absent
+            else ", except that the worker machine takes it at its next start."
         )
+        lines.append(f"Everything is at {head[:12]}{tail}")
     return lines

@@ -10,7 +10,7 @@ import pytest
 from health_stand_in import Health
 from typer.testing import CliRunner
 
-from relay_cloud import ancestry, build, lambdas, update
+from relay_cloud import ancestry, build, commits, lambdas, update
 from relay_cloud.errors import CloudError
 from relay_cloud.main import app
 from relay_cloud.parts import API, BROKER, FUNCTIONS, SCRIPTS
@@ -176,7 +176,9 @@ def function(resource: str, version: str, *, current: bool, **more: object) -> F
         "api": "relay-api",
     }
     served = lambdas.Served(version, SHA if current else OTHER)
-    return Function(part, names[resource], served, current, bool(more.get("pending")))
+    return Function(
+        part, names[resource], served, current, bool(more.get("pending")), None, HEAD, HEAD
+    )
 
 
 def survey(*, behind: bool, ran: str | None = BASE) -> Survey:
@@ -200,7 +202,8 @@ def plan_with_one_update() -> Plan:
 SCREEN = f"""
 Account 123456789012, region us-west-2, using work (arn:aws:iam::123456789012:user/owner).
 
-I will bring this install to commit {HEAD[:12]} of github.com/sean-reid/relay main. It is at {BASE[:12]} now. Every part moves to that one commit, and there is no option to leave one behind.
+I will bring this install to commit {HEAD[:12]} of github.com/sean-reid/relay main. Every part moves to that one commit, and there is no option to leave one behind.
+The worker's release is {BASE[:12]} now.
 
 I will make these changes, in this order:
   1. Infrastructure: 0 to create, 1 to update in place, 0 to delete.
@@ -298,7 +301,9 @@ def test_a_part_that_is_current_is_read_back_with_what_the_machine_ran() -> None
 
 def test_a_function_that_fails_its_check_is_not_called_current() -> None:
     broken = function("broker", "2", current=True)
-    broken = Function(broken.part, broken.name, broken.served, True, False, "it raised an error")
+    broken = Function(
+        broken.part, broken.name, broken.served, True, False, "it raised an error", HEAD, HEAD
+    )
     lines = readback(Survey((broken,), Site(0, 0, False), Machine(HEAD, None, HEAD)), HEAD)
     assert lines[1] == (
         "  Token function relay-github-token: FAILING. version 2, code 000102030405, this "
@@ -315,3 +320,32 @@ def test_the_command_takes_the_flags_it_documents() -> None:
     for flag in ("--profile", "--region", "--name-prefix", "--allow-older"):
         assert flag in result.output
     assert "--email" not in result.output
+
+
+def test_a_function_is_current_by_its_code_or_by_the_commit_on_its_version() -> None:
+    assert commits.is_current(SHA, SHA, None, HEAD)
+    assert commits.is_current(OTHER, SHA, HEAD, HEAD)
+    assert not commits.is_current(OTHER, SHA, None, HEAD)
+    assert not commits.is_current(OTHER, SHA, BASE, HEAD)
+
+
+def test_a_record_is_read_only_in_the_form_update_writes() -> None:
+    assert commits.RECORD.match(commits.label(HEAD))
+    assert commits.RECORD.match(commits.label(HEAD)).group(1) == HEAD  # type: ignore[union-attr]
+    for text in ("", "relay abc", f"relay {HEAD} extra", f"other {HEAD}", HEAD):
+        assert commits.RECORD.match(text) is None
+
+
+def test_up_says_which_parts_are_from_another_commit_and_what_to_run() -> None:
+    late = [p for p in FUNCTIONS if p.resource in ("api", "notify")]
+    said = commits.say_late(late, HEAD, "https://example.test/")
+    assert said == (
+        "relay is set up at https://example.test/, but the notify function and API run another "
+        f"commit than {HEAD[:12]}, which is the commit this checkout is at. I changed nothing. "
+        "Run `uv run relay-cloud update` to bring every part to it."
+    )
+    refused = str(commits.refuse_adding_a_worker(late, HEAD))
+    assert "`up` would add the worker" in refused
+    assert (
+        "Run `uv run relay-cloud update` first, then run `uv run relay-cloud up` again." in refused
+    )

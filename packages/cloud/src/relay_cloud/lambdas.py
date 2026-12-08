@@ -154,6 +154,7 @@ def move(
     *,
     url: str | None,
     check: Check | None,
+    description: str | None = None,
 ) -> str:
     """Puts the package on the function, or with no package publishes its current code and
     settings again, and returns the version its alias serves now. A failed probe or check leaves
@@ -164,7 +165,9 @@ def move(
     with deploy_script(root) as script:
         try:
             zipped = script.check_zip(package) if package else None
-            script.deploy(lam, function, ALIAS, zipped, url, expect_sha=expect)
+            script.deploy(
+                lam, function, ALIAS, zipped, url, expect_sha=expect, description=description
+            )
         except Exception as error:
             raise MoveFailedError(
                 f"{function} did not take the new package: {getattr(error, 'args', [''])[0]}. "
