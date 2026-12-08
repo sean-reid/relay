@@ -154,8 +154,10 @@ def status_command(
 
     It reads the worker, the versions, the dashboard, the notice emails, the GitHub App's
     parameters and this month's spend. The worker and the spend come from the API, which needs
-    the sign-in `agentctl login` stores; without it they say so. Exit 0 means every line was read
-    and none needs you, 1 that nothing of relay is here, and 3 that a line needs you or could
-    not be read.
+    the sign-in `agentctl login` stores; without it they say so.
+
+    Exit 0: every line was read and nothing needs you. Exit 3: something needs you, or a line
+    could not be read. Exit 1: no install was found, it is not proved to be the one up made, or
+    AWS could not be read well enough to tell.
     """
     raise typer.Exit(run_status(StatusOptions(profile, region, name_prefix)))

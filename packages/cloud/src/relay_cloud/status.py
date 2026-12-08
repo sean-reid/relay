@@ -10,12 +10,16 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from relay_cloud import install as reading
 from relay_cloud import ownership, prompts, status_read, status_screen
 from relay_cloud.aws import Connection, refuse_endpoint_variables
+from relay_cloud.errors import CloudError
+from relay_cloud.inventory import Inventory
 from relay_cloud.prompts import say
 from relay_cloud.standin import StandIn
+from relay_cloud.status_read import Unread
 from relay_cloud.status_screen import Facts
 from relay_cloud.target import region_for
 
@@ -29,6 +33,19 @@ class StatusOptions:
     name_prefix: str = "relay"
 
 
+def _parameters_are_ours(ssm: Any, inventory: Inventory) -> Unread | None:
+    """Parameters are one set per account and region. With two installs in one account the ones
+    under /relay/ may be the other's, and then nothing read from them is this install's."""
+    try:
+        ownership.verify_parameters(ssm, inventory)
+    except CloudError:
+        return Unread(
+            "the parameters under /relay/ name another install's table or bucket, or could not "
+            "be read, so they may not be this install's"
+        )
+    return None
+
+
 def _facts(
     found: reading.Install,
     environ: Mapping[str, str],
@@ -38,8 +55,15 @@ def _facts(
     inventory = ownership.verify(found)
     connection = found.connection
     ssm = connection.client("ssm")
+    spent = status_read.Budget()
+    other = _parameters_are_ours(ssm, inventory)
     api = status_read.sign_in(inventory, environ, stand_in)
-    release = status_read.plain(ssm, status_read.RELEASE_PARAMETER)
+    told = status_read.worker(status_read.ask(api, "/worker", spent))
+    if isinstance(told, Unread) and told.transport:
+        money: Any = told
+    else:
+        money = status_read.budget(status_read.ask(api, "/budget", spent))
+    release = other or status_read.commit(status_read.plain(ssm, status_read.RELEASE_PARAMETER))
     distribution = inventory.output("dashboard_distribution_id")
     stored = found.settings
     assert stored is not None
@@ -51,17 +75,20 @@ def _facts(
         owner_email=stored.owner_email,
         month_limit=stored.month_limit_usd,
         machine=status_read.machine(connection, inventory),
-        worker=status_read.ask(api, "/worker"),
-        api_version=status_read.health(status_read.api_base(inventory, stand_in)),
-        newest=status_read.newest(stand_in),
+        worker=told,
+        api_version=status_read.health(status_read.api_base(inventory, stand_in), spent),
+        newest=status_read.newest(stand_in, spent),
         release=release,
-        behind=status_read.behind(release, stand_in) if isinstance(release, str) else None,
+        behind=status_read.behind(release, stand_in, spent) if isinstance(release, str) else None,
         dashboard=inventory.output("dashboard_url"),
-        dashboard_present=str(distribution) in found.found.distributions,
+        dashboard_present=(
+            None if not distribution else str(distribution) in found.found.distributions
+        ),
         notices=status_read.notices(connection.client("sns"), inventory),
-        app=status_read.app_parameters(ssm),
-        repositories=status_read.plain(ssm, status_read.REPOSITORIES_PARAMETER),
-        spend=status_read.ask(api, "/budget"),
+        app=other or status_read.app_parameters(ssm),
+        repositories=other
+        or status_read.repositories(status_read.plain(ssm, status_read.REPOSITORIES_PARAMETER)),
+        spend=money,
     )
 
 

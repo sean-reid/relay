@@ -120,7 +120,13 @@ def test_a_healthy_install_reads_as_one_screen() -> None:
 def test_each_state_the_api_can_name_has_its_own_words(
     worker: dict[str, Any], says: str, attention: bool
 ) -> None:
-    text, needs = screen(worker=worker)
+    text, needs = screen(
+        worker=worker,
+        machine=Machine(
+            "running" if worker["state"] in ("working", "starting") else "stopped",
+            NOW - timedelta(minutes=1),
+        ),
+    )
     assert says in text
     assert needs is attention
 
@@ -213,3 +219,128 @@ def test_a_distribution_the_account_lacks_is_not_called_a_dashboard() -> None:
     text, needs = screen(dashboard_present=False)
     assert "CloudFront has no distribution with the id the state records." in text
     assert needs
+
+
+def test_a_machine_that_is_changing_state_is_not_a_disagreement() -> None:
+    asleep = {"state": "asleep", "since": "2026-12-07T18:50:00Z", "reason": "idle"}
+    working = {"state": "working", "since": "2026-12-07T18:00:00Z"}
+    for state in ("stopping", "pending", "shutting-down"):
+        text, _ = screen(worker=working, machine=Machine(state, None))
+        assert "disagree" not in text
+    text, _ = screen(worker=asleep, machine=Machine("running", None))
+    assert "disagree" not in text
+    old = {"state": "asleep", "since": "2026-12-07T16:00:00Z", "reason": "idle"}
+    text, needs = screen(worker=old, machine=Machine("running", None))
+    assert "The API says the worker is asleep, and EC2 says the machine is running." in text
+    assert needs
+    text, needs = screen(worker={"state": "none"}, machine=Machine("terminated", None))
+    assert "The machine is terminated." in text
+    assert needs
+
+
+def test_a_machine_that_is_gone_is_said_without_a_promise_to_try_again() -> None:
+    text, needs = screen(machine=Machine("gone", None))
+    assert "The machine is gone: EC2 no longer knows it." in text
+    assert "try again" not in text
+    assert needs
+
+
+def test_the_address_that_has_not_confirmed_is_the_one_named() -> None:
+    from relay_cloud import status_read
+    from relay_cloud.inventory import parse
+
+    class Pages:
+        def paginate(self, TopicArn: str) -> list[dict[str, Any]]:  # noqa: N803
+            return [
+                {
+                    "Subscriptions": [
+                        {
+                            "Protocol": "email",
+                            "Endpoint": "first@example.com",
+                            "SubscriptionArn": "a",
+                        },
+                        {
+                            "Protocol": "email",
+                            "Endpoint": "second@example.com",
+                            "SubscriptionArn": "PendingConfirmation",
+                        },
+                        {"Protocol": "lambda", "Endpoint": "arn:fn", "SubscriptionArn": "b"},
+                    ]
+                }
+            ]
+
+    class Sns:
+        def get_paginator(self, name: str) -> Pages:
+            return Pages()
+
+    held = parse('{"resources": [], "outputs": {"topic_arn": {"value": "arn:topic"}}}')
+    [found] = status_read.notices(Sns(), held)
+    assert (found.email, found.state) == ("second@example.com", "pending")
+    text, _ = screen(notices=[found])
+    assert "The notice emails to second@example.com are NOT confirmed" in text
+
+
+def test_answers_with_an_odd_shape_are_unread_lines() -> None:
+    from relay_cloud import status_read
+
+    odd = status_read.Unread
+    shapes: list[Any] = [
+        None,
+        [],
+        "text",
+        {"state": "x"},
+        {"state": "asleep"},
+        {"state": "none", "alert": 3},
+    ]
+    for shape in shapes:
+        assert isinstance(status_read.worker(shape), odd), shape
+    assert status_read.worker({"state": "none"}) == {"state": "none"}
+    bad: tuple[Any, ...] = (
+        {},
+        {"settled_usd": 3},
+        {"settled_usd": "1e9"},
+        {"settled_usd": "1", "held_usd": "x"},
+        {"settled_usd": "1", "unusable": -1},
+    )
+    for answer in bad:
+        assert isinstance(status_read.budget(answer), odd), answer
+    assert not isinstance(status_read.budget({"settled_usd": "1.50", "limit_usd": None}), odd)
+    assert isinstance(status_read.commit("not a commit"), odd)
+    assert isinstance(status_read.repositories("a/b,c d"), odd)
+    assert status_read.repositories(",") == ","
+
+
+def test_a_read_that_runs_out_of_time_is_unread_and_asks_nothing() -> None:
+    from relay_cloud import status_read
+
+    spent = status_read.Budget(0)
+    gone = status_read.Unread(status_read.OUT_OF_TIME)
+    assert status_read.health("http://127.0.0.1:9", spent) == gone
+    assert status_read.newest(None, spent) == gone
+    assert status_read.behind("a" * 40, None, spent) == gone
+
+
+def test_a_dropped_http_connection_is_an_unread_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    import http.client
+    import urllib.request
+
+    from relay_cloud import status_read
+
+    def drop(*a: Any, **k: Any) -> Any:
+        raise http.client.RemoteDisconnected("gone")
+
+    monkeypatch.setattr(urllib.request, "urlopen", drop)
+    spent = status_read.Budget()
+    assert isinstance(status_read.health("http://127.0.0.1:9", spent), status_read.Unread)
+    assert isinstance(status_read.newest(None, spent), status_read.Unread)
+    assert isinstance(status_read.behind("a" * 40, None, spent), status_read.Unread)
+
+
+def test_what_is_printed_has_no_control_characters(capsys: pytest.CaptureFixture[str]) -> None:
+    from relay_cloud import prompts
+
+    prompts.say("ok\x1b[31m red‮ evil\x07\tkept\nline")
+    prompts.warn("err\x1b]0;title\x07")
+    shown = capsys.readouterr()
+    assert shown.out == "ok?[31m red? evil?\tkept\nline\n"
+    assert shown.err == "err?]0;title?\n"

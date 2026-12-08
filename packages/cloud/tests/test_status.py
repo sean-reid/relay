@@ -4,6 +4,8 @@ It must change nothing: every call that reaches the stand-in is logged by the se
 fails if any of them could write. Nothing here reads a secret either, which the log shows by the
 parameter calls it holds."""
 
+import json
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -22,7 +24,14 @@ from github_stand_in import GitHub
 
 from aws_sandbox import PROVIDER_KEY, REGION
 from relay_cloud import bucket, settings
-from stand_in_world import ACCOUNT, Moto, Result, is_write, run_without_terminal
+from stand_in_world import (
+    ACCOUNT,
+    WORKER_KEY,
+    Moto,
+    Result,
+    is_write,
+    run_without_terminal,
+)
 
 pytestmark = pytest.mark.tofu
 
@@ -56,8 +65,7 @@ def _tidy(installed: Installed, api: Api, github: GitHub) -> Iterator[None]:
     """Every test starts signed out, with no notice confirmed and a quiet API."""
     installed.sign_out()
     installed.moto.unconfirm_notices()
-    api.refuse.clear()
-    api.asked.clear()
+    api.reset()
     github.asked.clear()
     yield
     installed.sign_out()
@@ -88,7 +96,7 @@ def complete(installed: Installed, api: Api) -> None:
     installed.moto.confirm_notices("relay-owner")
     installed.moto.confirm_notices("relay-owner-alarms")
     two_hours = datetime.now(UTC) - timedelta(hours=2)
-    api.worker = {"state": "asleep", "since": two_hours.isoformat(), "reason": "idle"}
+    api.worker = {"state": "working", "since": two_hours.isoformat()}
 
 
 def test_a_real_install_reads_as_one_screen_and_nothing_is_written(
@@ -101,8 +109,8 @@ def test_a_real_install_reads_as_one_screen_and_nothing_is_written(
     since = datetime.fromisoformat(api.worker["since"])
     release = installed.moto.client("ssm").get_parameter(Name="/relay/host/release")["Parameter"]
     assert out.startswith(f"relay in account {ACCOUNT}, {REGION} (prefix relay)\n")
-    assert f"Asleep since {since:%H:%M} UTC" in out
-    assert "because it had no work. It wakes when there is work." in out
+    assert f"Awake and working since {since:%H:%M} UTC" in out
+    assert "disagree" not in out
     assert "The machine is running. Last heard from" in out
     assert (
         f"API 0.14.2. The newest release is 0.15.0. Worker is set to release "
@@ -142,11 +150,10 @@ def test_no_secret_is_decrypted_and_none_is_asked_for_by_name(
     asked = [call for call in installed.moto.calls() if call["action"].startswith("ssm:")]
     assert asked
     for call in asked:
-        assert "WithDecryption" not in call["body"] or '"WithDecryption":false' in call["body"], (
-            call
-        )
+        body = json.loads(call["body"]) if call["body"] else {}
+        assert not body.get("WithDecryption"), call
         if call["action"] == "ssm:GetParameter":
-            assert "/relay/secrets/" not in call["body"], call
+            assert not str(body.get("Name", "")).startswith("/relay/secrets/"), call
 
 
 def test_the_write_check_sees_a_write_when_one_arrives(installed: Installed) -> None:
@@ -203,7 +210,7 @@ def test_one_line_that_fails_does_not_hide_the_others(installed: Installed, api:
     done = status(installed, api)
     assert done.code == 3, done.output
     assert "Couldn't read this month's spend" in done.output
-    assert "because it had no work" in done.output
+    assert "Awake and working since" in done.output
 
 
 def test_an_email_nobody_clicked_is_not_confirmed(installed: Installed, api: Api) -> None:
@@ -243,12 +250,16 @@ def test_a_release_github_does_not_know_is_said_so(
 
 
 @contextmanager
-def altered(installed: Installed, key: str, change: str, to: str) -> Iterator[None]:
+def altered(
+    installed: Installed, key: str, change: str, to: str, *, once: bool = False
+) -> Iterator[None]:
     """The object in the state bucket with `change` replaced by `to`, put back afterwards."""
     s3 = installed.moto.client("s3", region_name="us-east-1")
     original = s3.get_object(Bucket=STATE_BUCKET, Key=key)["Body"].read().decode()
     assert change in original, f"{change!r} is not in {key}"
-    s3.put_object(Bucket=STATE_BUCKET, Key=key, Body=original.replace(change, to))
+    s3.put_object(
+        Bucket=STATE_BUCKET, Key=key, Body=original.replace(change, to, 1 if once else -1)
+    )
     try:
         yield
     finally:
@@ -413,3 +424,259 @@ def test_the_checkout_and_the_home_are_not_touched(installed: Installed, api: Ap
     after = {p.relative_to(home) for p in Path(home).rglob("*")}
     assert after - before <= {Path(".relay/auth/.lock")}, after - before
     assert before <= after
+
+
+def test_parameters_that_name_another_install_are_not_read_as_this_ones(
+    installed: Installed, api: Api
+) -> None:
+    complete(installed, api)
+    ssm = installed.moto.client("ssm")
+    name = "/relay/config/table_name"
+    real = ssm.get_parameter(Name=name)["Parameter"]["Value"]
+    ssm.put_parameter(Name=name, Value="other-main", Type="String", Overwrite=True)
+    try:
+        done = status(installed, api)
+    finally:
+        ssm.put_parameter(Name=name, Value=real, Type="String", Overwrite=True)
+    assert done.code == 3, done.output
+    assert "Couldn't read the worker's release" in done.output
+    assert "Couldn't check Parameter Store" in done.output
+    assert "Allowed repositories" not in done.output
+    assert "sean-reid/relay" not in done.output
+
+
+def test_an_api_and_ec2_that_disagree_are_both_quoted_and_the_screen_is_not_healthy(
+    installed: Installed, api: Api
+) -> None:
+    complete(installed, api)
+    ec2 = installed.moto.client("ec2")
+    machine = installed.output("worker_instance_id")
+    api.worker = {
+        "state": "asleep",
+        "since": (datetime.now(UTC) - timedelta(hours=2)).isoformat(),
+        "reason": "idle",
+    }
+    done = status(installed, api)
+    assert done.code == 3, done.output
+    assert "The API says the worker is asleep, and EC2 says the machine is running." in done.output
+    ec2.stop_instances(InstanceIds=[machine])
+    api.worker = {"state": "working", "since": (datetime.now(UTC) - timedelta(hours=1)).isoformat()}
+    try:
+        done = status(installed, api)
+    finally:
+        ec2.start_instances(InstanceIds=[machine])
+    assert done.code == 3, done.output
+    assert "The API says the worker is awake and working, and EC2 says the machine is stopped." in (
+        done.output
+    )
+
+
+def test_a_machine_that_started_again_is_not_credited_with_a_beat_from_before(
+    installed: Installed, api: Api
+) -> None:
+    complete(installed, api)
+    moto, ec2 = installed.moto, installed.moto.client("ec2")
+    machine = installed.output("worker_instance_id")
+    ec2.stop_instances(InstanceIds=[machine])
+    ec2.start_instances(InstanceIds=[machine])
+    done = status(installed, api)
+    assert "It has not been heard from since it last started." in done.output
+    assert "Last heard from" not in done.output
+    moto.beats = True
+    moto.forget_calls()
+    ec2.stop_instances(InstanceIds=[machine])
+    ec2.start_instances(InstanceIds=[machine])
+    deadline = time.monotonic() + 20
+    while not any(c["key"] == WORKER_KEY for c in moto.calls()) and time.monotonic() < deadline:
+        time.sleep(0.3)
+    moto.beats = False
+    time.sleep(1)
+    assert any(is_write(c) and c["key"] == WORKER_KEY for c in moto.calls())
+    assert not [c for c in moto.writes() if c["key"] == WORKER_KEY]
+
+
+def test_a_machine_ec2_does_not_know_is_gone_and_a_missing_table_is_not_queried(
+    installed: Installed, api: Api
+) -> None:
+    complete(installed, api)
+    machine = installed.output("worker_instance_id")
+    with altered(
+        installed,
+        settings.STATE_KEY,
+        f'"value":"{machine}"',
+        '"value":"i-0123456789abcdef0"',
+        once=True,
+    ):
+        done = status(installed, api)
+    assert done.code == 3, done.output
+    assert "The machine is gone: EC2 no longer knows it." in done.output
+    assert "try again" not in done.output
+    with altered(
+        installed,
+        settings.STATE_KEY,
+        '"table_name":{"value":"relay-main"',
+        '"table_name":{"value":null',
+    ):
+        done = status(installed, api)
+    assert done.code == 3, done.output
+    assert "the platform state records no table name" in done.output
+
+
+def test_an_install_from_before_the_worker_says_it_has_no_machine(
+    installed: Installed, api: Api
+) -> None:
+    complete(installed, api)
+    machine = installed.output("worker_instance_id")
+    with altered(
+        installed,
+        settings.STATE_KEY,
+        f'"worker_instance_id":{{"value":"{machine}"',
+        '"worker_instance_id":{"value":null',
+    ):
+        done = status(installed, api)
+    assert done.code == 3, done.output
+    assert "This install has no worker machine." in done.output
+
+
+def test_a_stored_login_for_another_deployment_is_not_used(installed: Installed, api: Api) -> None:
+    complete(installed, api)
+    installed.sign_out()
+    installed.sign_in(client="someoneelsesclient")
+    done = status(installed, api)
+    assert done.code == 3, done.output
+    assert "uv run agentctl login" in done.output
+    assert {path for _, path, _ in api.asked} == {"/health"}
+
+
+def test_a_login_the_api_refuses_is_a_missing_one(installed: Installed, api: Api) -> None:
+    complete(installed, api)
+    api.refuse["/worker"] = 401
+    done = status(installed, api)
+    assert done.code == 3, done.output
+    assert "the API did not accept the stored sign-in" in done.output
+    assert "uv run agentctl login" in done.output
+
+
+def test_an_expired_login_is_refreshed_through_this_installs_own_provider(
+    installed: Installed, api: Api
+) -> None:
+    complete(installed, api)
+    installed.sign_in(lifetime=-60, refresh=True)
+    with altered(installed, settings.STATE_KEY, installed.output("auth_url"), api.url):
+        done = status(installed, api)
+    assert done.code == 3, done.output
+    assert ("POST", "/oauth2/token") in [(m, p) for m, p, _ in api.asked]
+    assert "/worker" not in [p for _, p, _ in api.asked]
+    assert "uv run agentctl login" in done.output
+
+
+@pytest.mark.parametrize(
+    ("worker", "budget"),
+    [
+        ({"state": "dancing"}, {"settled_usd": "1.00"}),
+        ({"state": "asleep", "since": "yesterday", "reason": "idle"}, {"settled_usd": "1.00"}),
+        ({"state": "working", "since": "2026-12-07T10:00:00Z"}, {"settled_usd": "<b>1</b>"}),
+        ({"state": "working", "since": "2026-12-07T10:00:00Z"}, ["not", "a", "dict"]),
+        (
+            {"state": "working", "since": "2026-12-07T10:00:00Z"},
+            {"settled_usd": "1.00", "unusable": "x"},
+        ),
+    ],
+)
+def test_an_odd_answer_from_the_api_is_one_unread_line_and_not_a_lost_screen(
+    installed: Installed, api: Api, worker: object, budget: object
+) -> None:
+    complete(installed, api)
+    api.worker, api.budget = worker, budget  # type: ignore[assignment]
+    done = status(installed, api)
+    assert done.code == 3, done.output
+    assert "relay in account" in done.output
+    assert "Checked at" in done.output
+    assert "shape I don't know" in done.output
+
+
+def test_a_version_that_is_too_large_or_not_a_version_is_not_printed(
+    installed: Installed, api: Api
+) -> None:
+    complete(installed, api)
+    api.version = "x" * 200_000
+    try:
+        done = status(installed, api)
+    finally:
+        api.version = "0.14.2"
+    assert done.code == 3, done.output
+    assert "xxxx" not in done.output
+    assert "Couldn't read the API's version" in done.output
+
+
+def test_a_dead_connection_to_the_api_skips_the_spend(installed: Installed, api: Api) -> None:
+    complete(installed, api)
+    api.drop.add("/worker")
+    try:
+        done = status(installed, api)
+    finally:
+        api.drop.clear()
+    assert done.code == 3, done.output
+    assert "/budget" not in [p for _, p, _ in api.asked]
+    assert "Couldn't read this month's spend" in done.output
+
+
+@pytest.mark.parametrize("code", [403, 429])
+def test_githubs_hourly_limit_is_named(
+    installed: Installed, api: Api, github: GitHub, code: int
+) -> None:
+    complete(installed, api)
+    github.newest = code
+    release = installed.moto.client("ssm").get_parameter(Name="/relay/host/release")["Parameter"]
+    github.answers[release["Value"]] = code
+    try:
+        done = status(installed, api)
+    finally:
+        github.answers.clear()
+        github.newest = "v0.15.0"
+    assert done.code == 3, done.output
+    assert done.output.count("GitHub's hourly limit for requests without a sign-in is used up") == 2
+
+
+def test_the_release_is_asked_for_by_its_quoted_name(
+    installed: Installed, api: Api, github: GitHub
+) -> None:
+    complete(installed, api)
+    release = installed.moto.client("ssm").get_parameter(Name="/relay/host/release")["Parameter"]
+    assert status(installed, api).code == 0
+    assert any(path.endswith(f"main...{release['Value']}?per_page=1") for path, _ in github.asked)
+
+
+def test_a_profile_that_is_denied_is_one_i_could_not_read_and_the_exit_is_1(
+    installed: Installed, api: Api
+) -> None:
+    complete(installed, api)
+    for action, said in (
+        ("sts:GetCallerIdentity", "AWS did not accept this profile (AccessDenied)"),
+        ("dynamodb:DescribeTable", "DynamoDB answered AccessDeniedException"),
+    ):
+        installed.moto.deny(action)
+        try:
+            done = status(installed, api)
+        finally:
+            installed.moto.allow(action)
+        assert done.code == 1, done.output
+        assert said in done.output
+        assert "relay in account" not in done.output
+        changed_nothing(installed, api)
+
+
+def test_a_distribution_the_state_does_not_record_is_said_so(
+    installed: Installed, api: Api
+) -> None:
+    complete(installed, api)
+    dist = installed.output("dashboard_distribution_id")
+    with altered(
+        installed,
+        settings.STATE_KEY,
+        f'"dashboard_distribution_id":{{"value":"{dist}"',
+        '"dashboard_distribution_id":{"value":null',
+    ):
+        done = status(installed, api)
+    assert done.code == 3, done.output
+    assert "The state doesn't record a distribution id." in done.output

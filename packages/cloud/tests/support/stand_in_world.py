@@ -90,10 +90,10 @@ class Moto:
                     continue
 
     def _beat_for_running_workers(self) -> None:
-        dynamodb = self.client("dynamodb")
+        dynamodb = self.client("dynamodb", key=WORKER_KEY)
         if "relay-main" not in dynamodb.list_tables()["TableNames"]:
             return
-        found = self.client("ec2").describe_instances(
+        found = self.client("ec2", key=WORKER_KEY).describe_instances(
             Filters=[
                 {"Name": "tag:Name", "Values": ["relay-worker"]},
                 {"Name": "instance-state-name", "Values": ["running"]},
@@ -160,8 +160,16 @@ class Moto:
 
     def writes(self) -> list[dict[str, str]]:
         """The calls since the last `forget_calls` that could change something: any call that is
-        not a Get, Describe, List, Head, Query or Scan."""
-        return [call for call in self.calls() if is_write(call)]
+        not a Get, Describe, List, Head, Query or Scan. The beats the stand-in plays for the
+        worker use their own access key and are not the command's."""
+        return [c for c in self.calls() if is_write(c) and c.get("key") != WORKER_KEY]
+
+    def deny(self, action: str) -> None:
+        """Answer every call of service:Action as a profile that may not make it."""
+        (self.control / f"deny-{action}").touch()
+
+    def allow(self, action: str) -> None:
+        (self.control / f"deny-{action}").unlink(missing_ok=True)
 
     def reset(self) -> None:
         self.beats = True
@@ -172,6 +180,8 @@ class Moto:
         for name in ("quota", "quota-applied"):
             (self.control / name).unlink(missing_ok=True)
         for path in self.control.glob("hold-*"):
+            path.unlink()
+        for path in self.control.glob("deny-*"):
             path.unlink()
         for path in self.control.glob("held-*"):
             path.unlink()
@@ -199,6 +209,7 @@ class Moto:
         return session.client(service, endpoint_url=self.endpoint, **extra)
 
 
+WORKER_KEY = "stand-in-worker"
 READS = re.compile(r"^(Get|Describe|List|Head|BatchGet|TransactGet|Query|Scan)")
 
 

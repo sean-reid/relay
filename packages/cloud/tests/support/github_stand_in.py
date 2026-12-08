@@ -9,7 +9,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-PATH = re.compile(r"^/repos/sean-reid/relay/compare/main\.\.\.([0-9a-f]+)$")
+PATH = re.compile(r"^/repos/sean-reid/relay/compare/main\.\.\.([0-9a-f]+)(?:\?per_page=1)?$")
 LATEST = "/repos/sean-reid/relay/releases/latest"
 
 

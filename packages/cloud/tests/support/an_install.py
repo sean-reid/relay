@@ -47,9 +47,11 @@ class Installed:
     def output(self, name: str) -> Any:
         return self.state()["outputs"][name]["value"]
 
-    def sign_in(self, *, lifetime: float = 3600, refresh: bool = False) -> None:
+    def sign_in(
+        self, *, lifetime: float = 3600, refresh: bool = False, client: str | None = None
+    ) -> None:
         """Stores a login for this install's CLI client where the CLI keeps it."""
-        client = next(
+        client = client or next(
             line.split("=", 1)[1]
             for line in self.output("cli_env").splitlines()
             if line.startswith("RELAY_CLI_CLIENT_ID=")

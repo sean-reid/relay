@@ -1,9 +1,17 @@
 """The reads behind `status`. Each returns what it found, `Unread` with the reason when it could
 not look, or `SignedOut` when only the owner's sign-in could have told it. Nothing here writes,
-and no secret parameter is read: the two App parameters are found by name only."""
+and no secret parameter is read: the two App parameters are found by name only.
 
+Every answer from the API, GitHub or a parameter is checked for its shape before it is used, so
+an odd one is an unread line and not a lost screen. The reads of the API, of /health and of
+GitHub share one time limit."""
+
+import http.client
 import json
+import re
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -35,12 +43,22 @@ APP_PARAMETERS = ("/relay/secrets/github-app-id", "/relay/secrets/github-app-key
 PENDING = "PendingConfirmation"
 RELEASE_PARAMETER = "/relay/host/release"
 REPOSITORIES_PARAMETER = "/relay/config/broker_repositories"
+TOTAL_SECONDS = 45
 API_SECONDS = 20
+HEALTH_BYTES = 1 << 16
+VERSION = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$")
+MONEY = re.compile(r"^[0-9]{1,12}(\.[0-9]{1,9})?$")
+REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+STATES = ("working", "starting", "asleep", "silent", "none")
+REASONS = ("idle", "month", "owner", "damaged")
+OUT_OF_TIME = f"the {TOTAL_SECONDS} seconds I allow for these reads ran out"
+HOURLY = "GitHub's hourly limit for requests without a sign-in is used up"
 
 
 @dataclass(frozen=True)
 class Unread:
     why: str
+    transport: bool = False
 
 
 @dataclass(frozen=True)
@@ -52,6 +70,7 @@ class SignedOut:
 class Machine:
     state: str
     last: datetime | None
+    unread: str | None = None
 
 
 @dataclass(frozen=True)
@@ -67,22 +86,55 @@ class Notice:
     state: str | Unread
 
 
+class Budget:
+    """The time the reads of the API, /health and GitHub may take in all."""
+
+    def __init__(self, seconds: float = TOTAL_SECONDS) -> None:
+        self._end = time.monotonic() + seconds
+
+    def left(self) -> float:
+        return max(self._end - time.monotonic(), 0.0)
+
+
 def _why(error: Exception) -> str:
     if isinstance(error, ClientError):
         return str(error.response.get("Error", {}).get("Code") or "an AWS error")
     return type(error).__name__
 
 
+def when(value: Any) -> datetime | None:
+    """A time from an ISO string, as UTC; None for anything else."""
+    if not isinstance(value, str):
+        return None
+    try:
+        found = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return found if found.tzinfo else found.replace(tzinfo=UTC)
+
+
 def machine(connection: Connection, inventory: Inventory) -> Machine | Unread | None:
-    """None when the install has no worker machine."""
-    instance, table = inventory.output("worker_instance_id"), inventory.output("table_name")
+    """None when the install has no worker machine. A machine EC2 does not know is `gone`."""
+    instance = inventory.output("worker_instance_id")
     if not instance:
         return None
+    table = inventory.output("table_name")
+    if not table:
+        return Unread("the platform state records no table name")
+    try:
+        found = connection.client("ec2").describe_instances(InstanceIds=[str(instance)])
+        state = str(found["Reservations"][0]["Instances"][0]["State"]["Name"])
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == "InvalidInstanceID.NotFound":
+            return Machine("gone", None)
+        return Unread(_why(error))
+    except (BotoCoreError, IndexError, KeyError) as error:
+        return Unread(_why(error))
     try:
         seen = beat.look(connection, str(table), str(instance))
     except CloudError as error:
-        return Unread(str(error))
-    return Machine(seen.state, max((t for t in (seen.beat, seen.slept) if t), default=None))
+        return Machine(state, None, unread=str(error))
+    return Machine(state, seen.last)
 
 
 def api_base(inventory: Inventory, stand_in: StandIn | None) -> str | None:
@@ -118,46 +170,117 @@ def sign_in(
     )
 
 
-def ask(api: Api | SignedOut | Unread, path: str) -> Any | SignedOut | Unread:
+def ask(api: Api | SignedOut | Unread, path: str, budget: Budget) -> Any | SignedOut | Unread:
     if not isinstance(api, Api):
         return api
+    left = budget.left()
+    if left < 2:
+        return Unread(OUT_OF_TIME)
     try:
-        return api.client.json("GET", path, tries=2, timeout=API_SECONDS)
+        return api.client.json("GET", path, tries=2, timeout=min(API_SECONDS, left / 2))
     except (LoginRequiredError, AuthError) as error:
         return SignedOut(str(error))
     except RemoteError as error:
         if error.status == 401:
             return SignedOut("the API did not accept the stored sign-in")
-        return Unread(str(error))
-    except OSError as error:
-        return Unread(f"I couldn't use the stored sign-in: {error}")
+        return Unread(str(error), transport=error.status == 0)
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        return Unread(f"I couldn't use the API: {type(error).__name__}")
 
 
-def health(base: str | None) -> str | Unread:
+def worker(answer: Any) -> dict[str, Any] | SignedOut | Unread:
+    """The worker's answer when it has the shape the API gives it, else an unread line."""
+    if isinstance(answer, SignedOut | Unread):
+        return answer
+    odd = Unread("the API's answer about the worker has a shape I don't know")
+    if not isinstance(answer, dict) or answer.get("state") not in STATES:
+        return odd
+    for key in ("since", "last_seen", "wake_at"):
+        if answer.get(key) is not None and when(answer[key]) is None:
+            return odd
+    if answer.get("reason") is not None and answer["reason"] not in REASONS:
+        return odd
+    alert = answer.get("alert")
+    if alert is not None and (
+        not isinstance(alert, dict)
+        or not isinstance(alert.get("kind"), str)
+        or when(alert.get("at")) is None
+    ):
+        return odd
+    needed = {"working": "since", "starting": "since", "asleep": "since", "silent": "last_seen"}
+    if answer["state"] in needed and when(answer.get(needed[answer["state"]])) is None:
+        return odd
+    return answer
+
+
+def budget(answer: Any) -> dict[str, Any] | SignedOut | Unread:
+    if isinstance(answer, SignedOut | Unread):
+        return answer
+    odd = Unread("the API's answer about spend has a shape I don't know")
+    if not isinstance(answer, dict) or not _money(answer.get("settled_usd")):
+        return odd
+    for key in ("held_usd", "limit_usd"):
+        if answer.get(key) is not None and not _money(answer[key]):
+            return odd
+    unusable = answer.get("unusable", 0)
+    if isinstance(unusable, bool) or not isinstance(unusable, int) or unusable < 0:
+        return odd
+    return answer
+
+
+def _money(value: Any) -> bool:
+    return isinstance(value, str) and MONEY.match(value) is not None
+
+
+def health(base: str | None, spent: Budget) -> str | Unread:
     """The API's version from GET /health, which needs no sign-in."""
     if not base:
         return Unread("the platform state doesn't record the API's address")
+    left = spent.left()
+    if left < 1:
+        return Unread(OUT_OF_TIME)
     try:
-        with urllib.request.urlopen(f"{base.rstrip('/')}/health", timeout=10) as reply:
-            return str(json.load(reply)["version"])
-    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as error:
-        return Unread(f"{type(error).__name__} from {base.rstrip('/')}/health")
+        with urllib.request.urlopen(f"{base.rstrip('/')}/health", timeout=min(10, left)) as reply:
+            body = reply.read(HEALTH_BYTES + 1)
+        found = json.loads(body[:HEALTH_BYTES]) if len(body) <= HEALTH_BYTES else None
+        version = found.get("version") if isinstance(found, dict) else None
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
+        return Unread(f"{type(error).__name__} from the API's /health")
+    if not isinstance(version, str) or not VERSION.match(version):
+        return Unread("the API's /health did not give a version I can read")
+    return version
 
 
-def newest(stand_in: StandIn | None) -> str | Unread:
+def _github(stand_in: StandIn | None) -> str:
+    return stand_in.github if stand_in and stand_in.github else release.API
+
+
+def _github_why(error: Exception) -> str:
+    if isinstance(error, urllib.error.HTTPError):
+        return HOURLY if error.code in (403, 429) else f"GitHub answered {error.code}"
+    return type(error).__name__
+
+
+def newest(stand_in: StandIn | None, spent: Budget) -> str | Unread:
+    left = spent.left()
+    if left < 1:
+        return Unread(OUT_OF_TIME)
     try:
-        return release.newest_tag(stand_in.github if stand_in and stand_in.github else release.API)
-    except (urllib.error.URLError, OSError, ValueError) as error:
-        return Unread(type(error).__name__)
+        tag = release.newest_tag(_github(stand_in), min(10, left))
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
+        return Unread(_github_why(error))
+    return tag if VERSION.match(tag) else Unread("GitHub's latest release has no tag I can read")
 
 
-def behind(sha: str, stand_in: StandIn | None) -> tuple[str, int] | Unread | None:
+def behind(sha: str, stand_in: StandIn | None, spent: Budget) -> tuple[str, int] | Unread | None:
     """None when GitHub has no such commit."""
+    left = spent.left()
+    if left < 1:
+        return Unread(OUT_OF_TIME)
     try:
-        api = stand_in.github if stand_in and stand_in.github else release.API
-        return release.behind_main(sha, api)
-    except (urllib.error.URLError, OSError, ValueError) as error:
-        return Unread(type(error).__name__)
+        return release.behind_main(sha, _github(stand_in), min(10, left))
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
+        return Unread(_github_why(error))
 
 
 def plain(ssm: Any, name: str) -> str | Unread | None:
@@ -174,6 +297,20 @@ def plain(ssm: Any, name: str) -> str | Unread | None:
         return Unread(_why(error))
 
 
+def commit(value: str | Unread | None) -> str | Unread | None:
+    if isinstance(value, str) and not release.SHA.match(value):
+        return Unread("/relay/host/release does not hold a commit id")
+    return value
+
+
+def repositories(value: str | Unread | None) -> str | Unread | None:
+    if isinstance(value, str):
+        names = [part for part in value.split(",") if part.strip()]
+        if not all(REPOSITORY.match(part.strip()) for part in names):
+            return Unread("/relay/config/broker_repositories does not hold owner/name pairs")
+    return value
+
+
 def app_parameters(ssm: Any) -> tuple[bool, bool] | Unread:
     """Whether the App's id and key are stored, found by name without reading either value."""
     try:
@@ -187,7 +324,8 @@ def app_parameters(ssm: Any) -> tuple[bool, bool] | Unread:
 
 
 def notices(sns: Any, inventory: Inventory) -> list[Notice]:
-    """The email subscriptions on the owner's notice topic and on the alarm topic."""
+    """The email subscriptions on the owner's notice topic and on the alarm topic. A topic with
+    an address that has not confirmed names that address."""
     topics = (
         ("notice", inventory.output("topic_arn")),
         ("alarm", inventory.attribute("aws_sns_topic", "notify_alarms", "arn")),
@@ -203,16 +341,15 @@ def notices(sns: Any, inventory: Inventory) -> list[Notice]:
                 for s in page["Subscriptions"]
                 if s.get("Protocol") == "email"
             ]
-        except (ClientError, BotoCoreError) as error:
+        except (ClientError, BotoCoreError, KeyError) as error:
             found.append(Notice(name, None, Unread(_why(error))))
             continue
         if not subscriptions:
             found.append(Notice(name, None, "none"))
             continue
-        pending = any(s.get("SubscriptionArn") == PENDING for s in subscriptions)
+        pending = [s for s in subscriptions if s.get("SubscriptionArn") == PENDING]
+        shown = (pending or subscriptions)[0]
         found.append(
-            Notice(
-                name, str(subscriptions[0].get("Endpoint")), "pending" if pending else "confirmed"
-            )
+            Notice(name, str(shown.get("Endpoint")), "pending" if pending else "confirmed")
         )
     return found

@@ -433,22 +433,61 @@ def _action(environ: dict[str, Any]) -> str:
     return _rest_action(service, environ)
 
 
+_LOG_LOCK = threading.Lock()
+_KEY = re.compile(r"Credential=([^/]+)/")
+BODY_LIMIT = 1 << 16
+
+
 def _record(environ: dict[str, Any], action: str) -> None:
     """One line per call in the control directory, so a test can say which calls reached the
-    stand-in and whether any of them wrote."""
-    path = environ.get("PATH_INFO", "")
-    if path.startswith("/moto-api"):
+    stand-in, with what access key, and whether any of them wrote. It never fails a request."""
+    try:
+        path = environ.get("PATH_INFO", "")
+        if path.startswith("/moto-api"):
+            return
+        body = ""
+        size = int(environ.get("CONTENT_LENGTH") or 0)
+        if action.startswith("ssm:Get") and 0 < size <= BODY_LIMIT:
+            sent = environ["wsgi.input"].read(size)
+            environ["wsgi.input"] = io.BytesIO(sent)
+            body = sent.decode(errors="replace")
+        key = _KEY.search(environ.get("HTTP_AUTHORIZATION", ""))
+        line = json.dumps(
+            {
+                "method": environ.get("REQUEST_METHOD", ""),
+                "path": path,
+                "action": action,
+                "body": body,
+                "key": key.group(1) if key else "",
+            }
+        )
+        with _LOG_LOCK, open(os.path.join(CONTROL or "", "calls.log"), "a") as handle:
+            handle.write(line + "\n")
+    except Exception:
         return
-    body = ""
-    if action.startswith("ssm:Get"):
-        sent = environ["wsgi.input"].read(int(environ.get("CONTENT_LENGTH") or 0))
-        environ["wsgi.input"] = io.BytesIO(sent)
-        body = sent.decode(errors="replace")
-    line = json.dumps(
-        {"method": environ.get("REQUEST_METHOD", ""), "path": path, "action": action, "body": body}
-    )
-    with open(os.path.join(CONTROL or "", "calls.log"), "a") as handle:
-        handle.write(line + "\n")
+
+
+DENIED_QUERY = (
+    "<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code>"
+    "<Message>denied</Message></Error><RequestId>1</RequestId></ErrorResponse>"
+)
+DENIED_S3 = (
+    "<Error><Code>AccessDenied</Code><Message>denied</Message><RequestId>1</RequestId></Error>"
+)
+
+
+def _denied(action: str, environ: dict[str, Any], respond: Any) -> list[bytes]:
+    """The answer of a profile that may not make this call, in the form the service uses."""
+    if action.startswith("s3:"):
+        kind, body, code = "application/xml", DENIED_S3, "403 Forbidden"
+    elif environ.get("HTTP_X_AMZ_TARGET"):
+        kind, code = "application/x-amz-json-1.0", "400 Bad Request"
+        body = json.dumps({"__type": "AccessDeniedException", "message": "denied"})
+    else:
+        kind, body, code = "text/xml", DENIED_QUERY, "403 Forbidden"
+    data = body.encode()
+    respond(code, [("Content-Type", kind), ("Content-Length", str(len(data)))])
+    return [data]
 
 
 def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], respond: Any) -> Any:
@@ -457,6 +496,8 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
     action = _action(environ) if CONTROL else ""
     if CONTROL:
         _record(environ, action)
+    if action and os.path.exists(os.path.join(CONTROL or "", f"deny-{action}")):
+        return _denied(action, environ, respond)
     if action:
         hold = os.path.join(CONTROL or "", f"hold-{action}")
         if os.path.exists(hold):

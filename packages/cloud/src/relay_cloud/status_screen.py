@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from relay_cloud.status_read import Machine, Notice, SignedOut, Unread
+from relay_cloud.status_read import when as when_of
 
 LABEL = 12
 SIGN_IN = "uv run agentctl login"
@@ -38,7 +39,7 @@ class Facts:
     release: str | Unread | None
     behind: tuple[str, int] | Unread | None
     dashboard: str | None
-    dashboard_present: bool | Unread
+    dashboard_present: bool | Unread | None
     notices: list[Notice]
     app: tuple[bool, bool] | Unread
     repositories: str | Unread | None
@@ -61,20 +62,13 @@ def when(at: datetime, now: datetime) -> str:
     return f"{clock} on {at:%Y-%m-%d}"
 
 
-def _time(value: Any) -> datetime | None:
-    try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-
-
 def _worker_says(worker: Any, now: datetime) -> tuple[str, bool]:
     if isinstance(worker, Unread):
         return f"Couldn't ask the worker what it is doing: {worker.why}.", True
     if isinstance(worker, SignedOut):
         return f"Couldn't ask the worker what it is doing: {worker.reason}.", True
     state = worker.get("state")
-    since, seen = _time(worker.get("since")), _time(worker.get("last_seen"))
+    since, seen = when_of(worker.get("since")), when_of(worker.get("last_seen"))
     if state == "working" and since:
         return f"Awake and working since {when(since, now)}.", False
     if state == "starting" and since:
@@ -91,7 +85,7 @@ def _worker_says(worker: Any, now: datetime) -> tuple[str, bool]:
     if state == "asleep" and since:
         reason = REASONS.get(str(worker.get("reason")))
         because = f", because {reason}" if reason else ""
-        wake = _time(worker.get("wake_at"))
+        wake = when_of(worker.get("wake_at"))
         wakes = f" It wakes at {when(wake, now)}." if wake else " It wakes when there is work."
         return f"Asleep since {when(since, now)}{because}.{wakes}", worker.get("reason") in (
             "month",
@@ -108,19 +102,60 @@ def _machine_says(found: Machine | Unread | None, now: datetime) -> tuple[str, b
         return "This install has no worker machine.", True
     if isinstance(found, Unread):
         return f"Couldn't read the machine: {found.why}", True
+    if found.state == "gone":
+        return "The machine is gone: EC2 no longer knows it.", True
+    if found.unread:
+        return (
+            f"The machine is {found.state}. Couldn't read when it was last heard from "
+            f"({found.unread}).",
+            True,
+        )
     heard = (
-        f"Last heard from {when(found.last, now)}." if found.last else "It has not been heard from."
+        f"Last heard from {when(found.last, now)}."
+        if found.last
+        else "It has not been heard from since it last started."
     )
-    return f"The machine is {found.state}. {heard}", False
+    return f"The machine is {found.state}. {heard}", found.state == "terminated"
+
+
+SAYS = {
+    "working": "awake and working",
+    "starting": "starting",
+    "asleep": "asleep",
+    "silent": "silent",
+    "none": "not started",
+}
+OVERLAP = timedelta(minutes=5)
+
+
+def _disagree(worker: Any, found: Machine | Unread | None, now: datetime) -> str | None:
+    """What the API and EC2 say when they cannot both be right. A machine that is stopping or
+    pending is mid-change, and a worker that went to sleep a minute ago may not have powered off
+    yet; neither is a disagreement."""
+    if not isinstance(worker, dict) or not isinstance(found, Machine):
+        return None
+    state, ec2 = worker["state"], found.state
+    odd = (state in ("working", "starting") and ec2 in ("stopped", "terminated", "gone")) or (
+        state == "asleep"
+        and (ec2 == "running")
+        and now - (when_of(worker.get("since")) or now) > OVERLAP
+    )
+    if not odd:
+        return None
+    return f"The API says the worker is {SAYS[state]}, and EC2 says the machine is {ec2}. They disagree."
 
 
 def worker_line(facts: Facts) -> Line:
     says, bad = _worker_says(facts.worker, facts.now)
     machine, machine_bad = _machine_says(facts.machine, facts.now)
     text = [says, machine]
+    clash = _disagree(facts.worker, facts.machine, facts.now)
+    if clash:
+        text.append(clash)
+        bad = True
     alert = facts.worker.get("alert") if isinstance(facts.worker, dict) else None
     if alert:
-        at = _time(alert.get("at"))
+        at = when_of(alert.get("at"))
         meaning = ALERTS.get(str(alert.get("kind")), "something needs a look")
         text.insert(1, f"Alert: {meaning}{f', since {when(at, facts.now)}' if at else ''}.")
         bad = True
@@ -173,6 +208,10 @@ def versions_line(facts: Facts) -> Line:
 def dashboard_line(facts: Facts) -> Line:
     if not facts.dashboard:
         return Line("Dashboard", ["The state records no dashboard address."], True)
+    if facts.dashboard_present is None:
+        return Line(
+            "Dashboard", [facts.dashboard, "The state doesn't record a distribution id."], True
+        )
     if isinstance(facts.dashboard_present, Unread):
         return Line(
             "Dashboard",

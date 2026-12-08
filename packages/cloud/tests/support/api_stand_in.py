@@ -3,6 +3,7 @@ needs no sign-in, GET /worker and GET /budget need the bearer token it is given.
 request, so a test can say that nothing but those reads arrived."""
 
 import json
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -12,28 +13,20 @@ BEARER = "stand-in-access-token"
 
 class Api:
     def __init__(self) -> None:
-        self.version = "0.14.2"
-        self.worker: dict[str, Any] = {
-            "state": "asleep",
-            "since": "2026-12-07T04:40:00Z",
-            "reason": "idle",
-        }
-        self.budget: dict[str, Any] = {
-            "month": "2026-12",
-            "limit_usd": "5",
-            "settled_usd": "1.20",
-            "held_usd": "0.40",
-            "attempts": 3,
-            "unusable": 0,
-        }
-        self.refuse: dict[str, int] = {}
         self.asked: list[tuple[str, str, str | None]] = []
+        self.reset()
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
             def _answer(self) -> None:
                 token = self.headers.get("Authorization")
                 owner.asked.append((self.command, self.path, token))
+                if self.path in owner.drop:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    return
+                if self.path == "/oauth2/token":
+                    self._send(owner.token_status, owner.token_body)
+                    return
                 if self.path == "/health":
                     self._send(200, {"version": owner.version})
                     return
@@ -68,6 +61,28 @@ class Api:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def reset(self) -> None:
+        """What the API says and does, as it is for an install that is doing well."""
+        self.version = "0.14.2"
+        self.worker: dict[str, Any] = {
+            "state": "asleep",
+            "since": "2026-12-07T04:40:00Z",
+            "reason": "idle",
+        }
+        self.budget: dict[str, Any] = {
+            "month": "2026-12",
+            "limit_usd": "5",
+            "settled_usd": "1.20",
+            "held_usd": "0.40",
+            "attempts": 3,
+            "unusable": 0,
+        }
+        self.refuse: dict[str, int] = {}
+        self.drop: set[str] = set()
+        self.token_status = 400
+        self.token_body: dict[str, Any] = {"error": "invalid_grant"}
+        self.asked.clear()
 
     def stop(self) -> None:
         self.server.shutdown()
