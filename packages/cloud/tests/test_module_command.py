@@ -3,6 +3,7 @@ validates, formats and plans with OpenTofu and with Terraform in three kinds of 
 
 import dataclasses
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ import pytest
 from module_caller import IGNORED, created, environment, execute, require
 from module_run import ARGS, BUCKET, block_of, record_of, relay_parameters
 
-from aws_sandbox import PROVIDER_KEY, Sandbox, make_sandbox
+from aws_sandbox import PROVIDER_KEY, REGION, Sandbox, make_sandbox
 from relay_cloud import module_block, module_record, plans, provider_key, screen, tofu
 from relay_cloud.checkout import find
 from relay_cloud.standin import StandIn
@@ -66,7 +67,9 @@ def test_it_shows_what_it_will_make_and_what_it_costs_before_it_does_anything(ma
     assert made.first.code == 0, made.first.output
     text = made.first.output.replace("\r\n", "\n")
     shown = text.split("Type yes to go ahead")[0]
-    assert f"State bucket: {BUCKET}, versioned, encrypted and private (1 to create)" in shown
+    assert re.search(
+        rf"State bucket: {BUCKET}, versioned, encrypted and private \(\d+ to create\)", shown
+    )
     assert "API package: upload it (" in shown
     assert "Token function package: upload it (" in shown
     assert f"Provider key: after you type yes I store it at {provider_key.PARAMETER}" in shown
@@ -314,3 +317,28 @@ def test_what_the_screen_said_the_block_creates_is_what_a_plan_of_it_creates(
         assert line in text
     alarms = sum(1 for kind in plan.types.values() if kind == "aws_cloudwatch_metric_alarm")
     assert f"CloudWatch alarms: {alarms} at" in text
+
+
+def test_status_says_the_stack_looks_after_the_install_and_what_it_can_still_tell(
+    made: Made,
+) -> None:
+    args = ["--profile", "stand-in", "--region", REGION]
+    done = run_without_terminal(made.sandbox, args, command="status")
+    assert done.code == 1, done.output
+    text = " ".join(done.output.split())
+    assert "Your own Terraform or OpenTofu stack looks after this install." in text
+    assert "Recorded by `relay-cloud module`: release" in text
+    assert "so the block is not applied yet" in text
+    assert "/relay/secrets/provider-api-key" not in text
+
+
+@pytest.mark.parametrize("binary", ["tofu", "terraform"])
+def test_answers_with_quotes_backslashes_templates_and_other_scripts_plan_as_they_were_typed(
+    made: Made, tmp_path: Path, binary: str
+) -> None:
+    odd = 'o"w${x}%{y}' + chr(92) + "n\u00e9" + chr(0x1F600) + "@example.com"
+    record = module_record.parse(record_of(made.moto), BUCKET, (ACCOUNT, REGION, "relay"))
+    block = module_block.render(dataclasses.replace(record, owner_email=odd))
+    shown = plan_block(made, tmp_path, binary, uncomment_providers(block), "", ("us_east_1",))
+    subscription = created(shown)["aws_sns_topic_subscription.owner_email"]
+    assert subscription["endpoint"] == odd

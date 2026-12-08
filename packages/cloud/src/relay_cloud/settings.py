@@ -34,7 +34,7 @@ def get_json(s3: Any, bucket: str, key: str, account: str) -> Any | None:
     try:
         body = s3.get_object(Bucket=bucket, Key=key, ExpectedBucketOwner=account)["Body"].read()
     except ClientError as error:
-        if error.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
+        if error.response.get("Error", {}).get("Code") in ("NoSuchKey", "NoSuchBucket", "404"):
             return None
         raise CloudError(
             f"I couldn't read {key} from {bucket}. Check the profile's S3 access."
@@ -53,8 +53,21 @@ def get_json(s3: Any, bucket: str, key: str, account: str) -> Any | None:
     return document
 
 
-def put_json(s3: Any, bucket: str, key: str, account: str, document: dict[str, Any]) -> None:
+class AlreadyThereError(Exception):
+    """The document was written first by someone else."""
+
+
+def put_json(
+    s3: Any,
+    bucket: str,
+    key: str,
+    account: str,
+    document: dict[str, Any],
+    *,
+    only_new: bool = False,
+) -> None:
     body = json.dumps(document, indent=2, sort_keys=True).encode() + b"\n"
+    options = {"IfNoneMatch": "*"} if only_new else {}
     try:
         s3.put_object(
             Bucket=bucket,
@@ -62,8 +75,18 @@ def put_json(s3: Any, bucket: str, key: str, account: str, document: dict[str, A
             Body=body,
             ContentType="application/json",
             ExpectedBucketOwner=account,
+            **options,
         )
-    except (ClientError, BotoCoreError):
+    except ClientError as error:
+        if only_new and error.response.get("Error", {}).get("Code") in (
+            "PreconditionFailed",
+            "ConditionalRequestConflict",
+        ):
+            raise AlreadyThereError from None
+        raise CloudError(
+            f"I couldn't write {key} to {bucket}. Check the profile's S3 access and run me again."
+        ) from None
+    except BotoCoreError:
         raise CloudError(
             f"I couldn't write {key} to {bucket}. Check the profile's S3 access and run me again."
         ) from None

@@ -1,12 +1,23 @@
-"""`relay-cloud module` stopped at each step, and answered no: the same command again finishes
-what it began, and a no changes nothing. Each test starts from an empty account."""
+"""`relay-cloud module` stopped at each step, refused, answered no, or running beside another:
+the same command again finishes what it began, and a refusal or a no changes nothing. Each test
+starts from an empty account."""
+
+from pathlib import Path
 
 import pytest
-from module_run import ARGS, block_of, record_of, relay_parameters
+from github_stand_in import shared_github
+from module_run import ARGS, BUCKET, block_of, record_of, relay_parameters
 
-from aws_sandbox import Sandbox
-from relay_cloud import module_block, provider_key
-from stand_in_world import Moto, require_programs, run_with_yes, run_without_terminal
+from aws_sandbox import Sandbox, make_sandbox
+from relay_cloud import module_block, module_record, provider_key
+from stand_in_world import (
+    Moto,
+    Terminal,
+    objects,
+    require_programs,
+    run_with_yes,
+    run_without_terminal,
+)
 
 pytestmark = pytest.mark.tofu
 
@@ -39,3 +50,155 @@ def test_answering_no_leaves_the_account_as_it_was(world: tuple[Moto, Sandbox]) 
     assert "You didn't type yes, so I changed nothing." in done.output
     assert moto.client("s3").list_buckets()["Buckets"] == []
     assert relay_parameters(moto) == []
+
+
+def test_a_key_variable_that_is_not_set_stops_before_anything_is_made(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    require_programs()
+    moto, sandbox = world
+    done = run_without_terminal(
+        sandbox, [*ARGS, "--provider-key-env", "NO_SUCH_VARIABLE"], command="module"
+    )
+    assert done.code == 1, done.output
+    assert "The environment variable NO_SUCH_VARIABLE is not set" in done.output
+    assert moto.client("s3").list_buckets()["Buckets"] == []
+
+
+def test_a_folder_for_the_file_that_is_not_there_stops_before_anything_is_made(
+    world: tuple[Moto, Sandbox], tmp_path: Path
+) -> None:
+    require_programs()
+    moto, sandbox = world
+    target = tmp_path / "missing" / "relay.tf"
+    done = run_without_terminal(sandbox, [*ARGS, "--out", str(target)], command="module")
+    assert done.code == 1, done.output
+    assert "is not there, so I can't write" in done.output
+    assert moto.client("s3").list_buckets()["Buckets"] == []
+    assert not target.exists()
+
+
+def test_a_commit_that_is_not_on_main_stops_before_the_screen(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    require_programs()
+    moto, sandbox = world
+    github = shared_github()
+    github.default = "ahead"
+    try:
+        done = run_with_yes(sandbox, ARGS, command="module")
+    finally:
+        github.default = "identical"
+    assert done.code == 1, done.output[-2000:]
+    assert "which is not on sean-reid/relay main" in done.output
+    assert "Type yes" not in done.output
+    assert moto.client("s3").list_buckets()["Buckets"] == []
+
+
+def test_a_key_that_could_not_be_stored_is_stored_by_the_same_command_again(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    require_programs()
+    moto, sandbox = world
+    moto.drop("ssm:PutParameter")
+    try:
+        failed = run_with_yes(sandbox, ARGS, command="module")
+    finally:
+        moto.undrop("ssm:PutParameter")
+    assert failed.code == 1, failed.output[-2000:]
+    assert "Parameter Store" in failed.output
+    assert module_record.KEY in [
+        o["Key"] for o in moto.client("s3").list_objects_v2(Bucket=BUCKET)["Contents"]
+    ]
+    moto.client("ssm").delete_parameter(Name=provider_key.PARAMETER)
+    done = run_with_yes(sandbox, ARGS, command="module")
+    assert done.code == 0, done.output[-3000:]
+    assert relay_parameters(moto) == [(provider_key.PARAMETER, "SecureString")]
+    assert module_block.source(record_of(moto)["release"]) in block_of(done)
+
+
+def another_machine(moto: Moto, tmp_path: Path) -> Sandbox:
+    """The same account from a second computer: its own home, and its own access key."""
+    key = moto.client("iam").create_access_key(UserName="owner")["AccessKey"]
+    sandbox = make_sandbox(tmp_path / "second", moto.endpoint)
+    sandbox.use_keys(key["AccessKeyId"], key["SecretAccessKey"])
+    sandbox.env["RELAY_TEST_REUSE_BUILD"] = "1"
+    return sandbox
+
+
+def test_two_runs_side_by_side_leave_one_record_and_both_print_the_same_block(
+    world: tuple[Moto, Sandbox], tmp_path: Path
+) -> None:
+    require_programs()
+    moto, sandbox = world
+    first = Terminal(sandbox, ARGS, command="module")
+    second = Terminal(another_machine(moto, tmp_path), ARGS, command="module")
+    first.wait_for("Type yes to go ahead")
+    second.wait_for("Type yes to go ahead")
+    first.send("yes")
+    one = first.finish()
+    second.send("yes")
+    two = second.finish()
+    assert one.code == 0, one.output[-2000:]
+    assert two.code == 0, two.output[-2000:]
+    assert "recorded its answers while you were reading" in two.output
+    assert block_of(two) == block_of(one)
+    assert relay_parameters(moto) == [(provider_key.PARAMETER, "SecureString")]
+
+
+def test_a_module_run_that_finishes_first_stops_an_up_that_was_waiting_for_its_yes(
+    world: tuple[Moto, Sandbox], tmp_path: Path
+) -> None:
+    require_programs()
+    moto, sandbox = world
+    stack = Terminal(sandbox, ARGS, command="module")
+    waiting = Terminal(another_machine(moto, tmp_path), ARGS)
+    stack.wait_for("Type yes to go ahead")
+    waiting.wait_for("Type yes to go ahead")
+    stack.send("yes")
+    assert stack.finish().code == 0
+    before = objects(moto)
+    waiting.send("yes")
+    refused = waiting.finish()
+    assert refused.code == 1, refused.output[-2000:]
+    assert "belongs to your own Terraform or OpenTofu stack" in refused.output
+    assert objects(moto) == before
+
+
+def test_an_up_that_finishes_first_stops_a_module_that_was_waiting_for_its_yes(
+    world: tuple[Moto, Sandbox], tmp_path: Path
+) -> None:
+    require_programs()
+    moto, sandbox = world
+    waiting = Terminal(another_machine(moto, tmp_path), ARGS, command="module")
+    waiting.wait_for("Type yes to go ahead")
+    done = run_with_yes(sandbox, ARGS)
+    assert done.code == 0, done.output[-3000:]
+    before = objects(moto)
+    waiting.send("yes")
+    refused = waiting.finish()
+    assert refused.code == 1, refused.output[-2000:]
+    assert "belongs to an install `up` set up" in refused.output
+    assert objects(moto) == before
+
+
+def test_the_advice_for_starting_over_is_complete_and_following_it_works(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    require_programs()
+    moto, sandbox = world
+    assert run_with_yes(sandbox, ARGS, command="module").code == 0
+    other = ["--profile", "stand-in", "--region", ARGS[3], "--email", "other@example.com"]
+    refused = run_without_terminal(sandbox, other, command="module")
+    assert refused.code == 1
+    text = " ".join(refused.output.split())
+    assert "delete settings/module.json and settings/owner.json" in text
+    assert f"the parameter {provider_key.PARAMETER}" in text
+    s3 = moto.client("s3")
+    for key in (module_record.KEY, "settings/owner.json"):
+        s3.delete_object(Bucket=BUCKET, Key=key)
+    moto.client("ssm").delete_parameter(Name=provider_key.PARAMETER)
+    done = run_with_yes(sandbox, [*other, "--month-limit-usd", "6"], command="module")
+    assert done.code == 0, done.output[-3000:]
+    record = record_of(moto)
+    assert (record["owner_email"], record["month_limit_usd"]) == ("other@example.com", "6")

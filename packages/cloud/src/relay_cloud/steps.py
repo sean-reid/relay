@@ -16,7 +16,6 @@ from relay_cloud import (
     github_step,
     identity,
     login,
-    module_record,
     plans,
     preview,
     prompts,
@@ -25,6 +24,7 @@ from relay_cloud import (
     screen,
     settings,
     signals,
+    stack_owner,
     tools,
     worker_step,
 )
@@ -96,6 +96,7 @@ def _apply_platform(
     left: list[str],
 ) -> dict[str, Any]:
     package, broker = packages
+    stack_owner.claim(s3, run.bucket, run.account, stack_owner.UP, "up")
     say("Uploading the API package and the token function's package.")
     key, version = artifacts.upload(s3, run.bucket, package, run.account)
     broker_key, broker_version = artifacts.upload(
@@ -306,12 +307,8 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     resuming = state.exists and (layout.root / "bootstrap" / "terraform.tfstate").exists()
     if not resuming:
         bucket.require_safe(state)
-    if state.exists and module_record.exists(s3, name, who.account):
-        raise CloudError(
-            f"The state bucket {name} holds a record from `relay-cloud module`, so this install "
-            "belongs to your own Terraform or OpenTofu stack. I changed nothing. Change it there, "
-            "or use another --name-prefix for one that `up` looks after."
-        )
+    if state.exists:
+        stack_owner.refuse_if_a_stack_owns(s3, name, who.account, "up")
     stored = settings.read(s3, name, who.account) if state.exists else None
     platform_state = settings.state_text(s3, name, who.account) if state.exists else None
     found = existing.look(connection, prefix)
@@ -435,6 +432,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         say("You didn't type yes, so I changed nothing.")
         return 1
     _recheck(run)
+    stack_owner.refuse_if_a_stack_owns(s3, name, who.account, "up")
     if bucket_plan is not None:
         _settle_bucket(run, saved, bucket_plan, bucket_left)
     _stop(run, "bucket")

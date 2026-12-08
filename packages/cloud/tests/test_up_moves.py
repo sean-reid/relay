@@ -13,7 +13,15 @@ from aws_sandbox import REGION, Sandbox, make_sandbox
 from relay_cloud import bucket
 from relay_cloud.checkout import find
 from relay_cloud.standin import StandIn
-from stand_in_world import ACCOUNT, Moto, Terminal, objects, require_programs, run_with_yes
+from stand_in_world import (
+    ACCOUNT,
+    Moto,
+    Terminal,
+    objects,
+    require_programs,
+    run_with_yes,
+    run_without_terminal,
+)
 
 pytestmark = pytest.mark.tofu
 
@@ -213,3 +221,11 @@ def test_a_move_with_another_change_is_shown_and_asked_before_the_state_is_touch
     assert done.code == 0, done.output[-3000:]
     assert NOTICE not in done.output
     assert modules(moto) == {"module.relay"}
+
+
+def test_module_refuses_the_account_of_an_install_up_made(installed: Installed) -> None:
+    before = objects(installed.moto)
+    done = run_without_terminal(installed.sandbox, ARGS, command="module")
+    assert done.code == 1, done.output
+    assert "belongs to an install `up` set up" in " ".join(done.output.split())
+    assert objects(installed.moto) == before

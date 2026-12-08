@@ -24,8 +24,8 @@ from relay_cloud import (
     prompts,
     provider_key,
     screen,
-    settings,
     signals,
+    stack_owner,
     tools,
     worker_screen,
     worker_step,
@@ -88,14 +88,8 @@ def module(
 
 
 def _require_new(
-    found: existing.Found, record: Record | None, made_by_up: bool, target: tuple[str, str, str]
+    found: existing.Found, record: Record | None, target: tuple[str, str, str]
 ) -> None:
-    if made_by_up:
-        raise CloudError(
-            f"Account {target[0]} already holds a relay that `up` set up under the prefix "
-            f"{target[2]}. I changed nothing. Use `up` to keep it up to date, or another "
-            "--name-prefix for one in your own stack."
-        )
     if record is None:
         existing.refuse_if_not_ours(found, None, None, target)
 
@@ -108,7 +102,7 @@ def _same_answers(options: ModuleOptions, record: Record) -> None:
         if given is not None and given != held:
             raise CloudError(
                 f"{flag} {given} is not what the block was made with ({held}). I changed nothing. "
-                f"To start over, remove {module_record.KEY} from the state bucket."
+                f"{module_record.start_over(record.state_bucket)}"
             )
 
 
@@ -133,7 +127,8 @@ def _screen(
     ]
     if work.bucket_plan is not None and not work.bucket_plan.empty:
         lines.append(
-            f"  State bucket: {run.bucket}, versioned, encrypted and private (1 to create). "
+            f"  State bucket: {run.bucket}, versioned, encrypted and private "
+            f"({len(work.bucket_plan.of('create'))} to create). "
             "It holds the packages below and the record of your answers."
         )
     else:
@@ -197,8 +192,14 @@ def _module(
     options: ModuleOptions, stand_in: StandIn | None, given: Mapping[str, str], base: Path
 ) -> int:
     refuse_endpoint_variables(given)
-    if options.out is not None and options.out.exists():
-        raise CloudError(f"{options.out} already exists, and I never overwrite a file.")
+    if options.out is not None:
+        if options.out.exists():
+            raise CloudError(f"{options.out} already exists, and I never overwrite a file.")
+        if not options.out.parent.is_dir():
+            raise CloudError(
+                f"The folder {options.out.parent} is not there, so I can't write {options.out}. "
+                "I changed nothing."
+            )
     environ = without_variable(given, options.provider_key_env)
     plain = without_aws(environ)
     tools.require(plain)
@@ -219,9 +220,10 @@ def _module(
         bucket.require_safe(state)
     target = (who.account, connection.region, prefix)
     record = module_record.read(s3, name, target) if state.exists else None
-    made_by_up = state.exists and settings.read(s3, name, who.account) is not None
+    if state.exists:
+        stack_owner.refuse_if_up_owns(s3, name, who.account, "module")
     found = existing.look(connection, prefix)
-    _require_new(found, record, made_by_up, target)
+    _require_new(found, record, target)
     if record is not None:
         _same_answers(options, record)
         email, limit = record.owner_email, record.month_limit_usd
@@ -244,27 +246,35 @@ def _module(
         bucket.require_safe(state)
         _write_block(record, options.out)
         return 0
-    packages = _packages(root, plain, stand_in) if record is None else None
+    packages = _packages(root, plain, stand_in)
     bucket_plan: Plan | None = None
     saved: Path | None = None
     left: list[str] = []
     if preview.bootstrap_needed(run, state):
         bucket_plan, saved, left = preview.plan_bootstrap(run)
-    work = Work(bucket_plan, saved, left, packages, mode)
+    work = Work(bucket_plan, saved, left, packages if record is None else None, mode)
     facts = WorkerFacts(chosen.worker, False, chosen.head, mode, chosen.quota, chosen.in_use)
-    plan = Plan({}, {})
-    if packages is not None:
-        say("Planning what the block would create. This only reads.")
-        plan, _ = preview.plan_platform(run, packages[0], packages[1], state=None)
+    say("Planning what the block would create. This only reads.")
+    plan, _ = preview.plan_platform(run, packages[0], packages[1], state=None)
     say(_screen(run, who, options.profile or given.get("AWS_PROFILE"), work, facts, plan))
     if not prompts.confirm():
         say("You didn't type yes, so I changed nothing.")
         return 1
     _recheck(run)
+    stack_owner.refuse_if_up_owns(s3, name, who.account, "module")
+    if record is None:
+        recorded = module_record.read(s3, name, target)
+        if recorded is not None:
+            say(
+                "Another run of this command recorded its answers while you were reading. Its block:"
+            )
+            _write_block(recorded, options.out)
+            return 0
     if bucket_plan is not None:
         _settle_bucket(run, saved, bucket_plan, left)
     _stop(run, "bucket")
-    made = _upload_and_record(run, s3, packages, record, chosen)
+    stack_owner.claim(s3, name, who.account, stack_owner.MODULE, "module")
+    made = _upload_and_record(run, s3, packages if record is None else None, record, chosen)
     _stop(run, "record")
     _recheck(run)
     worker_step.store_key(run, secret, replace=mode == KEY_REPLACE)
@@ -312,7 +322,12 @@ def _upload_and_record(
             "s3_object_version": broker_version,
         },
     )
-    module_record.write(s3, made)
+    kept = module_record.write(s3, made)
+    if kept != made:
+        raise CloudError(
+            f"Another run of this command recorded different answers first. I changed nothing "
+            f"more. Run me again to print its block, or {module_record.start_over(run.bucket)}"
+        )
     return made
 
 

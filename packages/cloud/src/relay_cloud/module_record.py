@@ -37,7 +37,7 @@ class Record:
 def _unreadable(bucket: str, why: str) -> CloudError:
     return CloudError(
         f"{KEY} in {bucket} is not something I wrote ({why}). I changed nothing. "
-        "Look at it, and remove it if it is stale."
+        f"{start_over(bucket)}"
     )
 
 
@@ -87,5 +87,24 @@ def exists(s3: Any, bucket: str, account: str) -> bool:
     return settings.get_json(s3, bucket, KEY, account) is not None
 
 
-def write(s3: Any, record: Record) -> None:
-    settings.put_json(s3, record.state_bucket, KEY, record.account, asdict(record))
+def write(s3: Any, record: Record) -> Record:
+    """Writes the record if there is none. When another run wrote one first, the record that
+    stands comes back, and the caller says whether it is the same."""
+    try:
+        settings.put_json(
+            s3, record.state_bucket, KEY, record.account, asdict(record), only_new=True
+        )
+    except settings.AlreadyThereError:
+        target = (record.account, record.region, record.name_prefix)
+        held = read(s3, record.state_bucket, target)
+        assert held is not None
+        return held
+    return record
+
+
+def start_over(bucket: str) -> str:
+    """What to do to start over: the record is not all the command leaves behind."""
+    return (
+        f"To start over, delete {KEY} and settings/owner.json from the bucket {bucket}, and the "
+        "parameter /relay/secrets/provider-api-key in Parameter Store, then run me again."
+    )

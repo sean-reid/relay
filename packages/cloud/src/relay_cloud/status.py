@@ -13,7 +13,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 from relay_cloud import install as reading
-from relay_cloud import ownership, prompts, status_read, status_screen
+from relay_cloud import (
+    module_record,
+    ownership,
+    prompts,
+    stack_owner,
+    status_read,
+    status_screen,
+)
 from relay_cloud.aws import Connection, refuse_endpoint_variables
 from relay_cloud.errors import CloudError
 from relay_cloud.inventory import Inventory
@@ -102,6 +109,35 @@ def _facts(
     )
 
 
+def _stack_owns(found: reading.Install) -> bool:
+    """Says what is known of an install the owner's own stack looks after, and whether it is one."""
+    s3 = found.connection.client("s3")
+    name = found.bucket.name
+    if stack_owner.owner_of(s3, name, found.account) != stack_owner.MODULE:
+        return False
+    target = (found.account, found.region, found.prefix)
+    record = module_record.read(s3, name, target)
+    say("Your own Terraform or OpenTofu stack looks after this install.")
+    say(
+        "`status` reads an install from the state `up` keeps, and this one has none there, so it "
+        "can tell you only this:"
+    )
+    if record is not None:
+        say(
+            f"  Recorded by `relay-cloud module`: release {record.release[:12]} in "
+            f"{record.zone}, for {record.owner_email}, with a ${record.month_limit_usd} a month "
+            "limit on model spend."
+        )
+    if found.found.owned():
+        say(f"  In the account, under relay's names: {found.found.describe()}.")
+    else:
+        say(
+            "  In the account, under relay's names: no function, table, role, user pool, API or "
+            "distribution, so the block is not applied yet."
+        )
+    return True
+
+
 def status(
     options: StatusOptions,
     *,
@@ -122,6 +158,8 @@ def status(
         options.profile, region_for(options.profile, options.region, environ), stand_in
     )
     found = reading.read(connection, prefix)
+    if found.bucket.exists and _stack_owns(found):
+        return 1
     ownership.require_bucket(found)
     if found.removing:
         say(REMOVAL)
