@@ -12,6 +12,8 @@ resource "aws_acm_certificate" "dashboard" {
 
   tags = var.tags
 
+  depends_on = [data.aws_region.east, data.aws_caller_identity.east]
+
   lifecycle {
     create_before_destroy = true
   }
