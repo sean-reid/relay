@@ -109,7 +109,18 @@ def test_a_list_that_cannot_fill_the_groups_or_misses_a_joined_file_is_an_error(
     del broken["pinned"]["seconds"]["test_up_refusals.py"]
     path = tmp_path / "times.json"
     path.write_text(json.dumps(broken))
+    with pytest.raises(ValueError, match=r"test_up_refusals\.py have no seconds"):
+        runner.matrix(5, path)
     with pytest.raises(ValueError, match="share a process"):
+        runner.merged({"test_up_changes.py": 1}, times()["joined"])
+
+
+def test_seconds_for_a_file_that_is_not_there_are_an_error(tmp_path: Path) -> None:
+    extra = times()
+    extra["pinned"]["seconds"]["test_gone.py"] = 100
+    path = tmp_path / "times.json"
+    path.write_text(json.dumps(extra))
+    with pytest.raises(ValueError, match=r"test_gone\.py in ci_times\.json are not"):
         runner.matrix(5, path)
 
 

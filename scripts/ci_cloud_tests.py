@@ -14,12 +14,13 @@ nonzero if any process failed. Nothing here changes a plain `pytest` run.
 
 --matrix prints the job matrix as JSON: the units of packages/cloud/ci_times.json packed into
 GROUPS jobs, the longest first into the lightest, and the newer OpenTofu's own units as one more.
-A file with no seconds there, or a list that cannot fill GROUPS jobs, is an error.
+An end-to-end file with no seconds there, or a list that cannot fill GROUPS jobs, is an error.
 """
 
 import argparse
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -237,9 +238,28 @@ def row(group: str, tofu: str, units: Sequence[str]) -> dict[str, str]:
     }
 
 
+def marked_files(tests: Path = ROOT / TESTS) -> set[str]:
+    """The names of the end-to-end files in the cloud tests folder."""
+    return {
+        path.name
+        for path in tests.glob("test_*.py")
+        if re.search(r"^pytestmark = pytest\.mark\.tofu$", path.read_text("utf-8"), re.MULTILINE)
+    }
+
+
+def check_listed(seconds: dict[str, int]) -> None:
+    """Every end-to-end file needs seconds, and every entry needs a file."""
+    found = marked_files()
+    if missing := sorted(found - seconds.keys()):
+        raise ValueError(f"{', '.join(missing)} have no seconds in {TIMES.name}")
+    if extra := sorted(seconds.keys() - found):
+        raise ValueError(f"{', '.join(extra)} in {TIMES.name} are not end-to-end test files")
+
+
 def matrix(count: int, times: Path = TIMES) -> dict[str, list[dict[str, str]]]:
     """The cloud job's matrix: `count` jobs on the pinned OpenTofu, one on the newer."""
     data = json.loads(times.read_text("utf-8"))
+    check_listed(data["pinned"]["seconds"])
     pinned = pack(merged(data["pinned"]["seconds"], data["joined"]), count)
     rows = [
         row(f"{number} of {count}", data["pinned"]["tofu"], group)
