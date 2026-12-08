@@ -12,7 +12,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from relay_cloud import prompts
 from relay_cloud.errors import CloudError
-from relay_cloud.github_types import AGAIN, Request, Tools
+from relay_cloud.github_types import Request, Tools, again
 from relay_cloud.prompts import say
 from relay_domain.identifiers import Repository
 
@@ -73,7 +73,7 @@ def add(ssm: Any, seen: Listed, names: list[str]) -> Listed:
     now = read(ssm)
     if now is None or (now.value, now.version) != (seen.value, seen.version):
         raise CloudError(
-            f"{PARAMETER} changed while you were choosing, so I wrote nothing. Run `{AGAIN}` again."
+            f"{PARAMETER} changed while you were choosing, so I wrote nothing. Run `{again()}` again."
         )
     try:
         ssm.put_parameter(Name=PARAMETER, Value=value, Type="String", Overwrite=True)

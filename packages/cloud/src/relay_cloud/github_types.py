@@ -2,7 +2,9 @@
 
 import os
 import webbrowser
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -11,6 +13,23 @@ from relay_cloud.github_host import GitHubHost
 
 COMMAND = "uv run relay-cloud up"
 AGAIN = COMMAND
+_again: ContextVar[str] = ContextVar("again", default=COMMAND)
+
+
+def again() -> str:
+    """The command the owner is told to run again: `up`, or the one that is running."""
+    return _again.get()
+
+
+@contextmanager
+def telling(command: str) -> Iterator[None]:
+    token = _again.set(command)
+    try:
+        yield
+    finally:
+        _again.reset(token)
+
+
 SSH_VARIABLES = ("SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT")
 
 Status = Literal[

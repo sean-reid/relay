@@ -29,7 +29,7 @@ from relay_cloud.github_calls import (
 from relay_cloud.github_install import client_for, finish, span
 from relay_cloud.github_manifest import MAX_NAME
 from relay_cloud.github_params import Stored, StoreFailedError
-from relay_cloud.github_types import AGAIN, Outcome, Request, Tools
+from relay_cloud.github_types import Outcome, Request, Tools, again
 from relay_cloud.prompts import say, warn
 from relay_publish.appconfig import app_jwt, read_key
 from relay_publish.publish import PublishError
@@ -84,7 +84,7 @@ def set_up(ssm: Any, request: Request | None = None, tools: Tools | None = None)
     if choice == "skip":
         say(
             "Skipped the GitHub App. relay can't open pull requests until it is set up. "
-            f"Run `{AGAIN}` again whenever you want to."
+            f"Run `{again()}` again whenever you want to."
         )
         return Outcome("skipped")
     if choice == "existing":
@@ -110,10 +110,10 @@ def _finish(
         return finish(ssm, key, request, tools, changed=changed, slug=slug)
     except CloudError as error:
         raise CloudError(
-            f"The App's id and key are saved. {error} Run `{AGAIN}` again to finish."
+            f"The App's id and key are saved. {error} Run `{again()}` again to finish."
         ) from None
     except (KeyboardInterrupt, Terminated):
-        warn(f"Stopped. The App's id and key are saved. Run `{AGAIN}` again to finish.")
+        warn(f"Stopped. The App's id and key are saved. Run `{again()}` again to finish.")
         raise
 
 
@@ -145,7 +145,7 @@ def _skew_outcome(tools: Tools, saved: bool = False) -> Outcome | None:
     say(
         f"GitHub refused the App's key, and this computer's clock is {abs(offset) / 60:.0f} "
         f"minutes {'ahead of' if offset > 0 else 'behind'} GitHub's. A wrong clock makes GitHub "
-        f"refuse a good key. Fix the clock and run `{AGAIN}` again. "
+        f"refuse a good key. Fix the clock and run `{again()}` again. "
         + ("The details are saved." if saved else "I changed nothing.")
     )
     return Outcome("clock_skewed")
@@ -175,7 +175,7 @@ def _replace(request: Request, tools: Tools, reason: str) -> bool:
     if request.replace:
         return True
     if not prompts.interactive():
-        say(f"Run `{AGAIN}` in a terminal to replace it.")
+        say(f"Run `{again()}` in a terminal to replace it.")
         return False
     answer = tools.read("Replace it with a new App or another one? Type yes to replace it: ")
     if answer.strip() == "yes":
@@ -255,7 +255,7 @@ def _may_exist(tools: Tools, organization: str | None, how: str) -> str:
     return (
         f"{how} If you clicked Create GitHub App on GitHub, the App exists but relay has no key "
         f"for it. Open {_settings(tools, organization)} and delete it there. "
-        f"Then run `{AGAIN}` again."
+        f"Then run `{again()}` again."
     )
 
 
@@ -319,7 +319,7 @@ def _lost(tools: Tools, created: Created, organization: str | None, why: str) ->
     )
     warn(
         f"Open {_settings(tools, organization, created.slug)} to delete the App or make "
-        f"a new private key. Then run `{AGAIN}` again and choose 'Use an App I already have'."
+        f"a new private key. Then run `{again()}` again and choose 'Use an App I already have'."
     )
 
 
@@ -363,7 +363,7 @@ def _save(
                 f"GitHub does not accept the new App's key ({problem}) so I kept the App you "
                 f"had, unchanged. The new App '{created.name}' exists on GitHub and relay did "
                 f"not keep its key. Open {_settings(tools, organization, created.slug)} to "
-                f"delete it. Then run `{AGAIN}` again."
+                f"delete it. Then run `{again()}` again."
             )
             return Outcome("unchecked" if isinstance(problem, UnavailableError) else "key_rejected")
         hold = signals.Held()
@@ -383,41 +383,41 @@ def _save(
             )
             said = f"{failure} {state}"
             if created is None:
-                warn(f"{said} Run `{AGAIN}` again.")
+                warn(f"{said} Run `{again()}` again.")
                 hold.reraise()
-                raise CloudError(f"{said} Run `{AGAIN}` again.")
+                raise CloudError(f"{said} Run `{again()}` again.")
             _lost(tools, created, organization, said + (" I was stopped." if hold.signum else ""))
             hold.reraise()
             return Outcome("key_lost", created.name)
         say("Saved the App's id and private key in your AWS account.")
         if hold.signum is not None:
-            warn(f"Stopped. The App's id and key are saved. Run `{AGAIN}` again to finish.")
+            warn(f"Stopped. The App's id and key are saved. Run `{again()}` again to finish.")
             hold.reraise()
         try:
             held = github_params.read(ssm).key
         except CloudError:
             warn(
                 "The App's id and key are saved, but I couldn't read them back to check. "
-                f"Run `{AGAIN}` again."
+                f"Run `{again()}` again."
             )
             return Outcome("unchecked")
         if held != key:
             warn(
                 "I saved the App's details but Parameter Store does not return what I wrote. "
-                f"Run `{AGAIN}` again and choose 'Use an App I already have'."
+                f"Run `{again()}` again and choose 'Use an App I already have'."
             )
             return Outcome("key_lost", "" if created is None else created.name)
         if problem is not None:
             warn(
                 f"The App's id and key are saved, but GitHub has not accepted them yet ({problem}). "
-                f"Run `{AGAIN}` again to check."
+                f"Run `{again()}` again to check."
             )
             return Outcome("unchecked")
         return None
     except (KeyboardInterrupt, Terminated) as stop:
         if not getattr(stop, "reported", False):
             if wrote:
-                warn(f"Stopped. The App's id and key are saved. Run `{AGAIN}` again to finish.")
+                warn(f"Stopped. The App's id and key are saved. Run `{again()}` again to finish.")
             elif created is not None:
                 _lost(tools, created, organization, "I was stopped before I saved anything.")
             else:

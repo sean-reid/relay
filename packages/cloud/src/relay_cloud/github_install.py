@@ -5,7 +5,7 @@ from typing import Any
 
 from relay_cloud import github_list
 from relay_cloud.github_calls import PAGE_SIZE, PAGES, AppKey, AsApp, Installation
-from relay_cloud.github_types import AGAIN, Outcome, Request, Tools
+from relay_cloud.github_types import Outcome, Request, Tools, again
 from relay_cloud.prompts import say
 
 WRITE = ("write", "admin")
@@ -90,7 +90,7 @@ def _listed(
     if listed is None:
         say(
             "relay's list of allowed repositories does not exist yet, because the worker is not "
-            f"set up. Set the worker up, then run `{AGAIN}` again to choose the repositories."
+            f"set up. Set the worker up, then run `{again()}` again to choose the repositories."
         )
         return Outcome("not_listed", name, accounts, (), tuple(installed), changed=changed)
     candidates = [repo for repo in installed if repo not in listed.entries]
@@ -108,12 +108,12 @@ def _listed(
     else:
         say(
             "relay can't open pull requests anywhere yet: none of the repositories the App is "
-            f"installed on are in relay's list. Run `{AGAIN}` again to add them."
+            f"installed on are in relay's list. Run `{again()}` again to add them."
         )
     if unlisted and usable:
         say(
             f"Installed but not in relay's list, so not used: {', '.join(unlisted)}. "
-            f"To allow one, run `{AGAIN} --github-allow OWNER/NAME`."
+            f"To allow one, run `{again()} --github-allow OWNER/NAME`."
         )
     if missing:
         say(f"Not usable yet: {', '.join(missing)}.")
@@ -132,7 +132,7 @@ def _wait(client: AsApp, tools: Tools, slug: str) -> list[Installation]:
     if not tools.open(url):
         say(f"Open this address in a browser: {url}")
     say(f"Waiting up to {span(tools.install_seconds)}. Press Ctrl-C to skip the wait.")
-    say(f"You can install it later at {url} and run `{AGAIN}` again.")
+    say(f"You can install it later at {url} and run `{again()}` again.")
     deadline = clock() + tools.install_seconds
     try:
         while clock() < deadline:
