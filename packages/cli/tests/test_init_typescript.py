@@ -352,7 +352,7 @@ def test_a_project_without_a_lockfile_is_warned_of(
 
 
 @pytest.mark.parametrize("other", ["pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"])
-def test_another_package_managers_lock_is_warned_of_in_the_same_words_as_the_worker_says(
+def test_a_project_with_only_another_package_managers_lock_is_warned_that_relay_installs_from_npm_locks_only(
     node: Repo, tmp_path: Path, other: str
 ) -> None:
     node.git("rm", "-rq", "package-lock.json")

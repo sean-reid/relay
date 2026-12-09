@@ -21,6 +21,7 @@ from relay_controller.deps_types import (
     DependencyOutageError,
     DependencyTimeoutError,
     Ecosystem,
+    FetchContext,
     Installed,
     Resolved,
 )
@@ -472,3 +473,28 @@ def test_each_note_keeps_the_fact_a_worker_needs_that_the_code_makes_true() -> N
     assert {**ENVIRONMENTS["go@1.27"].env, **by_name["go"].variables}["CGO_ENABLED"] == "0"
     assert "Build scripts run in your builds" in by_name["rust"].note
     assert by_name["rust"].path_dirs == ()
+
+
+OUTAGE_TEXT = {"python": "ProxyError: connection broken", "rust": "Connection reset by peer"}
+
+
+@pytest.mark.parametrize("name", sorted(OUTAGE_TEXT))
+def test_a_language_that_reads_its_downloaders_text_calls_a_dropped_connection_the_networks(
+    name: str,
+) -> None:
+    ecosystem = next(eco for eco in ECOSYSTEMS if eco.name == name)
+    context = FetchContext([], "linux/aarch64", ecosystem.hosts, {}, lambda step: "")
+    with pytest.raises(DependencyOutageError) as caught:
+        ecosystem.fetch_failed(OUTAGE_TEXT[name], context)
+    assert caught.value.network
+    assert str(caught.value)
+
+
+def test_every_language_that_reads_its_downloaders_text_is_listed_here() -> None:
+    reads_text = {
+        eco.name
+        for eco in ECOSYSTEMS
+        if eco.fetch_failed.__module__
+        in ("relay_controller.deps_python", "relay_controller.deps_rust")
+    }
+    assert reads_text == set(OUTAGE_TEXT)
