@@ -360,9 +360,18 @@ class DockerSandbox:
         """One container of this image on `network` with exactly `mounts` and `env`, hardened
         like every sandbox: relay's own steps, which are not given the dependencies. A `watch`
         is asked while it runs and may end it."""
+        if self._installed is not None:
+            raise ValueError("relay's own steps run on a sandbox that has no install mounted")
         _user()
         return self._launch(
-            argv, mounts, {"HOME": HOME, "PATH": PATH, **env}, network, timeout_seconds, log, watch
+            argv,
+            mounts,
+            {"HOME": HOME, "PATH": PATH, **env},
+            network,
+            timeout_seconds,
+            log,
+            watch,
+            plain=True,
         )
 
     def runnable(self, program: str, tree: Path) -> bool:
@@ -404,7 +413,9 @@ class DockerSandbox:
         timeout_seconds: float,
         log: Path,
         watch: Watch | None = None,
+        plain: bool = False,
     ) -> Finished:
+        assert not (plain and self._installed is not None), "a plain step was given an install"
         if not argv or "=" in argv[0]:
             raise ValueError(f"{list(argv[:1])} cannot start a command")
         name = f"relay-run-{uuid.uuid4().hex[:12]}"
@@ -417,7 +428,7 @@ class DockerSandbox:
         creating = False
         failure: BaseException | None = None
         preface = b""
-        if self._installed is not None:
+        if self._installed is not None and not plain:
             eco = self._installed.ecosystem
             mounts = [*mounts, Mount(self._installed.path, eco.mount, False)]
             preface = f"{self._installed.line()}\n".encode()

@@ -254,3 +254,35 @@ def test_the_second_round_is_refused_past_32_mib_and_names_the_files() -> None:
     ):
         read_files(eco, source)
     assert len(read_files(eco, MapSource({"lock": b"l", **dict.fromkeys(names[:3], big)}))) == 4
+
+
+def test_a_step_of_relays_own_is_refused_by_a_sandbox_that_has_an_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import relay_controller.container as container
+
+    monkeypatch.setattr(container, "docker", lambda *a, **k: pytest.fail("docker was asked"))
+    mounted = DockerSandbox("image").with_dependencies(installed())
+    with pytest.raises(ValueError, match="no install mounted"):
+        mounted.run_step(["true"], [], {}, "none", 10, tmp_path / "log")
+
+
+def test_a_step_of_relays_own_on_a_plain_sandbox_has_no_install_mount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[list[str]] = []
+
+    def create(self: DockerSandbox, name: str, argv: Any, mounts: Any, *rest: Any) -> None:
+        seen.append([mount.target for mount in mounts])
+
+    monkeypatch.setattr(DockerSandbox, "_create", create)
+    monkeypatch.setattr(DockerSandbox, "_image_variables", lambda self: ())
+    import relay_controller.container as container
+
+    monkeypatch.setattr(container, "start", lambda *a, **k: object())
+    monkeypatch.setattr(container, "remove", lambda *a, **k: None)
+    DockerSandbox("image").run_step(["true"], [], {}, "none", 10, tmp_path / "log")
+    assert seen == [[]]
+    mounted = DockerSandbox("image").with_dependencies(installed())
+    with pytest.raises(AssertionError, match="plain step was given an install"):
+        mounted._launch(["true"], [], {}, "none", 10, tmp_path / "log", None, plain=True)
