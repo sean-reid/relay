@@ -121,7 +121,13 @@ def test_a_downloader_of_the_languages_own_that_refuses_the_lock_is_an_author_er
     program = f"echo 'relay-fetch: refused {lock} has no entry for x'; exit 3"
     error, _ = refused(case, tmp_path, fetch=lambda r: Step(("sh", "-c", program)))
     assert type(error) is DependencyError
-    assert str(error) == f"{lock} has no entry for x"
+    where = deps_module.platform()
+    suffix = (
+        ""
+        if where == deps_module.WORKER_PLATFORM
+        else f" (checked here for {where}; workers run {deps_module.WORKER_PLATFORM})"
+    )
+    assert str(error) == f"{lock} has no entry for x{suffix}"
 
 
 def test_a_registry_that_cannot_be_reached_is_the_networks_outage_in_every_language(

@@ -498,3 +498,24 @@ def test_every_language_that_reads_its_downloaders_text_is_listed_here() -> None
         in ("relay_controller.deps_python", "relay_controller.deps_rust")
     }
     assert reads_text == set(OUTAGE_TEXT)
+
+
+@pytest.mark.parametrize(
+    ("where", "suffix"),
+    [
+        ("linux/aarch64", ""),
+        ("linux/x86_64", " (checked here for linux/x86_64; workers run linux/aarch64)"),
+    ],
+)
+def test_an_author_error_says_which_platform_it_was_found_on_when_it_is_not_the_workers(
+    case: Case, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str, suffix: str
+) -> None:
+    def refuse(self: Builder, chosen: Chosen, work: Path) -> dict[str, Any]:
+        raise DependencyError(f"{self._what} has no entry for x")
+
+    monkeypatch.setattr(deps_module, "platform", lambda: where)
+    monkeypatch.setattr(Builder, "build", refuse)
+    with pytest.raises(DependencyError) as caught:
+        prepared(case, tmp_path)
+    read = ", ".join(read_files(case.ecosystem, MapSource(case.files)))
+    assert str(caught.value) == f"{read} has no entry for x{suffix}"
