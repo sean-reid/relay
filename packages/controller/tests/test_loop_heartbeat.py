@@ -114,7 +114,9 @@ def test_the_install_of_a_pythons_dependencies_is_part_of_its_carry_limit() -> N
     )
     other = manifest.model_copy(
         update={
-            "tasks": tuple(t.model_copy(update={"environment": "generic@1"}) for t in manifest.tasks)
+            "tasks": tuple(
+                t.model_copy(update={"environment": "generic@1"}) for t in manifest.tasks
+            )
         }
     )
     assert install_seconds(other, elsewhere) == 0
