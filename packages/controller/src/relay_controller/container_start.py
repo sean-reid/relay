@@ -30,6 +30,12 @@ class Finished:
         """What to say when the memory limit killed the container."""
         return self.limit.killed() if self.limit is not None else MEMORY_KILLED
 
+    @property
+    def lowered_kill(self) -> bool:
+        """Whether the container was killed by a limit this machine had lowered, which says
+        nothing of whether the work would have fitted the environment's own figure."""
+        return self.oom_killed and self.limit is not None and self.limit.lowered
+
 
 class Watch(Protocol):
     """Something asked every `interval` seconds while a container runs: it returns a reason to

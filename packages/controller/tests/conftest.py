@@ -27,11 +27,19 @@ from cloud_fixtures import evidence_s3 as evidence_s3
 from cloud_fixtures import s3 as s3
 from cloud_fixtures import s3_endpoint as s3_endpoint
 from cloud_fixtures import table as table
+from relay_controller import sandbox_memory
 from relay_controller.container import DockerSandbox, bind_address
 from relay_store.local import LocalStore
 from repo_fixture import Repo, isolated_git
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def machine_unread() -> Iterator[None]:
+    sandbox_memory.forget()
+    yield
+    sandbox_memory.forget()
 
 
 @pytest.fixture(autouse=True)

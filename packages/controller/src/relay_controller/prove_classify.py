@@ -129,7 +129,7 @@ def classify(
     if recorded is CheckOutcome.ENVIRONMENT_ERROR:
         return _verdict(Kind.WRONG_REASON, definition, status, "the run could not be completed")
     if executed.detail.startswith(MEMORY_KILLED):
-        return _verdict(Kind.WRONG_REASON, definition, status, MEMORY_KILLED)
+        return _verdict(Kind.WRONG_REASON, definition, status, executed.detail)
     if (problem := _wrong_status(status)) is not None:
         return _verdict(Kind.WRONG_REASON, definition, status, problem)
     cargo = is_cargo(definition)

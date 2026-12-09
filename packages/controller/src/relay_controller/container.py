@@ -40,6 +40,7 @@ __all__ = [
     "RefusedError",
     "SandboxError",
     "SetupError",
+    "SetupLimitError",
     "SetupOutageError",
     "available",
     "bind_address",
@@ -69,6 +70,10 @@ NO_SPACE = re.compile(r"No space left on device|ENOSPC|nospc")
 
 class SetupError(SandboxError):
     """The environment's setup did not finish in a tree: what it reads is wrong, or the image is."""
+
+
+class SetupLimitError(SetupError):
+    """The setup was killed by a memory limit this machine had lowered: no fault of the tree."""
 
 
 class SetupOutageError(SetupError):
@@ -314,6 +319,8 @@ class DockerSandbox:
             outage = True
             if finished.status is None:
                 why = f"timed out after {self._setup_seconds:g} seconds"
+            elif finished.lowered_kill:
+                raise SetupLimitError(f"setup {finished.killed()}")
             elif finished.oom_killed:
                 why = finished.killed()
             elif finished.status == KILLED:

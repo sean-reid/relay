@@ -16,6 +16,7 @@ from relay_controller.deps_types import (
     FETCH_REFUSED,
     Chosen,
     DependencyError,
+    DependencyLimitError,
     DependencyOutageError,
     DependencyTimeoutError,
     Ecosystem,
@@ -93,6 +94,8 @@ class Builder:
             raise DependencyTimeoutError(
                 f"{phase} timed out after {seconds:g} seconds", network=phase == "the fetch"
             )
+        if finished.lowered_kill:
+            raise DependencyLimitError(f"{phase} was {finished.killed()}")
         if finished.oom_killed:
             raise DependencyError(f"{phase} was {finished.killed()}")
         if finished.status != 0 and NO_SPACE.search(text):

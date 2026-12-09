@@ -13,12 +13,15 @@ from lean_fake import (
     make_tree,
     make_trusted,
 )
+from lean_support import lean
 
 from relay_controller.check_result import limit_line
 from relay_controller.container import RefusedError, SandboxError
 from relay_controller.container_start import Finished
 from relay_controller.lean_container import LeanContainers
-from relay_controller.lean_steps import Ended, Plan
+from relay_controller.lean_steps import Ended, Plan, Step, results
+from relay_controller.sandbox_memory import GIB, limit_for
+from relay_domain.acceptance import CheckOutcome
 
 
 @pytest.fixture
@@ -210,6 +213,42 @@ def test_the_verify_exit_status_decides_whose_fault_it_was(
     (step, verdict), _ = verify_with(script, plan, trusted, tmp_path)
     assert (step.ended, step.status) == (ended, status)
     assert (verdict is not None) == (ended is Ended.PASSED)
+
+
+LOWERED = limit_for("10g", 8 * GIB)
+
+
+@pytest.mark.parametrize("candidate_ran", [False, True])
+def test_a_build_the_lowered_limit_killed_is_an_environment_error_whoever_ran(
+    plan: Plan, tree: Path, trusted: Path, tmp_path: Path, candidate_ran: bool
+) -> None:
+    sandbox = FakeSandbox(Script(status=137, oom=True, limit=LOWERED, phase=candidate_ran))
+    export, step = build_step(sandbox, plan, tree, trusted, tmp_path)
+    assert export is None
+    assert (step.ended, step.detail) == (Ended.BROKEN, LOWERED.killed())
+    found = results([lean("lean_challenge", 700)], step, b"", False, Step(Ended.PASSED, 0), None)
+    (only,) = found.values()
+    assert (only.outcome, only.detail) == (CheckOutcome.ENVIRONMENT_ERROR, LOWERED.killed())
+
+
+def test_a_verify_the_lowered_limit_killed_is_an_environment_error(
+    plan: Plan, trusted: Path, tmp_path: Path
+) -> None:
+    (step, verdict), _ = verify_with(
+        Script(status=137, oom=True, limit=LOWERED), plan, trusted, tmp_path
+    )
+    assert (step.ended, step.detail, verdict) == (Ended.BROKEN, LOWERED.killed(), None)
+    found = results(
+        [lean("lean_challenge", 700), lean("lean_recheck", 900)],
+        Step(Ended.PASSED, 0),
+        b"",
+        True,
+        step,
+        verdict,
+    )
+    assert {(v.outcome, v.detail) for v in found.values()} == {
+        (CheckOutcome.ENVIRONMENT_ERROR, LOWERED.killed())
+    }
 
 
 def test_a_verify_timeout_carries_its_limit_in_the_shared_wording(

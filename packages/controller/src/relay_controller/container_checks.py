@@ -12,7 +12,13 @@ from relay_controller.check_result import (
     sandbox_failed_line,
 )
 from relay_controller.checks import is_regular
-from relay_controller.container import DockerSandbox, SandboxError, SetupError, SetupOutageError
+from relay_controller.container import (
+    DockerSandbox,
+    SandboxError,
+    SetupError,
+    SetupLimitError,
+    SetupOutageError,
+)
 from relay_controller.deps import prepare_for
 from relay_controller.deps_types import Installed, Prepare
 from relay_controller.environments import Sandboxes
@@ -65,6 +71,8 @@ class ContainerRunner:
             if isinstance(error, SetupOutageError):
                 detail = sandbox_failed_line(error)
                 return Executed(CheckOutcome.ENVIRONMENT_ERROR, None, detail, Fault.SANDBOX)
+            if isinstance(error, SetupLimitError):
+                return Executed(CheckOutcome.ENVIRONMENT_ERROR, None, str(error))
             return Executed(CheckOutcome.ENVIRONMENT_ERROR, None, str(error), Fault.SETUP)
         except (SandboxError, ValueError, OSError) as error:
             with contextlib.suppress(OSError):
@@ -99,6 +107,8 @@ class ContainerRunner:
                 limit_line(definition.timeout_seconds),
                 Fault.TIMED_OUT,
             )
+        if finished.lowered_kill:
+            return Executed(CheckOutcome.ENVIRONMENT_ERROR, status, finished.killed())
         if finished.oom_killed:
             return Executed(CheckOutcome.FAILED, status, finished.killed())
         if status in SIGNALS:

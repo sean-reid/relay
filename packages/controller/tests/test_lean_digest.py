@@ -27,6 +27,7 @@ from relay_controller import (
     lean_container,
     lean_digest,
     lean_steps,
+    sandbox_memory,
     sandbox_tree,
 )
 from relay_controller.check_result import Executed
@@ -696,6 +697,17 @@ def standing_digest(tmp_path: Path, **options: Any) -> str | None:
     return digest
 
 
+@pytest.fixture(autouse=True)
+def roomy_machine(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A machine that gives every container its environment's own figure, so the digest holds
+    what the settings say and not what this machine can spare."""
+    meminfo = tmp_path_factory.mktemp("machine") / "meminfo"
+    meminfo.write_text("MemTotal: 134217728 kB\n", encoding="ascii")
+    monkeypatch.setattr(sandbox_memory, "MEMINFO", meminfo)
+
+
 @pytest.mark.parametrize("options", SANDBOX_SETTINGS.values(), ids=SANDBOX_SETTINGS.keys())
 def test_every_setting_of_the_sandbox_changes_the_digest(
     tmp_path: Path, options: dict[str, Any]
@@ -767,7 +779,7 @@ PINNED_MODULES = (
     sandbox_tree,
 )
 PINNED_FUNCTIONS = (docker, module_path, held_landing)
-SOURCES_PINNED = {1: "5c4bb4dde23b21ab3be62e5f54c3122920f96ea442121527e29acee16054aa30"}
+SOURCES_PINNED = {1: "5a5749b0ff26c1723b3c120593829c0020272fdb13babcd99c3a83f167565b73"}
 
 
 def _sources() -> str:

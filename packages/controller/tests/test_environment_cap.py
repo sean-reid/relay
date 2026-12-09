@@ -15,6 +15,7 @@ from relay_controller.candidate_scan import CandidateScan
 from relay_controller.container import SandboxError
 from relay_controller.enduring import ENVIRONMENT_ERROR_LIMIT, environment_error
 from relay_controller.local import carry
+from relay_controller.sandbox_memory import GIB, limit_for
 from relay_controller.scripted import Script as Scripted
 from relay_controller.scripted import ScriptedWorker, Step
 from relay_controller.workspace import Workspace
@@ -195,6 +196,31 @@ def test_a_lean_environment_error_counts_like_a_command_checks(
     assert all(environment_error(a) for a in attempts)
     assert {c.outcome for a in attempts for c in a.checks} >= {CheckOutcome.ENVIRONMENT_ERROR}
     assert [q.task_id for q in store.questions(run_id) if q.pending] == ["even-add"]
+
+
+def test_a_lean_build_the_lowered_limit_keeps_killing_is_capped_and_never_the_proofs_fault(
+    store: LocalStore, repo: Repo
+) -> None:
+    run_id = submit_lean_proof(repo, store)
+    limit = limit_for("10g", 8 * GIB)
+    killed = Script(status=137, oom=True, limit=limit, phase=True)
+    runner = runner_for(FakeSandbox(killed))
+    ticking = Ticking()
+    for _ in range(LIMIT):
+        ticking.wait(HOUR2)
+        carry(*seam(store), run_id, Proving, ticking, runner=runner, scripted=True, enduring=True)
+    (found,) = [t for t in store.tasks(run_id) if t.task_id == "even-add"]
+    assert (found.attempts, found.state) == (LIMIT, TaskState.BLOCKED)
+    attempts = store.attempts(run_id, "even-add")
+    assert all(environment_error(a) for a in attempts)
+    outcomes = {
+        c.outcome for a in attempts for c in a.checks if c.outcome is not CheckOutcome.NOT_RUN
+    }
+    assert outcomes == {CheckOutcome.ENVIRONMENT_ERROR}
+    assert limit.line() in attempts[-1].detail
+    (asked,) = [q for q in store.questions(run_id) if q.pending]
+    assert limit.line() in asked.text
+    assert "help" not in asked.text
 
 
 def test_a_sandbox_that_failed_is_not_an_environment_error_and_keeps_retrying(

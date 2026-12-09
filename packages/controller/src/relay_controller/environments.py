@@ -236,13 +236,12 @@ def note_of(name: str, installed: Installed | None = None) -> str:
     if spec is None:
         return note
     limit = limit_now(spec.memory, docker)
-    if not limit.lowered or limit.machine is None:
+    if not limit.lowered:
         return note
-    given = (
-        f"limited to {shown(limit.applied)} here, because this machine has "
-        f"{shown(limit.machine)} and the environment is usually given {shown(limit.wanted)}"
-    )
-    return FIGURE.sub(given, note, count=1)
+    given, found = FIGURE.subn(f"limited to {shown(limit.applied)} here", note, count=1)
+    if not found:
+        raise ValueError(f"the note of environment {name} has no memory figure to replace")
+    return given
 
 
 _UNSET: Any = object()
