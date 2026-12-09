@@ -1,6 +1,7 @@
 """What a new user sees: every command is listed, each with a line that says what it is for."""
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -21,6 +22,12 @@ def test_every_command_is_listed_with_its_summary_in_the_order_they_are_needed()
     places = [text.index(f" {name} {line}") for name, line in help_text.SUMMARIES.items()]
     assert places == sorted(places)
     assert len(main.app.registered_commands) == len(help_text.SUMMARIES)
+
+
+def test_the_readme_lists_the_same_commands_with_the_same_words() -> None:
+    readme = (Path(__file__).resolve().parents[3] / "README.md").read_text()
+    rows = re.findall(r"^\| `relay-cloud (\w+)` \| (.+) \|$", readme, re.MULTILINE)
+    assert rows == list(help_text.SUMMARIES.items())
 
 
 @pytest.mark.parametrize("name", ["up", "update", "module", "finish"])

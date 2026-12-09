@@ -34,7 +34,7 @@
 <main id="top">
 <section class="title">
 <h1>Hand off the work.<br>Come back to a pull request.</h1>
-<p class="abstract">Relay runs coding tasks and Lean proofs that you&rsquo;ve already scoped, without you watching. Each task is worked by an agent in a sealed container, under a budget, and nothing counts as done until separate checks pass.</p>
+<p class="abstract">Relay runs coding tasks and Lean proofs that you&rsquo;ve already scoped, without you watching. Each task is worked by an agent in a container that can reach only the model, under a budget, and nothing counts as done until separate checks pass.</p>
 </section>
 <figure id="fig-1">
 <div class="wide"><svg viewBox="0 0 960 262" role="img" aria-label="A handoff is submitted. For each task an agent works in a sandbox and its commit goes to checks in fresh containers. A failure returns to the agent with what went wrong. When every task has passed, all checks run on the combined result, and the run can open a pull request for you to review and merge.">
@@ -91,11 +91,11 @@
 
 <section id="sandbox"><h2><span>2</span>The sandbox and the gateway</h2>
 <div class="cols"><div>
-<p>The agent can run any command it likes, so the container is what limits it. It gets a copy of your files and one network port, which leads to the gateway. There&rsquo;s no other way out.</p>
+<p>The agent can run any command it likes, so the container is what limits it. It gets a copy of your files and one network port, which leads to the gateway. It has no other network access.</p>
 <p>The real API key stays with the gateway. The agent holds a token that works for one attempt and one model, and it&rsquo;s revoked when the attempt ends.</p>
 </div><aside><p>Nothing can be downloaded during a task, so a project&rsquo;s dependencies have to be in the repository.</p></aside></div>
 <figure id="fig-2">
-<div class="wide"><svg viewBox="0 0 960 402" role="img" aria-label="The agent runs in a sealed container on the worker machine. Its only connection is one port to the gateway, which holds the real API key and forwards allowed requests to the model provider. The internet, GitHub and cloud credentials cannot be reached. Files come back through a filter, and relay makes the commit outside the sandbox.">
+<div class="wide"><svg viewBox="0 0 960 402" role="img" aria-label="The agent runs in a container on the worker machine. Its only connection is one port to the gateway, which holds the real API key and forwards allowed requests to the model provider. The internet, GitHub and cloud credentials cannot be reached. Files come back through a filter, and relay makes the commit outside the sandbox.">
 <rect class="f " x="1" y="12" width="738" height="378" rx="3"/><text class="fl" x="15" y="35">Worker machine</text>
 <rect class="seal" x="28" y="62" width="262" height="196" rx="3"/>
 <rect class="b " x="54" y="92" width="210" height="136" rx="2"/><text class="t" x="159" y="131" text-anchor="middle">Agent</text><text class="s" x="159" y="149" text-anchor="middle">a copy of your files, no .git</text><text class="s" x="159" y="166" text-anchor="middle">read-only system</text><text class="s" x="159" y="183" text-anchor="middle">no privileges</text><text class="s" x="159" y="200" text-anchor="middle">a token for this attempt only</text>
@@ -122,7 +122,7 @@
 <path class="x" d="M311 260L323 272M323 260L311 272"/>
 <text class="s n" x="340" y="288" text-anchor="start">no route to anything else</text>
 </svg></div>
-<div class="tall"><svg viewBox="0 0 340 588" role="img" aria-label="The agent runs in a sealed container on the worker machine. Its only connection is one port to the gateway, which holds the real API key and forwards allowed requests to the model provider. The internet, GitHub and cloud credentials cannot be reached. Files come back through a filter, and relay makes the commit outside the sandbox.">
+<div class="tall"><svg viewBox="0 0 340 588" role="img" aria-label="The agent runs in a container on the worker machine. Its only connection is one port to the gateway, which holds the real API key and forwards allowed requests to the model provider. The internet, GitHub and cloud credentials cannot be reached. Files come back through a filter, and relay makes the commit outside the sandbox.">
 <rect class="f " x="1" y="1" width="338" height="520" rx="3"/><text class="fl" x="15" y="24">Worker machine</text>
 <rect class="seal" x="36" y="40" width="268" height="168" rx="3"/>
 <text class="fl2" x="170" y="59" text-anchor="middle">Sandbox container</text>
@@ -351,10 +351,16 @@
 <div class="cmd"><pre tabindex="0"><code>git clone https://github.com/sean-reid/relay
 cd relay
 uv sync
-uv run relay-worker images build
 mkdir -p ~/.claude/skills
 ln -s "$PWD/skills/handoff" ~/.claude/skills/</code></pre></div>
-</div><aside><p>In AWS the run starts by itself. On your own machine, you start it with <code>relay-worker run</code>.</p><p>The Lean image is the slow one to build, because it includes all of Mathlib.</p></aside></div></section>
+<h3>Run it in your own AWS account</h3>
+<div class="cmd"><pre tabindex="0"><code>uv run relay-cloud up</code></pre></div>
+<p>It asks a few questions, shows everything it will create and what that costs, and waits for your yes. When it&rsquo;s done, you have a dashboard, and you can close your laptop while relay works.</p>
+<p><b>Already using Terraform or OpenTofu?</b> Get a module block for your own stack:</p>
+<div class="cmd"><pre tabindex="0"><code>uv run relay-cloud module</code></pre></div>
+<p>Paste it in and apply it as usual, then run <code>uv run relay-cloud finish</code>.</p>
+<p><a href="https://github.com/sean-reid/relay#run-it-in-aws">Updating, removing and other options</a></p>
+</div><aside><p>In AWS the run starts by itself. On your own machine, you start it with <code>relay-worker run</code>.</p></aside></div></section>
 </main>
 <footer><p>Relay is open source under the MIT license. Made by <a href="https://seanre.id">Sean Reid</a>.</p></footer>
 </body>
