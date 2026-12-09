@@ -5,12 +5,14 @@ import threading
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from older_release import OldAcceptanceManifest
 from pydantic import ValidationError
 
 from bundle_fixture import COMMIT, Bundle, submit_stored
 from relay_domain.events import Actor, ActorKind
 from relay_domain.hashing import manifest_hash
 from relay_domain.states import RunState
+from relay_store import verify
 from relay_store.claims import Claim
 from relay_store.errors import IdempotencyConflictError, StoreError, UnknownRunError, UploadError
 from relay_store.local import LEFTOVER_SECONDS, LocalStore
@@ -345,18 +347,18 @@ def test_old_leftovers_are_swept_and_fresh_ones_are_not(store: LocalStore, bundl
     assert store.existing("key-1", run.input_revision) == run
 
 
-def test_a_check_field_the_release_does_not_know_is_refused_at_upload(
-    store: LocalStore, bundle: Bundle
+def test_a_store_from_before_the_theorem_field_refuses_a_challenge_that_names_a_theorem(
+    store: LocalStore, bundle: Bundle, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """What a store of an older release does with the theorem a challenge names."""
     checks = json.loads(bundle.files["acceptance.json"])
-    checks["checks"][0]["theorem_name"] = "t"
+    challenge = next(item for item in checks["checks"] if item["adapter"] == "lean_challenge")
+    challenge["theorem"] = "t"
     bundle.files["acceptance.json"] = json.dumps(checks).encode()
+    monkeypatch.setattr(verify, "AcceptanceManifest", OldAcceptanceManifest)
     with pytest.raises(UploadError) as refused:
         store.finalize(bundle.upload(store))
-    assert refused.value.problems[0] == (
-        "acceptance.json: checks.0.theorem_name: Extra inputs are not permitted"
-    )
+    assert refused.value.problems[0].startswith("acceptance.json: checks.")
+    assert refused.value.problems[0].endswith(".theorem: Extra inputs are not permitted")
 
 
 def test_a_theorem_on_a_check_that_is_not_a_challenge_is_refused_at_upload(

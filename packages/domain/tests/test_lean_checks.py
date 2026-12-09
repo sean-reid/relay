@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 import yaml
+from older_release import OldAcceptanceManifest
 from pydantic import ValidationError
 
 from relay_domain.acceptance import AcceptanceManifest, CheckDefinition, bundle_problems
@@ -98,12 +99,20 @@ def test_a_theorem_name_is_one_word_of_bounded_length(theorem: str) -> None:
         CheckDefinition.model_validate(check(checks, "proof-statement") | {"theorem": theorem})
 
 
-def test_a_field_this_release_does_not_know_is_refused_as_an_older_release_refuses_theorem() -> (
-    None
-):
+def test_a_release_from_before_the_theorem_field_refuses_a_challenge_that_names_a_theorem() -> None:
     _, checks = load()
-    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        CheckDefinition.model_validate(check(checks, "proof-statement") | {"theorem_name": "t"})
+    assert check(checks, "proof-statement")["theorem"] == "even_add_even"
+    with pytest.raises(ValidationError) as refused:
+        OldAcceptanceManifest.model_validate(checks)
+    (found,) = refused.value.errors()
+    assert found["type"] == "extra_forbidden"
+    assert [str(part) for part in found["loc"]][-1] == "theorem"
+
+
+def test_the_same_release_reads_a_challenge_that_names_none() -> None:
+    _, checks = load()
+    del check(checks, "proof-statement")["theorem"]
+    assert OldAcceptanceManifest.model_validate(checks)
 
 
 def test_a_command_check_names_no_proof_file() -> None:
