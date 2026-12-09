@@ -17,7 +17,7 @@ RUN set -eu; \
 RUN XDG_CONFIG_HOME=/usr/local/etc go telemetry off
 
 RUN pip install --no-cache-dir claude-agent-sdk==0.2.189 \
-    && chmod 0711 "$(python -c 'import claude_agent_sdk as c, pathlib; print(pathlib.Path(c.__file__).parent / "_bundled" / "claude")')" \
+    && chmod 0711 /usr/local/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude \
     && useradd --uid 1000 --create-home --shell /bin/sh sandbox \
     && mkdir /work \
     && chown sandbox:sandbox /work
