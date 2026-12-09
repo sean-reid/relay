@@ -188,7 +188,8 @@ class _Tunnel:
                 sink.write(data)
                 await sink.drain()
         except (OSError, TimeoutError):
-            return
+            if time.monotonic() >= self.deadline:
+                self.tally.stopped.append("time")
 
 
 @contextlib.contextmanager
