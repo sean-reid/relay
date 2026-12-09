@@ -81,14 +81,16 @@ GO_NOTE = (
 
 RUST_NOTE = (
     "Rust 1.100.1 (cargo, clippy, rustfmt), cc and Python 3.12 are on PATH; "
-    "there is no make, git or pandoc. Use cargo build and cargo test. There is "
-    "no network, and nothing can be installed or fetched: dependencies must already be in "
-    "vendor/, and a missing one fails the build. CARGO_HOME, CARGO_NET_OFFLINE, "
+    "there is no make, git or pandoc. Use cargo build and cargo test. No "
+    "network, and nothing can be installed or fetched: dependencies must already be in "
+    "the vendor directory the repository's .cargo/config.toml names. A crate whose build "
+    "script needs a system library, pkg-config, cmake or a download fails. CARGO_HOME, "
+    "CARGO_NET_OFFLINE, "
     "CARGO_TARGET_DIR, CARGO_INCREMENTAL and CARGO_BUILD_JOBS are set; leave them alone. The "
     "root filesystem is read-only. You can write in the tree, where your task allows, and in "
     "/tmp (1 GB) and /home/sandbox (256 MB), which start empty and are discarded when the "
     "attempt ends; target goes in /tmp/target, and building into target/ in the tree throws the "
-    "whole attempt away. Memory, counting what you put in /tmp and home, is limited to 3 GB. "
+    "whole attempt away. Memory, counting /tmp and home, is limited to 3 GB. "
     "The tree has no .git."
 )
 

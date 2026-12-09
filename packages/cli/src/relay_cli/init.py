@@ -23,6 +23,7 @@ from relay_cli.init_files import (
     inside,
     install_scripts,
     looks_python,
+    rust_lock,
     rust_protected,
     tracked_file,
     typescript_inputs_missing,
@@ -273,13 +274,20 @@ def _protection(
 
 
 def _vendoring(spec: HandoffSpec, repo: Path) -> list[str]:
-    """A warning for each Rust task when the commit gives cargo no vendored source to read."""
+    """A warning for each Rust task when the commit gives cargo no vendored source to read and
+    relay has no usable Cargo.lock to install the crates from."""
     if vendors_crates_io(repo):
         return []
+    lock = rust_lock(repo)
+    if lock == "":
+        return []
+    where = (
+        "has no Cargo.lock" if lock is None else f"has a Cargo.lock relay cannot install: {lock}"
+    )
     return [
         f"task {task.id} runs in rust@1.100, but .cargo/config.toml at the pinned commit does not "
-        "replace crates-io with a vendor directory, so cargo cannot find a dependency offline "
-        "and the worker cannot add the file"
+        f"replace crates-io with a vendor directory and the commit {where}, so cargo cannot find a "
+        "dependency offline and the worker cannot add either"
         for task in spec.tasks
         if task.language == "rust"
     ]

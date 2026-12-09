@@ -18,6 +18,7 @@ from relay_controller.deps_go import GO
 from relay_controller.deps_node import NODE
 from relay_controller.deps_proxy import Egress
 from relay_controller.deps_python import PYTHON
+from relay_controller.deps_rust import RUST
 from relay_controller.deps_types import (
     MAX_MORE,
     Chosen,
@@ -37,7 +38,7 @@ from relay_controller.environments import Sandboxes
 
 __all__ = ["Dependencies", "DependencyError", "DependencyOutageError", "Installed"]
 
-ECOSYSTEMS = (PYTHON, NODE, GO)
+ECOSYSTEMS = (PYTHON, NODE, GO, RUST)
 CACHE_BYTES = 4 << 30
 TIMEOUT_LIMIT = 3
 WORKER_PLATFORM = "linux/aarch64"

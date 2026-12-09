@@ -9,6 +9,8 @@ from pathlib import Path
 from pydantic import TypeAdapter, ValidationError
 
 from relay_cli.source import looks_secret
+from relay_domain import cargo_lock
+from relay_domain.cargo_lock import LockError
 from relay_domain.identifiers import RelativeGlob, RelativePath
 from relay_store.gitio import git
 
@@ -248,6 +250,19 @@ def vendors_crates_io(repo: Path) -> bool:
         except (UnicodeDecodeError, tomllib.TOMLDecodeError, KeyError, TypeError):
             return False
     return False
+
+
+def rust_lock(repo: Path) -> str | None:
+    """None when the commit has no Cargo.lock, an empty string when relay can install the crates
+    it lists or has none to install, else what stops it."""
+    raw = tracked_file(repo, "Cargo.lock")
+    if raw is None:
+        return None
+    try:
+        cargo_lock.read(raw)
+    except LockError as error:
+        return str(error)
+    return ""
 
 
 def inside(spec_path: Path, name: str, what: str, kind: str) -> tuple[Path | None, str | None]:
