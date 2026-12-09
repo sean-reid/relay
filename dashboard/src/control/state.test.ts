@@ -220,7 +220,7 @@ describe("the store switch", () => {
   it("stops promising next month once the month has turned", () => {
     const since = "2026-11-28T10:00:00Z";
     expect(monthLine(since, Date.parse("2026-12-01T00:00:00Z"))).toBe(
-      "The model spending limit for November 2026 was reached and the month has turned. The loop lifts this pause on its next check. Finished work is still published.",
+      "The model spending limit for November 2026 was reached and the month has turned. The loop lifts this pause on its next check if the limit funds a request, and otherwise keeps it until the loop is started again with a larger limit. Finished work is still published.",
     );
     expect(monthLine(since, Date.parse("2026-11-30T23:59:59Z"))).toContain("until next month");
     const later = Date.parse("2027-01-02T00:00:00Z");
