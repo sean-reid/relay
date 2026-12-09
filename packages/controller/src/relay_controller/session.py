@@ -52,6 +52,15 @@ class ControllerError(Exception):
     pass
 
 
+class RetryError(ControllerError):
+    """A step that failed for a reason that goes away. `notice` is what the owner is told, in
+    plain words, instead of the name of the exception."""
+
+    def __init__(self, message: str, notice: str) -> None:
+        super().__init__(message)
+        self.notice = notice
+
+
 class Merged(NamedTuple):
     head: str
     onto: str

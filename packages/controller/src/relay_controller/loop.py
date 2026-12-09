@@ -32,7 +32,7 @@ from relay_controller.loop_view import Viewer, reached_publishing
 from relay_controller.notices import Notice, Notifier
 from relay_controller.notifying import Telling
 from relay_controller.publisher import Done, Late, Outcome, Publisher, Retry, RetryAfter, Stuck
-from relay_controller.session import ControllerError
+from relay_controller.session import ControllerError, RetryError
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
 from relay_domain.control import Wanted
@@ -572,7 +572,12 @@ class _Loop:
             failures = self.state.step_failed(
                 control_key(run.run_id) if controlling else run.run_id, now
             )
-            what = CONTROL_REASON if controlling else f"{STEP_REASON} ({type(error).__name__})"
+            noticed = error.notice if isinstance(error, RetryError) else ""
+            what = (
+                CONTROL_REASON
+                if controlling
+                else noticed or f"{STEP_REASON} ({type(error).__name__})"
+            )
             text = f": {error}" if isinstance(error, ControllerError) else ""
             self.say(f"loop: run {run.run_id} failed {failures.count} times; {what}{text}")
             if notice_due(failures.count, 0):

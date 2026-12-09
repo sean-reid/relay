@@ -28,6 +28,7 @@ from relay_controller.session import (
     HELD,
     HOLDER,
     ControllerError,
+    RetryError,
     run_branch,
 )
 from relay_controller.stopped import DEPENDANT_CANCELLED
@@ -179,6 +180,8 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             return self._move_run(
                 RunState.FAILED, f"held-out files would reach the worker: {'; '.join(conflicts)}"
             )
+        if self._expiring():
+            return self._carry_tasks()
         try:
             with self.installs() as installed:
                 self.bind(installed)
@@ -186,7 +189,19 @@ class _Session(Stopping, Enduring, Combining, Questioning):
         except DependencyError as error:
             return self._move_run(RunState.FAILED, refused(error))
         except DependencyOutageError as error:
-            raise ControllerError(f"dependencies could not be fetched: {error}") from error
+            raise RetryError(
+                f"dependencies could not be fetched: {error}", error.notice()
+            ) from error
+
+    def _expiring(self) -> bool:
+        """Whether the run is past its deadline with work to stop, which needs no packages, so an
+        outage of the registry cannot keep a run alive past it."""
+        stored = {record.task_id: record for record in self.records.tasks(self.run_id)}
+        if len(stored) < len(self.manifest.tasks):
+            return self._past_deadline()
+        if all(record.state is TaskState.ACCEPTED for record in stored.values()):
+            return False
+        return self._stopped_for_deadline() or self._past_deadline()
 
     def _carry_tasks(self) -> RunRecord:
         self._warn_if_identity_changed()
