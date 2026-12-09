@@ -107,24 +107,53 @@ class Cache:
     def _lock(self, name: str) -> Path:
         return self.root / "locks" / name
 
-    @contextlib.contextmanager
-    def _held(self, name: str, mode: int, *, wait: float = 0.0) -> Iterator[bool]:
-        descriptor = os.open(self._lock(name), os.O_RDWR | os.O_CREAT, 0o600)
-        deadline = time.monotonic() + wait
-        got = False
+    def _same(self, descriptor: int, name: str) -> bool:
+        """Whether the lock file `name` is still the file `descriptor` has open: a prune unlinks
+        the files of an entry it removes, and a lock taken on the old file excludes nobody."""
         try:
+            return os.fstat(descriptor).st_ino == os.stat(self._lock(name)).st_ino
+        except FileNotFoundError:
+            return False
+
+    @contextlib.contextmanager
+    def _held(
+        self, name: str, mode: int, *, wait: float = 0.0, create: bool = True
+    ) -> Iterator[bool]:
+        """Hold the flock `mode` on the lock file `name` for the block, and say whether it was
+        got within `wait` seconds. With `create` false a lock file that does not exist is held by
+        nobody, and the answer is yes without making one."""
+        deadline = time.monotonic() + wait
+        descriptor: int | None = None
+        got = False
+        while True:
+            try:
+                flags = os.O_RDWR | (os.O_CREAT if create else 0)
+                descriptor = os.open(self._lock(name), flags, 0o600)
+            except FileNotFoundError:
+                got = True
+                break
+            locked = False
             while True:
                 try:
                     fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
-                    got = True
+                    locked = True
                     break
                 except BlockingIOError:
                     if time.monotonic() >= deadline:
                         break
                     time.sleep(POLL_SECONDS)
+            if not locked:
+                break
+            if self._same(descriptor, name):
+                got = True
+                break
+            os.close(descriptor)
+            descriptor = None
+        try:
             yield got
         finally:
-            os.close(descriptor)
+            if descriptor is not None:
+                os.close(descriptor)
 
     @contextlib.contextmanager
     def using(self, key: str) -> Iterator[dict[str, Any] | None]:
@@ -262,11 +291,11 @@ class Cache:
         fit `max_bytes`. Builds whose builder is gone are removed too. Returns entries removed."""
         for old in (self.root / "tmp").iterdir():
             key = old.name.split(".")[0]
-            with self._held(f"{key}.build", fcntl.LOCK_EX) as free:
+            with self._held(f"{key}.build", fcntl.LOCK_EX, create=False) as free:
                 if free:
                     _remove(old)
         for old in (self.root / "trash").iterdir():
-            with self._held(f"{old.name.split('.')[0]}.use", fcntl.LOCK_EX) as free:
+            with self._held(f"{old.name.split('.')[0]}.use", fcntl.LOCK_EX, create=False) as free:
                 if free:
                     _remove(old)
         sizes: list[tuple[float, str, int]] = []
@@ -302,7 +331,7 @@ class Cache:
     def _forget(self, key: str) -> None:
         """Remove the lock files of a key whose entry is gone. The caller holds its use lock, and
         the build and timeout files go only when no build of the key is running."""
-        with self._held(f"{key}.build", fcntl.LOCK_EX) as idle:
+        with self._held(f"{key}.build", fcntl.LOCK_EX, create=False) as idle:
             if idle:
                 for name in ("timeouts", "build"):
                     self._lock(f"{key}.{name}").unlink(missing_ok=True)

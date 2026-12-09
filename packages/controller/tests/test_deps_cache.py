@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import os
 import signal
 import subprocess
@@ -336,3 +337,94 @@ def test_a_prune_that_loses_a_race_for_an_entry_skips_it(
     monkeypatch.undo()
     assert not Cache(tmp_path).entry(KEY).exists()
     assert Cache(tmp_path).entry(OTHER).exists()
+
+
+HOLDER = """
+import sys, time
+from pathlib import Path
+from relay_controller.deps_cache import Cache
+cache = Cache(Path(sys.argv[1]))
+key, kind = sys.argv[2], sys.argv[3]
+print("asking", flush=True)
+if kind == "use":
+    with cache.using(key):
+        print("holding", flush=True)
+        sys.stdin.readline()
+else:
+    with cache.building(key):
+        print("holding", flush=True)
+        sys.stdin.readline()
+"""
+
+
+def holder(tmp_path: Path, kind: str) -> subprocess.Popen[str]:
+    return subprocess.Popen(
+        [sys.executable, "-c", HOLDER, str(tmp_path), KEY, kind],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize("kind", ["use", "build"])
+def test_a_lock_file_unlinked_under_a_waiting_process_still_excludes_it_from_the_next_taker(
+    tmp_path: Path, kind: str
+) -> None:
+    cache = Cache(tmp_path)
+    suffix = "use" if kind == "use" else "build"
+    mode = fcntl.LOCK_EX
+    child: subprocess.Popen[str] | None = None
+    with cache._held(f"{KEY}.{suffix}", mode) as got:
+        assert got
+        child = holder(tmp_path, kind)
+        assert child.stdout is not None
+        assert child.stdout.readline().strip() == "asking"
+        time.sleep(1.0)
+        (tmp_path / "locks" / f"{KEY}.{suffix}").unlink()
+    try:
+        assert child.stdout.readline().strip() == "holding"
+        with cache._held(f"{KEY}.{suffix}", fcntl.LOCK_EX) as free:
+            assert not free
+    finally:
+        assert child.stdin is not None
+        child.stdin.write("\n")
+        child.stdin.flush()
+        child.wait(30)
+
+
+def test_two_builders_in_two_processes_never_hold_a_build_lock_together_across_a_prune(
+    tmp_path: Path,
+) -> None:
+    cache = Cache(tmp_path, max_bytes=5)
+    made(cache, KEY, size=10)
+    first = holder(tmp_path, "build")
+    assert first.stdout is not None
+    assert first.stdout.readline().strip() == "asking"
+    assert first.stdout.readline().strip() == "holding"
+    assert Cache(tmp_path, max_bytes=5).prune() == 1
+    second = holder(tmp_path, "build")
+    assert second.stdout is not None
+    assert second.stdout.readline().strip() == "asking"
+    time.sleep(1.0)
+    assert second.poll() is None
+    for child in (first, second):
+        assert child.stdin is not None
+    first.stdin.write("\n")  # type: ignore[union-attr]
+    first.stdin.flush()  # type: ignore[union-attr]
+    assert second.stdout.readline().strip() == "holding"
+    second.stdin.write("\n")  # type: ignore[union-attr]
+    second.stdin.flush()  # type: ignore[union-attr]
+    first.wait(30)
+    second.wait(30)
+
+
+def test_pruning_makes_no_lock_files_for_keys_that_are_only_in_the_trash(tmp_path: Path) -> None:
+    cache = Cache(tmp_path)
+    made(cache, KEY)
+    cache.discard(KEY)
+    for path in (tmp_path / "locks").iterdir():
+        path.unlink()
+    assert list((tmp_path / "trash").iterdir())
+    cache.prune()
+    assert not list((tmp_path / "trash").iterdir())
+    assert not list((tmp_path / "locks").iterdir())
