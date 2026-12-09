@@ -171,6 +171,9 @@ DEAD = report(("a", True), ("b", False))
         (("**",), True),
         (("go.mod", "**/*_test.go"), True),
         (("*_test.go",), False),
+        (("**/?_test.go",), False),
+        (("**/??_test.go",), False),
+        (("**/[a-z]*_test.go",), False),
         (("pkg/**",), False),
         (("**/api_test.go",), False),
         (("**/[a-m]*_test.go",), False),
@@ -214,4 +217,20 @@ def test_a_report_only_warns_when_the_module_is_unknown(tmp_path: Path) -> None:
 def test_a_report_only_warns_when_a_test_file_cannot_be_read(tmp_path: Path) -> None:
     tree = tree_with(tmp_path, RUNNING)
     (tree / "a" / "odd_test.go").write_bytes(b"\xff\xfe package a\n")
+    assert fatal(tmp_path, tree, DEAD, PROTECTED) is False
+
+
+def test_a_report_only_warns_when_a_test_file_is_a_link(tmp_path: Path) -> None:
+    tree = tree_with(tmp_path, RUNNING)
+    (tree / "elsewhere.go").write_text("package a\n")
+    (tree / "a" / "linked_test.go").symlink_to(tree / "elsewhere.go")
+    assert fatal(tmp_path, tree, DEAD, PROTECTED) is False
+
+
+def test_a_report_only_warns_when_the_walk_passes_its_caps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = tree_with(tmp_path, RUNNING)
+    assert fatal(tmp_path, tree, DEAD, PROTECTED) is True
+    monkeypatch.setattr("relay_controller.expected_go.MAX_ENTRIES", 1)
     assert fatal(tmp_path, tree, DEAD, PROTECTED) is False

@@ -32,7 +32,7 @@ PASS_LINE = re.compile(r"PASS$", re.MULTILINE)
 TEST_PROBES = tuple(
     f"{directory}{name}_test.go"
     for directory in ("", "a/", "a/b/c/d/")
-    for name in ("a", "m", "z", "A", "Z", "0", "9")
+    for name in ("a", "m", "z", "A", "Z", "0", "9", "ab", "a_b", "ab.cd", "x" * 60)
 )
 
 

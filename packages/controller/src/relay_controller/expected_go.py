@@ -1,9 +1,10 @@
 """The tests `go test` runs, read from trusted `_test.go` files without running Go."""
 
+import os
 import posixpath
 from collections.abc import Collection, Sequence
 
-from relay_controller.expected_files import ExpectedTest, Reader, Trust
+from relay_controller.expected_files import MAX_DEPTH, MAX_ENTRIES, ExpectedTest, Reader, Trust
 
 KNOWN_OS = frozenset(
     [
@@ -358,9 +359,28 @@ def early_exit_packages(
     return frozenset(trusted), frozenset(writable)
 
 
+def _unseen_tests(root: str) -> bool:
+    """Whether a `_test.go` entry of the tree is one the reader cannot see: a link, or one past
+    the caps of the walk."""
+    entries = 0
+    for here, directories, names in os.walk(root):
+        directories[:] = [name for name in directories if not _skipped(name)]
+        entries += len(directories) + len(names)
+        depth = here[len(root) :].count(os.sep)
+        if entries > MAX_ENTRIES or depth > MAX_DEPTH:
+            return True
+        for name in names:
+            linked = os.path.islink(os.path.join(here, name))
+            if linked and name.endswith("_test.go") and name[0] not in "._":
+                return True
+    return False
+
+
 def unreadable_tests(reader: Reader, landed: Collection[str] = ()) -> bool:
     """Whether a `_test.go` file the go tool would read cannot be read here, so a `TestMain`
-    in it would go unseen."""
+    in it would go unseen: one that is a link, past the caps of the walk, too big or not UTF-8."""
+    if _unseen_tests(str(reader.root)):
+        return True
     seen = reader.walk(_skipped)
     for path in [*seen, *(path for path in landed if path not in seen)]:
         name = path.rpartition("/")[2]
