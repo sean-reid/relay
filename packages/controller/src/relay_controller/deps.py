@@ -14,6 +14,7 @@ from pathlib import Path
 from relay_controller.container import DockerSandbox
 from relay_controller.deps_build import Builder
 from relay_controller.deps_cache import FORMAT, TREE, Cache
+from relay_controller.deps_node import NODE
 from relay_controller.deps_proxy import Egress
 from relay_controller.deps_python import PYTHON
 from relay_controller.deps_types import (
@@ -90,7 +91,7 @@ class Dependencies:
     def __init__(
         self,
         root: Path,
-        ecosystems: Iterable[Ecosystem] = (PYTHON,),
+        ecosystems: Iterable[Ecosystem] = (PYTHON, NODE),
         egress: Mapping[str, Egress] | None = None,
         max_bytes: int = CACHE_BYTES,
     ) -> None:
