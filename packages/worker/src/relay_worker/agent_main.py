@@ -30,17 +30,32 @@ EARLIER_ATTEMPTS = "earlier-attempts"
 TOKEN_FILE = "attempt-token"
 KEY_VARIABLE = "RELAY_ATTEMPT_KEY"
 PR_SET_DUMPABLE = 4
-LAUNCHER = """#!{python}
+SUID_DUMPABLE = "/proc/sys/fs/suid_dumpable"
+UNISOLATED = "RELAY_UNISOLATED_CLI"
+LAUNCHER = """#!{python} -I
 import os
 import sys
 
-key = os.environ.pop("{variable}").encode()
+CLI = {cli!r}
+if {enforce!r}:
+    if os.access(CLI, os.R_OK):
+        sys.exit(f"refusing to start: the CLI at {{CLI}} is readable, so its process is dumpable")
+    try:
+        with open({dumpable!r}) as handle:
+            loose = handle.read().strip() == "1"
+    except OSError:
+        loose = False
+    if loose:
+        sys.exit("refusing to start: fs.suid_dumpable is 1, so the CLI process is dumpable")
+key = os.environ.pop({variable!r}, "").encode()
+if not key:
+    sys.exit("refusing to start: no key reached the launcher")
 reader, writer = os.pipe()
 os.write(writer, key)
 os.close(writer)
 os.set_inheritable(reader, True)
 os.environ["CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR"] = str(reader)
-os.execv({cli!r}, [{cli!r}, *sys.argv[1:]])
+os.execv(CLI, [CLI, *sys.argv[1:]])
 """
 KEPT_TEXT = 8000
 OUTPUT_LIMIT = "max_tokens"
@@ -183,14 +198,26 @@ def sdk_env(token: str, url: str, assignment: dict[str, Any], config_dir: str) -
     }
 
 
-def launcher(directory: str) -> str:
-    """A program the SDK starts in place of the CLI. It moves the key from its environment into
-    a pipe the CLI reads at start, so no process the CLI starts has the key in its environment
-    or in an open descriptor."""
-    cli = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
+def launcher(
+    directory: str,
+    cli: str | None = None,
+    dumpable: str = SUID_DUMPABLE,
+    enforce: bool | None = None,
+) -> str:
+    """A program the SDK starts in place of the CLI. It refuses to start a CLI file it can read,
+    or on a host where fs.suid_dumpable is 1, since either makes the CLI's process dumpable. It
+    moves the key from its environment into a pipe; the CLI holds the read end until it reads to
+    EOF at start, so no process the CLI starts finds the key in its environment or a descriptor."""
+    found = cli or str(Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude")
     path = Path(directory, "cli")
     path.write_text(
-        LAUNCHER.format(python=sys.executable, variable=KEY_VARIABLE, cli=str(cli)),
+        LAUNCHER.format(
+            python=sys.executable,
+            variable=KEY_VARIABLE,
+            cli=found,
+            dumpable=dumpable,
+            enforce=UNISOLATED not in os.environ if enforce is None else enforce,
+        ),
         encoding="utf-8",
     )
     path.chmod(0o700)

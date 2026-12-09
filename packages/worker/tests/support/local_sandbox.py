@@ -68,6 +68,7 @@ class LocalSandbox:
                 "PATH": os.environ["PATH"],
                 "RELAY_IN": str(inbox),
                 "RELAY_OUT": str(out),
+                "RELAY_UNISOLATED_CLI": "1",
             }
             if gateway_port is not None:
                 process_env["RELAY_GATEWAY_URL"] = f"http://127.0.0.1:{gateway_port}"

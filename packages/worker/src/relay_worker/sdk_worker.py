@@ -381,16 +381,23 @@ class SdkWorker:
             if assignment.dependencies and isinstance(sandboxes, Sandboxes):
                 sandboxes = sandboxes.bound(assignment.dependencies)
             sandbox = sandbox_of(sandboxes, task.environment)
-            status = sandbox.run(
-                [*_runner(assignment), f"{IN_DIR}/agent_main.py"],
-                assignment.tree,
-                env={},
-                files={"agent_main.py": AGENT_MAIN, "assignment.json": inbox / "assignment.json"},
-                out=out,
-                gateway_port=self._gateway.port,
-                timeout_seconds=self._timeout,
-                log=Path(facts["log"]),
-            )
+            try:
+                status = sandbox.run(
+                    [*_runner(assignment), f"{IN_DIR}/agent_main.py"],
+                    assignment.tree,
+                    env={},
+                    files={
+                        "agent_main.py": AGENT_MAIN,
+                        "assignment.json": inbox / "assignment.json",
+                    },
+                    out=out,
+                    gateway_port=self._gateway.port,
+                    timeout_seconds=self._timeout,
+                    log=Path(facts["log"]),
+                )
+            finally:
+                with suppress(FileNotFoundError):
+                    (out / TOKEN_FILE).unlink()
             facts["exit_status"] = status
             facts["timed_out"] = status is None
             session = _session(out)
