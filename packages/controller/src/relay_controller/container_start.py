@@ -96,25 +96,34 @@ def _open_log(log: Path, failed: threading.Event) -> Iterator[BinaryIO]:
             failed.set()
 
 
+def _kill(client: subprocess.Popen[bytes], name: str) -> None:
+    docker("kill", name, check=False)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        client.wait(timeout=60)
+
+
 def _wait(
     client: subprocess.Popen[bytes], name: str, timeout_seconds: float, watch: Watch | None
 ) -> tuple[bool, str]:
     """Wait for the client to end: whether the time ran out, and the reason a watch gave."""
+    if watch is None:
+        try:
+            client.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            _kill(client, name)
+            return True, ""
+        return False, ""
     deadline = time.monotonic() + timeout_seconds
-    while True:
-        left = deadline - time.monotonic()
-        reason = ""
-        if left > 0:
-            try:
-                client.wait(timeout=left if watch is None else min(left, watch.interval))
-                return False, ""
-            except subprocess.TimeoutExpired:
-                reason = "" if watch is None else watch.check()
-        if left <= 0 or reason:
-            docker("kill", name, check=False)
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                client.wait(timeout=60)
-            return left <= 0, reason
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            client.wait(timeout=min(left, watch.interval))
+            return False, ""
+        except subprocess.TimeoutExpired:
+            if reason := watch.check():
+                _kill(client, name)
+                return False, reason
+    _kill(client, name)
+    return True, ""
 
 
 def start(
