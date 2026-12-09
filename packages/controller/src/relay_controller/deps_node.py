@@ -5,12 +5,20 @@ import binascii
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import urlsplit
 
-from relay_controller.deps_types import Chosen, DependencyError, Ecosystem, Resolved, Step
+from relay_controller import deps_node_run
+from relay_controller.deps_types import (
+    Chosen,
+    DependencyError,
+    Ecosystem,
+    FetchContext,
+    Resolved,
+    Step,
+)
 
 REGISTRY = "registry.npmjs.org"
 MOUNT = "/opt/relay-node"
@@ -318,47 +326,71 @@ def parse(lock: bytes, manifest: Mapping[str, Any] | None = None) -> Resolved:
     return render(entries(lock, manifest))
 
 
-def _workspace_manifests(lock: bytes, files: Mapping[str, bytes]) -> None:
-    data = json.loads(lock)
-    packages = data["packages"]
-    for item in entries(lock):
+def _lock_in(files: Mapping[str, bytes]) -> bytes | None:
+    return next((files[name] for name in LOCKS if name in files), None)
+
+
+def _linked_paths(found: list[dict[str, Any]]) -> list[str]:
+    return sorted({e["link"] for e in found if "link" in e})
+
+
+def _workspace_manifests(
+    lock: bytes, found: list[dict[str, Any]], files: Mapping[str, bytes]
+) -> None:
+    packages = json.loads(lock)["packages"]
+    for item in found:
         target = item.get("link")
-        raw = files.get(f"{target}/package.json") if target else None
-        if raw is not None and target in packages:
-            where = f"{target}/package.json"
-            _same_specs(_read_json(raw, where, MAX_MANIFEST_BYTES), packages[target], where, where)
+        if target is None:
+            continue
+        where = f"{target}/package.json"
+        if where not in files:
+            raise DependencyError(
+                f"{item['name']} links to {target}, which has no package.json in the commit"
+            )
+        _same_specs(
+            _read_json(files[where], where, MAX_MANIFEST_BYTES), packages[target], where, where
+        )
 
 
 def _has_dependencies(manifest: Mapping[str, Any]) -> bool:
     return any(isinstance(manifest.get(f), dict) and manifest[f] for f in FIELDS)
 
 
-def choose(files: Mapping[str, bytes]) -> Chosen | None:
+def more(files: Mapping[str, bytes], tracked: Callable[[], Sequence[str]]) -> tuple[str, ...]:
+    """The package.json of each folder the lock links into node_modules."""
+    lock = _lock_in(files)
+    if lock is None:
+        return ()
+    try:
+        return tuple(f"{target}/package.json" for target in _linked_paths(entries(lock)))
+    except DependencyError:
+        return ()
+
+
+def choose(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> Chosen | None:
     """The lock to use: npm-shrinkwrap.json, else package-lock.json, with package.json. A
     committed .npm-cache is used as it is, and a repo with no lock is left alone."""
-    if COMMITTED in files:
+    if committed(COMMITTED):
         return None
-    present = [name for name in LOCKS if name in files]
+    lock = _lock_in(files)
     raw_manifest = files.get("package.json")
-    if not present:
+    if lock is None:
         others = [name for name in OTHER_LOCKS if name in files]
         if others and raw_manifest is not None:
             manifest = _read_json(raw_manifest, "package.json", MAX_MANIFEST_BYTES)
             if _has_dependencies(manifest):
-                tool = OTHER_LOCKS[others[0]]
                 raise DependencyError(
                     f"{others[0]} is committed, and relay installs from package-lock.json "
                     f"only; run npm install --package-lock-only and commit it, or stop "
-                    f"using {tool} for this repository"
+                    f"using {OTHER_LOCKS[others[0]]} for this repository"
                 )
         return None
     if raw_manifest is None:
-        raise DependencyError(f"{present[0]} is committed without package.json")
+        raise DependencyError("a lock is committed without package.json")
     manifest = _read_json(raw_manifest, "package.json", MAX_MANIFEST_BYTES)
-    lock = files[present[0]]
-    resolved = parse(lock, manifest)
-    _workspace_manifests(lock, files)
-    return Chosen("npm", text=resolved.text, lock=lock)
+    found = entries(lock, manifest)
+    _workspace_manifests(lock, found, files)
+    return Chosen("npm", text=render(found).text, lock=lock)
 
 
 def resolve(chosen: Chosen, text: str) -> Resolved:
@@ -385,22 +417,92 @@ def install(resolved: Resolved) -> Step:
     )
 
 
+def _digest(path: Path, algorithm: str) -> bytes:
+    hasher = deps_node_run.ALGORITHMS[algorithm]()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1 << 20):
+            hasher.update(chunk)
+    return hasher.digest()
+
+
+def verify(resolved: Resolved, fetched: Path) -> int:
+    """Check every file of `fetched` on the host: a plain tarball of the list, named as the
+    fetch names it, whose hash is the lock's. Return how many came."""
+    listed = {
+        deps_node_run.file_name(e): e
+        for e in map(json.loads, resolved.text.splitlines())
+        if "url" in e
+    }
+    count = 0
+    for path in sorted(fetched.rglob("*")):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise DependencyError(f"{path.name} is not a plain file")
+        if path.is_dir():
+            raise DependencyError(f"{path.relative_to(fetched)} is a folder in the download")
+        entry = listed.get(path.name) if path.parent == fetched else None
+        if entry is None:
+            raise DependencyError(f"{path.relative_to(fetched)} is not a tarball the lock lists")
+        algorithm, digest = deps_node_run.expected(entry["integrity"])
+        if _digest(path, algorithm) != digest:
+            raise DependencyError(
+                f"the download does not match the hash in the lock: {entry['name']}@{entry['version']}"
+            )
+        count += 1
+    return count
+
+
+def _tail(text: str, lines: int = 6) -> str:
+    kept = [line.strip() for line in text.strip().splitlines() if line.strip()][-lines:]
+    return " | ".join(kept)
+
+
+def fetch_failed(text: str, context: FetchContext) -> NoReturn:
+    if context.refused:
+        raise DependencyError(
+            f"a download was refused: {context.refused[0]} is not one of {', '.join(context.hosts)}"
+        )
+    raise DependencyError(f"the fetch failed: {_tail(text)}")
+
+
+def install_failed(text: str) -> NoReturn:
+    said = next((x for x in text.splitlines() if x.startswith("relay-install:")), "")
+    if said:
+        raise DependencyError(said.removeprefix("relay-install:").strip())
+    raise DependencyError(f"the install failed: {_tail(text)}")
+
+
+def oversize(fetched: Path, total: int) -> str:
+    found = sorted(((p.stat().st_size, p.name) for p in fetched.glob("*.tgz")), reverse=True)
+    largest = ", ".join(
+        f"{name.rsplit('-', 1)[0]} ({size / 1e6:.0f} MB)" for size, name in found[:3]
+    )
+    return f"{total / 1e6:.0f} MB; the largest are {largest}"
+
+
 NOTE = (
     "node_modules holds the {count} packages the committed lock lists, the dev dependencies "
-    "included, linked in from a read-only copy installed before your attempt from the lock at the "
-    "commit this run started from. Only the tarballs for linux and this machine's cpu were "
-    "fetched, from registry.npmjs.org, each checked against the lock's integrity hash, and no "
-    "install script or other package code ran. You cannot add or change packages: changing "
-    "package-lock.json or package.json in the tree changes nothing installed. The directories "
-    "under node_modules are links into the read-only copy, so do not write inside a package; "
-    "node_modules itself is yours to write caches in, and is discarded when the attempt ends."
+    "included. They were installed before your attempt from the lock at the commit this run "
+    "started from, from the registry's tarballs, each checked against the lock's integrity hash; "
+    "no install script and no other package code ran, so a package that needs its install script "
+    "to work does not. Only the packages for linux and this machine's cpu are there. You cannot "
+    "add or change packages: changing package-lock.json or package.json in the tree changes "
+    "nothing installed. Each folder under node_modules is a link into a read-only copy, so do "
+    "not write inside a package; node_modules itself is yours to write caches in, and is "
+    "discarded when the attempt ends. Node 26.14.0 (node, npm, npx) and Python 3.12 are on "
+    "PATH; there is no compiler, make, git or pandoc. There is no network. CI, NO_COLOR, "
+    "NODE_OPTIONS, NPM_CONFIG_CACHE, NPM_CONFIG_OFFLINE, NPM_CONFIG_IGNORE_SCRIPTS, "
+    "NPM_CONFIG_UPDATE_NOTIFIER, NPM_CONFIG_FUND and NPM_CONFIG_AUDIT are set; leave them alone. "
+    "The root filesystem is read-only. You can write in the tree, where your task allows, and in "
+    "/tmp (512 MB) and /home/sandbox (256 MB), which start empty and are discarded when the "
+    "attempt ends. Memory, counting what you put in /tmp and home, is limited to 2 GB. The tree "
+    "has no .git."
 )
 
 
 NODE = Ecosystem(
     name="node",
     environments=frozenset({"node@26"}),
-    reads=(COMMITTED, "package.json", *LOCKS, *OTHER_LOCKS),
+    reads=("package.json", *LOCKS, *OTHER_LOCKS),
     hosts=(REGISTRY,),
     mount=MOUNT,
     path_dirs=("node_modules/.bin",),
@@ -409,5 +511,11 @@ NODE = Ecosystem(
     resolve=resolve,
     fetch=fetch,
     install=install,
+    verify=verify,
+    fetch_failed=fetch_failed,
+    install_failed=install_failed,
+    oversize=oversize,
     note=NOTE,
+    more=more,
+    setup=("sh", "-c", SETUP),
 )

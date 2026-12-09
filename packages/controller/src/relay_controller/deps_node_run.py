@@ -23,7 +23,9 @@ from pathlib import Path
 from typing import Any
 
 LIST = "/relay/in/list.jsonl"
-TARBALLS = "/relay/wheels"
+TARBALLS = "/relay/fetched"
+REFUSED = 3
+OUTAGE = 4
 WORKERS = 6
 ATTEMPTS = 3
 MAX_TARBALL_BYTES = 256 << 20
@@ -69,7 +71,11 @@ def entries() -> list[dict[str, Any]]:
 
 
 def file_name(entry: dict[str, Any]) -> str:
-    return hashlib.sha256(entry["path"].encode()).hexdigest() + ".tgz"
+    """A name for the tarball of `entry` that is unique per path and tells a person which
+    package it is."""
+    stamp = hashlib.sha256(entry["path"].encode()).hexdigest()[:16]
+    label = f"{entry['name'].replace('/', '+')[:80]}@{entry['version'][:40]}"
+    return f"{label}-{stamp}.tgz"
 
 
 def expected(integrity: str) -> tuple[str, bytes]:
@@ -83,9 +89,11 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def download(entry: dict[str, Any], target: Path) -> int:
-    """Fetch the tarball of `entry` into `target`, hashing as it arrives. Raises RefusalError for a
-    body that does not match its integrity, and OSError for anything a retry may fix."""
+    """Fetch the tarball of `entry` into `target`, hashing as it arrives. Raises RefusalError for
+    a body that does not match its integrity or an answer no retry changes, and OSError for
+    anything a retry may fix."""
     algorithm, digest = expected(entry["integrity"])
+    label = f"{entry['name']}@{entry['version']}"
     opener = urllib.request.build_opener(NoRedirect)
     request = urllib.request.Request(entry["url"], headers={"User-Agent": "relay-deps"})
     hasher = ALGORITHMS[algorithm]()
@@ -96,22 +104,27 @@ def download(entry: dict[str, Any], target: Path) -> int:
             while chunk := response.read(CHUNK):
                 size += len(chunk)
                 if size > MAX_TARBALL_BYTES:
-                    raise RefusalError(f"{entry['name']}@{entry['version']} is over the size limit")
+                    raise RefusalError(f"{label} is over {MAX_TARBALL_BYTES >> 20} MiB")
                 hasher.update(chunk)
                 out.write(chunk)
     except urllib.error.HTTPError as error:
         temporary.unlink(missing_ok=True)
         if error.code in (429, 500, 502, 503, 504):
-            raise OSError(f"HTTP error {error.code} for {entry['url']}") from error
-        raise RefusalError(
-            f"HTTP error {error.code} for {entry['name']}@{entry['version']}"
-        ) from error
+            raise OSError(f"the registry answered {error.code} for {label}") from error
+        if error.code == 404:
+            raise RefusalError(f"{label} is not on the registry") from error
+        raise RefusalError(f"the registry answered {error.code} for {label}") from error
+    except OSError as error:
+        temporary.unlink(missing_ok=True)
+        if "Tunnel connection failed" in str(error):
+            raise RefusalError(f"the download of {label} was refused by the proxy") from error
+        raise
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
     if hasher.digest() != digest:
         temporary.unlink(missing_ok=True)
-        raise RefusalError(f"MISMATCH {entry['name']}=={entry['version']} from {entry['url']}")
+        raise RefusalError(f"the download does not match the hash in the lock: {label}")
     temporary.rename(target)
     return size
 
@@ -124,22 +137,20 @@ def fetch_one(entry: dict[str, Any], folder: Path) -> int:
         except OSError as error:
             if attempt == ATTEMPTS - 1:
                 raise
-            print(f"relay-fetch: retrying {entry['name']}: {error}", flush=True)
+            print(f"retrying {entry['name']}: {error}", flush=True)
             time.sleep(1 + attempt * 2)
     raise AssertionError("unreachable")
 
 
-def attempt(entry: dict[str, Any], folder: Path) -> tuple[str, str, int]:
-    """(kind, text, bytes) for one tarball: kind is "" when it arrived, "mismatch" or "error"."""
+def attempt(entry: dict[str, Any], folder: Path) -> tuple[int, str, int]:
+    """(status, text, bytes) for one tarball: 0 when it arrived, REFUSED for what the lock's
+    author must fix, OUTAGE for what a retry may fix."""
     try:
-        return "", "", fetch_one(entry, folder)
+        return 0, "", fetch_one(entry, folder)
     except RefusalError as error:
-        text = str(error)
-        if text.startswith("MISMATCH "):
-            return "mismatch", text[9:], 0
-        return "error", text, 0
+        return REFUSED, str(error), 0
     except OSError as error:
-        return "error", f"{entry['name']}@{entry['version']}: {error}", 0
+        return OUTAGE, f"{entry['name']}@{entry['version']}: {error}", 0
 
 
 def fetch() -> int:
@@ -149,21 +160,18 @@ def fetch() -> int:
     todo = [e for e in listed if wanted(e, where)]
     with ThreadPoolExecutor(WORKERS) as pool:
         results = list(pool.map(lambda e: attempt(e, folder), todo))
-    errors = [text for kind, text, _ in results if kind == "error"]
-    if errors:
-        print(f"relay-fetch: {errors[0]}", file=sys.stderr)
-        return 1
-    mismatched = sorted(text for kind, text, _ in results if kind == "mismatch")
-    if mismatched:
-        print("THESE PACKAGES DO NOT MATCH THE HASHES in the lock:", file=sys.stderr)
-        for line in mismatched:
-            print(f"    {line}", file=sys.stderr)
-        return 1
+    for status, label in ((REFUSED, "relay-fetch: refused "), (OUTAGE, "relay-fetch: ")):
+        for found, text, _ in results:
+            if found == status:
+                print(label + text, file=sys.stderr)
+                return status
     total = sum(size for _, _, size in results)
     if total > MAX_TOTAL_BYTES:
-        print(f"relay-fetch: the tarballs come to {total >> 20} MiB", file=sys.stderr)
-        return 1
-    print(f"relay-fetch: {len(todo)} tarballs, {total} bytes, {len(listed) - len(todo)} skipped")
+        print(
+            f"relay-fetch: refused {total >> 20} MiB of tarballs is over the limit", file=sys.stderr
+        )
+        return REFUSED
+    print(f"{len(todo)} tarballs, {total} bytes, {len(listed) - len(todo)} for other platforms")
     return 0
 
 

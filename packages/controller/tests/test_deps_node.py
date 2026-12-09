@@ -17,10 +17,14 @@ from typing import Any
 import pytest
 
 from relay_controller import deps_node, deps_node_run
-from relay_controller.deps_node import NODE, choose, entries, parse
-from relay_controller.deps_types import DependencyError
+from relay_controller.deps_node import NODE, entries, parse
+from relay_controller.deps_types import DependencyError, FetchContext
 
 REGISTRY = "https://registry.npmjs.org"
+
+
+def choose(found: Any, cached: tuple[str, ...] = ()) -> Any:
+    return deps_node.choose(found, lambda path: path in cached)
 
 
 def integrity(data: bytes = b"x", algorithm: str = "sha512") -> str:
@@ -203,7 +207,7 @@ def test_another_package_manager_is_refused_only_when_there_is_no_npm_lock_and_t
 def test_no_lock_and_a_committed_cache_leave_the_repo_alone() -> None:
     assert choose({"package.json": b'{"dependencies": {"a": "1"}}'}) is None
     assert choose({}) is None
-    assert choose(files(GOOD, GOOD_ROOT, extra={".npm-cache": b""})) is None
+    assert choose(files(GOOD, GOOD_ROOT), cached=(".npm-cache",)) is None
 
 
 def test_a_lock_or_manifest_that_is_not_json_or_too_large_is_refused() -> None:
@@ -598,8 +602,11 @@ def test_a_body_that_does_not_match_the_lock_is_not_kept_and_is_named(
     run_list(
         sandbox, registry, {"node_modules/left-pad": locked("", "left-pad", "1.0.0", good)}, {}
     )
-    assert deps_node_run.fetch() == 1
-    assert "DO NOT MATCH THE HASHES" in capsys.readouterr().err
+    assert deps_node_run.fetch() == deps_node_run.REFUSED
+    assert (
+        "refused the download does not match the hash in the lock: left-pad@1.0.0"
+        in capsys.readouterr().err
+    )
     assert list(sandbox[1].iterdir()) == []
 
 
@@ -631,14 +638,19 @@ def test_an_install_names_the_package_whose_archive_climbs_out(
 
 
 @pytest.mark.parametrize(
-    ("code", "words"),
-    [(404, "HTTP error 404 for left-pad@1.0.0"), (302, "HTTP error 302"), (503, "HTTP error 503")],
+    ("code", "status", "words"),
+    [
+        (404, 3, "refused left-pad@1.0.0 is not on the registry"),
+        (302, 3, "refused the registry answered 302 for left-pad@1.0.0"),
+        (503, 4, "the registry answered 503 for left-pad@1.0.0"),
+    ],
 )
 def test_a_registry_that_errors_or_redirects_fails_the_fetch_with_the_package_named(
     sandbox: tuple[Path, Path, Path],
     registry: Registry,
     capsys: pytest.CaptureFixture[str],
     code: int,
+    status: int,
     words: str,
 ) -> None:
     data = package_tar({"index.js": b"1"})
@@ -647,7 +659,7 @@ def test_a_registry_that_errors_or_redirects_fails_the_fetch_with_the_package_na
     )
     registry.tarballs = {}
     registry.fail = {"/left-pad/-/left-pad-1.0.0.tgz": code}
-    assert deps_node_run.fetch() == 1
+    assert deps_node_run.fetch() == status
     assert words in capsys.readouterr().err
     if code == 503:
         assert len(registry.requests) == deps_node_run.ATTEMPTS
@@ -661,14 +673,14 @@ def test_a_tarball_over_the_size_limit_is_refused_while_it_downloads(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    data = package_tar({"index.js": b"x" * 5000})
+    data = package_tar({"index.js": os.urandom(3 << 20)})
     registry.tarballs = {"/left-pad/-/left-pad-1.0.0.tgz": data}
     run_list(
         sandbox, registry, {"node_modules/left-pad": locked("", "left-pad", "1.0.0", data)}, {}
     )
-    monkeypatch.setattr(deps_node_run, "MAX_TARBALL_BYTES", 100)
-    assert deps_node_run.fetch() == 1
-    assert "over the size limit" in capsys.readouterr().err
+    monkeypatch.setattr(deps_node_run, "MAX_TARBALL_BYTES", 2 << 20)
+    assert deps_node_run.fetch() == deps_node_run.REFUSED
+    assert "refused left-pad@1.0.0 is over 2 MiB" in capsys.readouterr().err
     assert list(sandbox[1].iterdir()) == []
 
 
@@ -683,3 +695,88 @@ def test_the_containers_are_given_the_list_and_the_program_and_nothing_from_the_
         assert step.argv[:3] == ("python", "-I", "/relay/in/run.py")
         assert not step.env
     assert NODE.hosts == ("registry.npmjs.org",)
+
+
+WORKSPACE = {
+    "node_modules/a": {"resolved": "packages/a", "link": True},
+    "packages/a": {"version": "1.0.0"},
+}
+
+
+def test_a_link_to_a_folder_with_no_package_json_in_the_commit_is_refused() -> None:
+    with pytest.raises(DependencyError, match=r"a links to packages/a, which has no package\.json"):
+        choose(files(WORKSPACE))
+
+
+def test_more_names_the_manifest_of_each_linked_folder() -> None:
+    found = files(WORKSPACE)
+    assert deps_node.more(found, lambda: ()) == ("packages/a/package.json",)
+    assert deps_node.more({"package.json": b"{}"}, lambda: ()) == ()
+    assert deps_node.more({"package-lock.json": b"{nope"}, lambda: ()) == ()
+
+
+def fetched(tmp_path: Path, tarballs: dict[str, bytes]) -> tuple[Any, Path]:
+    packages = {
+        f"node_modules/{name}": locked("", name, "1.0.0", data) for name, data in tarballs.items()
+    }
+    resolved = parse(lock(packages))
+    folder = tmp_path / "fetched"
+    folder.mkdir()
+    for line in resolved.text.splitlines():
+        entry = json.loads(line)
+        (folder / deps_node_run.file_name(entry)).write_bytes(tarballs[entry["name"]])
+    return resolved, folder
+
+
+def test_verify_counts_the_tarballs_that_match_the_lock(tmp_path: Path) -> None:
+    resolved, folder = fetched(
+        tmp_path, {"a": package_tar({"i": b"1"}), "b": package_tar({"i": b"2"})}
+    )
+    assert deps_node.verify(resolved, folder) == 2
+
+
+@pytest.mark.parametrize("fault", ["changed", "extra", "folder", "link", "nested", "part"])
+def test_verify_refuses_a_download_that_holds_more_or_less_than_the_lock_says(
+    tmp_path: Path, fault: str
+) -> None:
+    resolved, folder = fetched(tmp_path, {"a": package_tar({"i": b"1"})})
+    first = next(folder.iterdir())
+    if fault == "changed":
+        first.write_bytes(package_tar({"i": b"evil"}))
+    elif fault == "extra":
+        (folder / "other.tgz").write_bytes(b"x")
+    elif fault == "folder":
+        (folder / "dir").mkdir()
+    elif fault == "link":
+        (folder / "link.tgz").symlink_to(first)
+    elif fault == "nested":
+        (folder / "dir").mkdir()
+        (folder / "dir" / first.name).write_bytes(first.read_bytes())
+    else:
+        (folder / (first.name + ".part")).write_bytes(b"x")
+    with pytest.raises(DependencyError):
+        deps_node.verify(resolved, folder)
+
+
+def test_a_failed_install_says_what_the_program_said_and_a_failed_fetch_names_a_refused_host(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(DependencyError, match=r"^left-pad@1\.0\.0: the archive path"):
+        deps_node.install_failed("noise\nrelay-install: left-pad@1.0.0: the archive path 'x'\n")
+    with pytest.raises(DependencyError, match="the install failed: boom"):
+        deps_node.install_failed("boom")
+    context = FetchContext(["evil.test:443"], "linux/aarch64", ("registry.npmjs.org",), {}, str)
+    with pytest.raises(DependencyError, match=r"evil\.test:443 is not one of registry\.npmjs\.org"):
+        deps_node.fetch_failed("", context)
+
+
+def test_oversize_names_the_largest_tarballs(tmp_path: Path) -> None:
+    _, folder = fetched(tmp_path, {"a": b"x" * 3000, "b": b"x" * 1000})
+    assert deps_node.oversize(folder, 4000).startswith("0 MB; the largest are a@1.0.0 (0 MB)")
+
+
+def test_the_ecosystem_replaces_the_environments_setup_and_keeps_its_variables() -> None:
+    assert NODE.setup == ("sh", "-c", deps_node.SETUP)
+    assert NODE.variables == {}
+    assert NODE.path_dirs == ("node_modules/.bin",)
+    assert NODE.note.format(count=3).startswith("node_modules holds the 3 packages")
