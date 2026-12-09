@@ -430,8 +430,14 @@ def test_a_caution_on_a_passing_guard_reaches_the_record_and_the_review_screen(
     )
     guard["caution"] = said
     proof.write_text(json.dumps(document))
+    code, output = scope(out, proof)
+    assert code == 1
+    assert "needs schema 3.1" in output
+    document["schema_version"] = "3.1"
+    proof.write_text(json.dumps(document))
     assert scope(out, proof)[0] == 0
     record = json.loads((out / SCOPING_FILE).read_text())
+    assert record["schema_version"] == "1.1"
     kept = next(c for t in record["tasks"] for c in t["checks"] if c["id"] == "still-builds")
     assert kept["caution"] == said
     assert agentctl("prepare", str(out), "--repo", str(repo.root))[0] == 0
@@ -455,3 +461,13 @@ def test_a_check_that_did_not_fail_as_a_check_may_carry_a_caution() -> None:
         ScopedCheck.model_validate(
             fields | {"classification": "fails", "strength": "strong", "exit_status": 1}
         )
+
+
+def test_a_record_without_a_caution_keeps_the_older_schema(
+    made: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    out, proof = made
+    proof.write_text(prove(out, capsys)[1])
+    assert json.loads(proof.read_text())["schema_version"] == "3.0"
+    assert scope(out, proof)[0] == 0
+    assert json.loads((out / SCOPING_FILE).read_text())["schema_version"] == "1.0"

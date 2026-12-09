@@ -6,12 +6,14 @@ from dataclasses import dataclass, field
 from relay_controller.prove_classify import Kind, clipped
 from relay_controller.prove_expected import Expectation
 from relay_domain.proof import (
+    PROOF_CAUTION_VERSION,
     PROOF_SCHEMA_VERSION,
     ProofCheck,
     ProofDocument,
     ProofTask,
     Runner,
     Strength,
+    cautioned,
 )
 
 LOCAL_NOTE = (
@@ -77,8 +79,10 @@ def _caution(line: CheckLine) -> str | None:
 
 
 def document(report: Report) -> ProofDocument:
+    """The proof document: schema 3.1 only when a check that does not fail carries a caution."""
+    newer = any(cautioned(line.classification.value, _caution(line)) for line in report.lines)
     return ProofDocument(
-        schema_version=PROOF_SCHEMA_VERSION,
+        schema_version=PROOF_CAUTION_VERSION if newer else PROOF_SCHEMA_VERSION,
         commit=report.commit,
         acceptance_sha256=report.acceptance_sha256,
         manifest_sha256=report.manifest_sha256,

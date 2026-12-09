@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import Field, StringConstraints, field_validator, model_validator
 
 from relay_domain.acceptance import AcceptanceManifest, CheckAdapter
 from relay_domain.base import Contract
@@ -19,7 +19,9 @@ from relay_domain.money import Usd
 from relay_domain.routes import SMALL_CODE, STANDARD_CODE, TOP_CODE
 
 PROOF_SCHEMA_VERSION = "3.0"
+PROOF_CAUTION_VERSION = "3.1"
 SCOPING_SCHEMA_VERSION = "1.0"
+SCOPING_CAUTION_VERSION = "1.1"
 SCOPING_FILE = "attachments/scoping.json"
 SCOPING_MAX_BYTES = 256 * 1024
 TEXT_CHARS = 300
@@ -45,6 +47,30 @@ Tier = Literal["small", "standard", "top"]
 ChosenBy = Literal["owner", "default", "advice"]
 Text = Annotated[str, StringConstraints(max_length=TEXT_CHARS, pattern=r"^[^\x00-\x1f\x7f]*$")]
 ExitStatus = Annotated[int, Field(ge=-255, le=255)]
+
+
+def cautioned(classification: str, caution: str | None) -> bool:
+    """Whether a check carries a caution although it does not fail, which only the newer schema
+    versions hold."""
+    return caution is not None and classification != "fails"
+
+
+def _known_version(value: object, known: tuple[str, ...]) -> object:
+    """`value` when it is a version this code reads; a version after the last one it knows is
+    said to be newer, not corrupt."""
+    if value in known:
+        return value
+    try:
+        wanted = tuple(int(part) for part in str(value).split("."))
+        latest = tuple(int(part) for part in known[-1].split("."))
+    except ValueError:
+        return value
+    if wanted > latest:
+        raise ValueError(
+            f"schema_version {value} is a newer format than this version of relay reads; "
+            "update relay and run it again"
+        )
+    return value
 
 
 def _allowed(classification: str, guard: bool) -> set[Strength]:
@@ -121,7 +147,7 @@ class ProofTask(Contract):
 class ProofDocument(Contract):
     """What `relay-controller prove --json` prints, and `agentctl scope` reads."""
 
-    schema_version: Literal["3.0"]
+    schema_version: Literal["3.0", "3.1"]
     commit: CommitId
     acceptance_sha256: Sha256
     manifest_sha256: Sha256
@@ -130,8 +156,21 @@ class ProofDocument(Contract):
     runner: Runner | None = None
     tasks: tuple[ProofTask, ...] = Field(min_length=1, max_length=MAX_TASKS)
 
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def _readable(cls, value: object) -> object:
+        return _known_version(value, ("3.0", "3.1"))
+
     @model_validator(mode="after")
     def _agree(self) -> Self:
+        if self.schema_version == "3.0" and any(
+            cautioned(check.classification, check.caution)
+            for task in self.tasks
+            for check in task.checks
+        ):
+            raise ValueError(
+                f"a caution on a check that does not fail needs schema {PROOF_CAUTION_VERSION}"
+            )
         ids = [task.id for task in self.tasks]
         if len(set(ids)) != len(ids):
             raise ValueError("the proof lists a task twice")
@@ -181,15 +220,28 @@ class ScopedTask(Contract):
 class ScopingRecord(Contract):
     """`attachments/scoping.json`: how a handoff was scoped and what proving it found."""
 
-    schema_version: Literal["1.0"]
+    schema_version: Literal["1.0", "1.1"]
     commit: CommitId
     acceptance_sha256: Sha256
     manifest_sha256: Sha256
     proven: bool
     tasks: tuple[ScopedTask, ...] = Field(min_length=1, max_length=MAX_TASKS)
 
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def _readable(cls, value: object) -> object:
+        return _known_version(value, ("1.0", "1.1"))
+
     @model_validator(mode="after")
     def _unique(self) -> Self:
+        if self.schema_version == "1.0" and any(
+            cautioned(check.classification, check.caution)
+            for task in self.tasks
+            for check in task.checks
+        ):
+            raise ValueError(
+                f"a caution on a check that does not fail needs schema {SCOPING_CAUTION_VERSION}"
+            )
         ids = [task.id for task in self.tasks]
         if len(set(ids)) != len(ids):
             raise ValueError("the record lists a task twice")

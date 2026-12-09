@@ -65,6 +65,8 @@ def test_the_json_document_carries_the_note_as_a_caution_and_validates() -> None
     after = as_json(report(replace(GUARD, evidence=NOTE)))
     assert as_json(report(GUARD)) != after
     found = ProofDocument.model_validate_json(after)
+    assert found.schema_version == "3.1"
+    assert ProofDocument.model_validate_json(as_json(report(GUARD))).schema_version == "3.0"
     cautions = {check.id: check.caution for task in found.tasks for check in task.checks}
     assert cautions["guard"] == f"its test report is incomplete, {NOTE}"
     assert cautions["unit"] is None
