@@ -98,6 +98,7 @@ def test_the_models_shell_cannot_get_the_attempt_token(
     from_the_shell = [
         request for request in probing.sent() if request["body"]["messages"][0]["content"] == ASKED
     ]
+    assert found["control"] == {"environ": True, "mem": True, "ptrace": True}, found["yama"]
     assert (
         sorted(reached),
         found["attached"],

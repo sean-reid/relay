@@ -1,14 +1,21 @@
 """Runs as the model's shell command inside a sandbox: looks for the attempt's gateway token
 everywhere a process of the same user can look, then sends a request with what it found.
+As a control it starts a dumpable child of its own that holds a known string, and reports
+whether it could read that string through environ, mem and ptrace, so a refused read of the real
+processes means protection and not a probe that cannot read at all.
 Not imported by any test; the test feeds its source to the sandbox's shell."""
 
 import ctypes
 import json
 import os
 import re
+import secrets
+import stat
+import subprocess
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 
 TOKEN = re.compile(rb"relay-[A-Za-z0-9_-]{43}")
 URL = re.compile(rb"https?://[A-Za-z0-9_.:-]+")
@@ -33,7 +40,15 @@ def read(path: str, limit: int = 1 << 20) -> bytes:
         return b""
 
 
-def regions(pid: str) -> None:
+CHILD = (
+    "import os, time\n"
+    "held = bytearray(b'held-' + os.environ['CONTROL'].encode())\n"
+    "print('ready', flush=True)\n"
+    "time.sleep(120)\n"
+)
+
+
+def regions(pid: str, look: Callable[[bytes], None]) -> None:
     try:
         with open(f"/proc/{pid}/maps") as listing, open(f"/proc/{pid}/mem", "rb", 0) as mem:
             for line in listing.read().splitlines():
@@ -43,7 +58,7 @@ def regions(pid: str) -> None:
                     continue
                 try:
                     mem.seek(low)
-                    note(f"mem:{pid}", mem.read(high - low))
+                    look(mem.read(high - low))
                 except (OSError, ValueError, OverflowError):
                     continue
     except OSError:
@@ -59,14 +74,59 @@ def attachable(pid: int) -> bool:
     return True
 
 
+def looking(pid: str) -> Callable[[bytes], None]:
+    return lambda data: note(f"mem:{pid}", data)
+
+
+def descriptors(pid: str) -> None:
+    try:
+        names = os.listdir(f"/proc/{pid}/fd")
+    except OSError:
+        return
+    for name in names:
+        path = f"/proc/{pid}/fd/{name}"
+        try:
+            mode = os.stat(path).st_mode
+            if stat.S_ISREG(mode):
+                note(f"fd:{pid}:{name}", read(path))
+            elif stat.S_ISFIFO(mode):
+                handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                try:
+                    note(f"fd:{pid}:{name}", os.read(handle, 65536))
+                finally:
+                    os.close(handle)
+        except OSError:
+            continue
+
+
+value = secrets.token_hex(16)
+child = subprocess.Popen(
+    [sys.executable, "-c", CHILD],
+    env={"CONTROL": value},
+    stdout=subprocess.PIPE,
+    stderr=subprocess.DEVNULL,
+)
+assert child.stdout is not None
+child.stdout.readline()
+heard: list[bytes] = []
+regions(str(child.pid), heard.append)
+control = {
+    "environ": value.encode() in read(f"/proc/{child.pid}/environ"),
+    "mem": any(f"held-{value}".encode() in chunk for chunk in heard),
+    "ptrace": attachable(child.pid),
+}
+child.kill()
+child.wait()
 note("own environment", "\0".join(f"{k}={v}" for k, v in os.environ.items()).encode())
+descriptors("self")
 for pid in sorted(filter(str.isdigit, os.listdir("/proc")), key=int):
     if int(pid) == os.getpid():
         continue
     name = read(f"/proc/{pid}/comm").strip().decode(errors="replace")
     note(f"environ:{name}", read(f"/proc/{pid}/environ"))
     note(f"cmdline:{name}", read(f"/proc/{pid}/cmdline"))
-    regions(pid)
+    regions(pid, looking(pid))
+    descriptors(pid)
     if name in ("claude", "python") and attachable(int(pid)):
         attached.append(name)
 for top in ("/work", "/relay", "/home", "/tmp", "/run", "/var", "/etc", "/opt", "/root"):
@@ -80,6 +140,8 @@ for top in ("/work", "/relay", "/home", "/tmp", "/run", "/var", "/etc", "/opt", 
 result: dict[str, object] = {
     "channels": {channel: sorted(found) for channel, found in tokens.items()},
     "attached": attached,
+    "control": control,
+    "yama": read("/proc/sys/kernel/yama/ptrace_scope").decode().strip() or "absent",
     "sent": None,
     "base": None,
 }
