@@ -670,3 +670,16 @@ def test_a_tarball_over_the_size_limit_is_refused_while_it_downloads(
     assert deps_node_run.fetch() == 1
     assert "over the size limit" in capsys.readouterr().err
     assert list(sandbox[1].iterdir()) == []
+
+
+def test_the_containers_are_given_the_list_and_the_program_and_nothing_from_the_repo() -> None:
+    npmrc = b"registry=https://evil.test\nscript-shell=/tmp/x\n//evil.test/:_authToken=t"
+    chosen = choose(files(GOOD, GOOD_ROOT, extra={".npmrc": npmrc}))
+    assert chosen is not None
+    resolved = NODE.resolve(chosen, chosen.text or "")
+    for step in (NODE.fetch(resolved), NODE.install(resolved)):
+        assert sorted(step.files) == ["list.jsonl", "run.py"]
+        assert b"evil.test" not in step.files["list.jsonl"]
+        assert step.argv[:3] == ("python", "-I", "/relay/in/run.py")
+        assert not step.env
+    assert NODE.hosts == ("registry.npmjs.org",)
