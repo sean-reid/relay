@@ -75,6 +75,7 @@ class Manifest:
     """What a go.mod or go.work says that matters here."""
 
     path: str
+    module: str = ""
     go: tuple[int, int, int] | None = None
     requires: list[tuple[str, str]] = field(default_factory=list)
     excludes: set[tuple[str, str]] = field(default_factory=set)
@@ -153,7 +154,9 @@ def _manifest(name: str, raw: bytes) -> Manifest:
         raise DependencyError(f"{name} is not UTF-8 text") from error
     found = Manifest(name)
     for verb, args, where in _statements(text, name):
-        if verb == "go" and len(args) == 1:
+        if verb == "module" and len(args) == 1:
+            found.module = args[0]
+        elif verb == "go" and len(args) == 1:
             found.go = _release(GO_LINE.fullmatch(args[0]), args[0], where)
             _check_version(found.go, "go", name)
         elif verb == "require" and len(args) == 2:
@@ -243,6 +246,7 @@ def _wanted(
     """(module, version) to (zip hash or '-', go.mod hash) for everything the scope needs: an
     archive for each required module, and the go.mod of every other module go.sum names."""
     archives: set[tuple[str, str]] = set()
+    members = {item.module for item in scope} if workspace is not None else set()
     every: dict[tuple[str, str], str] = {}
     for item in scope:
         sums = own[item.path]
@@ -255,6 +259,8 @@ def _wanted(
         for module, version in item.requires:
             if (module, version) in item.excludes:
                 raise DependencyError(f"{item.path} requires {module} {version} and excludes it")
+            if module in members:
+                continue
             target = replaces.get((module, version)) or replaces.get((module, ""))
             if target is not None and _is_path(target[0]):
                 _local(target[2], target[0], module, committed)
@@ -362,11 +368,13 @@ def choose(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> Chos
     """The list a module cache is built from: every module the go.mod files that matter require,
     from go.sum, or nothing when the repository commits its dependencies in vendor/ or has none.
     Other go.mod files add what they can and never refuse."""
+    if committed("vendor"):
+        return None
     for name, raw in files.items():
         if len(raw) > MAX_FILE_BYTES:
             raise DependencyError(f"{name} is over {MAX_FILE_BYTES >> 20} MiB")
     scope, optional, workspace = _in_scope(files)
-    if committed("vendor") or any(committed(posixpath.dirname(m.path) + "/vendor") for m in scope):
+    if any(committed(posixpath.join(posixpath.dirname(m.path), "vendor")) for m in scope):
         return None
     wanted = _gather(scope, workspace, files, committed)
     for name in optional:
@@ -387,7 +395,12 @@ def choose(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> Chos
 
 def more(found: Mapping[str, bytes], tracked: Callable[[], Sequence[str]]) -> tuple[str, ...]:
     """The go.mod and go.sum files to read after the root's: a go.work's members, or else every
-    other module the commit tracks, nearest the root first."""
+    other module the commit tracks, nearest the root first. Nothing when the commit has a vendor
+    directory, which wins. Nested modules beyond the limit are left out; a workspace that is over
+    it, or a commit with no root module, is refused."""
+    paths = tracked()
+    if any(p.startswith("vendor/") for p in paths):
+        return ()
     if "go.work" in found:
         work = _manifest("go.work", found["go.work"])
         dirs: list[str] = []
@@ -396,19 +409,32 @@ def more(found: Mapping[str, bytes], tracked: Callable[[], Sequence[str]]) -> tu
                 dirs.append(posixpath.dirname(_member(directory)))
             except DependencyError:
                 continue
-        return tuple(
-            posixpath.join(d, name) if d else name for d in dirs for name in ("go.mod", "go.sum")
-        )
+        names = [posixpath.join(d, n) for d in dict.fromkeys(dirs) for n in ("go.mod", "go.sum")]
+        names = [n for n in names if n not in found]
+        if len(names) > MAX_MORE:
+            raise DependencyError(
+                f"go.work uses {len(dirs)} modules; relay reads the go.mod and go.sum of at most "
+                f"{MAX_MORE // 2}"
+            )
+        return tuple(names)
     nested = sorted(
         (
             p
-            for p in tracked()
+            for p in paths
             if posixpath.basename(p) == "go.mod" and p != "go.mod" and not _skipped(p)
         ),
         key=lambda p: (p.count("/"), p),
     )
-    names = tuple(n for p in nested for n in (p, posixpath.join(posixpath.dirname(p), "go.sum")))
-    return names[:MAX_MORE] if "go.mod" in found else names
+    names = [n for p in nested for n in (p, posixpath.join(posixpath.dirname(p), "go.sum"))]
+    names = [n for n in names if n not in found]
+    if "go.mod" in found:
+        return tuple(names[: MAX_MORE - MAX_MORE % 2])
+    if len(names) > MAX_MORE:
+        raise DependencyError(
+            f"the commit has {len(names) // 2} modules and no root go.mod or go.work; relay reads "
+            f"at most {MAX_MORE // 2}"
+        )
+    return tuple(names)
 
 
 def resolve(chosen: Chosen, text: str) -> Resolved:
@@ -553,7 +579,7 @@ NOTE = (
     "pandoc. There is no network. The root filesystem and the module cache are read-only. You "
     "can write in the tree, where your task allows, and in /tmp (1 GB) and /home/sandbox "
     "(256 MB), which start empty and are discarded when the attempt ends; the build cache goes "
-    "in /tmp. Memory, counting what you put in /tmp and home, is limited to 2 GB. The tree has "
+    "in /tmp. Memory, counting what you put in /tmp and home, is limited to 3 GB. The tree has "
     "no .git."
 )
 

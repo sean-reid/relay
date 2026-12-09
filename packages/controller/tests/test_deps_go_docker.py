@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 from check_support import definition
+from deps_git import commit_source
 from deps_go_box import ENV, PROXY_HOST, STORE_HOST, Box, Mod, box, library, source
-from deps_support import MapSource
 from go_support import toy_tree
 from sandbox_fixtures import leftovers, remove_leftovers
 
@@ -298,7 +298,7 @@ def test_a_host_the_proxy_does_not_allow_ends_the_fetch_with_the_host_named(
     deps = Dependencies(ready.root / "refusing", (GO,), egress={"go": fresh})
     with (
         pytest.raises(DependencyError, match=r"store\.test:\d+, which the proxy refused"),
-        deps.prepare(ready.sandboxes, MapSource(files), [ENV]),
+        deps.prepare(ready.sandboxes, commit_source(files), [ENV]),
     ):
         pass
 
@@ -325,3 +325,26 @@ def test_the_note_of_an_environment_with_an_install_says_what_is_there(
     assert "changing go.mod or go.sum in the tree changes nothing installed" in note
     assert note != note_of(ENV)
     assert "dependencies must already be in vendor/" in note_of(ENV)
+
+
+def test_a_workspace_member_that_requires_another_builds_offline_with_no_hash_for_it(
+    tmp_path: Path,
+) -> None:
+    lib = library("lib")
+    files = {
+        "go.work": b"go 1.27\n\nuse (\n\t./a\n\t./b\n\t./c\n)\n",
+        "a/go.mod": b"module example.test/a\n\ngo 1.27\n",
+        "a/a.go": b'package a\n\nconst A = "a"\n',
+        "b/go.mod": b"module example.test/b\n\ngo 1.27\n\nrequire example.test/a v0.0.0\n",
+        "b/b.go": b'package b\n\nimport "example.test/a"\n\nconst W = a.A + "!"\n',
+        "b/b_test.go": b'package b\n\nimport "testing"\n\nfunc TestW(t *testing.T) {\n'
+        b'\tif W != "a!" {\n\t\tt.Fatal(W)\n\t}\n}\n',
+        **{f"c/{k}": v for k, v in source([lib], name="c").items()},
+    }
+    with box(tmp_path, [lib]) as ready, ready.prepare(files) as found:
+        log = ready.run(
+            found[ENV], "cd b && go test -count=1 ./... 2>&1; echo status=$?", ready.tree(files)
+        )
+    assert found[ENV].count == 1
+    assert "ok  \texample.test/b" in log
+    assert "status=0" in log

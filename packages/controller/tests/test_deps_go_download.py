@@ -139,10 +139,19 @@ def test_a_workspace_member_outside_the_commit_is_not_asked_for() -> None:
     assert more(work, list) == ("a/go.mod", "a/go.sum")
 
 
-def test_the_optional_nested_modules_are_cut_at_the_limit_and_the_required_ones_are_not() -> None:
+def test_the_optional_nested_modules_are_cut_at_the_limit_and_the_required_ones_are_refused() -> (
+    None
+):
     tracked = [f"m{i:03}/go.mod" for i in range(100)]
     assert len(more({"go.mod": b""}, lambda: tracked)) == MAX_MORE
-    assert len(more({}, lambda: tracked)) == 200
+    with pytest.raises(DependencyError, match=r"100 modules and no root go\.mod or go\.work"):
+        more({}, lambda: tracked)
+
+
+def test_a_vendor_directory_in_the_commit_reads_nothing_more() -> None:
+    tracked = ["vendor/modules.txt", "go.mod", "a/go.mod"]
+    assert more({"go.mod": b""}, lambda: tracked) == ()
+    assert more({"go.work": WORK}, lambda: tracked) == ()
 
 
 def test_a_fetch_that_ended_without_saying_why_is_read_from_what_the_proxy_refused() -> None:

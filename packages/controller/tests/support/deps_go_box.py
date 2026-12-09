@@ -13,7 +13,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from deps_support import MapSource
+from deps_git import commit_source
 
 from relay_controller.container import DockerSandbox
 from relay_controller.deps import Dependencies
@@ -91,7 +91,7 @@ class GoProxy:
             permit=lambda _: True,
             extra_env={
                 "RELAY_GO_PROXY": f"https://{PROXY_HOST}:{self.port}",
-                "RELAY_GO_STORE": f"{STORE_HOST}:{self.port}",
+                "RELAY_GO_STORE": f"https://{STORE_HOST}:{self.port}",
                 "SSL_CERT_FILE": "/relay/egress/ca.pem",
             },
             files={"ca.pem": self.cert},
@@ -200,7 +200,7 @@ class Box:
     def prepare(
         self, files: Mapping[str, bytes], directories: tuple[str, ...] = ()
     ) -> AbstractContextManager[dict[str, Installed]]:
-        return self.deps.prepare(self.sandboxes, MapSource(files, directories), [ENV])
+        return self.deps.prepare(self.sandboxes, commit_source(files, directories), [ENV])
 
     def another(self) -> Dependencies:
         """A second user of the same cache, as another process would be."""

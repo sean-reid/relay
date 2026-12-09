@@ -1,46 +1,20 @@
-import hashlib
-
 import pytest
+from deps_git import commit_source
+from deps_go_lock import SYNC, TEXT, gomod, h, sums
 
 from relay_controller import deps_go
+from relay_controller.deps import read_files
 from relay_controller.deps_go import GO, fetch, install, resolve
-from relay_controller.deps_go_fetch import hash1
 from relay_controller.deps_types import Chosen, DependencyError
 
 
 def choose(files: dict[str, bytes], vendored: tuple[str, ...] = ()) -> Chosen | None:
-    """What the ecosystem chooses for a commit that holds `files` and the directories `vendored`."""
-
-    def committed(path: str) -> bool:
-        return path in vendored or path in files or any(f.startswith(path + "/") for f in files)
-
-    return deps_go.choose(files, committed)
+    """What the ecosystem chooses for a real git commit that holds `files` and a vendor directory
+    in each of `vendored`, read through the real source with the files it asks for."""
+    source = commit_source(files, vendored)
+    return deps_go.choose(read_files(GO, source), source.committed)
 
 
-def h(seed: str) -> str:
-    return hash1([("x", hashlib.sha256(seed.encode()).hexdigest())])
-
-
-def sums(*entries: str) -> bytes:
-    """go.sum lines for 'module version' entries: an archive hash for each, a go.mod hash for
-    each, and a go.mod hash alone for an entry that ends in /go.mod."""
-    lines = []
-    for entry in entries:
-        module, version = entry.split()
-        if version.endswith("/go.mod"):
-            lines.append(f"{module} {version} {h(entry)}")
-        else:
-            lines.append(f"{module} {version} {h(entry)}")
-            lines.append(f"{module} {version}/go.mod {h(entry + '/go.mod')}")
-    return ("\n".join(lines) + "\n").encode()
-
-
-def gomod(*lines: str, go: str = "1.27", module: str = "example.com/app") -> bytes:
-    return "\n".join([f"module {module}", "", f"go {go}", "", *lines, ""]).encode()
-
-
-TEXT = "golang.org/x/text v0.44.0"
-SYNC = "golang.org/x/sync v0.25.0"
 APP = {
     "go.mod": gomod(f"require ({chr(10)}\t{TEXT}{chr(10)}\t{SYNC} // indirect{chr(10)})"),
     "go.sum": sums(TEXT, SYNC),
