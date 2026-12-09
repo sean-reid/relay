@@ -94,15 +94,16 @@ RUST_NOTE = (
 
 NODE_NOTE = (
     "Node 26.14.0 (node, npm, npx) and Python 3.12 are on PATH; there is no compiler, make, git "
-    "or pandoc. With a package-lock.json or npm-shrinkwrap.json, npm ci --offline --ignore-scripts installs node_modules "
-    "from the committed .npm-cache before your attempt and before each check, so no install "
-    "script has run; node_modules is discarded when the attempt ends, and committing it is "
-    "refused. There is no network. CI, NO_COLOR, NODE_OPTIONS, NPM_CONFIG_CACHE, "
-    "NPM_CONFIG_OFFLINE, NPM_CONFIG_IGNORE_SCRIPTS, NPM_CONFIG_UPDATE_NOTIFIER, NPM_CONFIG_FUND "
-    "and NPM_CONFIG_AUDIT are set; leave them alone. The root filesystem is read-only. You can "
-    "write in the tree, where your task allows, and in /tmp (512 MB) and /home/sandbox (256 MB), "
-    "which start empty and are discarded when the attempt ends. Memory, counting what you put in "
-    "/tmp and home, is limited to 2 GB. The tree has no .git."
+    "or pandoc. With a package-lock.json and a committed .npm-cache, npm ci --offline "
+    "--ignore-scripts installs node_modules from it before your attempt and before each check, "
+    "so no install script has run; without a cache the lock's packages are installed beforehand. "
+    "node_modules is discarded when the attempt ends, and committing it is refused. There is no "
+    "network. CI, NO_COLOR, NODE_OPTIONS, NPM_CONFIG_CACHE, NPM_CONFIG_OFFLINE, "
+    "NPM_CONFIG_IGNORE_SCRIPTS, NPM_CONFIG_UPDATE_NOTIFIER, NPM_CONFIG_FUND and NPM_CONFIG_AUDIT "
+    "are set; leave them alone. The root filesystem is read-only. You can write in the tree, "
+    "where your task allows, and in /tmp (512 MB) and /home/sandbox (256 MB), which start empty "
+    "and are discarded when the attempt ends. Memory, counting what you put in /tmp and home, is "
+    "limited to 2 GB. The tree has no .git."
 )
 
 NODE_SETUP = (

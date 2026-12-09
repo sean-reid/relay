@@ -170,8 +170,8 @@ class DockerSandbox:
         found = _environment(env, extra, self._variables)
         if self._installed is not None:
             eco = self._installed.ecosystem
-            front = ":".join(f"{eco.mount}/{name}" for name in eco.path_dirs)
-            found = {**found, **eco.variables, "PATH": f"{front}:{found['PATH']}"}
+            front = "".join(f"{eco.mount}/{name}:" for name in eco.path_dirs)
+            found = {**found, **eco.variables, "PATH": f"{front}{found['PATH']}"}
         return found
 
     def image_id(self) -> str | None:

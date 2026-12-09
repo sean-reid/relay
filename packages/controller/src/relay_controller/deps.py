@@ -14,6 +14,7 @@ from pathlib import Path
 from relay_controller.container import DockerSandbox
 from relay_controller.deps_build import Builder
 from relay_controller.deps_cache import FORMAT, TREE, Cache
+from relay_controller.deps_node import NODE
 from relay_controller.deps_proxy import Egress
 from relay_controller.deps_python import PYTHON
 from relay_controller.deps_types import (
@@ -35,7 +36,7 @@ from relay_controller.environments import Sandboxes
 
 __all__ = ["Dependencies", "DependencyError", "DependencyOutageError", "Installed"]
 
-ECOSYSTEMS = (PYTHON,)
+ECOSYSTEMS = (PYTHON, NODE)
 CACHE_BYTES = 4 << 30
 TIMEOUT_LIMIT = 3
 WORKER_PLATFORM = "linux/aarch64"
