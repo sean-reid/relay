@@ -1,6 +1,7 @@
 """`language: typescript` in a spec: the environment, the default protected paths, the warnings."""
 
 import copy
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -76,6 +77,8 @@ def test_the_defaults_cover_the_package_files_the_cache_the_configs_and_committe
     assert made.warnings == [
         f"check {name} gave no protected_paths, so init used {', '.join(PINNED)}"
         for name in ("unit", "held")
+    ] + [
+        "task toy runs in node@26, and the lock lists esbuild, fsevents: its install script won't run"
     ]
 
 
@@ -304,7 +307,8 @@ def test_the_help_states_the_typescript_defaults_and_the_limit_every_language_sh
         re.sub(r"\x1b\[[0-9;]*m", "", CliRunner().invoke(app, ["init", "--help"]).output).split()
     )
     assert "language: typescript runs in node@26" in plain
-    assert "npm ci --offline --ignore-scripts from a committed .npm-cache" in plain
+    assert "a committed .npm-cache is used as it is with npm ci --offline" in plain
+    assert "so a package that needs one is named in a warning" in plain
     assert "node_modules is discarded when an attempt ends, and committing it is refused" in plain
     assert "A setupFiles or globalSetup target under another name" in plain
     assert "a tsconfig extends to a file the task may write, and __mocks__ are not covered" in plain
@@ -316,13 +320,13 @@ def test_the_help_states_the_typescript_defaults_and_the_limit_every_language_sh
 def package_warnings(repo: Repo, tmp_path: Path) -> list[str]:
     made = initialize(spec_in(tmp_path), tmp_path / "handoff", repo.root)
     assert made.problems == []
-    return [warning for warning in made.warnings if "npm ci" in warning]
+    return [warning for warning in made.warnings if "node@26, but" in warning]
 
 
 def lacking(what: str) -> str:
     return (
-        f"task toy runs in node@26, but the pinned commit lacks {what}, so npm ci cannot "
-        "install its dependencies offline and the worker cannot add either"
+        f"task toy runs in node@26, but the pinned commit lacks {what}, so its dependencies "
+        "are not installed and the worker cannot add them"
     )
 
 
@@ -336,21 +340,36 @@ def test_a_project_with_a_lockfile_and_a_committed_cache_gets_no_warning(
     ("remove", "what"),
     [
         (["package-lock.json"], "a package-lock.json at the root"),
-        ([".npm-cache"], "a committed .npm-cache"),
-        (
-            ["package-lock.json", ".npm-cache"],
-            "a package-lock.json at the root and a committed .npm-cache",
-        ),
+        (["package-lock.json", ".npm-cache"], "a package-lock.json at the root"),
     ],
-    ids=["no lockfile", "no cache", "neither"],
+    ids=["no lockfile", "neither"],
 )
-def test_a_project_without_what_an_offline_install_reads_is_warned_of(
+def test_a_project_without_a_lockfile_is_warned_of(
     node: Repo, tmp_path: Path, remove: list[str], what: str
 ) -> None:
     for path in remove:
         node.git("rm", "-rq", path)
-    node.commit("drop what npm ci reads")
+    node.commit("drop what the install reads")
     assert package_warnings(node, tmp_path) == [lacking(what)]
+
+
+def test_a_project_with_a_lockfile_and_no_cache_gets_no_warning(node: Repo, tmp_path: Path) -> None:
+    node.git("rm", "-rq", ".npm-cache")
+    node.commit("drop the cache")
+    assert package_warnings(node, tmp_path) == []
+
+
+def test_a_locked_package_with_an_install_script_is_named(node: Repo, tmp_path: Path) -> None:
+    lock = json.loads((node.root / "package-lock.json").read_text())
+    lock["packages"]["node_modules/esbuild"] = {"version": "0.25.0", "hasInstallScript": True}
+    lock["packages"]["node_modules/a/node_modules/sharp"] = {"hasInstallScript": True}
+    lock["packages"]["node_modules/plain"] = {"version": "1.0.0"}
+    node.write("package-lock.json", json.dumps(lock))
+    node.commit("a lock with install scripts")
+    made = initialize(spec_in(tmp_path), tmp_path / "handoff", node.root)
+    assert [w for w in made.warnings if "install script" in w] == [
+        "task toy runs in node@26, and the lock lists esbuild, fsevents, sharp: its install script won't run"
+    ]
 
 
 def test_a_lockfile_below_the_root_does_not_count(node: Repo, tmp_path: Path) -> None:

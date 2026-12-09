@@ -21,6 +21,7 @@ from relay_cli.init_files import (
     head_paths,
     held_out_files,
     inside,
+    install_scripts,
     looks_python,
     rust_protected,
     tracked_file,
@@ -323,16 +324,27 @@ def _links(spec: HandoffSpec, repo: Path, protection: dict[str, tuple[str, ...]]
 
 
 def _packages(spec: HandoffSpec, repo: Path) -> list[str]:
-    """A warning for each TypeScript task when the commit lacks what an offline install reads."""
+    """A warning for each TypeScript task when the commit lacks the lockfile its packages are
+    installed from, and one when a locked package has an install script that will not run."""
     missing = typescript_inputs_missing(head_paths(repo))
-    if not missing:
-        return []
-    return [
-        f"task {task.id} runs in node@26, but the pinned commit lacks {' and '.join(missing)}, "
-        "so npm ci cannot install its dependencies offline and the worker cannot add either"
-        for task in spec.tasks
-        if task.language == "typescript"
-    ]
+    scripts = install_scripts(repo)
+    found = []
+    for task in spec.tasks:
+        if task.language != "typescript":
+            continue
+        if missing:
+            found.append(
+                f"task {task.id} runs in node@26, but the pinned commit lacks "
+                f"{' and '.join(missing)}, so its dependencies are not installed and the worker "
+                "cannot add them"
+            )
+        if scripts:
+            names = ", ".join(scripts[:8]) + (" and more" if len(scripts) > 8 else "")
+            found.append(
+                f"task {task.id} runs in node@26, and the lock lists {names}: "
+                "its install script won't run"
+            )
+    return found
 
 
 def _covered(pin: str, pattern: str) -> bool:

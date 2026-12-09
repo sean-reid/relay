@@ -1,5 +1,6 @@
 """The files `agentctl init` reads: the spec's directory, and the commit the handoff pins."""
 
+import json
 import os
 import re
 import tomllib
@@ -129,6 +130,7 @@ def rust_protected(paths: frozenset[str], left_out: list[str] | None = None) -> 
     return tuple(found)
 
 
+LOCK_LIMIT = 24 << 20
 TYPESCRIPT_PROJECT_FILES = (
     "**/package.json",
     "**/package-lock.json",
@@ -185,13 +187,31 @@ def typescript_protected(paths: frozenset[str]) -> tuple[str, ...]:
 
 
 def typescript_inputs_missing(paths: frozenset[str]) -> list[str]:
-    """What an offline npm install of the commit lacks: the lockfile, the committed cache."""
-    missing = []
+    """What the install of the commit's packages needs and the commit lacks: the lockfile."""
     if "package-lock.json" not in paths and "npm-shrinkwrap.json" not in paths:
-        missing.append("a package-lock.json at the root")
-    if not any(p.startswith(".npm-cache/") for p in paths):
-        missing.append("a committed .npm-cache")
-    return missing
+        return ["a package-lock.json at the root"]
+    return []
+
+
+def install_scripts(repo: Path) -> list[str]:
+    """The packages the root lockfile lists whose install script the sandbox will not run."""
+    raw = tracked_file(repo, "npm-shrinkwrap.json") or tracked_file(repo, "package-lock.json")
+    if raw is None or len(raw) > LOCK_LIMIT:
+        return []
+    try:
+        packages = json.loads(raw).get("packages", {})
+    except (ValueError, RecursionError, AttributeError):
+        return []
+    if not isinstance(packages, dict):
+        return []
+    found = {
+        key.rsplit("node_modules/", 1)[-1]
+        for key, entry in packages.items()
+        if isinstance(entry, dict)
+        and entry.get("hasInstallScript") is True
+        and "node_modules/" in key
+    }
+    return sorted(found)
 
 
 def vendors_crates_io(repo: Path) -> bool:
