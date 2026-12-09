@@ -23,6 +23,7 @@ from relay_cloud import (
     identity,
     login,
     module_record,
+    next_steps,
     preview,
     prompts,
     release,
@@ -372,4 +373,6 @@ def _close(
         raise
     if unpublished is not None:
         raise unpublished
+    if waited:
+        next_steps.say_next(run, outputs, new_login=new_login)
     return 130 if not waited else 1 if app.failed else 0

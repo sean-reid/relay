@@ -98,6 +98,18 @@ def finish_line(output: str) -> str:
     return next(line for line in output.splitlines() if line.strip().startswith(marks))
 
 
+LOGIN_COMMAND = (
+    "`uv run agentctl login` in this folder so this computer can submit work. "
+    "It opens your browser."
+)
+LOGIN_LINE = f"Run {LOGIN_COMMAND}"
+FIRST_RUN_CLOSING = (
+    "First, sign in at the dashboard and set your password.\n"
+    f"Then run {LOGIN_COMMAND}\n"
+    "Then run /handoff in a project."
+)
+
+
 def test_a_fresh_install_builds_everything_and_records_it(installed: Installed) -> None:
     moto, sandbox, first = installed.moto, installed.sandbox, installed.first
     assert first.code == 0, first.output[-4000:]
@@ -128,6 +140,7 @@ def test_a_fresh_install_builds_everything_and_records_it(installed: Installed) 
     with zipfile.ZipFile(package) as archive:
         unreadable = [i.filename for i in archive.infolist() if not (i.external_attr >> 16) & 0o004]
     assert unreadable == []
+    assert first.output.replace("\r\n", "\n").rstrip().endswith(FIRST_RUN_CLOSING)
 
 
 def test_files_under_the_cloud_directory_are_private(installed: Installed) -> None:
@@ -166,6 +179,7 @@ def test_a_repeat_changes_nothing_and_says_so_whatever_else_is_found_beside_it(
     assert "Type yes" not in second.output
     assert objects(moto) == before
     assert "was missing, so I wrote it" in second.output
+    assert second.output.rstrip().endswith(LOGIN_LINE)
     assert (sandbox.home / ".relay" / "env").is_file()
     assert "stopped after it created" not in second.output
 
@@ -431,3 +445,4 @@ def test_a_different_env_file_is_left_alone(installed: Installed) -> None:
     beside = env.with_name(f"env.{ACCOUNT}-{REGION}-relay")
     assert beside.read_text().startswith("RELAY_API_URL=https://")
     assert "left it alone" in done.output
+    assert done.output.rstrip().endswith(f"After the cp above, run {LOGIN_COMMAND}")
