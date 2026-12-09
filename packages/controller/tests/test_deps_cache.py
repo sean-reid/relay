@@ -293,3 +293,46 @@ def test_a_timeout_count_is_kept_beside_the_locks_and_cleared_by_a_success(tmp_p
     cache.succeeded(KEY)
     assert Cache(tmp_path).timed_out(KEY, "again") == 1
     assert (tmp_path / "locks" / f"{KEY}.timeouts").exists()
+
+
+def test_pruning_removes_the_lock_files_of_the_entries_it_removes_and_only_those(
+    tmp_path: Path,
+) -> None:
+    cache = Cache(tmp_path, max_bytes=15)
+    for key, age in ((KEY, 300), (OTHER, 100)):
+        made(cache, key, size=10)
+        cache.timed_out(key, "slow")
+        stamp = time.time() - age
+        os.utime(tmp_path / "locks" / f"{key}.use", (stamp, stamp))
+    assert cache.prune() == 1
+    locks = sorted(p.name for p in (tmp_path / "locks").iterdir())
+    assert locks == sorted(f"{OTHER}.{kind}" for kind in ("build", "timeouts", "use"))
+
+
+def test_a_lock_file_stays_while_a_run_uses_the_entry(tmp_path: Path) -> None:
+    cache = Cache(tmp_path, max_bytes=5)
+    made(cache, KEY, size=10)
+    with cache.using(KEY) as held:
+        assert held is not None
+        assert cache.prune() == 0
+        assert (tmp_path / "locks" / f"{KEY}.use").exists()
+
+
+def test_a_prune_that_loses_a_race_for_an_entry_skips_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = Cache(tmp_path, max_bytes=5)
+    for key in (KEY, OTHER):
+        made(cache, key, size=10)
+    real = Path.stat
+
+    def gone(self: Path, **kwargs: Any) -> os.stat_result:
+        if self.name.startswith(OTHER):
+            raise FileNotFoundError(self.name)
+        return real(self, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", gone)
+    assert cache.prune() == 1
+    monkeypatch.undo()
+    assert not Cache(tmp_path).entry(KEY).exists()
+    assert Cache(tmp_path).entry(OTHER).exists()

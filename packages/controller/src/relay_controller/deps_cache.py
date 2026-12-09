@@ -277,7 +277,10 @@ class Cache:
                 size = 0
             key = path.name.split(".")[0]
             used = self._lock(f"{key}.use")
-            stamp = used.stat().st_mtime if used.exists() else path.stat().st_mtime
+            try:
+                stamp = used.stat().st_mtime if used.exists() else path.stat().st_mtime
+            except OSError:
+                continue
             sizes.append((stamp, key, size))
         total = sum(size for _, _, size in sizes)
         removed = 0
@@ -291,6 +294,16 @@ class Cache:
                     self.discard(key)
                     for old in (self.root / "trash").glob(f"{key}.*"):
                         _remove(old)
+                    self._forget(key)
                     total -= size
                     removed += 1
         return removed
+
+    def _forget(self, key: str) -> None:
+        """Remove the lock files of a key whose entry is gone. The caller holds its use lock, and
+        the build and timeout files go only when no build of the key is running."""
+        with self._held(f"{key}.build", fcntl.LOCK_EX) as idle:
+            if idle:
+                for name in ("timeouts", "build"):
+                    self._lock(f"{key}.{name}").unlink(missing_ok=True)
+        self._lock(f"{key}.use").unlink(missing_ok=True)
