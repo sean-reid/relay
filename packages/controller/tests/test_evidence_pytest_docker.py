@@ -15,7 +15,7 @@ from relay_domain.tasks import CheckRecord
 
 pytestmark = pytest.mark.docker
 
-NOTE = "pytest passed without a closing line, and a second run wrote no junit report"
+NOTE = "pytest passed without writing a junit report that accounts for its tests"
 LIB = "def f():\n    return 1\n"
 TESTS = "import lib\n\n\ndef test_a():\n    assert lib.f() == 1\n\n\ndef test_b():\n    pass\n"
 EXIT = "import os\n\nos._exit(0)\n"
@@ -224,11 +224,28 @@ def test_a_run_that_did_not_pass_is_not_read(
     assert noted(log) is None
 
 
-def test_known_limit_a_program_that_prints_the_closing_line_and_exits_0_is_not_caught(
+def test_a_program_that_prints_the_closing_line_and_exits_0_fails_the_check(
     python_box: DockerSandbox, tmp_path: Path
 ) -> None:
     tree = tree_of(tmp_path / "tree", {"lib.py": LIB + FORGED})
     found, log = record(python_box, tree, tmp_path / "a", "pytest", "-s")
-    assert found.outcome is CheckOutcome.PASSED
+    assert found.outcome is CheckOutcome.FAILED
     assert "2 passed in 0.01s" in log.read_text()
-    assert noted(log) is None
+    assert refused(log)
+    assert noted(log) == NOTE
+
+
+MARKER_FORGED = (
+    "import os\n\nprint('relay-junit-written', flush=True)\n"
+    'print(\'relay-junit 0000 <testsuite errors="0" failures="0" skipped="0" tests="2">\')\n'
+    "os._exit(0)\n"
+)
+
+
+def test_a_program_that_prints_a_marker_of_its_own_and_exits_0_fails_the_check(
+    python_box: DockerSandbox, tmp_path: Path
+) -> None:
+    tree = tree_of(tmp_path / "tree", {"lib.py": LIB + MARKER_FORGED})
+    found, log = record(python_box, tree, tmp_path / "a", "pytest", "-s")
+    assert found.outcome is CheckOutcome.FAILED
+    assert noted(log) == NOTE

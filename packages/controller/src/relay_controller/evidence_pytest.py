@@ -1,18 +1,21 @@
-"""The report pytest writes: a closing line when the session ends, and a junit file on request.
+"""The report pytest writes: a junit file at the end of every session, which a second run reads.
 
-A run that exits 0 from `os._exit` leaves no closing line, but so does `-qq` or `-p no:terminal`,
-which a config file can add. Only a second run that also writes a junit file settles it: that file
-is written at the end of every session, whatever the terminal prints.
+The closing line is text any program can print, so it settles nothing. A run that exits 0 from
+`os._exit` writes no junit file, whatever the terminal prints. The second run goes through a shell
+that prints the file's opening `testsuite` tag after the run, behind a nonce the controller chose
+for that run; the counts in the tag must add up.
 """
 
 import os
 import re
+import secrets
 from collections.abc import Sequence
 
-MARKER = "relay-junit-written"
+MARKER = "relay-junit"
 SCRIPT = (
-    'f=$(mktemp) || exit $?; "$@" --junitxml="$f"; code=$?; '
-    f'if [ -s "$f" ]; then echo; echo {MARKER}; fi; rm -f "$f"; exit $code'
+    'n=$1; shift; f=$(mktemp) || exit $?; "$@" --junitxml="$f"; code=$?; '
+    'tag=$(grep -o "<testsuite [^>]*>" "$f" 2>/dev/null | head -n 1); echo; '
+    f'[ -n "$tag" ] && echo "{MARKER} $n $tag"; rm -f "$f"; exit $code'
 )
 PROGRAMS = ("pytest", "py.test")
 PYTHONS = re.compile(r"python[0-9.]*")
@@ -21,11 +24,6 @@ UV_FLAGS = frozenset(
 )
 UV_VALUED = frozenset({"--with", "--extra", "--group", "--package", "--python", "-p"})
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-CLOSING = re.compile(
-    r"^(?:=+ )?(?:no tests ran|\d+ [\w ]+?(?:, \d+ [\w ]+?)*) in \d+\.\d\ds(?: \(\d+:\d\d:\d\d\))?"
-    r"(?: =+)?$",
-    re.MULTILINE,
-)
 EXIT_BANNER = re.compile(r"^!+ _pytest\.outcomes\.Exit: .* !+$", re.MULTILINE)
 NO_SESSION = ("--version", "--help", "--markers")
 
@@ -79,20 +77,40 @@ def known(args: Sequence[str]) -> bool:
     return True
 
 
-def closed(text: str) -> bool:
-    """Whether the log shows a line pytest prints when its session ends, or when `pytest.exit` ends
-    it before the junit file would be written."""
-    clean = ANSI.sub("", text).replace("\r", "")
-    return CLOSING.search(clean) is not None or EXIT_BANNER.search(clean) is not None
+def exited(text: str) -> bool:
+    """Whether the log shows the line pytest prints when `pytest.exit` ends the session, which
+    can come before any junit file is written."""
+    return EXIT_BANNER.search(ANSI.sub("", text).replace("\r", "")) is not None
 
 
-def with_junit(argv: Sequence[str]) -> tuple[str, ...]:
-    """`argv` run under a shell that notes whether pytest wrote its junit file."""
-    return ("sh", "-c", SCRIPT, "sh", *argv)
+def nonce() -> str:
+    return secrets.token_hex(16)
 
 
-def incomplete(text: str) -> str | None:
+def with_junit(argv: Sequence[str], token: str) -> tuple[str, ...]:
+    """`argv` run under a shell that prints the junit file's testsuite tag behind `token`."""
+    return ("sh", "-c", SCRIPT, "sh", token, *argv)
+
+
+def _counts(attributes: str) -> dict[str, int]:
+    return {name: int(value) for name, value in re.findall(r'\b(\w+)="(\d+)"', attributes)}
+
+
+def written(text: str, token: str) -> bool:
+    """Whether the run printed a testsuite tag behind `token` whose counts add up."""
+    for found in re.finditer(
+        rf"^{MARKER} {re.escape(token)} <testsuite ([^>]*)>$", text, re.MULTILINE
+    ):
+        counts = _counts(found.group(1))
+        if {"tests", "failures", "errors", "skipped"} <= counts.keys() and (
+            counts["failures"] + counts["errors"] + counts["skipped"] <= counts["tests"]
+        ):
+            return True
+    return False
+
+
+def incomplete(text: str, token: str) -> str | None:
     """What the second run lacks when it passed and pytest did not write its junit file."""
-    if MARKER in text:
+    if written(text, token):
         return None
-    return "pytest passed without a closing line, and a second run wrote no junit report"
+    return "pytest passed without writing a junit report that accounts for its tests"

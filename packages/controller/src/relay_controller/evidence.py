@@ -1,7 +1,8 @@
 """Whether a check that passed on its exit status also has the test runner's own report.
 
 A test binary whose task code exits 0 before the harness starts passes `go test` and `cargo
-test` with no report, and a pytest process that exits 0 on import passes with none. The judgment
+test` with no report, and a pytest process that exits 0 on import passes with none; pytest is
+always run a second time to read its junit file. The judgment
 is made only where the report can be read with certainty: an unknown runner, an option that
 changes the output, or a log that was cut give none. `node --test` reports a file that exits 0 at
 load exactly as an empty one, so it is judged only against the tests its trusted files declare.
@@ -163,15 +164,16 @@ def incomplete(
         if text is None:
             _unjudged(why, "the log is missing or was cut")
             return None
-        if evidence_pytest.closed(text):
-            return None
-        argv = evidence_pytest.with_junit(definition.argv)
+        token = evidence_pytest.nonce()
+        argv = evidence_pytest.with_junit(definition.argv, token)
         repeated = _text(again(definition.model_copy(update={"argv": argv})))
         if repeated is None:
             _unjudged(why, "the run that writes a junit file did not pass or was cut")
             return None
-        note = evidence_pytest.incomplete(repeated)
-        return None if note is None else Finding(note, True)
+        note = evidence_pytest.incomplete(repeated, token)
+        if note is None or evidence_pytest.exited(text):
+            return None
+        return Finding(note, True)
     if found.runner is Runner.NODE_TEST:
         if not evidence_node.known(found.args):
             _unjudged(why, "an option changes what node --test prints")

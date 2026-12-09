@@ -9,7 +9,7 @@ import pytest
 from check_support import definition
 
 from relay_controller.evidence import incomplete, runs
-from relay_controller.evidence_pytest import MARKER, arguments, closed, with_junit
+from relay_controller.evidence_pytest import MARKER, arguments, with_junit
 from relay_domain.acceptance import CheckDefinition
 
 FAKE = """#!/bin/sh
@@ -17,19 +17,24 @@ for word in "$@"; do
   case "$word" in --junitxml=*) file=${word#--junitxml=} ;; esac
 done
 case "$MODE" in
-  write) echo '<testsuites/>' > "$file" ;;
+  write) echo '<testsuites><testsuite name="x" errors="0" failures="0" skipped="0" tests="1"></testsuite></testsuites>' > "$file" ;;
   none) ;;
-  exit3) echo '<testsuites/>' > "$file"; exit 3 ;;
-  bare) printf tail; echo '<testsuites/>' > "$file" ;;
+  exit3) echo '<testsuites><testsuite name="x" errors="0" failures="0" skipped="0" tests="1"></testsuite></testsuites>' > "$file"; exit 3 ;;
+  bare) printf tail; echo '<testsuites><testsuite name="x" errors="0" failures="0" skipped="0" tests="1"></testsuite></testsuites>' > "$file" ;;
+  empty) echo '<testsuites/>' > "$file" ;;
   args) printf '%s|' "$@" ;;
 esac
 """
 ENV = {"PATH": "/usr/bin:/bin"}
+TOKEN = "abc123"
+TAG = '<testsuite name="x" errors="0" failures="0" skipped="1" tests="1">'.replace(
+    'skipped="1"', 'skipped="0"'
+)
 
 
 def run(argv: tuple[str, ...], mode: str) -> tuple[int, str]:
     done = subprocess.run(
-        with_junit(argv), capture_output=True, text=True, env={**ENV, "MODE": mode}
+        with_junit(argv, TOKEN), capture_output=True, text=True, env={**ENV, "MODE": mode}
     )
     return done.returncode, done.stdout
 
@@ -43,8 +48,9 @@ def fake(tmp_path: Path) -> str:
 
 
 def test_a_written_file_prints_the_marker_and_none_prints_nothing(fake: str) -> None:
-    assert run((fake,), "write") == (0, f"\n{MARKER}\n")
-    assert run((fake,), "none") == (0, "")
+    assert run((fake,), "write") == (0, f"\n{MARKER} {TOKEN} {TAG}\n")
+    assert run((fake,), "empty") == (0, "\n")
+    assert run((fake,), "none") == (0, "\n")
 
 
 def test_the_status_of_the_program_is_the_status_of_the_run(fake: str) -> None:
@@ -56,7 +62,7 @@ def test_the_status_of_the_program_is_the_status_of_the_run(fake: str) -> None:
 def test_a_marker_after_output_with_no_newline_is_found_on_its_own_line(fake: str) -> None:
     _, out = run((fake,), "bare")
     assert out.startswith("tail")
-    assert MARKER in out.splitlines()
+    assert out.splitlines()[-1] == f"{MARKER} {TOKEN} {TAG}"
 
 
 def test_arguments_with_spaces_and_a_leading_dash_reach_the_program_whole(fake: str) -> None:
@@ -83,10 +89,13 @@ def real(args: tuple[str, ...], tree: Path) -> tuple[str, str | None]:
     first = subprocess.run(argv, cwd=tree, capture_output=True, text=True)
     log = tree / "first.log"
     log.write_text(first.stdout)
-    second = subprocess.run(with_junit(argv), cwd=tree, capture_output=True, text=True)
-    assert second.returncode == 0
-    check = definition("python", "-m", "pytest", *args)
-    return first.stdout, incomplete(check, tree, log, lambda repeat: second.stdout.encode())
+
+    def again(repeat: CheckDefinition) -> bytes | None:
+        done = subprocess.run(repeat.argv, cwd=tree, capture_output=True)
+        return done.stdout if done.returncode == 0 else None
+
+    check = definition(*argv)
+    return first.stdout, incomplete(check, tree, log, again)
 
 
 def tree_with(tmp_path: Path, lib: str) -> Path:
@@ -97,7 +106,7 @@ def tree_with(tmp_path: Path, lib: str) -> Path:
 
 def test_an_honest_qq_run_of_the_real_pytest_has_no_note(tmp_path: Path) -> None:
     out, note = real(("-qq",), tree_with(tmp_path, "X = 1\n"))
-    assert not closed(out)
+    assert "passed" not in out
     assert note is None
 
 
