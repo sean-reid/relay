@@ -162,7 +162,7 @@ def test_the_generic_image_installs_its_tools_in_one_layer_and_drops_the_lists()
 def test_the_go_environment_has_its_own_image_and_makes_go_offline_and_confined() -> None:
     go = environment("go@1.27")
     assert go.image_dir == IMAGES / "go"
-    assert (go.memory, go.tmp_size, go.home_size) == ("2g", "512m", "256m")
+    assert (go.memory, go.tmp_size, go.home_size) == ("2g", "1g", "256m")
     assert dict(go.env) == {
         "GOFLAGS": "-mod=vendor",
         "GOPROXY": "off",

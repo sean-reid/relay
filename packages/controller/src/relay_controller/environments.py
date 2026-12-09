@@ -74,7 +74,7 @@ GO_NOTE = (
     "missing one fails the build. GOFLAGS=-mod=vendor, GOPROXY=off, GOTOOLCHAIN=local, "
     "CGO_ENABLED=0, GOCACHE, GOPATH, GOTMPDIR and XDG_CONFIG_HOME are set; leave them alone. The "
     "root filesystem is read-only. You can write in the tree, where your task allows, and in "
-    "/tmp (512 MB) and /home/sandbox (256 MB), which start empty and are discarded when the "
+    "/tmp (1 GB) and /home/sandbox (256 MB), which start empty and are discarded when the "
     "attempt ends; the build cache goes in /tmp. Memory, counting what you put in /tmp and "
     "home, is limited to 2 GB. The tree has no .git."
 )
@@ -137,7 +137,7 @@ ENVIRONMENTS: dict[str, Environment] = {
         IMAGES / "go",
         "relay-go",
         "2g",
-        "512m",
+        "1g",
         "256m",
         env={
             "GOFLAGS": "-mod=vendor",
