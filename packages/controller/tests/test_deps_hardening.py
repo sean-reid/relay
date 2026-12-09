@@ -21,6 +21,7 @@ from relay_controller.deps_types import (
     DependencyError,
     DependencyOutageError,
     DependencyTimeoutError,
+    Resolved,
 )
 from relay_controller.environments import Sandboxes
 
@@ -447,3 +448,18 @@ def test_an_install_that_has_timed_out_three_times_is_not_built_a_fourth_time(
         with pytest.raises(DependencyError, match=r"900 seconds; the same install has timed out 3"):
             attempt()
     assert len(calls) == 3
+
+
+def test_a_builder_names_the_lock_files_in_what_it_refuses() -> None:
+    names = ("uv.lock", "pyproject.toml")
+    builder = Builder(None, PYTHON, files=names)  # type: ignore[arg-type]
+    with pytest.raises(DependencyError) as caught:
+        builder.resolved(Chosen("requirements", text="plain==1.0\n"))
+    assert str(caught.value).startswith("line 1:")
+
+    def explode(chosen: Chosen, text: str) -> Resolved:
+        raise ZeroDivisionError
+
+    boom = Builder(None, replace(PYTHON, resolve=explode), files=names)  # type: ignore[arg-type]
+    with pytest.raises(DependencyError, match=r"^uv\.lock, pyproject\.toml could not be read$"):
+        boom.resolved(Chosen("requirements", text="x"))

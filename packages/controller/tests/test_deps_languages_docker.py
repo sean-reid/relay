@@ -1,6 +1,7 @@
 """What every ecosystem gets from the shared part in real containers of its own image: the watch
 on size, the outage of a downloader of its own, and a repository that holds all four locks."""
 
+import socket
 import time
 from collections.abc import Iterator
 from dataclasses import replace
@@ -17,6 +18,7 @@ from relay_controller import deps_build
 from relay_controller.container import DockerSandbox
 from relay_controller.deps import ECOSYSTEMS, Dependencies
 from relay_controller.deps_cache import TREE, describe
+from relay_controller.deps_proxy import Egress
 from relay_controller.deps_types import (
     Chosen,
     DependencyError,
@@ -115,10 +117,33 @@ def test_a_downloader_of_the_languages_own_that_says_the_registry_is_down_is_an_
 def test_a_downloader_of_the_languages_own_that_refuses_the_lock_is_an_author_error(
     case: Case, tmp_path: Path
 ) -> None:
-    program = "echo 'relay-fetch: refused go.sum has no entry for x'; exit 3"
+    lock = case.strict[0]
+    program = f"echo 'relay-fetch: refused {lock} has no entry for x'; exit 3"
     error, _ = refused(case, tmp_path, fetch=lambda r: Step(("sh", "-c", program)))
     assert type(error) is DependencyError
-    assert str(error).startswith("go.sum has no entry for x")
+    assert str(error) == f"{lock} has no entry for x"
+
+
+def test_a_registry_that_cannot_be_reached_is_the_networks_outage_in_every_language(
+    case: Case, tmp_path: Path
+) -> None:
+    async def resolve(host: str, port: int) -> list[str]:
+        raise socket.gaierror("no such name")
+
+    ecosystem = case.ecosystem
+    egress = {ecosystem.name: Egress(hosts=ecosystem.hosts, resolve=resolve)}
+    deps = Dependencies(tmp_path / "cache", [ecosystem], egress)
+    with (
+        pytest.raises(DependencyOutageError) as caught,
+        deps.prepare(Sandboxes(), MapSource(case.files), [env_of(case)]),
+    ):
+        pass
+    assert caught.value.network
+    assert caught.value.hosts == ecosystem.hosts
+    notice = caught.value.notice()
+    assert all(host in notice for host in ecosystem.hosts)
+    others = {host for eco in ECOSYSTEMS for host in eco.hosts} - set(ecosystem.hosts)
+    assert not any(host in notice for host in others)
 
 
 def everything() -> dict[str, bytes]:

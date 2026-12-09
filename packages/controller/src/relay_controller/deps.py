@@ -236,7 +236,7 @@ class Dependencies:
         except SandboxError as error:
             raise DependencyOutageError(str(error)) from error
         key = cache_key(ecosystem, environment, image, where, files, chosen)
-        builder = Builder(sandbox, ecosystem, self._egress.get(ecosystem.name), where)
+        builder = Builder(sandbox, ecosystem, self._egress.get(ecosystem.name), where, tuple(files))
         count, last = self.cache.timeouts(key)
         if count >= TIMEOUT_LIMIT:
             raise DependencyError(self._given_up(last, count))

@@ -50,7 +50,9 @@ class Builder:
         ecosystem: Ecosystem,
         egress: Egress | None = None,
         platform: str = "",
+        files: tuple[str, ...] = (),
     ) -> None:
+        self._what = ", ".join(files) or ecosystem.name
         self._sandbox = sandbox
         self._eco = ecosystem
         self._egress = egress or Egress(hosts=ecosystem.hosts)
@@ -102,7 +104,7 @@ class Builder:
     def resolved(self, chosen: Chosen) -> Resolved:
         """The list to install: read as it is, or exported by a container with no network."""
         if chosen.export is None:
-            return guarded("the lock", lambda: self._eco.resolve(chosen, chosen.text or ""))
+            return guarded(self._what, lambda: self._eco.resolve(chosen, chosen.text or ""))
         with tempfile.TemporaryDirectory(prefix="relay-export-") as scratch:
             out = Path(scratch)
             finished, text = self._run(
@@ -116,9 +118,9 @@ class Builder:
             produced = out / "requirements.txt"
             if finished.status != 0 or not produced.is_file():
                 tail = " | ".join(text.strip().splitlines()[-6:])
-                raise DependencyError(f"the lock could not be read: {tail}")
+                raise DependencyError(f"{self._what} could not be read: {tail}")
             text = produced.read_text("utf-8")
-            return guarded("the lock", lambda: self._eco.resolve(chosen, text))
+            return guarded(self._what, lambda: self._eco.resolve(chosen, text))
 
     def _fetch(self, resolved: Resolved, fetched: Path) -> None:
         step = self._eco.fetch(resolved)
@@ -202,7 +204,10 @@ class Builder:
         fetched.mkdir()
         tree.mkdir()
         self._fetch(resolved, fetched)
-        count = guarded("the downloaded packages", lambda: self._eco.verify(resolved, fetched))
+        count = guarded(
+            f"the packages downloaded for {self._what}",
+            lambda: self._eco.verify(resolved, fetched),
+        )
         self._install(resolved, fetched, tree)
         found = deps_cache.describe(tree)
         size = sum(item[1] for item in found.values() if item[0] == "f")

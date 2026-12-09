@@ -4,7 +4,6 @@ files that are not plain. A new ecosystem fails these until it is given a case."
 
 import hashlib
 import json
-from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -22,7 +21,6 @@ from relay_controller.deps_types import (
     DependencyOutageError,
     DependencyTimeoutError,
     Ecosystem,
-    FetchContext,
     Installed,
     Resolved,
 )
@@ -30,7 +28,6 @@ from relay_controller.environments import ENVIRONMENTS, Sandboxes
 
 NAMES = [eco.name for eco in ECOSYSTEMS]
 PROGRAMS = {
-    "python": None,
     "node": "deps_node_run.py",
     "go": "deps_go_fetch.py",
     "rust": "deps_crates.py",
@@ -84,13 +81,13 @@ def test_every_registered_ecosystem_has_a_case_here_and_no_two_share_an_environm
     assert set(environments) <= set(ENVIRONMENTS)
 
 
-def test_the_lock_of_each_case_is_chosen_and_names_files(case: Case) -> None:
+def test_the_lock_of_each_case_is_chosen(case: Case) -> None:
     source = MapSource(case.files)
-    from relay_controller.deps import read_files
-
     found = read_files(case.ecosystem, source)
+    assert set(found) == set(case.files)
     chosen = case.ecosystem.choose(found, source.committed)
     assert chosen is not None
+    assert chosen.kind
 
 
 def test_an_outage_of_any_language_names_that_languages_own_hosts(
@@ -142,7 +139,8 @@ def test_an_unexpected_exception_in_any_language_names_the_files(
         deps.prepare(Anywhere(), MapSource(case.files), [env_of(ecosystem)]),
     ):
         pass
-    assert any(name in str(caught.value) for name in case.files)
+    read = ", ".join(read_files(case.ecosystem, MapSource(case.files)))
+    assert str(caught.value) == f"{read} could not be read"
     assert "ZeroDivisionError" in capsys.readouterr().err
 
 
@@ -155,13 +153,18 @@ def test_an_unexpected_exception_while_building_any_language_is_an_author_error(
         ecosystem = replace(
             ecosystem, resolve=lambda chosen, text: Resolved("x", frozenset({"a"}), "d" * 64)
         )
-    builder = Builder(None, ecosystem)  # type: ignore[arg-type]
+    names = tuple(case.files)
+    builder = Builder(None, ecosystem, files=names)  # type: ignore[arg-type]
     builder._fetch = lambda resolved, fetched: None  # type: ignore[method-assign]
     builder._install = lambda *a: pytest.fail("installed")  # type: ignore[method-assign]
     work = tmp_path / "work"
     work.mkdir()
-    with pytest.raises(DependencyError, match="could not be read"):
+    with pytest.raises(DependencyError) as caught:
         builder.build(Chosen("x", text="text"), work)
+    what = (
+        ", ".join(names) if hook == "resolve" else f"the packages downloaded for {', '.join(names)}"
+    )
+    assert str(caught.value) == f"{what} could not be read"
 
 
 def key(ecosystem: Ecosystem) -> str:
@@ -175,29 +178,34 @@ def key(ecosystem: Ecosystem) -> str:
     )
 
 
-def test_the_cache_key_of_any_language_covers_every_program_file_of_its_steps(
-    case: Case, monkeypatch: pytest.MonkeyPatch
+def test_the_cache_key_of_any_language_covers_every_file_of_each_of_its_steps(
+    case: Case,
 ) -> None:
     ecosystem = case.ecosystem
     empty = Resolved("", frozenset(), hashlib.sha256(b"").hexdigest())
-    program = {**ecosystem.fetch(empty).files, **ecosystem.install(empty).files}
     before = key(ecosystem)
     assert before == key(ecosystem)
-    real = Path.read_bytes
-    for name in program:
-        for step in ("fetch", "install"):
-            original = getattr(ecosystem, step)
+    for step in ("fetch", "install"):
+        original = getattr(ecosystem, step)
+        names = original(empty).files
+        assert names, (ecosystem.name, step)
+        for name in names:
 
             def changed(resolved: Resolved, original: Any = original, name: str = name) -> Any:
                 made = original(resolved)
-                if name not in made.files:
-                    return made
                 return replace(made, files={**made.files, name: made.files[name] + b"\n#"})
 
-            assert key(swap(ecosystem, **{step: changed})) != before or name not in (
-                original(empty).files
-            ), (ecosystem.name, step, name)
-    assert real is Path.read_bytes
+            assert key(swap(ecosystem, **{step: changed})) != before, (ecosystem.name, step, name)
+
+
+def test_python_has_no_program_file_so_its_key_covers_the_list_it_is_given_and_the_commands() -> (
+    None
+):
+    python = next(eco for eco in ECOSYSTEMS if eco.name == "python")
+    empty = Resolved("", frozenset(), hashlib.sha256(b"").hexdigest())
+    assert set(python.fetch(empty).files) == {"requirements.txt"}
+    assert set(python.install(empty).files) == {"requirements.txt"}
+    assert "pip" in json.dumps(how_made(python, Chosen("x")))
 
 
 @pytest.mark.parametrize("name", sorted(PROGRAMS))
@@ -207,9 +215,6 @@ def test_the_cache_key_changes_when_the_downloader_or_unpacker_file_does(
     ecosystem = next(eco for eco in ECOSYSTEMS if eco.name == name)
     filename = PROGRAMS[name]
     before = key(ecosystem)
-    if filename is None:
-        assert how_made(ecosystem, Chosen("x"))
-        return
     source = Path(deps_module.__file__).with_name(filename)
     assert hashlib.sha256(source.read_bytes()).hexdigest() in json.dumps(
         how_made(ecosystem, Chosen("x"))
@@ -320,24 +325,6 @@ def test_an_install_cannot_be_given_to_another_languages_environment() -> None:
 def test_no_two_languages_read_the_same_file() -> None:
     reads = [path for eco in ECOSYSTEMS for path in eco.reads]
     assert len(reads) == len(set(reads))
-
-
-def teardown_module() -> Iterator[None]:  # pragma: no cover
-    yield
-
-
-OUTAGE_TEXT = {"python": "ProxyError: connection broken", "rust": "Connection reset by peer"}
-
-
-@pytest.mark.parametrize("name", sorted(OUTAGE_TEXT))
-def test_a_language_that_reads_its_downloaders_text_calls_a_dropped_connection_the_networks(
-    name: str,
-) -> None:
-    ecosystem = next(eco for eco in ECOSYSTEMS if eco.name == name)
-    context = FetchContext([], "linux/aarch64", ecosystem.hosts, {}, lambda step: "")
-    with pytest.raises(DependencyOutageError) as caught:
-        ecosystem.fetch_failed(OUTAGE_TEXT[name], context)
-    assert caught.value.network
 
 
 SIZES = {"256m": "256 MB", "512m": "512 MB", "1g": "1 GB", "2g": "2 GB", "3g": "3 GB"}
