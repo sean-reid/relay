@@ -76,7 +76,7 @@ GO_NOTE = (
     "root filesystem is read-only. You can write in the tree, where your task allows, and in "
     "/tmp (1 GB) and /home/sandbox (256 MB), which start empty and are discarded when the "
     "attempt ends; the build cache goes in /tmp. Memory, counting what you put in /tmp and "
-    "home, is limited to 2 GB. The tree has no .git."
+    "home, is limited to 3 GB. The tree has no .git."
 )
 
 RUST_NOTE = (
@@ -136,7 +136,7 @@ ENVIRONMENTS: dict[str, Environment] = {
         "go@1.27",
         IMAGES / "go",
         "relay-go",
-        "2g",
+        "3g",
         "1g",
         "256m",
         env={
