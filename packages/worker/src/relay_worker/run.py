@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.container import available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
+from relay_controller.deps import prepare_for
 from relay_controller.environments import (
     Sandboxes,
     UnknownEnvironmentError,
@@ -348,6 +349,7 @@ def work_run(
                 record.run_id,
                 make_worker,
                 runner=ContainerRunner(sandboxes),
+                dependencies=prepare_for(scratch.root, sandboxes, warn),
                 identity=identity,
                 candidate_scan=candidate_scan,
                 evidence=evidence,

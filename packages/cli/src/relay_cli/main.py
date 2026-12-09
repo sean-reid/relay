@@ -128,9 +128,11 @@ def init_handoff(
     each Cargo.toml the commit has when they hold files. rust-toolchain files are not listed:
     the image has no rustup, so they change nothing.
 
-    A code task with language: typescript runs in node@26 the same way, and the sandbox runs
-    npm ci --offline --ignore-scripts from a committed .npm-cache when the tree has a
-    package-lock.json; init warns when the commit has neither. A check of such a task without
+    A code task with language: typescript runs in node@26 the same way. The packages of the
+    commit's package-lock.json are installed before the run from the registry's tarballs, each
+    checked against the lock's hash and with no install script run, so a package that needs one
+    is named in a warning; a committed .npm-cache is used as it is with npm ci --offline
+    --ignore-scripts. init warns when the commit has no package-lock.json. A check of such a task without
     protected_paths gets package.json, package-lock.json, npm-shrinkwrap.json, .npm-cache/**,
     .npmrc, tsconfig*.json and the vitest, vite, jest, mocha, babel and swc configuration files
     at any depth, and the test files, snapshots and fixture directories the commit has. A

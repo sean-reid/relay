@@ -1,0 +1,12 @@
+{
+  "name": "real-registry",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "snyk": "1.1309.1",
+    "typescript": "5.9.3",
+    "vite": "7.1.7",
+    "vitest": "3.2.4"
+  }
+}

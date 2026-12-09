@@ -52,14 +52,14 @@ You can also write a handoff yourself. `uv run agentctl init --help` describes t
 
 | Environment | Checks |
 | --- | --- |
-| Python 3.12 | pytest and the standard library |
+| Python 3.12 | pytest, with the packages of a committed lock |
 | Go 1.27 | `go build` and `go test` |
 | Rust 1.100 | `cargo build` and `cargo test` |
 | TypeScript on Node 26 | the project's own test scripts |
 | Lean 4.36 with Mathlib | proofs against a fixed statement |
 | Documents | sections, length, links and quoted sources |
 
-Sandboxes can't download anything, so a project's dependencies have to be committed with it.
+Sandboxes can't download anything, so relay installs a project's dependencies before the run from its committed lock (`uv.lock`, `package-lock.json`, `go.sum` or `Cargo.lock`).
 
 A code check runs the agent's code inside the test process, so code written to cheat could still fool it. Review the pull request before you merge it.
 

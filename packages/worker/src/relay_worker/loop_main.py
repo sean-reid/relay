@@ -16,6 +16,7 @@ from relay_controller.channels import Channel
 from relay_controller.checks import CheckRunner
 from relay_controller.container import SandboxError, available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
+from relay_controller.deps import prepare_for
 from relay_controller.environments import Sandboxes, container_sandboxes, names_in
 from relay_controller.heartbeat_limits import START_LIMIT
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
@@ -391,6 +392,9 @@ def work_loop(
                     notifier=FileNotifier(scratch.root),
                     stop=stop,
                     runner=ContainerRunner(sandboxes) if runner is None else runner,
+                    dependencies=prepare_for(scratch.root, sandboxes, warn)
+                    if runner is None
+                    else None,
                     candidate_scan=candidate_scan,
                     evidence=evidence,
                     identity=identity,

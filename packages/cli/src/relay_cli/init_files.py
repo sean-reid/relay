@@ -1,5 +1,6 @@
 """The files `agentctl init` reads: the spec's directory, and the commit the handoff pins."""
 
+import json
 import os
 import re
 import tomllib
@@ -8,6 +9,8 @@ from pathlib import Path
 from pydantic import TypeAdapter, ValidationError
 
 from relay_cli.source import looks_secret
+from relay_domain import cargo_lock
+from relay_domain.cargo_lock import LockError
 from relay_domain.identifiers import RelativeGlob, RelativePath
 from relay_store.gitio import git
 
@@ -129,6 +132,7 @@ def rust_protected(paths: frozenset[str], left_out: list[str] | None = None) -> 
     return tuple(found)
 
 
+LOCK_LIMIT = 24 << 20
 TYPESCRIPT_PROJECT_FILES = (
     "**/package.json",
     "**/package-lock.json",
@@ -184,14 +188,56 @@ def typescript_protected(paths: frozenset[str]) -> tuple[str, ...]:
     return tuple(found)
 
 
+FOREIGN_LOCKS = ("pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb")
+
+
 def typescript_inputs_missing(paths: frozenset[str]) -> list[str]:
-    """What an offline npm install of the commit lacks: the lockfile, the committed cache."""
-    missing = []
+    """What the install of the commit's packages needs and the commit lacks: the lockfile."""
     if "package-lock.json" not in paths and "npm-shrinkwrap.json" not in paths:
-        missing.append("a package-lock.json at the root")
-    if not any(p.startswith(".npm-cache/") for p in paths):
-        missing.append("a committed .npm-cache")
-    return missing
+        return ["a package-lock.json at the root"]
+    return []
+
+
+def _allowed(listed: object, *values: str) -> bool:
+    """npm's rule for an os, cpu or libc list: no name on a deny list, and one of `values` among
+    the plain names when there are any."""
+    if not isinstance(listed, list) or not listed:
+        return True
+    names = [item for item in listed if isinstance(item, str)]
+    plain = [item for item in names if not item.startswith("!")]
+    return any(f"!{value}" not in names and (not plain or value in plain) for value in values)
+
+
+def _on_linux(entry: dict[str, object]) -> bool:
+    """Whether npm would install the package on linux with glibc, on x64 or arm64."""
+    return (
+        _allowed(entry.get("os"), "linux")
+        and _allowed(entry.get("cpu"), "x64", "arm64")
+        and _allowed(entry.get("libc"), "glibc")
+    )
+
+
+def install_scripts(repo: Path) -> list[str]:
+    """The packages the root lockfile lists, that linux installs, whose install script the
+    sandbox will not run."""
+    raw = tracked_file(repo, "npm-shrinkwrap.json") or tracked_file(repo, "package-lock.json")
+    if raw is None or len(raw) > LOCK_LIMIT:
+        return []
+    try:
+        packages = json.loads(raw).get("packages", {})
+    except (ValueError, RecursionError, AttributeError):
+        return []
+    if not isinstance(packages, dict):
+        return []
+    found = {
+        key.rsplit("node_modules/", 1)[-1]
+        for key, entry in packages.items()
+        if isinstance(entry, dict)
+        and entry.get("hasInstallScript") is True
+        and "node_modules/" in key
+        and _on_linux(entry)
+    }
+    return sorted(found)
 
 
 def vendors_crates_io(repo: Path) -> bool:
@@ -207,6 +253,19 @@ def vendors_crates_io(repo: Path) -> bool:
         except (UnicodeDecodeError, tomllib.TOMLDecodeError, KeyError, TypeError):
             return False
     return False
+
+
+def rust_lock(repo: Path) -> str | None:
+    """None when the commit has no Cargo.lock, an empty string when relay can install the crates
+    it lists or has none to install, else what stops it."""
+    raw = tracked_file(repo, "Cargo.lock")
+    if raw is None:
+        return None
+    try:
+        cargo_lock.read(raw)
+    except LockError as error:
+        return str(error)
+    return ""
 
 
 def inside(spec_path: Path, name: str, what: str, kind: str) -> tuple[Path | None, str | None]:
