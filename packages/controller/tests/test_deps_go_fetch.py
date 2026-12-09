@@ -173,26 +173,48 @@ def test_a_server_that_keeps_failing_is_an_outage_not_a_refusal() -> None:
     assert len(seen) == fetch.ATTEMPTS
 
 
-def test_a_redirect_to_the_archive_store_is_followed() -> None:
+def test_a_redirect_from_the_proxy_to_the_archive_store_is_followed() -> None:
     with serving(serve_module(CLEAN)) as (store, seen_store):
-        store_url = store + f"/{MODULE}/@v/{VERSION}.zip"
         routes = serve_module(CLEAN)
-        routes[f"/{MODULE}/@v/{VERSION}.zip"] = (302, b"", {"Location": store_url})
+        location = store + f"/{MODULE}/@v/{VERSION}.zip"
+        routes[f"/{MODULE}/@v/{VERSION}.zip"] = (302, b"", {"Location": location})
         with serving(routes) as (base, _):
-            fetch.run([line()], base)
+            fetch.run([line()], base, store.removeprefix("http://"))
     assert seen_store == [f"/{MODULE}/@v/{VERSION}.zip"]
 
 
-def test_a_redirect_loop_is_refused() -> None:
+def test_a_redirect_to_any_other_host_is_refused() -> None:
+    with serving(serve_module(CLEAN)) as (elsewhere, seen_elsewhere):
+        routes = serve_module(CLEAN)
+        location = elsewhere + f"/{MODULE}/@v/{VERSION}.zip"
+        routes[f"/{MODULE}/@v/{VERSION}.zip"] = (302, b"", {"Location": location})
+        with (
+            serving(routes) as (base, _),
+            pytest.raises(
+                RefusedError, match=r"redirected to 127\.0\.0\.1:\d+, which is not allowed"
+            ),
+        ):
+            fetch.run([line()], base)
+    assert seen_elsewhere == []
+
+
+def test_a_second_redirect_from_the_archive_store_is_refused() -> None:
     routes = serve_module(CLEAN)
     with serving(routes) as (base, _):
-        routes[f"/{MODULE}/@v/{VERSION}.zip"] = (
-            302,
-            b"",
-            {"Location": base + f"/{MODULE}/@v/{VERSION}.zip"},
-        )
-        with pytest.raises(RefusedError, match="redirects too often"):
-            fetch.run([line()], base)
+        store = base.removeprefix("http://")
+        routes[f"/{MODULE}/@v/{VERSION}.zip"] = (302, b"", {"Location": base + "/again"})
+        routes["/again"] = (302, b"", {"Location": base + "/again"})
+        with pytest.raises(RefusedError, match="redirected twice"):
+            fetch.run([line()], base, store)
+
+
+def test_a_redirect_from_the_store_back_to_the_proxy_is_refused_as_a_second_hop() -> None:
+    routes = serve_module(CLEAN)
+    with serving(routes) as (base, _):
+        routes[f"/{MODULE}/@v/{VERSION}.zip"] = (302, b"", {"Location": base + "/x"})
+        routes["/x"] = (302, b"", {"Location": base + f"/{MODULE}/@v/{VERSION}.zip"})
+        with pytest.raises(RefusedError, match="redirected twice"):
+            fetch.run([line()], base, base.removeprefix("http://"))
 
 
 def test_an_archive_over_the_size_limit_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

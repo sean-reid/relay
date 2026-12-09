@@ -3,9 +3,18 @@ import hashlib
 import pytest
 
 from relay_controller import deps_go
-from relay_controller.deps_go import GO, choose, fetch, install, resolve
+from relay_controller.deps_go import GO, fetch, install, resolve
 from relay_controller.deps_go_fetch import hash1
-from relay_controller.deps_types import DependencyError
+from relay_controller.deps_types import Chosen, DependencyError
+
+
+def choose(files: dict[str, bytes], vendored: tuple[str, ...] = ()) -> Chosen | None:
+    """What the ecosystem chooses for a commit that holds `files` and the directories `vendored`."""
+
+    def committed(path: str) -> bool:
+        return path in vendored or path in files or any(f.startswith(path + "/") for f in files)
+
+    return deps_go.choose(files, committed)
 
 
 def h(seed: str) -> str:
@@ -130,9 +139,22 @@ def test_nothing_is_chosen_when_there_is_no_third_party_module(files: dict[str, 
     assert choose(files) is None
 
 
-@pytest.mark.parametrize("where", ["vendor/modules.txt", "sub/vendor/modules.txt"])
-def test_a_committed_vendor_directory_wins(where: str) -> None:
-    assert choose({**APP, where: b"# golang.org/x/text v0.44.0\n"}) is None
+def test_a_committed_vendor_directory_wins() -> None:
+    assert choose(APP) is not None
+    assert choose({**APP, "vendor/modules.txt": b"# x\n"}) is None
+    assert choose(APP, vendored=("vendor",)) is None
+
+
+def test_a_workspace_member_that_commits_its_vendor_directory_wins() -> None:
+    assert choose(WORK) is not None
+    assert choose(WORK, vendored=("b/vendor",)) is None
+
+
+def test_a_nested_module_outside_the_root_that_commits_its_vendor_directory_does_not_decide() -> (
+    None
+):
+    files = {**APP, "sub/go.mod": gomod(module="example.com/sub")}
+    assert choose(files, vendored=("sub/vendor",)) is not None
 
 
 def test_a_go_line_newer_than_the_image_is_refused() -> None:
@@ -147,13 +169,10 @@ def test_a_go_line_the_image_can_build_is_accepted(go: str) -> None:
     assert choose({**APP, "go.mod": gomod(f"require {TEXT}", go=go)}) is not None
 
 
-def test_a_toolchain_line_newer_than_the_image_is_refused() -> None:
-    says = refusal({**APP, "go.mod": gomod(f"require {TEXT}", "toolchain go1.28.1")})
-    assert "toolchain 1.28.1" in says
-
-
-@pytest.mark.parametrize("line", ["toolchain go1.27.4", "toolchain go1.27.2", "toolchain default"])
-def test_a_toolchain_line_the_image_has_is_accepted(line: str) -> None:
+@pytest.mark.parametrize(
+    "line", ["toolchain go1.28.1", "toolchain go1.27.4", "toolchain go1.27.2", "toolchain default"]
+)
+def test_a_toolchain_line_changes_nothing_because_go_ignores_it_offline(line: str) -> None:
     assert choose({**APP, "go.mod": gomod(f"require {TEXT}", line)}) is not None
 
 
@@ -186,7 +205,6 @@ def test_a_replacement_by_a_directory_outside_the_repository_is_refused(target: 
 
 def test_a_replacement_that_climbs_out_from_a_nested_module_is_refused() -> None:
     files = {
-        "go.mod": gomod(module="example.com/root"),
         "sub/go.mod": gomod(
             f"require {TEXT}",
             "require example.com/lib v0.0.0",
@@ -200,7 +218,6 @@ def test_a_replacement_that_climbs_out_from_a_nested_module_is_refused() -> None
 
 def test_a_replacement_that_climbs_to_a_directory_still_inside_is_accepted() -> None:
     files = {
-        "go.mod": gomod(module="example.com/root"),
         "lib/go.mod": gomod(module="example.com/lib"),
         "sub/go.mod": gomod(
             f"require {TEXT}",
@@ -345,7 +362,6 @@ def test_two_different_hashes_for_one_module_are_refused() -> None:
 
 def test_two_go_sum_files_that_disagree_are_refused() -> None:
     files = {
-        "go.mod": gomod(module="example.com/root"),
         "a/go.mod": gomod(f"require {TEXT}", module="example.com/a"),
         "a/go.sum": sums(TEXT),
         "b/go.mod": gomod(f"require {TEXT}", module="example.com/b"),
@@ -377,13 +393,44 @@ def test_nested_modules_each_use_their_own_go_sum() -> None:
     assert sorted(row[0] for row in listing(files)) == ["golang.org/x/sync", "golang.org/x/text"]
 
 
-def test_a_nested_module_with_no_go_sum_of_its_own_is_refused() -> None:
+def test_a_nested_module_with_no_go_sum_of_its_own_does_not_block_the_root() -> None:
     files = {
         "go.mod": gomod(f"require {TEXT}", module="example.com/root"),
         "go.sum": sums(TEXT),
         "tools/go.mod": gomod(f"require {SYNC}", module="example.com/tools"),
     }
-    assert "golang.org/x/sync v0.25.0 is required by tools/go.mod" in refusal(files)
+    assert [row[0] for row in listing(files)] == ["golang.org/x/text"]
+
+
+def test_a_broken_nested_module_does_not_block_the_root_and_a_good_one_still_counts() -> None:
+    files = {
+        "go.mod": gomod(f"require {TEXT}", module="example.com/root"),
+        "go.sum": sums(TEXT),
+        "bad/go.mod": gomod("require example.com/x v1.0.0", "replace example.com/x => ../../x"),
+        "worse/go.mod": b"frobnicate\n",
+        "good/go.mod": gomod(f"require {SYNC}", module="example.com/good"),
+        "good/go.sum": sums(SYNC),
+    }
+    assert [row[0] for row in listing(files)] == ["golang.org/x/sync", "golang.org/x/text"]
+
+
+def test_a_repository_with_no_root_module_needs_every_module_to_be_usable() -> None:
+    files = {
+        "a/go.mod": gomod(f"require {TEXT}", module="example.com/a"),
+        "a/go.sum": sums(TEXT),
+        "b/go.mod": gomod(f"require {SYNC}", module="example.com/b"),
+    }
+    assert "golang.org/x/sync v0.25.0 is required by b/go.mod" in refusal(files)
+
+
+def test_a_nested_module_that_agrees_on_a_hash_adds_the_archive_the_root_only_pins() -> None:
+    files = {
+        "go.mod": gomod(f"require {TEXT}", module="example.com/root"),
+        "go.sum": sums("golang.org/x/text v0.44.0/go.mod"),
+        "sub/go.mod": gomod(f"require {TEXT}", module="example.com/sub"),
+        "sub/go.sum": sums(TEXT),
+    }
+    assert listing(files)[0][2] == h(TEXT)
 
 
 @pytest.mark.parametrize("directory", ["testdata/mod", ".hidden/m", "_skip/m", "a/testdata/m"])
@@ -512,7 +559,7 @@ def test_the_install_never_puts_a_value_from_the_lock_where_a_shell_or_go_reads_
     assert not any(word.startswith("-") for word in step.argv[4:])
     assert b"module relay.invalid/install" in step.files["go.mod"]
     assert step.files["go.sum"].decode().count("\n") == 4
-    assert step.env["GOPROXY"] == "file:///relay/wheels"
+    assert step.env["GOPROXY"] == "file:///relay/fetched"
     assert step.env["GOFLAGS"] == "-mod=readonly"
     assert step.env["GOTOOLCHAIN"] == "local"
     assert step.env["GOMODCACHE"] == GO.mount
@@ -532,4 +579,4 @@ def test_the_ecosystem_is_what_the_sandbox_and_the_proxy_need() -> None:
     assert GO.hosts == ("proxy.golang.org", "storage.googleapis.com")
     assert GO.environments == {"go@1.27"}
     assert GO.variables == {"GOMODCACHE": GO.mount, "GOPROXY": "off", "GOFLAGS": "-mod=readonly"}
-    assert "vendor/modules.txt" in " ".join(GO.reads)
+    assert GO.reads == ("go.mod", "go.sum", "go.work", "go.work.sum")

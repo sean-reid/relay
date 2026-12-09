@@ -20,11 +20,11 @@ from threading import local
 
 PROXY = "https://proxy.golang.org"
 LIST = "/relay/in/list"
-OUT = "/relay/wheels"
+OUT = "/relay/fetched"
 WORKERS = 6
 ATTEMPTS = 3
 TIMEOUT = 60.0
-REDIRECTS = 3
+STORE = "storage.googleapis.com"
 MAX_ARCHIVE = 256 << 20
 MAX_UNPACKED = 512 << 20
 MAX_MOD = 1 << 20
@@ -62,6 +62,11 @@ def hash1(entries: Iterable[tuple[str, str]]) -> str:
     return "h1:" + base64.b64encode(hashlib.sha256(summary.encode()).digest()).decode()
 
 
+def info_text(version: str) -> str:
+    """The .info go reads beside a module's files; relay writes it, the proxy's is not trusted."""
+    return json.dumps({"Version": version, **INFO})
+
+
 def mod_hash(data: bytes) -> str:
     return hash1([("go.mod", hashlib.sha256(data).hexdigest())])
 
@@ -92,7 +97,7 @@ def zip_hash(path: Path, module: str, version: str) -> str:
                     )
                 seen.add(name.lower())
                 mode = info.external_attr >> 16
-                if mode and not stat.S_ISREG(mode):
+                if stat.S_IFMT(mode) not in (0, stat.S_IFREG):
                     raise RefusedError(
                         f"{module} {version} holds a link or special file {name[:80]!r}"
                     )
@@ -120,8 +125,9 @@ class Client:
     """One connection per host and thread, through the proxy's CONNECT tunnel when HTTPS_PROXY is
     set."""
 
-    def __init__(self, base: str) -> None:
+    def __init__(self, base: str, store: str = STORE) -> None:
         self.base = base
+        self.store = store
         self._local = local()
 
     def _open(self, scheme: str, host: str) -> http.client.HTTPConnection:
@@ -135,7 +141,8 @@ class Client:
         connection = http.client.HTTPSConnection(
             parts.hostname or "", parts.port or 80, timeout=TIMEOUT, context=context
         )
-        connection.set_tunnel(host, 443)
+        name, _, port = host.partition(":")
+        connection.set_tunnel(name, int(port or 443))
         return connection
 
     def _connection(self, scheme: str, host: str) -> http.client.HTTPConnection:
@@ -149,6 +156,23 @@ class Client:
         if connection is not None:
             connection.close()
 
+    def _get(self, url: str) -> http.client.HTTPResponse:
+        parts = urllib.parse.urlsplit(url)
+        where = parts.path + (f"?{parts.query}" if parts.query else "")
+        connection = self._connection(parts.scheme, parts.netloc)
+        connection.request("GET", where, headers={"User-Agent": "relay-deps"})
+        return connection.getresponse()
+
+    def _store_url(self, url: str, location: str, what: str) -> str:
+        """The one redirect that is followed: from the proxy to the archive store."""
+        target = urllib.parse.urlsplit(urllib.parse.urljoin(url, location))
+        came = urllib.parse.urlsplit(url).netloc
+        if came != urllib.parse.urlsplit(self.base).netloc or target.netloc != self.store:
+            raise RefusedError(
+                f"{what} is redirected to {target.netloc[:60]}, which is not allowed"
+            )
+        return target.geturl()
+
     def download(self, path: str, dest: Path, limit: int, what: str) -> None:
         """Save `path` on the proxy to `dest`, at most `limit` bytes; `what` names it in errors."""
         url = self.base + path
@@ -156,19 +180,13 @@ class Client:
         for attempt in range(ATTEMPTS):
             pause = 1.0 + attempt
             try:
-                for _ in range(REDIRECTS + 1):
-                    parts = urllib.parse.urlsplit(url)
-                    where = parts.path + (f"?{parts.query}" if parts.query else "")
-                    connection = self._connection(parts.scheme, parts.netloc)
-                    connection.request("GET", where, headers={"User-Agent": "relay-deps"})
-                    response = connection.getresponse()
+                response = self._get(url)
+                if response.status in (301, 302, 303, 307, 308):
+                    response.read()
+                    url = self._store_url(url, response.getheader("Location") or "", what)
+                    response = self._get(url)
                     if response.status in (301, 302, 303, 307, 308):
-                        response.read()
-                        url = urllib.parse.urljoin(url, response.getheader("Location") or "")
-                        continue
-                    break
-                else:
-                    raise RefusedError(f"{what} redirects too often")
+                        raise RefusedError(f"{what} is redirected twice")
                 if response.status in (404, 410):
                     response.read()
                     host = urllib.parse.urlsplit(self.base).netloc
@@ -191,10 +209,9 @@ class Client:
                     pause = min(float(retry), 20.0)
             except (OSError, http.client.HTTPException) as error:
                 last = f"{type(error).__name__}: {error}"
-            self._drop(urllib.parse.urlsplit(url).scheme, urllib.parse.urlsplit(url).netloc)
-            self._drop(
-                urllib.parse.urlsplit(self.base).scheme, urllib.parse.urlsplit(self.base).netloc
-            )
+            for known in {url, self.base}:
+                parts = urllib.parse.urlsplit(known)
+                self._drop(parts.scheme, parts.netloc)
             url = self.base + path
             time.sleep(pause)
         raise UnreachableError(f"{what}: {last}")
@@ -211,8 +228,7 @@ def _place(client: Client, line: str) -> int:
     if mod_hash(part.read_bytes()) != mod_sum:
         raise RefusedError(f"{module} {version}: the go.mod does not match go.sum")
     part.replace(folder / f"{name}.mod")
-    info = {"Version": version, **INFO}
-    (folder / f"{name}.info").write_text(json.dumps(info), encoding="utf-8")
+    (folder / f"{name}.info").write_text(info_text(version), encoding="utf-8")
     size = (folder / f"{name}.mod").stat().st_size
     if zip_sum != "-":
         client.download(f"{base}.zip", part, MAX_ARCHIVE, f"{module} {version}")
@@ -223,9 +239,9 @@ def _place(client: Client, line: str) -> int:
     return size
 
 
-def run(lines: list[str], base: str = PROXY) -> int:
+def run(lines: list[str], base: str = PROXY, store: str = STORE) -> int:
     """Fetch every line; return the bytes kept."""
-    client = Client(base)
+    client = Client(base, store)
     with ThreadPoolExecutor(WORKERS) as pool:
         try:
             return sum(pool.map(lambda line: _place(client, line), lines))
@@ -244,7 +260,9 @@ def main() -> int:
             return 3
     start = time.monotonic()
     try:
-        size = run(lines, os.environ.get("RELAY_GO_PROXY", PROXY))
+        size = run(
+            lines, os.environ.get("RELAY_GO_PROXY", PROXY), os.environ.get("RELAY_GO_STORE", STORE)
+        )
     except RefusedError as error:
         print(f"relay-fetch: refused {error}")
         return 3

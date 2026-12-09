@@ -4,13 +4,34 @@ proxy and unpacked by go into a module cache that sandboxes mount read-only."""
 import hashlib
 import posixpath
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NoReturn
 
 from relay_controller import deps_go_fetch
-from relay_controller.deps_go_fetch import HASH, MAX_PATH, MAX_VERSION, MODULE, VERSION
-from relay_controller.deps_types import Chosen, DependencyError, Ecosystem, Resolved, Step
+from relay_controller.deps_go_fetch import (
+    HASH,
+    MAX_MOD,
+    MAX_PATH,
+    MAX_VERSION,
+    MODULE,
+    VERSION,
+    RefusedError,
+    escape,
+    info_text,
+    mod_hash,
+    zip_hash,
+)
+from relay_controller.deps_types import (
+    MAX_MORE,
+    Chosen,
+    DependencyError,
+    Ecosystem,
+    FetchContext,
+    Resolved,
+    Step,
+)
 
 GO_VERSION = (1, 27, 4)
 PRUNED = (1, 17)
@@ -25,10 +46,9 @@ VERBS = frozenset(
     | {"tool", "ignore", "use"}
 )
 GO_LINE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?(?:(?:rc|beta)\d+)?")
-TOOLCHAIN = re.compile(r"go(\d+)\.(\d+)(?:\.(\d+))?(?:(?:rc|beta)\d+)?")
 
 INSTALL = (
-    'set -e; cd /relay/in; go mod download "$@"; cd /relay/wheels; '
+    'set -e; cd /relay/in; go mod download "$@"; cd /relay/fetched; '
     "find . -name '*.mod' | while read -r f; do "
     'mkdir -p "$GOMODCACHE/cache/download/${f%/*}"; '
     'cp -n "$f" "$GOMODCACHE/cache/download/${f%/*}/"; done; '
@@ -36,7 +56,7 @@ INSTALL = (
 )
 INSTALL_ENV = {
     "GOMODCACHE": MOUNT,
-    "GOPROXY": "file:///relay/wheels",
+    "GOPROXY": "file:///relay/fetched",
     "GOSUMDB": "off",
     "GOFLAGS": "-mod=readonly",
     "GOTOOLCHAIN": "local",
@@ -136,9 +156,6 @@ def _manifest(name: str, raw: bytes) -> Manifest:
         if verb == "go" and len(args) == 1:
             found.go = _release(GO_LINE.fullmatch(args[0]), args[0], where)
             _check_version(found.go, "go", name)
-        elif verb == "toolchain" and len(args) == 1 and args[0] != "default":
-            want = _release(TOOLCHAIN.fullmatch(args[0]), args[0], where)
-            _check_version(want, "toolchain", name)
         elif verb == "require" and len(args) == 2:
             found.requires.append((args[0], args[1]))
         elif verb == "exclude" and len(args) == 2:
@@ -199,7 +216,7 @@ def _fetchable(module: str, version: str, name: str) -> None:
         raise DependencyError(f"{name}: {module} {version[:40]!r} is not a release version")
 
 
-def _local(base: str, target: str, replaced: str, files: Mapping[str, bytes]) -> None:
+def _local(base: str, target: str, replaced: str, committed: Callable[[str], bool]) -> None:
     """A replacement by a directory must sit inside the repository and hold a go.mod there."""
     if "\\" in target or target.startswith("/"):
         raise DependencyError(
@@ -211,7 +228,7 @@ def _local(base: str, target: str, replaced: str, files: Mapping[str, bytes]) ->
             f"{replaced} is replaced by {target}, which is outside the repository: the sandbox "
             "has only the repository, so commit that code inside it or require a released version"
         )
-    if posixpath.join("" if where == "." else where, "go.mod") not in files:
+    if not committed(posixpath.join("" if where == "." else where, "go.mod")):
         raise DependencyError(
             f"{replaced} is replaced by {target}, which has no go.mod in the commit"
         )
@@ -221,7 +238,7 @@ def _wanted(
     scope: list[Manifest],
     workspace: Manifest | None,
     own: Mapping[str, Mapping[tuple[str, str], str]],
-    files: Mapping[str, bytes],
+    committed: Callable[[str], bool],
 ) -> dict[tuple[str, str], tuple[str, str]]:
     """(module, version) to (zip hash or '-', go.mod hash) for everything the scope needs: an
     archive for each required module, and the go.mod of every other module go.sum names."""
@@ -240,7 +257,7 @@ def _wanted(
                 raise DependencyError(f"{item.path} requires {module} {version} and excludes it")
             target = replaces.get((module, version)) or replaces.get((module, ""))
             if target is not None and _is_path(target[0]):
-                _local(target[2], target[0], module, files)
+                _local(target[2], target[0], module, committed)
                 continue
             if target is not None:
                 module, version = target[:2]
@@ -272,33 +289,43 @@ def _wanted(
     return wanted
 
 
-def _in_scope(files: Mapping[str, bytes]) -> tuple[list[Manifest], Manifest | None]:
-    names = sorted(
-        n
-        for n in files
-        if posixpath.basename(n) == "go.mod"
-        and not any(p in SKIPPED or p[:1] in (".", "_") for p in n.split("/")[:-1])
-    )
+def _skipped(path: str) -> bool:
+    return any(p in SKIPPED or p[:1] in (".", "_") for p in path.split("/")[:-1])
+
+
+def _member(directory: str) -> str:
+    """The go.mod a go.work `use` names, refusing a directory outside the commit."""
+    where = posixpath.normpath(directory)
+    if where == ".." or where.startswith(("../", "/")) or "\\" in directory:
+        raise DependencyError(f"go.work uses {directory}, which is outside the repository")
+    return posixpath.join("" if where == "." else where, "go.mod")
+
+
+def _in_scope(
+    files: Mapping[str, bytes],
+) -> tuple[list[Manifest], list[str], Manifest | None]:
+    """The modules that must be usable, the other go.mod files that are tried without blocking,
+    and the workspace. A go.work's members are the modules; otherwise the root go.mod, and
+    when there is neither, every go.mod."""
+    names = sorted(n for n in files if posixpath.basename(n) == "go.mod" and not _skipped(n))
     if len(names) > MAX_GO_MOD_FILES:
         raise DependencyError(
             f"the commit has {len(names)} go.mod files; the limit is {MAX_GO_MOD_FILES}"
         )
-    manifests = {n: _manifest(n, files[n]) for n in names}
-    if "go.work" not in files:
-        return list(manifests.values()), None
-    work = _manifest("go.work", files["go.work"])
-    if not work.uses:
-        raise DependencyError("go.work has no use directive")
-    chosen: list[Manifest] = []
-    for directory in work.uses:
-        where = posixpath.normpath(directory)
-        if where == ".." or where.startswith(("../", "/")) or "\\" in directory:
-            raise DependencyError(f"go.work uses {directory}, which is outside the repository")
-        path = posixpath.join("" if where == "." else where, "go.mod")
-        if path not in manifests:
-            raise DependencyError(f"go.work uses {directory}, which has no go.mod in the commit")
-        chosen.append(manifests[path])
-    return chosen, work
+    if "go.work" in files:
+        work = _manifest("go.work", files["go.work"])
+        if not work.uses:
+            raise DependencyError("go.work has no use directive")
+        members = [_member(directory) for directory in work.uses]
+        for path, directory in zip(members, work.uses, strict=True):
+            if path not in files:
+                raise DependencyError(
+                    f"go.work uses {directory}, which has no go.mod in the commit"
+                )
+        return [_manifest(path, files[path]) for path in members], [], work
+    if "go.mod" in files:
+        return [_manifest("go.mod", files["go.mod"])], [n for n in names if n != "go.mod"], None
+    return [_manifest(n, files[n]) for n in names], [], None
 
 
 def _text(wanted: Mapping[tuple[str, str], tuple[str, str]]) -> str:
@@ -312,15 +339,12 @@ def _absorb(into: dict[tuple[str, str], str], more: Mapping[tuple[str, str], str
             raise DependencyError(f"two go.sum files have different hashes for {key[0]}")
 
 
-def choose(files: Mapping[str, bytes]) -> Chosen | None:
-    """The list a module cache is built from: every module the committed go.mod files require, from
-    go.sum, or nothing when the repository commits its dependencies in vendor/ or has none."""
-    for name, raw in files.items():
-        if len(raw) > MAX_FILE_BYTES:
-            raise DependencyError(f"{name} is over {MAX_FILE_BYTES >> 20} MiB")
-    if any(n.endswith("vendor/modules.txt") for n in files):
-        return None
-    scope, workspace = _in_scope(files)
+def _gather(
+    scope: list[Manifest],
+    workspace: Manifest | None,
+    files: Mapping[str, bytes],
+    committed: Callable[[str], bool],
+) -> dict[tuple[str, str], tuple[str, str]]:
     union: dict[tuple[str, str], str] = {}
     own: dict[str, dict[tuple[str, str], str]] = {}
     for item in scope:
@@ -331,12 +355,60 @@ def choose(files: Mapping[str, bytes]) -> Chosen | None:
         if "go.work.sum" in files:
             _absorb(union, _sums("go.work.sum", files["go.work.sum"]))
         own = {item.path: union for item in scope}
-    wanted = _wanted(scope, workspace, own, files)
+    return _wanted(scope, workspace, own, committed)
+
+
+def choose(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> Chosen | None:
+    """The list a module cache is built from: every module the go.mod files that matter require,
+    from go.sum, or nothing when the repository commits its dependencies in vendor/ or has none.
+    Other go.mod files add what they can and never refuse."""
+    for name, raw in files.items():
+        if len(raw) > MAX_FILE_BYTES:
+            raise DependencyError(f"{name} is over {MAX_FILE_BYTES >> 20} MiB")
+    scope, optional, workspace = _in_scope(files)
+    if committed("vendor") or any(committed(posixpath.dirname(m.path) + "/vendor") for m in scope):
+        return None
+    wanted = _gather(scope, workspace, files, committed)
+    for name in optional:
+        try:
+            extra = _gather([_manifest(name, files[name])], None, files, committed)
+        except DependencyError:
+            continue
+        for key, (zipped, gomod) in extra.items():
+            have = wanted.get(key)
+            if have is None or (have[1] == gomod and have[0] == "-"):
+                wanted[key] = (zipped, gomod)
     if not any(z != "-" for z, _ in wanted.values()):
         return None
     if len(wanted) > MAX_MODULES:
         raise DependencyError(f"the lock has {len(wanted)} modules; the limit is {MAX_MODULES}")
     return Chosen("go", text=_text(wanted))
+
+
+def more(found: Mapping[str, bytes], tracked: Callable[[], Sequence[str]]) -> tuple[str, ...]:
+    """The go.mod and go.sum files to read after the root's: a go.work's members, or else every
+    other module the commit tracks, nearest the root first."""
+    if "go.work" in found:
+        work = _manifest("go.work", found["go.work"])
+        dirs: list[str] = []
+        for directory in work.uses:
+            try:
+                dirs.append(posixpath.dirname(_member(directory)))
+            except DependencyError:
+                continue
+        return tuple(
+            posixpath.join(d, name) if d else name for d in dirs for name in ("go.mod", "go.sum")
+        )
+    nested = sorted(
+        (
+            p
+            for p in tracked()
+            if posixpath.basename(p) == "go.mod" and p != "go.mod" and not _skipped(p)
+        ),
+        key=lambda p: (p.count("/"), p),
+    )
+    names = tuple(n for p in nested for n in (p, posixpath.join(posixpath.dirname(p), "go.sum")))
+    return names[:MAX_MORE] if "go.mod" in found else names
 
 
 def resolve(chosen: Chosen, text: str) -> Resolved:
@@ -389,6 +461,86 @@ def install(resolved: Resolved) -> Step:
     return Step(("sh", "-c", INSTALL, "sh", *archives), files, INSTALL_ENV)
 
 
+def _tail(text: str, lines: int = 4) -> str:
+    kept = [line.strip() for line in text.strip().splitlines() if line.strip()][-lines:]
+    return " | ".join(kept)
+
+
+def verify(resolved: Resolved, fetched: Path) -> int:
+    """Check every file in `fetched` against the list, here on the host: each .mod and .zip is
+    hashed again and must be the go.sum hash, the .info must be the one relay writes, and nothing
+    else may be there, no link and no unexpected directory. Archives are read, never unpacked.
+    Returns how many archives came."""
+    expected: dict[Path, tuple[str, str, str, str]] = {}
+    folders: set[Path] = {fetched}
+    for line in resolved.text.splitlines():
+        module, version, archive, digest = line.split()
+        folder = fetched / escape(module) / "@v"
+        folders.update([*folder.parents, folder])
+        stem = escape(version)
+        expected[folder / f"{stem}.mod"] = (module, version, "mod", digest)
+        expected[folder / f"{stem}.info"] = (module, version, "info", "")
+        if archive != "-":
+            expected[folder / f"{stem}.zip"] = (module, version, "zip", archive)
+    seen: set[Path] = set()
+    for path in sorted(fetched.rglob("*")):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise DependencyError(f"{path.name} in the download is not a plain file")
+        if path.is_dir():
+            if path not in folders:
+                raise DependencyError(f"{path.relative_to(fetched)} is not in the lock")
+            continue
+        if path not in expected:
+            raise DependencyError(f"{path.relative_to(fetched)} is not in the lock")
+        seen.add(path)
+        module, version, kind, digest = expected[path]
+        try:
+            if kind == "info":
+                same = path.read_text("utf-8") == info_text(version)
+            elif kind == "mod":
+                same = path.stat().st_size <= MAX_MOD and mod_hash(path.read_bytes()) == digest
+            else:
+                same = zip_hash(path, module, version) == digest
+        except RefusedError as error:
+            raise DependencyError(str(error)) from error
+        except (OSError, UnicodeDecodeError) as error:
+            raise DependencyError(f"{module} {version} cannot be read: {error}") from error
+        if not same:
+            what = {"mod": "go.mod", "zip": "archive", "info": ".info"}[kind]
+            raise DependencyError(f"{module} {version}: the {what} does not match go.sum")
+    for path, (module, version, _, _) in expected.items():
+        if path not in seen:
+            raise DependencyError(f"{module} {version} did not come")
+    return sum(1 for kind in expected.values() if kind[2] == "zip")
+
+
+def fetch_failed(text: str, context: FetchContext) -> NoReturn:
+    """A fetch that ended without saying why: the proxy refused a host, or the program broke."""
+    if context.refused:
+        raise DependencyError(
+            f"a download was refused: {context.refused[0]} is not one of {', '.join(context.hosts)}"
+        )
+    raise DependencyError(f"the fetch failed: {_tail(text)}")
+
+
+def install_failed(text: str) -> NoReturn:
+    named = re.search(r"verifying (\S+@\S+): checksum mismatch", text)
+    if named:
+        raise DependencyError(f"{named.group(1)}: the archive does not match go.sum")
+    if re.search(r"malformed file path|collision|unexpected file", text):
+        raise DependencyError(f"an archive cannot be unpacked: {_tail(text)}")
+    raise DependencyError(f"the install failed: {_tail(text)}")
+
+
+def oversize(fetched: Path, total: int) -> str:
+    found = sorted(((p.stat().st_size, p) for p in fetched.rglob("*.zip")), reverse=True)
+    largest = ", ".join(
+        f"{p.parent.parent.relative_to(fetched).as_posix()} ({size / 1e6:.0f} MB)"
+        for size, p in found[:3]
+    )
+    return f"{total / 1e6:.0f} MB; the largest are {largest}"
+
+
 NOTE = (
     "The {count} Go modules the committed go.mod and go.sum name are in a read-only module cache "
     f"at {MOUNT}: go build, go test, go vet and go list work on the packages of this repository "
@@ -399,7 +551,7 @@ NOTE = (
     "go.sum in the tree changes nothing installed, so a requirement that is not in the cache "
     "fails the build. Go 1.27.4 is on PATH, cgo is off, and there is no C compiler, make, git or "
     "pandoc. There is no network. The root filesystem and the module cache are read-only. You "
-    "can write in the tree, where your task allows, and in /tmp (512 MB) and /home/sandbox "
+    "can write in the tree, where your task allows, and in /tmp (1 GB) and /home/sandbox "
     "(256 MB), which start empty and are discarded when the attempt ends; the build cache goes "
     "in /tmp. Memory, counting what you put in /tmp and home, is limited to 2 GB. The tree has "
     "no .git."
@@ -408,15 +560,7 @@ NOTE = (
 GO = Ecosystem(
     name="go",
     environments=frozenset({"go@1.27"}),
-    reads=(
-        "go.mod",
-        "go.sum",
-        "go.work",
-        "go.work.sum",
-        "**/go.mod",
-        "**/go.sum",
-        "**/vendor/modules.txt",
-    ),
+    reads=("go.mod", "go.sum", "go.work", "go.work.sum"),
     hosts=HOSTS,
     mount=MOUNT,
     path_dirs=(),
@@ -425,5 +569,10 @@ GO = Ecosystem(
     resolve=resolve,
     fetch=fetch,
     install=install,
+    verify=verify,
+    fetch_failed=fetch_failed,
+    install_failed=install_failed,
+    oversize=oversize,
     note=NOTE,
+    more=more,
 )
