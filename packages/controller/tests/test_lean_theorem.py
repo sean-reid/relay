@@ -123,15 +123,25 @@ def verified(sandbox: DriverSandbox, tmp_path: Path, theorem: str | None) -> Any
     return found["lean-challenge"], found
 
 
-@pytest.mark.parametrize("theorem", ["Nat.add_comm", "add_comm"])
-def test_a_theorem_that_is_a_target_passes_whole_or_by_its_last_parts(
-    sandbox: DriverSandbox, tmp_path: Path, theorem: str
+def test_a_theorem_that_is_a_target_passes_by_its_full_name(
+    sandbox: DriverSandbox, tmp_path: Path
 ) -> None:
-    _, found = verified(sandbox, tmp_path, theorem)
+    _, found = verified(sandbox, tmp_path, "Nat.add_comm")
     assert {item.outcome for item in found.values()} == {CheckOutcome.PASSED}
     assert len(sandbox.mounted) == 1
     assert lean_digest.THEOREM in sandbox.mounted[0]
-    assert sandbox.verdict == GOOD + "theorem=ok\n"
+    assert sandbox.verdict == GOOD + "theorem=Nat.add_comm\n"
+
+
+def test_a_name_that_is_only_the_last_parts_of_the_target_is_refused_by_the_controller(
+    sandbox: DriverSandbox, tmp_path: Path
+) -> None:
+    done, _ = verified(sandbox, tmp_path, "add_comm")
+    assert sandbox.verdict == GOOD + "theorem=Nat.add_comm\n"
+    assert done.outcome is CheckOutcome.ENVIRONMENT_ERROR
+    assert done.detail == (
+        "the verifier found the theorem Nat.add_comm, which is not the one the challenge names"
+    )
 
 
 @pytest.mark.parametrize("theorem", ["Nat.add_assoc", "comm", "Foo.Nat.add_comm", "add"])
@@ -218,7 +228,24 @@ def test_a_theorem_among_several_targets_matches_on_whole_parts_from_the_end(
 ) -> None:
     (driver.IN / driver.THEOREM).write_text(theorem)
     notes = driver._theorem_note([["A", "one"], ["B", "two"], ["A", "B", "three"]])
-    assert notes == (["theorem=ok"] if found else None)
+    full = {"one": "A.one", "A.one": "A.one", "B.two": "B.two", "two": "B.two"}
+    assert notes == ([f"theorem={full[theorem]}"] if found else None)
+
+
+@pytest.mark.parametrize(
+    ("wanted", "names", "line"),
+    [
+        ("t", [["A", "t"], ["B", "t"]], None),
+        ("A.t", [["A", "t"], ["B", "t"]], "theorem=A.t"),
+        ("t", [["t"], ["A", "t"]], "theorem=t"),
+        ("t", [["A", "t"], ["A", "u"]], "theorem=A.t"),
+    ],
+)
+def test_a_name_that_fits_several_targets_is_taken_only_when_one_is_the_name_whole(
+    driver: Any, wanted: str, names: list[list[str]], line: str | None
+) -> None:
+    (driver.IN / driver.THEOREM).write_text(wanted)
+    assert driver._theorem_note(names) == ([line] if line else None)
 
 
 def test_without_the_file_the_driver_adds_no_line(driver: Any) -> None:

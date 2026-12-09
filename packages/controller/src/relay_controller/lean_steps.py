@@ -57,6 +57,7 @@ EXIT_TRUSTED_UNUSABLE = 3
 EXIT_BUDGET_SPENT = 4
 EXIT_EXPORT_FAILED = 5
 EXIT_EXPORT_TOO_LARGE = 6
+EXIT_CHECKER_KILLED = 7
 EXIT_COMPILE_FAILED = 20
 PHASE_LINE = "relay-phase candidate"
 RELAY_TIME = re.compile(r"^relay-(?:time|phase) .*$", re.MULTILINE)
@@ -149,6 +150,7 @@ def clip_messages(data: bytes) -> str:
     return shown + ("\n..." if len(lines) > MESSAGE_LINES or len(shown) < len(kept.strip()) else "")
 
 
+THEOREM_NAME = re.compile(r"[^\s=]+")
 VERDICT_KEYS = {"kind", "statement", "declarations", "axioms", "kernel"}
 
 
@@ -156,7 +158,8 @@ def parse_verdict(text: str, theorem: bool = False) -> dict[str, str] | None:
     """The verify step's result lines, or None unless they are exactly the known ones.
 
     The export line comes first; the other five follow it when the export was readable. The
-    theorem line is there exactly when the step was asked to find a theorem among the targets.
+    theorem line, which holds the target's full name, is there exactly when the step was asked to
+    find a theorem among the targets.
     """
     found: dict[str, str] = {}
     for line in text.splitlines():
@@ -179,7 +182,7 @@ def _known(key: str, value: str) -> bool:
     if key == "kernel":
         return value in ("ok", "rejected")
     if key == "theorem":
-        return value == "ok"
+        return bool(THEOREM_NAME.fullmatch(value))
     return value == "ok" or (key, value) in CHALLENGE_LINES
 
 

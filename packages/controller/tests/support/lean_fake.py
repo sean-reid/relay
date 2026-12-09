@@ -65,7 +65,8 @@ class FakeSandbox:
             raise script.raises
         for name, data in script.writes.items():
             asked = step == "verify" and THEOREM in files and data == GOOD.encode()
-            (out / name).write_bytes(data + b"theorem=ok\n" if asked else data)
+            said = b"theorem=" + files[THEOREM].read_bytes() + b"\n" if asked else b""
+            (out / name).write_bytes(data + said)
         marker = "relay-phase candidate\n" if script.phase else ""
         log.write_bytes(f"{marker}relay-time {step} 1.0s\nsome {step} output\n".encode())
         return Finished(script.status, script.oom, script.image)

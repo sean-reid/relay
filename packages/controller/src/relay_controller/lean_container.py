@@ -26,6 +26,7 @@ from relay_controller.lean_digest import (
 )
 from relay_controller.lean_steps import (
     EXIT_BUDGET_SPENT,
+    EXIT_CHECKER_KILLED,
     EXIT_COMPILE_FAILED,
     EXIT_EXPORT_FAILED,
     EXIT_EXPORT_TOO_LARGE,
@@ -47,6 +48,9 @@ DRIVER = ["python3", "-I", "/opt/relay-lean/driver.py"]
 ENVIRONMENT = {"LANG": "C.UTF-8"}
 EXPORT = "proof.export"
 MAX_PROOF_BYTES = 1 << 20
+_OTHER_THEOREM = (
+    "the verifier found the theorem {theorem}, which is not the one the challenge names"
+)
 EXPORT_LOG = "export.log"
 MESSAGE_PREFIX = "  | "
 MAX_EXPORT_LOG_BYTES = 4096
@@ -167,6 +171,8 @@ def _ended(finished: Finished, seconds: int, what: str) -> Step:
         return Step(Ended.PASSED, 0)
     if status == EXIT_TRUSTED_UNUSABLE:
         return Step(Ended.BROKEN, status, "the trusted file is not usable")
+    if status == EXIT_CHECKER_KILLED:
+        return Step(Ended.BROKEN, status, "the proof checker was killed by the machine")
     if status in (EXIT_COMPILE_FAILED, EXIT_EXPORT_FAILED, EXIT_EXPORT_TOO_LARGE):
         return Step(Ended.FAILED, status)
     return Step(Ended.BROKEN, status, f"the {what} stopped with status {status}")
@@ -506,5 +512,9 @@ class LeanContainers:
             found = parse_verdict(text, asked)
             if found is None and asked and parse_verdict(text) is not None:
                 return Step(step.ended, step.status, UNKNOWN_THEOREM_CHECK), None
+            if found is not None and asked and found.get("theorem") != plan.challenge.theorem:
+                return Step(
+                    step.ended, step.status, _OTHER_THEOREM.format(theorem=found["theorem"])
+                ), None
             return step, found
         return step, None

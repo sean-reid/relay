@@ -9,8 +9,8 @@ verify  reads /relay/in/proof.export as text only. It exports the same theorems 
         candidate is read.
 
 /relay/in/Theorem.txt, when there is one, names a theorem the verify step must find among the
-targets; it stops with EXIT_TRUSTED_UNUSABLE when none matches, and otherwise adds theorem=ok to
-the result. Without the file it adds nothing.
+targets; it stops with EXIT_TRUSTED_UNUSABLE when none matches or the name matches several, and
+otherwise adds theorem=<the target's full name> to the result. Without the file it adds nothing.
 
 /relay/in/Upstream.json, when there is one, lists the project modules the proof imports, in the order
 to compile them. The trusted side compiles trusted-<n>.lean as the n-th module, the candidate's
@@ -49,6 +49,7 @@ EXIT_TRUSTED_UNUSABLE = 3
 EXIT_BUDGET_SPENT = 4
 EXIT_EXPORT_FAILED = 5
 EXIT_EXPORT_TOO_LARGE = 6
+EXIT_CHECKER_KILLED = 7
 EXIT_COMPILE_FAILED = 20
 
 LEAN = "/usr/local/bin/lean"
@@ -85,6 +86,11 @@ TOO_LARGE = {
 
 class BudgetSpentError(Exception):
     pass
+
+
+class CheckerKilledError(Exception):
+    """The checker was killed by SIGKILL, which is the machine's memory killer's doing and no
+    verdict on the proof."""
 
 
 class Budget:
@@ -221,8 +227,8 @@ def _theorem_parts(text: str) -> list[str] | None:
 
 def _theorem_note(names: list[list[str | int]]) -> list[str] | None:
     """The result lines that report the theorem in Theorem.txt: none without the file, and None
-    when the file is unusable or its theorem is not among `names`, as the whole name or as its
-    last parts, which is how the source writes a theorem inside a namespace."""
+    when the file is unusable, or its theorem is not the last parts of exactly one of `names`, or
+    of one of them whole. The line holds that target's full name."""
     path = IN / THEOREM
     if not path.exists():
         return []
@@ -230,11 +236,13 @@ def _theorem_note(names: list[list[str | int]]) -> list[str] | None:
         wanted = _theorem_parts(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if wanted is not None and any(
-        [str(p) for p in name][-len(wanted) :] == wanted for name in names
-    ):
-        return ["theorem=ok"]
-    return None
+    if wanted is None:
+        return None
+    full = [[str(part) for part in name] for name in names]
+    found = [name for name in full if name[-len(wanted) :] == wanted]
+    whole = [name for name in found if name == wanted]
+    chosen = whole or found
+    return [f"theorem={'.'.join(chosen[0])}"] if len(chosen) == 1 else None
 
 
 def _lay(root: Path, modules: list[str], prefix: str) -> bool:
@@ -402,7 +410,10 @@ def _nanoda(export: Path, allowed: list[str], config: Path, budget: Budget) -> b
         start_new_session=True,
     )
     try:
-        return process.wait(timeout=max(budget.remaining() - 2, 1)) == 0
+        status = process.wait(timeout=max(budget.remaining() - 2, 1))
+        if status == -signal.SIGKILL:
+            raise CheckerKilledError
+        return status == 0
     except subprocess.TimeoutExpired:
         os.killpg(process.pid, signal.SIGKILL)
         process.wait()
@@ -467,7 +478,10 @@ def _judge(
     except Exception:
         _verdict(["export=malformed", *notes])
         return 0
-    kernel = _nanoda(canonical, allowed, root / "nanoda.json", budget)
+    try:
+        kernel = _nanoda(canonical, allowed, root / "nanoda.json", budget)
+    except CheckerKilledError:
+        return EXIT_CHECKER_KILLED
     clock.note("nanoda")
     order = ("kind", "statement", "declarations", "axioms")
     lines = ["export=ok", *(f"{key}={found[key]}" for key in order)]
