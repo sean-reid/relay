@@ -351,6 +351,20 @@ def test_a_project_without_a_lockfile_is_warned_of(
     assert package_warnings(node, tmp_path) == [lacking(what)]
 
 
+@pytest.mark.parametrize("other", ["pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"])
+def test_another_package_managers_lock_is_warned_of_in_the_same_words_as_the_worker_says(
+    node: Repo, tmp_path: Path, other: str
+) -> None:
+    node.git("rm", "-rq", "package-lock.json")
+    node.write(other, "x")
+    node.commit("use another package manager")
+    assert package_warnings(node, tmp_path) == [
+        lacking("a package-lock.json at the root")
+        + f"; {other} is committed, but relay installs only from package-lock.json or "
+        "npm-shrinkwrap.json"
+    ]
+
+
 def test_a_project_with_a_lockfile_and_no_cache_gets_no_warning(node: Repo, tmp_path: Path) -> None:
     node.git("rm", "-rq", ".npm-cache")
     node.commit("drop the cache")

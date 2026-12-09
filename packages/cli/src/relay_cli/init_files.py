@@ -188,6 +188,9 @@ def typescript_protected(paths: frozenset[str]) -> tuple[str, ...]:
     return tuple(found)
 
 
+FOREIGN_LOCKS = ("pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb")
+
+
 def typescript_inputs_missing(paths: frozenset[str]) -> list[str]:
     """What the install of the commit's packages needs and the commit lacks: the lockfile."""
     if "package-lock.json" not in paths and "npm-shrinkwrap.json" not in paths:

@@ -374,10 +374,6 @@ def _workspace_manifests(
         )
 
 
-def _has_dependencies(manifest: Mapping[str, Any]) -> bool:
-    return any(isinstance(manifest.get(f), dict) and manifest[f] for f in FIELDS)
-
-
 def more(files: Mapping[str, bytes], tracked: Callable[[], Sequence[str]]) -> tuple[str, ...]:
     """The package.json of each folder the lock links into node_modules."""
     lock = _lock_in(files)
@@ -397,15 +393,6 @@ def choose(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> Chos
     lock = _lock_in(files)
     raw_manifest = files.get("package.json")
     if lock is None:
-        others = [name for name in OTHER_LOCKS if name in files]
-        if others and raw_manifest is not None:
-            manifest = _read_json(raw_manifest, "package.json", MAX_MANIFEST_BYTES)
-            if _has_dependencies(manifest):
-                raise DependencyError(
-                    f"{others[0]} is committed, and relay installs from package-lock.json "
-                    f"only; run npm install --package-lock-only and commit it, or stop "
-                    f"using {OTHER_LOCKS[others[0]]} for this repository"
-                )
         return None
     if raw_manifest is None:
         raise DependencyError("a lock is committed without package.json")
@@ -421,6 +408,12 @@ def why_not(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> str
         return (
             f"package-lock.json is not used, so its packages are not installed: {COMMITTED} is "
             "committed and is used as it is"
+        )
+    others = [name for name in OTHER_LOCKS if name in files]
+    if others and _lock_in(files) is None:
+        return (
+            f"{others[0]} is not used, so its packages are not installed: relay installs only "
+            "from package-lock.json or npm-shrinkwrap.json"
         )
     return ""
 

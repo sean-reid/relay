@@ -180,16 +180,20 @@ def test_a_lock_without_package_json_is_refused() -> None:
 
 
 @pytest.mark.parametrize("other", ["pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"])
-def test_another_package_manager_is_refused_only_when_there_is_no_npm_lock_and_there_are_deps(
+def test_another_package_managers_lock_alone_leaves_the_repo_as_it_was_and_says_why(
     other: str,
 ) -> None:
     manifest = json.dumps({"dependencies": {"a": "1"}}).encode()
-    with pytest.raises(DependencyError, match=f"{other} is committed.*package-lock.json"):
-        choose({"package.json": manifest, other: b"x"})
-    bare = json.dumps({"name": "app"}).encode()
-    assert choose({"package.json": bare, other: b"x"}) is None
+    found = {"package.json": manifest, other: b"x"}
+    assert choose(found) is None
+    said = NODE.why_not(found, lambda path: False)
+    assert said == (
+        f"{other} is not used, so its packages are not installed: relay installs only from "
+        "package-lock.json or npm-shrinkwrap.json"
+    )
     with_lock = files(GOOD, GOOD_ROOT, extra={other: b"x"})
     assert choose(with_lock) is not None
+    assert NODE.why_not(with_lock, lambda path: False) == ""
 
 
 def test_no_lock_and_a_committed_cache_leave_the_repo_alone() -> None:

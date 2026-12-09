@@ -389,3 +389,20 @@ def test_a_committed_node_modules_does_not_stop_the_lock_and_other_folders_do_no
         got = fixed(case, sub, files=case.files, directories=(folder,))
         assert got["said"] == []
     assert built == [name] * 4
+
+
+def test_another_package_managers_lock_alone_is_left_alone_and_said_once(
+    case: Case, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not case.foreign:
+        pytest.skip("this language reads no other package manager's lock")
+
+    def built(self: Builder, chosen: Chosen, work: Path) -> dict[str, Any]:
+        pytest.fail("installed from another package manager's lock")
+
+    monkeypatch.setattr(Builder, "build", built)
+    manifest = {"package.json": b'{"dependencies": {"a": "1"}}'}
+    got = fixed(case, tmp_path, files={**manifest, **case.foreign})
+    assert got["found"] == {}
+    assert len(got["said"]) == 1
+    assert "installs only from package-lock.json or npm-shrinkwrap.json" in got["said"][0]

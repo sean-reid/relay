@@ -33,6 +33,7 @@ class Case:
     files: dict[str, bytes]
     committed: dict[str, bytes] = field(default_factory=dict)
     strict: tuple[str, ...] = ()
+    foreign: dict[str, bytes] = field(default_factory=dict)
 
 
 def cases() -> dict[str, Case]:
@@ -56,6 +57,7 @@ def cases() -> dict[str, Case]:
                 ),
             },
             committed={".npm-cache/index.txt": b"x"},
+            foreign={"yarn.lock": b"x"},
             strict=("package-lock.json", "npm-shrinkwrap.json"),
         ),
         "go": Case(

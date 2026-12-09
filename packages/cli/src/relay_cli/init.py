@@ -16,6 +16,7 @@ import yaml
 
 from relay_cli.held_out import held_out_problems
 from relay_cli.init_files import (
+    FOREIGN_LOCKS,
     default_protected,
     go_protected,
     head_paths,
@@ -334,7 +335,15 @@ def _links(spec: HandoffSpec, repo: Path, protection: dict[str, tuple[str, ...]]
 def _packages(spec: HandoffSpec, repo: Path) -> list[str]:
     """A warning for each TypeScript task when the commit lacks the lockfile its packages are
     installed from, and one when a locked package has an install script that will not run."""
-    missing = typescript_inputs_missing(head_paths(repo))
+    paths = head_paths(repo)
+    missing = typescript_inputs_missing(paths)
+    foreign = next((name for name in FOREIGN_LOCKS if name in paths), "")
+    why = (
+        f"; {foreign} is committed, but relay installs only from package-lock.json or "
+        "npm-shrinkwrap.json"
+        if foreign and missing
+        else ""
+    )
     scripts = install_scripts(repo)
     found = []
     for task in spec.tasks:
@@ -344,7 +353,7 @@ def _packages(spec: HandoffSpec, repo: Path) -> list[str]:
             found.append(
                 f"task {task.id} runs in node@26, but the pinned commit lacks "
                 f"{' and '.join(missing)}, so its dependencies are not installed and the worker "
-                "cannot add them"
+                f"cannot add them{why}"
             )
         if scripts:
             names = ", ".join(scripts[:8]) + (" and more" if len(scripts) > 8 else "")
