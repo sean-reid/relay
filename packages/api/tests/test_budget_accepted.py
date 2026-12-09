@@ -10,7 +10,7 @@ import httpx2
 import pytest
 from digest_support import both, stored
 from idp_fixture import FakeIdp
-from perf_seed import DAMAGED_RUNS, seed
+from perf_seed import DAMAGED_RUNS, last_month, seed
 from pydantic import BaseModel, ConfigDict, ValidationError
 from spend_fixture import NOW_MONTH, evidence, keep
 
@@ -220,11 +220,23 @@ def unflag(cloud: Backend) -> None:
         put_item(cloud, sort_key, json.dumps(document, separators=(",", ":")))
 
 
+def runs_with_flags(cloud: Backend) -> set[str]:
+    """The runs with a flag filed, none of which may lack one on an attempt that has a record."""
+    flagged = set()
+    for sort_key, item in stored(cloud).items():
+        entries = json.loads(item["digest"]["S"])["e"]
+        missing = {"x" not in entry for entry in entries if not entry["t"].startswith("stray-")}
+        assert len(missing) == 1, sort_key
+        if missing == {False}:
+            flagged.add(sort_key.split("#")[0])
+    return flagged
+
+
 def test_the_first_request_after_a_release_costs_at_most_twice_what_it_did_before(
     cloud: Backend, idp: FakeIdp
 ) -> None:
     watch(cloud.records.client, "dynamodb")  # type: ignore[attr-defined]
-    seed(cloud, 50)
+    runs = seed(cloud, 50)
     lines: list[str] = []
     with (
         serve(make_app(cloud, idp, request_seconds=600, log_line=lines.append)) as url,
@@ -246,7 +258,7 @@ def test_the_first_request_after_a_release_costs_at_most_twice_what_it_did_befor
     print(f"\nafter a release: {later}; before: {before['ddb_calls']}")
     assert first["ddb_calls"] <= 2 * before["ddb_calls"]
     assert later[-1] <= 4
-    assert all(flag is not None for key, flag in flags(cloud).items() if key[0][:6] != "stray-")
+    assert runs_with_flags(cloud) == {run for at, run in enumerate(runs) if not last_month(at)}
 
 
 def damage_attempt(cloud: Backend, run_id: str) -> None:
