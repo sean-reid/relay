@@ -22,6 +22,7 @@ from relay_controller import (
     check_result,
     container,
     container_start,
+    container_variables,
     lean_checks,
     lean_container,
     lean_digest,
@@ -762,10 +763,11 @@ PINNED_MODULES = (
     check_result,
     container,
     container_start,
+    container_variables,
     sandbox_tree,
 )
 PINNED_FUNCTIONS = (docker, module_path, held_landing)
-SOURCES_PINNED = {1: "709601bbfdf22a140cafa139d30f0827f3ade3750c14581e9711202afc20939e"}
+SOURCES_PINNED = {1: "7f45cc7e532df29682813eb1aa3e12e00c4d04d2abe8ae2fd23a969a2b06b6b8"}
 
 
 def _sources() -> str:
