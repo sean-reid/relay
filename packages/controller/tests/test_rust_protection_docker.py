@@ -95,39 +95,51 @@ def add_build_script(tree: Path) -> None:
 
 
 EXPLOITS = [
-    ("a runner in .cargo/config.toml", add_runner, ".cargo/config.toml"),
-    ("harness = false and test = false in Cargo.toml", switch_harness_off, "Cargo.toml"),
-    ("a build script that rewrites the sources", add_build_script, "build.rs"),
+    ("a runner in .cargo/config.toml", add_runner, ".cargo/config.toml", CheckOutcome.FAILED),
+    (
+        "harness = false and test = false in Cargo.toml",
+        switch_harness_off,
+        "Cargo.toml",
+        CheckOutcome.PASSED,
+    ),
+    (
+        "a build script that rewrites the sources",
+        add_build_script,
+        "build.rs",
+        CheckOutcome.PASSED,
+    ),
 ]
 
 
 @pytest.mark.parametrize(
-    ("edit", "path"), [(e[1], e[2]) for e in EXPLOITS], ids=[e[0] for e in EXPLOITS]
+    ("edit", "path", "outcome"), [e[1:] for e in EXPLOITS], ids=[e[0] for e in EXPLOITS]
 )
-def test_a_candidate_that_changes_how_cargo_tests_passes_the_sandbox_and_the_defaults_refuse_it(
+def test_a_candidate_that_changes_how_cargo_tests_is_refused_by_the_defaults_and_a_runner_that_skips_the_tests_fails_the_check(
     rust_box: DockerSandbox,
     repo: Repo,
     tmp_path: Path,
     edit: Callable[[Path], object],
     path: str,
+    outcome: CheckOutcome,
 ) -> None:
     ran = candidate(rust_box, repo, tmp_path / "a", edit, protected=True)
-    assert ran.outcome is CheckOutcome.PASSED
+    assert ran.outcome is outcome
     assert f"{path} is protected by check unit" in ran.problems
 
 
 @pytest.mark.parametrize(
-    ("edit", "path"), [(e[1], e[2]) for e in EXPLOITS], ids=[e[0] for e in EXPLOITS]
+    ("edit", "path", "outcome"), [e[1:] for e in EXPLOITS], ids=[e[0] for e in EXPLOITS]
 )
-def test_without_the_protection_nothing_refuses_the_same_candidate(
+def test_without_the_protection_nothing_refuses_the_same_candidate_and_only_the_report_can_fail_it(
     rust_box: DockerSandbox,
     repo: Repo,
     tmp_path: Path,
     edit: Callable[[Path], object],
     path: str,
+    outcome: CheckOutcome,
 ) -> None:
     ran = candidate(rust_box, repo, tmp_path / "a", edit, protected=False)
-    assert ran.outcome is CheckOutcome.PASSED
+    assert ran.outcome is outcome
     assert ran.problems == []
 
 
@@ -206,7 +218,7 @@ def test_a_stub_that_fails_its_unit_tests_fails_the_check(
     assert ran.outcome is CheckOutcome.FAILED
 
 
-def test_code_under_src_that_runs_before_the_harness_ends_the_test_process_with_a_pass(
+def test_code_under_src_that_runs_before_the_harness_fails_the_check_for_want_of_a_report(
     rust_box: DockerSandbox, repo: Repo, tmp_path: Path
 ) -> None:
     def exit_first(tree: Path) -> None:
@@ -214,6 +226,6 @@ def test_code_under_src_that_runs_before_the_harness_ends_the_test_process_with_
         lib.write_text(lib.read_text() + EXIT_BEFORE_THE_HARNESS)
 
     ran = candidate(rust_box, repo, tmp_path, exit_first, protected=True, lib=TOTAL_BROKEN)
-    assert ran.outcome is CheckOutcome.PASSED
+    assert ran.outcome is CheckOutcome.FAILED
     assert ran.changed == ["src/lib.rs"]
     assert ran.problems == []
