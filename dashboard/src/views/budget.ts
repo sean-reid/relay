@@ -18,6 +18,7 @@ import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
 import { formatCount, formatSpend, relativeTime } from "../format.ts";
 import { memo } from "../memo.ts";
+import { budget as checkBudget } from "../api/validate.ts";
 import { Poller } from "../poll.ts";
 import { runPath } from "../router.ts";
 import { pageHeader } from "./chrome.ts";
@@ -161,7 +162,13 @@ interface Kept {
   at: number;
 }
 
-const lastBudget = memo<Kept>("budget");
+function checkKept(saved: unknown): Kept {
+  const { budget, at } = saved as Partial<Record<keyof Kept, unknown>>;
+  if (typeof at !== "number") throw new Error("a saved budget has no time");
+  return { budget: checkBudget(budget), at };
+}
+
+const lastBudget = memo<Kept>("budget", checkKept);
 
 export function budgetScreen(ctx: Ctx): Screen {
   const kept = (target: string | null): Kept | undefined =>
