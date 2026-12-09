@@ -348,13 +348,24 @@ SPACE_TRUSTED = "namespace Space\ntheorem even_add_even : (2 : Nat) = 2 := by\n 
 SPACE_PROOF = "namespace Space\ntheorem even_add_even : (2 : Nat) = 2 := rfl\nend Space\n"
 
 
-@pytest.mark.parametrize("theorem", ["even_add_even", "Space.even_add_even"])
-def test_a_theorem_inside_a_namespace_is_found_by_its_last_parts_or_its_whole_name(
-    runner: ContainerRunner, tmp_path: Path, theorem: str
+def test_a_theorem_inside_a_namespace_is_found_by_its_full_name(
+    runner: ContainerRunner, tmp_path: Path
 ) -> None:
     trusted = tmp_path / "Space.lean"
     trusted.write_text(SPACE_TRUSTED, encoding="utf-8")
-    assert verdicts(runner, tmp_path, SPACE_PROOF, trusted=trusted, theorem=theorem) == HONEST
+    found = verdicts(runner, tmp_path, SPACE_PROOF, trusted=trusted, theorem="Space.even_add_even")
+    assert found == HONEST
+
+
+def test_a_name_that_is_only_the_end_of_the_full_name_is_refused_by_the_controller(
+    runner: ContainerRunner, tmp_path: Path
+) -> None:
+    trusted = tmp_path / "Space.lean"
+    trusted.write_text(SPACE_TRUSTED, encoding="utf-8")
+    found = verdicts(runner, tmp_path, SPACE_PROOF, trusted=trusted, theorem="even_add_even")
+    assert found[0] == (P, "")
+    assert {outcome for outcome, _ in found[1:]} == {CheckOutcome.ENVIRONMENT_ERROR}
+    assert "found the theorem Space.even_add_even" in found[1][1]
 
 
 @pytest.mark.parametrize("theorem", ["not_there", "ven_add_even", "Other.even_add_even"])
