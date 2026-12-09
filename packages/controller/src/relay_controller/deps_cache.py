@@ -1,6 +1,8 @@
 """The directory of finished installs, keyed by what went into them.
 
-    entries/<key>/         one finished install: `tree/` and `manifest.json`
+    entries/<key>.<id>/    one finished install: `tree/` and `manifest.json`; the id is new for
+                           each build, so a path that was deleted is never used again (Docker
+                           Desktop refuses to mount one that was)
     tmp/<key>.<id>/        a build in progress; never counted, removed when its builder is gone
     locks/<key>.build      held exclusively while a key is built
     locks/<key>.use        held shared while an entry is mounted; pruning needs it exclusively
@@ -38,7 +40,9 @@ def _remove(path: Path) -> None:
     def writable(function: Any, name: str, error: Any) -> None:
         with contextlib.suppress(OSError):
             os.chmod(os.path.dirname(name), 0o700)
+        with contextlib.suppress(OSError):
             os.chmod(name, 0o700)
+        with contextlib.suppress(OSError):
             function(name)
 
     shutil.rmtree(path, onerror=writable)
@@ -97,7 +101,8 @@ class Cache:
             (root / name).mkdir(parents=True, exist_ok=True)
 
     def entry(self, key: str) -> Path:
-        return self.root / "entries" / key
+        found = sorted((self.root / "entries").glob(f"{key}.*"))
+        return found[-1] if found else self.root / "entries" / f"{key}.0"
 
     def _lock(self, name: str) -> Path:
         return self.root / "locks" / name
@@ -135,31 +140,43 @@ class Cache:
             yield found
 
     def read(self, key: str) -> dict[str, Any] | None:
+        """The manifest of the entry for `key` when it is whole, else None. An entry that is
+        damaged, in any way a manifest or the files can be, is moved out of the way and not
+        deleted: another run may have it mounted."""
         path = self.entry(key)
         try:
-            manifest = json.loads((path / MANIFEST).read_text("utf-8"))
+            text = (path / MANIFEST).read_text("utf-8")
         except (OSError, ValueError):
             if path.exists():
                 self.discard(key)
             return None
-        if manifest.get("format") != FORMAT or manifest.get("key") != key:
+        try:
+            manifest = json.loads(text)
+        except (ValueError, RecursionError):
+            manifest = None
+        if (
+            not isinstance(manifest, dict)
+            or manifest.get("format") != FORMAT
+            or manifest.get("key") != key
+            or not self._intact(key, path, manifest)
+        ):
             self.discard(key)
             return None
-        if not self._intact(key, path, manifest):
-            self.discard(key)
-            return None
-        return manifest  # type: ignore[no-any-return]
+        return manifest
 
     def _intact(self, key: str, path: Path, manifest: dict[str, Any]) -> bool:
+        try:
+            return self._compare(key, path, manifest)
+        except (KeyError, TypeError, IndexError, AttributeError, ValueError, OSError):
+            return False
+
+    def _compare(self, key: str, path: Path, manifest: dict[str, Any]) -> bool:
         if manifest.get("empty"):
             return True
         deep = key not in self._hashed
-        try:
-            now = describe(path / TREE, hashes=deep)
-        except OSError:
-            return False
+        now = describe(path / TREE, hashes=deep)
         before = manifest["files"]
-        if set(now) != set(before):
+        if not isinstance(before, dict) or set(now) != set(before):
             return False
         for name, item in now.items():
             was = before[name]
@@ -183,14 +200,31 @@ class Cache:
         raise DependencyOutageError(f"the entry {key[:12]} would not stay in the cache")
 
     def discard(self, key: str) -> None:
-        """Move the entry for `key` out of the way at once and delete it."""
-        target = self.root / "trash" / f"{key}.{uuid.uuid4().hex[:8]}"
-        try:
-            os.rename(self.entry(key), target)
-        except FileNotFoundError:
-            return
-        _remove(target)
+        """Move the entry for `key` out of the way at once. It is deleted only by a prune that
+        holds the key's use lock exclusively, since a run that has it mounted holds it shared."""
+        for path in sorted((self.root / "entries").glob(f"{key}.*")):
+            target = self.root / "trash" / f"{key}.{uuid.uuid4().hex[:8]}"
+            with contextlib.suppress(FileNotFoundError):
+                os.rename(path, target)
         self._hashed.discard(key)
+
+    def timed_out(self, key: str, what: str) -> int:
+        """Count one more timeout of the build of `key` in a row, kept beside the locks, and say
+        how many there are."""
+        path = self._lock(f"{key}.timeouts")
+        try:
+            count = int(json.loads(path.read_text("utf-8")).get("count", 0))
+        except (OSError, ValueError, AttributeError, TypeError):
+            count = 0
+        count += 1
+        scratch = path.with_suffix(f".{uuid.uuid4().hex[:6]}")
+        scratch.write_text(json.dumps({"count": count, "last": what[:300]}), encoding="utf-8")
+        os.replace(scratch, path)
+        return count
+
+    def succeeded(self, key: str) -> None:
+        """Forget the timeouts of `key`: a build or a use went through."""
+        self._lock(f"{key}.timeouts").unlink(missing_ok=True)
 
     @contextlib.contextmanager
     def building(self, key: str) -> Iterator[Path]:
@@ -216,7 +250,7 @@ class Cache:
         if (work / TREE).exists():
             protect(work / TREE)
         self.discard(key)
-        os.rename(work, self.entry(key))
+        os.rename(work, self.root / "entries" / f"{key}.{time.time_ns():x}")
 
     def prune(self, keep: frozenset[str] = frozenset()) -> int:
         """Remove the entries used longest ago, never one in use or in `keep`, until the rest
@@ -227,16 +261,19 @@ class Cache:
                 if free:
                     _remove(old)
         for old in (self.root / "trash").iterdir():
-            _remove(old)
+            with self._held(f"{old.name.split('.')[0]}.use", fcntl.LOCK_EX) as free:
+                if free:
+                    _remove(old)
         sizes: list[tuple[float, str, int]] = []
         for path in (self.root / "entries").iterdir():
             try:
                 size = int(json.loads((path / MANIFEST).read_text("utf-8")).get("bytes", 0))
-            except (OSError, ValueError):
+            except (OSError, ValueError, AttributeError, TypeError, RecursionError):
                 size = 0
-            used = self._lock(f"{path.name}.use")
+            key = path.name.split(".")[0]
+            used = self._lock(f"{key}.use")
             stamp = used.stat().st_mtime if used.exists() else path.stat().st_mtime
-            sizes.append((stamp, path.name, size))
+            sizes.append((stamp, key, size))
         total = sum(size for _, _, size in sizes)
         removed = 0
         for _, key, size in sorted(sizes):
@@ -247,6 +284,8 @@ class Cache:
             with self._held(f"{key}.use", fcntl.LOCK_EX) as free:
                 if free:
                     self.discard(key)
+                    for old in (self.root / "trash").glob(f"{key}.*"):
+                        _remove(old)
                     total -= size
                     removed += 1
         return removed

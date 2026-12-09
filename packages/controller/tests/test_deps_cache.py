@@ -235,7 +235,61 @@ def test_pruning_keeps_what_it_is_told_to(tmp_path: Path) -> None:
 
 def test_an_entry_built_by_another_format_is_not_used(tmp_path: Path) -> None:
     made(Cache(tmp_path))
-    manifest = tmp_path / "entries" / KEY / MANIFEST
+    manifest = Cache(tmp_path).entry(KEY) / MANIFEST
     manifest.write_text(manifest.read_text().replace('"format": 1', '"format": 0'))
     with Cache(tmp_path).using(KEY) as found:
         assert found is None
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        "[]",
+        '"text"',
+        "null",
+        "7",
+        f'{{"format": 1, "key": "{KEY}"}}',
+        f'{{"format": 1, "key": "{KEY}", "files": []}}',
+        f'{{"format": 1, "key": "{KEY}", "files": {{"lib": "x"}}}}',
+        f'{{"format": 1, "key": "{KEY}", "files": {{"lib": ["f"]}}}}',
+        f'{{"format": 1, "key": "{KEY}", "files": 3}}',
+        "[" * 100_000,
+    ],
+)
+def test_a_malformed_manifest_is_damage_and_not_a_crash(tmp_path: Path, manifest: str) -> None:
+    made(Cache(tmp_path))
+    (Cache(tmp_path).entry(KEY) / MANIFEST).write_text(manifest)
+    with Cache(tmp_path).using(KEY) as found:
+        assert found is None
+    assert not Cache(tmp_path).entry(KEY).exists()
+    made(Cache(tmp_path))
+    assert (Cache(tmp_path).entry(KEY) / TREE / "lib" / "mod.py").read_text() == "x"
+
+
+def test_a_damaged_entry_that_another_run_has_mounted_is_moved_and_not_deleted(
+    tmp_path: Path,
+) -> None:
+    made(Cache(tmp_path))
+    holder = Cache(tmp_path)
+    with holder.using(KEY) as mine:
+        assert mine is not None
+        path = damage_file(holder)
+        path.write_text("tampered")
+        with Cache(tmp_path).using(KEY) as found:
+            assert found is None
+        moved = list((tmp_path / "trash").iterdir())
+        assert len(moved) == 1
+        assert (moved[0] / TREE / "lib" / "mod.py").read_text() == "tampered"
+        Cache(tmp_path).prune()
+        assert (moved[0] / TREE / "lib" / "mod.py").exists()
+    Cache(tmp_path).prune()
+    assert not list((tmp_path / "trash").iterdir())
+
+
+def test_a_timeout_count_is_kept_beside_the_locks_and_cleared_by_a_success(tmp_path: Path) -> None:
+    cache = Cache(tmp_path)
+    assert [cache.timed_out(KEY, "the fetch timed out") for _ in range(3)] == [1, 2, 3]
+    assert Cache(tmp_path).timed_out(KEY, "again") == 4
+    cache.succeeded(KEY)
+    assert Cache(tmp_path).timed_out(KEY, "again") == 1
+    assert (tmp_path / "locks" / f"{KEY}.timeouts").exists()
