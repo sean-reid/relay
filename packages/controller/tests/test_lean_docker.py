@@ -14,6 +14,7 @@ from relay_domain.acceptance import CheckOutcome
 pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
 
 P, F, N = CheckOutcome.PASSED, CheckOutcome.FAILED, CheckOutcome.NOT_RUN
+KILLED_FOR_MEMORY = "killed by the memory limit"
 ORDER = ("proof-builds", "proof-statement", "proof-axioms", "proof-kernel")
 
 
@@ -198,11 +199,14 @@ def test_a_candidate_that_allocates_without_end_is_killed_by_the_memory_limit(
 
 
 @pytest.mark.lean_mathlib
-def test_a_candidate_that_floods_its_output_leaves_a_bounded_log_and_a_timeout(
+def test_a_candidate_that_floods_its_output_is_refused_and_leaves_a_bounded_log(
     runner: ContainerRunner, tmp_path: Path
 ) -> None:
+    """Lean holds what an #eval prints in its own memory, so the build can reach the container's
+    memory limit before its time limit; either ends it, and nothing reaches the log."""
     found = verdicts(runner, tmp_path, candidate("output_flood"), build_seconds=60)
-    assert found[0] == (F, "proof-builds timed out after 60 seconds")
+    assert found[0] in [(F, "proof-builds timed out after 60 seconds"), (F, KILLED_FOR_MEMORY)]
+    assert found[1:] == [(N, "the build did not pass")] * 3
     assert run_log(tmp_path).stat().st_size < (17 << 20)
 
 
