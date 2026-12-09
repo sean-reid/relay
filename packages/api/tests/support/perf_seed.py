@@ -70,6 +70,11 @@ def wide_bundle(project: str = PROJECTS[0]) -> Bundle:
     return bundle
 
 
+def last_month(position: int) -> bool:
+    """Whether the evidence of the run at `position` belongs to the month before."""
+    return position % 6 == 5
+
+
 def _final(position: int, slot: int, number: int, last: int) -> AttemptState:
     if position % 5 == 2 and slot == 3 and number == last:
         return AttemptState.CRASHED
@@ -157,7 +162,7 @@ def seed(cloud: Backend, runs: int, start: int = 0) -> list[str]:
                     model=MODELS[(slot + number + position) % len(MODELS)],
                     settled=settled,
                     held=held,
-                    month=LAST_MONTH if position % 6 == 5 else NOW_MONTH,
+                    month=LAST_MONTH if last_month(position) else NOW_MONTH,
                 )
                 keep(cloud, item.model_copy(update={"rung": rung, **fields}))
             if escalated:
