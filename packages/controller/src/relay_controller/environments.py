@@ -1,5 +1,6 @@
 """The environments a task or check names: each selects a sandbox image and its limits."""
 
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -8,7 +9,8 @@ from typing import Any
 
 from relay_controller.container import DockerSandbox, build_image, check_variables
 from relay_controller.deps_types import Installed
-from relay_controller.dockerio import IMAGES
+from relay_controller.dockerio import IMAGES, docker
+from relay_controller.sandbox_memory import limit_now, shown
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.manifest import RunManifest
 
@@ -220,13 +222,27 @@ def environment(name: str) -> Environment:
         raise UnknownEnvironmentError(f"there is no environment named {name}") from None
 
 
+FIGURE = re.compile(r"limited to \d+ GB")
+
+
 def note_of(name: str, installed: Installed | None = None) -> str:
     """What the worker is told about environment `name`, or nothing for a name not in the table.
-    With dependencies installed, the note of their ecosystem, which says what is there."""
-    if installed is not None:
-        return installed.ecosystem.note.format(count=installed.count)
+    With dependencies installed, the note of their ecosystem, which says what is there. The
+    memory it names is what a container gets on this machine."""
     spec = ENVIRONMENTS.get(name)
-    return spec.note if spec else ""
+    note = installed.ecosystem.note.format(count=installed.count) if installed is not None else ""
+    if installed is None:
+        note = spec.note if spec else ""
+    if spec is None:
+        return note
+    limit = limit_now(spec.memory, docker)
+    if not limit.lowered or limit.machine is None:
+        return note
+    given = (
+        f"limited to {shown(limit.applied)} here, because this machine has "
+        f"{shown(limit.machine)} and the environment is usually given {shown(limit.wanted)}"
+    )
+    return FIGURE.sub(given, note, count=1)
 
 
 _UNSET: Any = object()

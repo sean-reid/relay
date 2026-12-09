@@ -2,6 +2,7 @@
 
 import contextlib
 import copy
+import dataclasses
 import os
 import re
 import tempfile
@@ -27,6 +28,7 @@ from relay_controller.dockerio import (
     remove,
 )
 from relay_controller.sandbox_labels import label_options
+from relay_controller.sandbox_memory import MemoryLimit, limit_now
 from relay_controller.sandbox_net import Gateway, bind_address, gateway
 from relay_controller.sandbox_tree import Limits, RefusedError
 from relay_domain.acceptance import UNMOUNTABLE
@@ -183,11 +185,16 @@ class DockerSandbox:
             return None
         return found if IMAGE_ID.fullmatch(found) else None
 
+    def _limit(self) -> MemoryLimit:
+        """The memory a container started now gets: the environment's figure, or what the machine
+        can give when that is less."""
+        return limit_now(self._memory, docker)
+
     def settings(self) -> dict[str, object]:
         """Every setting of this sandbox that changes what a container does or what is taken
         back from it. The image is named by the content id each container reports."""
         found: dict[str, object] = {
-            "memory": self._memory,
+            "memory": self._limit().option,
             "tmp_size": self._tmp_size,
             "home_size": self._home_size,
             "pids_limit": self._pids,
@@ -308,7 +315,7 @@ class DockerSandbox:
             if finished.status is None:
                 why = f"timed out after {self._setup_seconds:g} seconds"
             elif finished.oom_killed:
-                why = "killed by the memory limit"
+                why = finished.killed()
             elif finished.status == KILLED:
                 why = "killed by signal 9"
             elif NO_SPACE.search(tail):
@@ -437,13 +444,19 @@ class DockerSandbox:
             nonlocal creating
             creating = True
 
+        limit = self._limit()
         try:
-            self._create(name, argv, mounts, env, network, scrub, asked)
+            self._create(name, argv, mounts, env, network, scrub, asked, limit)
             creating = False
             kept: dict[str, Any] = {"preface": preface} if preface else {}
             if watch is not None:
                 kept["watch"] = watch
-            return start(name, timeout_seconds, log, self._max_log, **kept)
+            finished = start(name, timeout_seconds, log, self._max_log, **kept)
+            return (
+                dataclasses.replace(finished, limit=limit)
+                if isinstance(finished, Finished)
+                else finished
+            )
         except BaseException as error:
             failure = error
             raise
@@ -459,7 +472,9 @@ class DockerSandbox:
         network: str,
         scrub: Sequence[str],
         asked: Callable[[], None] | None = None,
+        limit: MemoryLimit | None = None,
     ) -> None:
+        memory = (limit or self._limit()).option
         options = [
             *("--name", name),
             *label_options(self._labels),
@@ -467,7 +482,7 @@ class DockerSandbox:
             *("--network", network),
             *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
             *("--pids-limit", str(self._pids)),
-            *("--memory", self._memory, "--memory-swap", self._memory),
+            *("--memory", memory, "--memory-swap", memory),
             *("--read-only", "--init"),
             *("--tmpfs", f"/tmp:rw,nosuid,nodev,exec,mode=1777,size={self._tmp_size}"),
             *("--tmpfs", f"{HOME}:rw,nosuid,nodev,exec,mode=1777,size={self._home_size}"),

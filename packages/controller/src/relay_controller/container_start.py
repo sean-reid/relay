@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import BinaryIO, Protocol
 
 from relay_controller.dockerio import SandboxError, docker
+from relay_controller.sandbox_memory import MEMORY_KILLED, MemoryLimit
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,11 @@ class Finished:
     oom_killed: bool = False
     image: str | None = None
     stopped: str = ""
+    limit: MemoryLimit | None = None
+
+    def killed(self) -> str:
+        """What to say when the memory limit killed the container."""
+        return self.limit.killed() if self.limit is not None else MEMORY_KILLED
 
 
 class Watch(Protocol):

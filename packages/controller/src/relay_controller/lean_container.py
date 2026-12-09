@@ -147,7 +147,7 @@ def _ended(finished: Finished, seconds: int, what: str) -> Step:
     if status is None or status == EXIT_BUDGET_SPENT:
         return Step(Ended.TIMED_OUT, status, limit_line(seconds), seconds=seconds)
     if finished.oom_killed:
-        return Step(Ended.OUT_OF_MEMORY, status, "killed by the memory limit")
+        return Step(Ended.OUT_OF_MEMORY, status, finished.killed())
     if status == 0:
         return Step(Ended.PASSED, 0)
     if status == EXIT_TRUSTED_UNUSABLE:
@@ -170,7 +170,8 @@ def _by_phase(step: Step, candidate_ran: bool) -> Step:
     status = step.status
     if not candidate_ran:
         if step.ended is Ended.OUT_OF_MEMORY:
-            detail = "the build was killed by the memory limit before the proof compiled"
+            head, sep, tail = step.detail.partition(" (")
+            detail = f"the build was {head} before the proof compiled{sep}{tail}"
             return Step(Ended.BROKEN, status, detail)
         return step
     if step.ended is Ended.OUT_OF_MEMORY:

@@ -94,7 +94,7 @@ class Builder:
                 f"{phase} timed out after {seconds:g} seconds", network=phase == "the fetch"
             )
         if finished.oom_killed:
-            raise DependencyError(f"{phase} was killed by the memory limit")
+            raise DependencyError(f"{phase} was {finished.killed()}")
         if finished.status != 0 and NO_SPACE.search(text):
             raise DependencyError(f"{phase} ran out of space on this machine's disk")
         if finished.status == KILLED:
