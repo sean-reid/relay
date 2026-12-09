@@ -1,5 +1,6 @@
 """The records, workspace, and moves a controller session shares across its steps."""
 
+import contextlib
 import sys
 from collections import Counter
 from collections.abc import Callable
@@ -11,6 +12,9 @@ from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER, let_go
 from relay_controller.control import CONTROLLER, Wishes
+from relay_controller.deps_source import CommitSource
+from relay_controller.deps_types import Installed, Prepare
+from relay_controller.environments import names_in
 from relay_controller.held import NOT_HELD, Held, hold_spans, read_store
 from relay_controller.held_out import HeldOutFiles, collect, source_conflicts
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
@@ -81,7 +85,10 @@ class Session:
         pace: Callable[[RunRecord], bool] | None = None,
         control: ControlRecords | None = None,
         wishes: Wishes | None = None,
+        dependencies: Prepare | None = None,
     ) -> None:
+        self.dependencies = dependencies
+        self.installed: dict[str, Installed] = {}
         self.scripted = scripted
         self.enduring = enduring
         self.notifier = notifier or FileNotifier(scratch.root)
@@ -112,6 +119,21 @@ class Session:
         self.directory = scratch.run_directory(self.run_id)
         self.workspace = Workspace(scratch.workspace(self.run_id), record.submitted_at, identity)
         self.worker = make_worker(self.workspace)
+
+    def installs(self) -> contextlib.AbstractContextManager[dict[str, Installed]]:
+        """The dependencies of the run's source commit, held in use until the block ends."""
+        if self.dependencies is None:
+            return contextlib.nullcontext({})
+
+        source = CommitSource(self.workspace, self.record.source_commit)
+        return self.dependencies(source, names_in(self.manifest, self.acceptance))
+
+    def bind(self, installed: dict[str, Installed]) -> None:
+        """Give the checks and the attempts of this run the installs."""
+        self.installed = installed
+        bound = getattr(self.runner, "bound", None)
+        if installed and bound is not None:
+            self.runner = bound(installed)
 
     def require_secrecy(self) -> None:
         """Held-out files are secret only when the worker and the checks run in containers."""

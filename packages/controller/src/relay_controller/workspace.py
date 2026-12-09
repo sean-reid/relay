@@ -145,6 +145,23 @@ class Workspace:
             raise
         return tree
 
+    def blob(self, commit: str, path: str, limit: int = 8 << 20) -> bytes | None:
+        """The bytes of the regular file `path` at the root of `commit`, or None when it has
+        none. A link, a directory or a file over `limit` bytes raises WorkspaceError."""
+        listed = self._git(self.repo, "ls-tree", "-z", commit, "--", path).split(b"\0")[0]
+        if not listed:
+            return None
+        mode, kind, sha = listed.partition(b"\t")[0].decode().split(" ")
+        if kind != "blob" or mode not in ("100644", "100755"):
+            raise WorkspaceError(f"{path} is not a regular file")
+        if int(self._text(self.repo, "cat-file", "-s", sha)) > limit:
+            raise WorkspaceError(f"{path} is over {limit >> 20} MiB")
+        return self._git(self.repo, "cat-file", "blob", sha)
+
+    def has_path(self, commit: str, path: str) -> bool:
+        """Whether `commit` has a file, link or directory at `path`."""
+        return bool(self._git(self.repo, "ls-tree", "-z", commit, "--", path).strip(b"\0"))
+
     def paths(self, commit: str) -> tuple[str, ...]:
         """Every file and gitlink path in the tree of `commit`."""
         return tuple(path for _, _, _, path in self._entries(commit))
