@@ -57,6 +57,25 @@ EXECUTABLE_ADAPTERS = frozenset({CheckAdapter.COMMAND}) | LEAN_ADAPTERS
 
 MAX_THEOREM_CHARS = 512
 
+
+def theorem_name(value: str) -> str:
+    """A theorem name the driver can match against the trusted file's public targets: one word of
+    bounded length, in dotted parts that are not empty, internal or quoted, and text that can be
+    written to a file. Raises ValueError for any other."""
+    if not value or len(value) > MAX_THEOREM_CHARS or any(c.isspace() for c in value):
+        raise ValueError("a theorem name is one word of at most 512 characters")
+    parts = value.split(".")
+    if not all(parts) or any(part.startswith("_") for part in parts):
+        raise ValueError("a theorem name has empty or internal parts")
+    if "«" in value or "»" in value:
+        raise ValueError("a theorem name has no quoted parts")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("a theorem name must be text") from None
+    return value
+
+
 HOLDS_OUT = frozenset({CheckAdapter.COMMAND, CheckAdapter.LEAN_CHALLENGE})
 
 
@@ -91,20 +110,7 @@ class CheckDefinition(Contract):
     @field_validator("theorem")
     @classmethod
     def _name_the_driver_can_find(cls, value: str | None) -> str | None:
-        """A theorem name the driver can match against the trusted file's public targets: dotted
-        parts that are not empty, internal or quoted, and text that can be written to a file."""
-        if value is None:
-            return None
-        parts = value.split(".")
-        if not all(parts) or any(part.startswith("_") for part in parts):
-            raise ValueError("a theorem name has empty or internal parts")
-        if "«" in value or "»" in value:
-            raise ValueError("a theorem name has no quoted parts")
-        try:
-            value.encode("utf-8")
-        except UnicodeEncodeError:
-            raise ValueError("a theorem name must be text") from None
-        return value
+        return None if value is None else theorem_name(value)
 
     @model_validator(mode="after")
     def _shape(self) -> Self:

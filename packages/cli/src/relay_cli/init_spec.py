@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal, Self
 import yaml
 from pydantic import BeforeValidator, Field, field_validator, model_validator
 
+from relay_domain.acceptance import theorem_name
 from relay_domain.base import Contract
 from relay_domain.environments import GENERIC, GO, LEAN, NODE, RUST, SHELL
 from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug, may_write
@@ -199,7 +200,7 @@ class TaskSpec(Contract):
     writable_paths: tuple[RelativeGlob, ...] = ()
     checks: tuple[Slug, ...] = ()
     proof_file: RelativePath | None = None
-    theorem: str | None = Field(default=None, pattern=r"^\S+$")
+    theorem: str | None = None
     build_timeout_seconds: int = Field(default=BUILD_SECONDS, ge=1, le=6 * 3600)
     check_timeout_seconds: int | None = Field(default=None, ge=1, le=6 * 3600)
     tier: Tier = Tier.SMALL
@@ -208,6 +209,11 @@ class TaskSpec(Contract):
     context: tuple[RelativePath, ...] = ()
     document: DocumentSpec | None = None
     language: Literal["go", "rust", "typescript"] | None = None
+
+    @field_validator("theorem")
+    @classmethod
+    def _theorem_the_check_can_name(cls, value: str | None) -> str | None:
+        return None if value is None else theorem_name(value)
 
     @property
     def check_seconds(self) -> int:
