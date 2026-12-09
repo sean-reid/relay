@@ -200,5 +200,5 @@ def test_a_tunnel_ends_when_the_time_is_up() -> None:
 def test_the_port_is_free_again_after_the_block() -> None:
     with serve(Egress(("pypi.org",)), "127.0.0.1") as running:
         port = running.port
-    with pytest.raises(OSError):
+    with pytest.raises(ConnectionRefusedError):
         socket.create_connection(("127.0.0.1", port), timeout=2)
