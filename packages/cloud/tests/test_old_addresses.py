@@ -6,7 +6,7 @@ import pytest
 from old_install import (
     ARGS,
     NOTICE,
-    SCREEN,
+    UPDATE_SCREEN,
     Installed,
     install_before_the_module,
     modules,
@@ -42,12 +42,12 @@ def test_update_moves_the_addresses_of_an_install_made_before_the_module_and_ask
     args = ["--profile", "stand-in", "--region", REGION]
     done = run_with_yes(installed.sandbox, args, command="update")
     assert done.code == 0, done.output[-3000:]
-    assert done.output.index(SCREEN) < done.output.index(NOTICE)
+    assert done.output.index(UPDATE_SCREEN) < done.output.index(NOTICE)
     assert modules(installed.moto) == {"module.relay"}
     again = run_with_yes(installed.sandbox, args, command="update")
     assert again.code == 0, again.output[-3000:]
     assert "Nothing to change" in again.output
-    assert SCREEN not in again.output
+    assert UPDATE_SCREEN not in again.output
 
 
 def test_update_asks_before_it_moves_the_addresses_and_a_no_changes_nothing(
@@ -57,7 +57,7 @@ def test_update_asks_before_it_moves_the_addresses_and_a_no_changes_nothing(
     args = ["--profile", "stand-in", "--region", REGION]
     refused = run_with_yes(installed.sandbox, args, command="update", answer="no")
     assert refused.code == 1, refused.output[-3000:]
-    assert SCREEN in refused.output
+    assert UPDATE_SCREEN in refused.output
     assert NOTICE not in refused.output
     assert modules(installed.moto) == {None}
 

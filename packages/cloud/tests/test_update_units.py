@@ -254,6 +254,7 @@ Account 123456789012, region us-west-2, using work (arn:aws:iam::123456789012:us
 
 I will bring this install to commit {HEAD[:12]} of main.
 
+  Packages            uploaded to the state bucket first
   Infrastructure      1 to update, 0 to create, 0 to delete
                       aws_lambda_function.lifecycle[0] (environment)
   Token function      commit unknown -> {HEAD[:12]}
@@ -321,7 +322,7 @@ def test_a_screen_has_only_the_changes_that_are_left() -> None:
         Machine(BASE, None, HEAD),
     )
     lines = changes(Facts("1", "r", None, "c", HEAD, Plan({}, {}), stale))
-    assert [line.split()[0] for line in lines] == ["Worker", "API"]
+    assert [line.split()[0] for line in lines] == ["Packages", "Worker", "API"]
 
 
 def test_a_part_that_is_behind_is_said_plainly() -> None:
@@ -528,3 +529,12 @@ def test_a_check_that_fails_twice_and_then_passes_is_a_pass() -> None:
             stub.add_client_error("get_function_configuration", "TooManyRequestsException")
         with pytest.raises(lambdas.UnaskedError, match="TooManyRequestsException"):
             lambdas.checked(lam, "notify", "relay-notify", None, pause=0)
+
+
+def test_the_addresses_row_has_its_label_in_the_left_column() -> None:
+    plan = Plan({}, {}, moved=126)
+    rows = render(facts_for(plan=plan)).splitlines()
+    row = next(line for line in rows if line.startswith("  Addresses"))
+    assert row.startswith("  Addresses           126 resources move to the layout of")
+    assert "Addresses: " not in render(facts_for(plan=plan))
+    assert render(facts_for(plan=Plan({}, {}, moved=1))).count("1 resource move to") == 1

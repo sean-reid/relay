@@ -337,10 +337,10 @@ def _upload_and_record(
         assert record is not None
         return record
     package, broker = packages
-    say("Uploading the API package and the token function's package.")
-    key, version = artifacts.upload(s3, run.bucket, package, run.account)
+    patient = run.connection.client("s3", patient=True)
+    key, version = artifacts.upload(patient, run.bucket, package, run.account)
     broker_key, broker_version = artifacts.upload(
-        s3, run.bucket, broker, run.account, name="relay-broker"
+        patient, run.bucket, broker, run.account, name="relay-broker"
     )
     _stop(run, "packages")
     made = Record(

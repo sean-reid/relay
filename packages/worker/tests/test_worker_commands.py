@@ -118,6 +118,10 @@ def lines(capsys: pytest.CaptureFixture[str]) -> tuple[list[str], list[str]]:
     return captured.out.splitlines(), captured.err.splitlines()
 
 
+def built_lines(out: list[str]) -> list[str]:
+    return [line.split(" built in ")[0] for line in out if " built in " in line]
+
+
 def tags_of(*names: str) -> list[str]:
     return sorted(
         dockerio.image_tag(spec.image_dir / "Dockerfile", spec.image_name)
@@ -131,7 +135,7 @@ def test_every_missing_image_is_built_and_a_second_run_finds_them_present(
 ) -> None:
     assert main(["images", "build"]) == 0
     out, err = lines(capsys)
-    assert sorted(out) == sorted(f"{tag} built" for tag in tags_of())
+    assert sorted(built_lines(out)) == tags_of()
     assert err == []
     assert sorted(docker.built) == tags_of()
     assert main(["images", "build"]) == 0
@@ -148,7 +152,7 @@ def test_a_failed_build_is_a_nonzero_exit_and_the_others_are_still_built(
     out, err = lines(capsys)
     built = tags_of("shell@project", "generic@1", "go@1.27", "rust@1.100", "node@26")
     (lean,) = tags_of("lean@4.36.0")
-    assert sorted(out) == sorted(f"{tag} built" for tag in built)
+    assert sorted(built_lines(out)) == sorted(built)
     assert err == [f"{lean} failed: docker build failed: step 3 returned 1"]
 
 
@@ -206,7 +210,7 @@ def test_an_image_that_fails_with_any_error_is_reported_and_the_others_still_bui
     assert main(["images", "build"]) == 1
     out, err = lines(capsys)
     built = tags_of("shell@project", "generic@1", "go@1.27", "rust@1.100", "node@26")
-    assert sorted(out) == sorted(f"{tag} built" for tag in built)
+    assert sorted(built_lines(out)) == sorted(built)
     assert len(err) == 1
     assert err[0].startswith(f"{tags_of('lean@4.36.0')[0]} failed:")
 

@@ -81,6 +81,11 @@ def test_a_full_update_moves_every_part_to_one_commit(installed: Installed) -> N
     assert done.code == 0, done.output[-4000:]
     out = done.output.replace("\r", "")
     settled(installed, dict.fromkeys(ORDER, True))
+    sent = [call["action"] for call in moto.calls()[mark:]]
+    assert sent.count("s3:CompleteMultipartUpload") == 2
+    assert sent.count("lambda:UpdateFunctionCode") == 4
+    assert "Uploading the API package, 22 MB." in out
+    assert "Uploading the token function's package, 26 MB." in out
     assert release_parameter(moto) == installed.head
     assert settings_file(moto)["worker_release"] == installed.head
     assert settings_file(moto)["owner_email"] == "owner@example.com"

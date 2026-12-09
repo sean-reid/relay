@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from relay_cloud.costs import KNOWN, cost_lines
-from relay_cloud.plans import Plan, moves_line
+from relay_cloud.plans import Plan, moves_text
 from relay_cloud.survey import Function, Site, Survey
 
 WIDTH = 20
@@ -25,7 +25,7 @@ class Facts:
 
 
 def moves_row(count: int) -> str:
-    return moves_line(count)
+    return moves_text(count)
 
 
 def _count(number: int, noun: str) -> str:
@@ -62,7 +62,9 @@ def rows(facts: Facts) -> list[str]:
     found: list[str] = []
     head = facts.head[:12]
     if facts.plan.moved:
-        found.append(_row("", moves_row(facts.plan.moved)))
+        found.append(_row("Addresses", moves_row(facts.plan.moved)))
+    if not facts.plan.empty or any(not item.current for item in facts.survey.functions):
+        found.append(_row("Packages", "uploaded to the state bucket first"))
     if not facts.plan.empty:
         found += _infrastructure(facts.plan)
     machine = facts.survey.machine

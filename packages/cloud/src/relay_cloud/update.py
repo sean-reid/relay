@@ -381,20 +381,37 @@ def _worker(seen: install.Install, head: str) -> Worker | None:
     return Worker(head, str(held["zone"]), str(held["instance_type"]), int(held["volume_gb"]))
 
 
+def _upload(
+    run: Run,
+    packages: Mapping[str, Path],
+    seen: survey.Survey,
+    plan: Plan,
+    uploads: Mapping[str, tuple[str, str]],
+) -> dict[str, tuple[str, str]]:
+    """`uploads` with the packages some function or the plan needs and that are not in it yet,
+    each uploaded once to the state bucket. The functions take their code from there, since a
+    package sent in the request is more than a slow connection carries."""
+    needed = {item.part.package for item in seen.functions if not item.current}
+    if not plan.empty:
+        needed |= set(packages)
+    s3 = run.connection.client("s3", patient=True)
+    found = dict(uploads)
+    for kind in sorted(needed - set(found)):
+        name = "relay-api" if kind == API else "relay-broker"
+        found[kind] = artifacts.upload(s3, run.bucket, packages[kind], run.account, name=name)
+    return found
+
+
 def _apply_infra(
-    run: Run, packages: Mapping[str, Path], previewed: Plan, s3: Any
+    run: Run, uploads: Mapping[str, tuple[str, str]], previewed: Plan
 ) -> dict[str, Any]:
-    key, version = artifacts.upload(s3, run.bucket, packages[API], run.account)
-    broker_key, broker_version = artifacts.upload(
-        s3, run.bucket, packages[BROKER], run.account, name="relay-broker"
-    )
+    def where(kind: str) -> dict[str, str]:
+        key, version = uploads[kind]
+        return {"s3_bucket": run.bucket, "s3_key": key, "s3_object_version": version}
+
     runner = preview.prepare_platform(run, real=True)
     variables = run.write_json(
-        "platform.tfvars.json",
-        run.platform_variables(
-            {"s3_bucket": run.bucket, "s3_key": key, "s3_object_version": version},
-            {"s3_bucket": run.bucket, "s3_key": broker_key, "s3_object_version": broker_version},
-        ),
+        "platform.tfvars.json", run.platform_variables(where(API), where(BROKER))
     )
     out = run.layout.root / "platform.tfplan"
     shown = runner.plan(variables, out, lock=True, what="planning the update")
@@ -477,6 +494,7 @@ def _move_functions(
     previous: str | None,
     write_release: bool,
     awake: Callable[[], str | None],
+    uploads: Mapping[str, tuple[str, str]],
 ) -> None:
     """The functions in order, with the worker's release just before the API. The worker is
     asked again before the release is written and before the API moves. A failed API puts the
@@ -504,6 +522,7 @@ def _move_functions(
                         package,
                         url=url if part.resource == "api" else None,
                         check=None if part.resource == "api" else _checker(lam, item),
+                        location=(run.bucket, *uploads[part.package]) if package else None,
                     )
                     moved[item.name] = (after, item.served.version)
                 except CloudError as error:
@@ -704,6 +723,8 @@ def _update(
         say(preview.MOVES_DONE)
     recorded = basis.recorded
     try:
+        uploads = _upload(run, packages, before, plan, {})
+        _stop(run, "packages")
         _record(
             connection,
             run,
@@ -714,10 +735,11 @@ def _update(
         )
         if not plan.empty:
             assert basis.state is not None
-            outputs = _apply_infra(run, packages, plan, connection.client("s3"))
+            outputs = _apply_infra(run, uploads, plan)
         _stop(run, "infra")
         _recheck(run)
         current = read(outputs, recorded, check=False)
+        uploads = _upload(run, packages, current, plan, uploads)
         _move_functions(
             run,
             current,
@@ -729,6 +751,7 @@ def _update(
             before.machine.next_start,
             before.machine.next_start != head,
             lambda: _awake(connection, inventory),
+            uploads,
         )
         _recheck(run)
         if read(outputs, recorded, check=False).site.behind:

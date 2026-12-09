@@ -94,6 +94,7 @@ def _facts(
         if off
         else other or status_read.commit(status_read.plain(ssm, status_read.RELEASE_PARAMETER))
     )
+    ran = status_read.worker_ran(connection, inventory, ssm) if isinstance(release, str) else None
     recorded = _recorded(connection, found.bucket.name, found.account, inventory)
     reference = release if isinstance(release, str) else None
     if reference is None and isinstance(recorded, dict):
@@ -112,6 +113,7 @@ def _facts(
         api_version=status_read.health(status_read.api_base(inventory, stand_in), spent),
         newest=status_read.newest(stand_in, spent),
         release=release,
+        ran=ran,
         behind=status_read.behind(reference, stand_in, spent) if reference else None,
         recorded=recorded,
         dashboard=inventory.output("dashboard_url"),

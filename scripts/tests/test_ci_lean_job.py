@@ -119,6 +119,37 @@ def test_the_small_image_leaves_out_the_libraries_and_nothing_else_differs() -> 
     assert by_name["export"][0] == "toolchain"
 
 
+def commands(lines: list[str]) -> list[str]:
+    """The shell commands of a stage's RUN lines, continuations joined, split at `;` and `&&`."""
+    runs = re.sub(r"\\\n", " ", "\n".join(lines))
+    found: list[str] = []
+    for run in re.findall(r"^RUN (.+)$", runs, re.MULTILINE):
+        found += [part.strip() for part in re.split(r";|&&", run) if part.strip()]
+    return found
+
+
+def recursive_targets(command: str) -> list[str]:
+    words = shlex.split(command)
+    if words[:1] not in (["chmod"], ["chown"]) or not any(
+        w == "--recursive" or (w.startswith("-") and "R" in w) for w in words
+    ):
+        return []
+    return [w for w in words[1:] if w.startswith("/")]
+
+
+def test_the_production_image_rewrites_no_big_tree_after_copying_it_in() -> None:
+    _, _, lines = stages()[-1]
+    targets = [t for c in commands(lines) for t in recursive_targets(c)]
+    assert targets == ["/opt/relay-lean"]
+
+
+def test_the_modes_under_opt_are_set_in_the_run_that_creates_the_files() -> None:
+    by_name = {name: lines for name, _, lines in stages()}
+    for stage, creates in (("toolchain", "tar --zstd"), ("full", "cp --parents")):
+        (run,) = [r for r in re.split(r"\n(?=\S)", "\n".join(by_name[stage])) if creates in r]
+        assert "go-w" in run
+
+
 @pytest.mark.parametrize("pin", ["LEAN_VERSION", "LEAN_SHA256_X86_64", "LEAN_SHA256_AARCH64"])
 def test_the_toolchain_pins_are_declared_once_for_both_images(pin: str) -> None:
     assert len(re.findall(rf"^ARG {pin}=", DOCKERFILE.read_text("utf-8"), re.MULTILINE)) == 1

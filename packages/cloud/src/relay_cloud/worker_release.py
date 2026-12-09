@@ -6,6 +6,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
+from relay_domain.lifecycle import Sleep
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_lifecycle import DynamoLifecycle
 from relay_store.errors import StoreError
@@ -39,8 +40,8 @@ def write(ssm: Any, release: str) -> None:
         ) from None
 
 
-def last_ran(connection: Connection, table: str) -> str | None:
-    """The release the loop recorded when it last went to sleep, None when it never has."""
+def last_sleep(connection: Connection, table: str) -> Sleep | None:
+    """The record the loop wrote when it last went to sleep, None when it never has."""
     try:
         record = DynamoLifecycle(DynamoRecords(table, connection.client("dynamodb"))).read()
     except (ClientError, BotoCoreError, StoreError):
@@ -48,7 +49,12 @@ def last_ran(connection: Connection, table: str) -> str | None:
             "I couldn't read the worker's record to see which release it last ran. "
             "Run `uv run relay-cloud update` again to look again."
         ) from None
-    sleep = record.sleep if record is not None else None
+    return record.sleep if record is not None else None
+
+
+def last_ran(connection: Connection, table: str) -> str | None:
+    """The release the loop recorded when it last went to sleep, None when it never has."""
+    sleep = last_sleep(connection, table)
     return sleep.release if sleep is not None else None
 
 

@@ -29,6 +29,7 @@ WATCHED = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
 POLL_SECONDS = 0.2
 TIMEOUT_GRACE_SECONDS = 1800
 PIPE_GRACE_SECONDS = 5
+FORCE_AGAIN_SECONDS = 2.0
 HALF_MADE = (
     "The next run finishes what OpenTofu recorded as half made. A function, table, role, user "
     "pool, API or dashboard distribution that it made and did not record, the next run stops "
@@ -96,6 +97,7 @@ class _State:
     timed_out: bool = False
     slow_said: bool = False
     kill_at: float | None = None
+    force_at: float | None = None
     gone_at: float | None = None
     removing: bool = False
 
@@ -127,6 +129,7 @@ def _react(
                 _tell(say, STOP_STEP if state.safe else stop)
         else:
             _send(process, state)
+            state.force_at = time.monotonic() + FORCE_AGAIN_SECONDS
             _tell(say, FORCING_DESTROY if state.removing else FORCING)
         return
     state.asked.append(number)
@@ -158,6 +161,15 @@ def _deadline(process: "subprocess.Popen[str]", state: _State, say: Callable[[st
     state.timed_out = True
     _send(process, state)
     state.kill_at = now + TIMEOUT_GRACE_SECONDS
+
+
+def _force(process: "subprocess.Popen[str]", state: _State) -> None:
+    """Repeats a forced stop until the child has ended, because two interrupts that reach a busy
+    process together count as one."""
+    if state.force_at is None or time.monotonic() < state.force_at or process.poll() is not None:
+        return
+    _send(process, state)
+    state.force_at = time.monotonic() + FORCE_AGAIN_SECONDS
 
 
 def _gone(process: "subprocess.Popen[str]", state: _State) -> bool:
@@ -262,11 +274,13 @@ def run(
                     arrived = received[state.seen]
                     state.seen += 1
                     _react(process, arrived, state, say)
+                _force(process, state)
                 _deadline(process, state, say)
         except BaseException as error:
             failure = error
             while True:
                 try:
+                    _force(process, state)
                     if output.get(timeout=1) is _END:
                         break
                 except queue.Empty:
