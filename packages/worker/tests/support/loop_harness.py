@@ -183,6 +183,7 @@ def make_machine(
 ) -> Machine:
     fake, api_base = upstream
     fake.requests.clear()
+    fake.denied = {}
     patch.setenv("RELAY_PROVIDER_API_KEY", KEY)
     patch.setenv("DOCKER_HOST", NO_DOCKER)
     patch.setattr(loop_main, "available", lambda: True)

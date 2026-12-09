@@ -15,6 +15,7 @@ import {
 } from "./state.ts";
 
 const ASKED = "2026-11-27T09:20:00Z";
+const IN_NOVEMBER = Date.parse("2026-11-20T00:00:00Z");
 
 function control(wanted: Wanted, pending: boolean): RunControl {
   return {
@@ -206,22 +207,32 @@ describe("the store switch", () => {
   });
 
   it("words the month banner with the UTC month of the hold", () => {
-    expect(monthLine("2026-11-15T10:00:00Z")).toBe(
+    expect(monthLine("2026-11-15T10:00:00Z", IN_NOVEMBER)).toBe(
       "The model spending limit for November 2026 is reached. No run starts new work until next month, or until the loop is started again with a larger limit. Finished work is still published.",
     );
-    expect(holdLine({ kind: "month", since: "2026-11-15T10:00:00Z" }, 0)).toBe(
-      monthLine("2026-11-15T10:00:00Z"),
+    expect(holdLine({ kind: "month", since: "2026-11-15T10:00:00Z" }, IN_NOVEMBER)).toBe(
+      monthLine("2026-11-15T10:00:00Z", IN_NOVEMBER),
     );
     expect(holdLine({ kind: "open" }, 0)).toBeNull();
     expect(holdLine({ kind: "none" }, 0)).toBeNull();
+  });
+
+  it("stops promising next month once the month has turned", () => {
+    const since = "2026-11-28T10:00:00Z";
+    expect(monthLine(since, Date.parse("2026-12-01T00:00:00Z"))).toBe(
+      "The model spending limit for November 2026 was reached and the month has turned. The loop lifts this pause on its next check if the limit funds a request, and otherwise keeps it until the loop is started again with a larger limit. Finished work is still published.",
+    );
+    expect(monthLine(since, Date.parse("2026-11-30T23:59:59Z"))).toContain("until next month");
+    const later = Date.parse("2027-01-02T00:00:00Z");
+    expect(holdLine({ kind: "month", since }, later)).toBe(monthLine(since, later));
   });
 
   it("drops the month from the banner when the time does not parse", () => {
     const words =
       "The model spending limit is reached. No run starts new work until next month, or until the loop is started again with a larger limit. Finished work is still published.";
     expect(monthName("not a time")).toBeNull();
-    expect(monthLine("not a time")).toBe(words);
-    expect(monthLine("")).toBe(words);
+    expect(monthLine("not a time", IN_NOVEMBER)).toBe(words);
+    expect(monthLine("", IN_NOVEMBER)).toBe(words);
   });
 
   it("writes the month in UTC across a year boundary", () => {

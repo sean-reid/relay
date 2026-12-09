@@ -49,6 +49,16 @@ class ProviderRefusedError(OutageError):
     attempts it ends are counted."""
 
 
+class SpendLimitError(OutageError):
+    """A worker's attempt ended because the provider said a spend limit is reached. It passes when
+    the limit is raised or resets, so the attempts it ends are not counted."""
+
+
+class ModelDeniedError(WorkerCrashError):
+    """A worker's attempt ended because the provider denied the key access to the model the attempt
+    named. The key works for other models, so the same request fails the same way again."""
+
+
 def load_script(path: Path) -> Script:
     try:
         return Script.model_validate(load_json(path.read_text(encoding="utf-8")))

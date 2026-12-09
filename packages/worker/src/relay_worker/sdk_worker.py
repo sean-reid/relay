@@ -14,7 +14,13 @@ from typing import Any
 
 from relay_controller.container import DockerSandbox
 from relay_controller.environments import Sandboxes, sandbox_of
-from relay_controller.scripted import OutageError, ProviderRefusedError, WorkerCrashError
+from relay_controller.scripted import (
+    ModelDeniedError,
+    OutageError,
+    ProviderRefusedError,
+    SpendLimitError,
+    WorkerCrashError,
+)
 from relay_controller.worker import Assignment
 from relay_domain.conventional import choose
 from relay_domain.escalation import NO_ESCALATION
@@ -25,7 +31,7 @@ from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.routes import DEFAULT_ROUTES, Route, known_policies
 from relay_domain.scopes import budget_words
 from relay_gateway.admission import AttemptBinding, month_scope
-from relay_gateway.runtime import ANSWERED, AWAY, BILLING, REFUSED
+from relay_gateway.runtime import ANSWERED, AWAY, BILLING, DENIED, LIMITED, REFUSED
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, evidence_stem
 from relay_worker.agent_files import _report, _session
@@ -297,6 +303,12 @@ class SdkWorker:
                     raise ProviderRefusedError(
                         f"the model provider refused the attempt's key: {failure}"
                     )
+                if outcome == LIMITED:
+                    _, said = self._gateway.provider_limit(binding.attempt_scope) or ("", "")
+                    raise SpendLimitError(f"the provider's spend limit is reached: {said}")
+                if outcome == DENIED:
+                    denial = self._gateway.provider_denial(binding.attempt_scope)
+                    raise ModelDeniedError(f"{denial}: {failure}")
                 if outcome == AWAY:
                     raise OutageError(f"the model provider did not serve the attempt: {failure}")
             raise failure or RuntimeError("the attempt produced no result")

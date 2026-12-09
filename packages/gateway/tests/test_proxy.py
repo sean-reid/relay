@@ -423,6 +423,7 @@ def test_a_provider_error_is_sent_once_and_settles_at_zero(
         ((529, "overloaded_error"), "away"),
         ((400, "invalid_request_error"), None),
         ((401, "authentication_error"), "refused"),
+        ((403, "permission_error"), None),
     ],
 )
 def test_the_gateway_records_when_the_provider_refused_the_key_or_was_away(
@@ -435,6 +436,97 @@ def test_the_gateway_records_when_the_provider_refused_the_key_or_was_away(
     assert proxy.gateway.provider_faults.get(binding.attempt_scope) == fault
     if fault == "refused":
         time.sleep(5.5)  # the router keeps the deployment out for five seconds after a 401
+
+
+def test_a_403_for_a_model_is_kept_with_the_model_and_the_providers_words_and_is_no_fault(
+    proxy: Harness,
+) -> None:
+    said = "Your API key does not have permission to use the specified resource."
+    binding, token = proxy.attempt()
+    proxy.upstream.denied = {MODEL: said}
+    try:
+        assert proxy.post(token).status_code == 403
+        proxy.events("settled")
+    finally:
+        proxy.upstream.denied = {}
+    scope = binding.attempt_scope
+    assert proxy.gateway.provider_faults.get(scope) is None
+    assert proxy.gateway.last_outcomes[scope] == "denied"
+    assert proxy.gateway.denials[scope] == f"the provider denied the key access to {MODEL}: {said}"
+
+
+CAP = (
+    429,
+    "rate_limit_error",
+    "You have reached your API usage limits: access resumes on the first of the month.",
+    {"error_code": "enforced_spend_limit_reached"},
+)
+OWNER_LIMIT = (
+    400,
+    "invalid_request_error",
+    "You have reached your specified workspace API usage limits. You will regain access soon.",
+)
+
+
+@pytest.mark.parametrize(
+    ("failing", "outcome", "kind"),
+    [
+        (CAP, "limited", "spend_cap"),
+        (OWNER_LIMIT, "limited", "spend_limit"),
+        (
+            (429, "rate_limit_error", "Number of request tokens has exceeded your rate limit."),
+            "away",
+            None,
+        ),
+        (
+            (400, "invalid_request_error", "prompt is too long: 250000 tokens > 200000 maximum"),
+            "answered",
+            None,
+        ),
+    ],
+)
+def test_a_spend_limit_is_told_from_a_rate_limit_and_from_a_bad_request(
+    proxy: Harness, failing: tuple[Any, ...], outcome: str, kind: str | None
+) -> None:
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = failing
+    try:
+        assert proxy.post(token).status_code == failing[0]
+        proxy.events("settled")
+    finally:
+        proxy.upstream.failing = None
+    scope = binding.attempt_scope
+    assert proxy.gateway.last_outcomes[scope] == outcome
+    assert (proxy.gateway.limits[scope][0] if kind else None) == kind
+    if kind:
+        assert proxy.gateway.limits[scope][1] == failing[2]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        (403, "text/html", "<html><body>403 Forbidden</body></html>"),
+        (403, "application/json", '{"error": "blocked in your region"}'),
+        (403, "application/json", '{"type":"error","error":{"type":"api_error","message":"no"}}'),
+    ],
+)
+def test_a_403_that_is_not_the_providers_permission_error_stays_a_refused_key(
+    proxy: Harness, raw: tuple[int, str, str]
+) -> None:
+    binding, token = proxy.attempt()
+    scope = binding.attempt_scope
+    proxy.upstream.raw = raw
+    try:
+        proxy.post(token)
+        deadline = time.time() + 5
+        while scope not in proxy.gateway.last_outcomes and time.time() < deadline:
+            time.sleep(0.05)
+    finally:
+        proxy.upstream.raw = None
+    assert proxy.gateway.last_outcomes[scope] == "refused"
+    assert proxy.gateway.provider_faults[scope] == "refused"
+    assert scope not in proxy.gateway.denials
+    time.sleep(5.5)  # the router keeps the deployment out for five seconds after a 401
 
 
 def test_a_connection_failure_is_away_and_a_refused_key_outranks_it() -> None:
@@ -733,7 +825,7 @@ def test_the_gateway_keeps_the_kind_of_the_providers_last_error(
     proxy: Harness, failing: tuple[int, ...], outcome: str
 ) -> None:
     binding, token = proxy.attempt()
-    proxy.upstream.failing = failing  # type: ignore[assignment]
+    proxy.upstream.failing = failing
     assert proxy.post(token).status_code == failing[0]
     assert _last_outcome(proxy, binding) == outcome
     if outcome == "refused":
