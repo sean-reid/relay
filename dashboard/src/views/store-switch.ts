@@ -119,7 +119,7 @@ export function storeSwitch(deps: StoreSwitchDeps): StoreSwitch {
         );
       } else if (view.kind === "month") {
         bar = storeBar(
-          monthLine(view.since),
+          monthLine(view.since, now),
           actionButton("Pause all", "pause-all", () => void act(true), sending),
           "hold month",
         );

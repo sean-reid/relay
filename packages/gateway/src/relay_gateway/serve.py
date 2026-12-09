@@ -137,9 +137,23 @@ class Serving:
         for a 401 or 403, `away` for no answer, a 429 or a 5xx, None for neither."""
         return self.gateway.provider_faults.get(attempt_scope)
 
+    def provider_served(self, attempt_scope: str) -> bool:
+        """Whether the provider completed any request of the attempt."""
+        return attempt_scope in self.gateway.served
+
+    def provider_limit(self, attempt_scope: str) -> tuple[str, str] | None:
+        """The spend limit the provider said the attempt reached, as its kind and the provider's
+        words, or None when it did not."""
+        return self.gateway.limits.get(attempt_scope)
+
+    def provider_denial(self, attempt_scope: str) -> str | None:
+        """What the provider said when it denied the attempt's key access to the model the attempt
+        named, or None when it did not."""
+        return self.gateway.denials.get(attempt_scope)
+
     def provider_outcome(self, attempt_scope: str) -> str | None:
         """What the provider's latest answer to the attempt was: `away` or `refused` when it was
-        a fault, `billing` when it said the balance is too low, `answered` when it was neither, None
+        a fault, `denied` for a 403, `limited` for a spend limit, `billing` when it said the balance is too low, `answered` when it was neither, None
         when the attempt got none."""
         return self.gateway.last_outcomes.get(attempt_scope)
 

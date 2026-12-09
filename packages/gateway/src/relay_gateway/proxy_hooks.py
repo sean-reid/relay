@@ -22,12 +22,14 @@ from relay_gateway.request_policy import (
     check_request,
     has_binary_input,
 )
-from relay_gateway.runtime import AWAY, REFUSED, current
+from relay_gateway.runtime import AWAY, REFUSED, SPEND_CAP, SPEND_LIMIT, current
 from relay_gateway.stream import StreamObserver
 
 MESSAGES = "anthropic_messages"
 _MAX_OPEN_STREAMS = 1_000
 BALANCE_MESSAGE = "credit balance is too low"
+SPEND_CAP_CODE = "enforced_spend_limit_reached"
+SPEND_LIMIT_WORDS = ("usage limit", "spend limit")
 _STATUS = {"revoked": 401, "model": 403, "concurrent": 429, "binding": 403}
 _PROVIDER_ERROR = re.compile(r"^litellm\.\w+: Anthropic(?:Error|Exception) - (\{.*)$", re.DOTALL)
 
@@ -37,6 +39,7 @@ class RelayHooks(CustomLogger):
         super().__init__()
         self._admitted: dict[str, AttemptBinding] = {}
         self._streams: dict[str, StreamObserver] = {}
+        self._models: dict[str, str] = {}
 
     async def async_pre_call_hook(
         self,
@@ -82,6 +85,7 @@ class RelayHooks(CustomLogger):
             raise HTTPException(status_code=402, detail=f"budget: {short}") from None
 
         self._admitted[request_id] = binding
+        self._models[request_id] = str(body.get("model", ""))
         try:
             gateway.ledger.mark_sent(request_id)
             self._audit(
@@ -93,7 +97,7 @@ class RelayHooks(CustomLogger):
                 counted_by=counted_by,
             )
         except Exception:
-            self._admitted.pop(request_id, None)
+            self._forget(request_id)
             if gateway.ledger.record(request_id).state is RequestState.RESERVED:
                 gateway.ledger.release_unsent(request_id)
             else:
@@ -134,7 +138,7 @@ class RelayHooks(CustomLogger):
             if usage is None or not provider_id or binding is None:
                 return
             self._streams.pop(request_id, None)
-            current().answered(binding.attempt_scope)
+            current().completed(binding.attempt_scope)
             try:
                 self._settle(binding, request_id, observer.message, usage, str(provider_id))
             except Exception as error:
@@ -181,7 +185,7 @@ class RelayHooks(CustomLogger):
         except Exception:
             finished = False
         if finished:
-            current().answered(binding.attempt_scope)
+            current().completed(binding.attempt_scope)
         else:
             current().fault(binding.attempt_scope, AWAY)
 
@@ -228,7 +232,7 @@ class RelayHooks(CustomLogger):
             usage=usage,
             provider_request_id=provider_id,
         )
-        self._admitted.pop(request_id, None)
+        self._forget(request_id)
         counted = normalize(usage)
         self._audit(
             "settled",
@@ -262,7 +266,12 @@ class RelayHooks(CustomLogger):
         binding = self._open(request_id)
         if binding is None:
             return
-        if (fault := _provider_fault(error)) is not None:
+        model = self._models.get(request_id, "")
+        if (limit := _spend_limit(error)) is not None:
+            current().limited(binding.attempt_scope, *limit)
+        elif (denial := _denial(error, model)) is not None:
+            current().denied(binding.attempt_scope, denial)
+        elif (fault := _provider_fault(error)) is not None:
             current().fault(binding.attempt_scope, fault)
         elif _balance_too_low(error):
             current().billing(binding.attempt_scope)
@@ -278,7 +287,7 @@ class RelayHooks(CustomLogger):
         except LedgerError as conflict:
             self._unknown(binding, request_id, str(conflict))
             return
-        self._admitted.pop(request_id, None)
+        self._forget(request_id)
         self._audit("settled", binding, request_id, settled=0, provider_error=provider_error)
 
     def _open(self, request_id: str) -> AttemptBinding | None:
@@ -290,8 +299,12 @@ class RelayHooks(CustomLogger):
             return None
         return binding
 
-    def _unknown(self, binding: AttemptBinding, request_id: str, reason: str) -> None:
+    def _forget(self, request_id: str) -> None:
         self._admitted.pop(request_id, None)
+        self._models.pop(request_id, None)
+
+    def _unknown(self, binding: AttemptBinding, request_id: str, reason: str) -> None:
+        self._forget(request_id)
         try:
             current().ledger.mark_unknown(request_id, reason)
         except LedgerError:
@@ -325,7 +338,7 @@ def _raw_message(kwargs: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _provider_fault(error: object) -> str | None:
-    """`refused` for a 401 or 403 from the provider, `away` for a connection failure, a timeout,
+    """`refused` for a 401 or a 403 that is not a `permission_error` envelope, `away` for a connection failure, a timeout,
     a 429 or a 5xx, and None for any other failure. A request is admitted and sent before it can
     fail here, so a 429 is the provider's; the gateway's own 429 is answered before admission."""
     status = getattr(error, "status_code", None)
@@ -336,6 +349,43 @@ def _provider_fault(error: object) -> str | None:
     if isinstance(error, litellm.exceptions.Timeout | litellm.exceptions.APIConnectionError):
         return AWAY
     return None
+
+
+def _spend_limit(error: object) -> tuple[str, str] | None:
+    """The kind of spend limit the provider's answer says is reached, with its message. The
+    account's monthly cap is a 429 `rate_limit_error` whose `error.details.error_code` is
+    `enforced_spend_limit_reached`. A limit the owner set is a 400 `invalid_request_error` with no
+    code of its own, so it is told apart by its message saying usage or spend limit."""
+    envelope = _provider_envelope(error)
+    if envelope is None:
+        return None
+    detail = envelope["error"]
+    said = str(detail.get("message", ""))
+    status = getattr(error, "status_code", None)
+    details = detail.get("details")
+    code = details.get("error_code") if isinstance(details, dict) else None
+    if status == 429 and detail.get("type") == "rate_limit_error" and code == SPEND_CAP_CODE:
+        return SPEND_CAP, said
+    if (
+        status == 400
+        and detail.get("type") == "invalid_request_error"
+        and any(words in said.lower() for words in SPEND_LIMIT_WORDS)
+    ):
+        return SPEND_LIMIT, said
+    return None
+
+
+def _denial(error: object, model: str) -> str | None:
+    """What the provider said to a 403, with the model the request named. A 403 is a
+    `permission_error`: the key may lack access to one model, or to everything, and only the
+    key's own requests tell which, so the denial is never taken as a refused key."""
+    if getattr(error, "status_code", None) != 403:
+        return None
+    envelope = _provider_envelope(error)
+    if envelope is None or envelope["error"].get("type") != "permission_error":
+        return None
+    said = str(envelope["error"].get("message", "")) or "no reason given"
+    return f"the provider denied the key access to {model or 'the requested model'}: {said}"[:500]
 
 
 def _provider_envelope(error: object) -> dict[str, Any] | None:
