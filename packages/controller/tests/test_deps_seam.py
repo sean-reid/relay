@@ -235,3 +235,22 @@ def test_the_cache_key_covers_the_command_that_reads_the_lock() -> None:
     assert key(PYTHON, other) != key(PYTHON)
     env = Chosen("uv", export=Step(("uv", "export"), {"uv.lock": b"lock"}, {"A": "2"}))
     assert key(PYTHON, env) != key(PYTHON)
+
+
+def test_the_second_round_is_refused_past_32_mib_and_names_the_files() -> None:
+    big = b"x" * (8 << 20)
+    names = [f"d{i}/package.json" for i in range(6)]
+    source = MapSource({"lock": b"l", **dict.fromkeys(names, big)})
+    eco = replace(
+        PYTHON,
+        reads=("lock",),
+        more=lambda found, tracked: tuple(names),
+        more_what="workspace package.json files",
+    )
+    with pytest.raises(
+        DependencyError,
+        match=r"the workspace package\.json files come to 34 MB, over the 32 MiB limit; "
+        r"the largest are d\d/package\.json, d\d/package\.json, d\d/package\.json",
+    ):
+        read_files(eco, source)
+    assert len(read_files(eco, MapSource({"lock": b"l", **dict.fromkeys(names[:3], big)}))) == 4

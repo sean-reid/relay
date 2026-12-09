@@ -382,7 +382,9 @@ def test_a_timeout_is_an_outage_until_it_has_happened_three_times_in_a_row(
         assert caught.value.hosts == ("pypi.org", "files.pythonhosted.org")
     with pytest.raises(DependencyError, match="timed out 3 times in a row"):
         attempt()
-    with pytest.raises(DependencyError, match="timed out 3 times in a row, so it will not be tried again"):
+    with pytest.raises(
+        DependencyError, match="timed out 3 times in a row, so it will not be tried again"
+    ):
         attempt()
 
 

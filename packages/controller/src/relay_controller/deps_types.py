@@ -178,6 +178,7 @@ Prepare = Callable[[Source, Iterable[str]], AbstractContextManager[dict[str, Ins
 FETCH_REFUSED = 3
 FETCH_OUTAGE = 4
 MAX_MORE = 256
+MAX_READ_BYTES = 32 << 20
 MAX_TRACKED = 200_000
 
 

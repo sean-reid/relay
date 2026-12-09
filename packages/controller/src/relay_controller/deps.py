@@ -21,6 +21,7 @@ from relay_controller.deps_python import PYTHON
 from relay_controller.deps_rust import RUST
 from relay_controller.deps_types import (
     MAX_MORE,
+    MAX_READ_BYTES,
     Chosen,
     DependencyError,
     DependencyOutageError,
@@ -76,11 +77,19 @@ def read_files(ecosystem: Ecosystem, source: Source) -> dict[str, bytes]:
         raise DependencyError(
             f"the lock names {len(wanted)} {ecosystem.more_what} to read; the limit is {MAX_MORE}"
         )
+    total = sum(map(len, found.values()))
     for path in wanted:
         if not safe_path(path):
             raise DependencyError(f"{path!r} is not a path inside the source commit")
         if (data := source.read(path)) is not None:
             found[path] = data
+            total += len(data)
+            if total > MAX_READ_BYTES:
+                biggest = sorted(found, key=lambda name: -len(found[name]))[:3]
+                raise DependencyError(
+                    f"the {ecosystem.more_what} come to {total / 1e6:.0f} MB, over the "
+                    f"{MAX_READ_BYTES >> 20} MiB limit; the largest are {', '.join(biggest)}"
+                )
     return found
 
 
