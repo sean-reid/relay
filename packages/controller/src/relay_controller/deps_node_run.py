@@ -1,0 +1,327 @@
+"""The two programs the npm dependency steps run inside the environment's image.
+
+`fetch` downloads every tarball the list names, over the proxy, and checks each against the
+lock's integrity. `install` unpacks them into the mount. Neither runs any package code, and
+neither reads an npm configuration. The module is standard library only, because a container
+runs it as a file.
+"""
+
+import base64
+import hashlib
+import json
+import os
+import platform
+import posixpath
+import stat
+import sys
+import tarfile
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+LIST = "/relay/in/list.jsonl"
+TARBALLS = "/relay/wheels"
+WORKERS = 6
+ATTEMPTS = 3
+MAX_TARBALL_BYTES = 256 << 20
+MAX_TOTAL_BYTES = 1 << 30
+MAX_UNPACKED_BYTES = 768 << 20
+MAX_MEMBERS = 40_000
+CHUNK = 1 << 16
+UMASK = os.umask(0)
+os.umask(UMASK)
+TREE = "/work"
+ARCHES = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}
+ALGORITHMS = {"sha512": hashlib.sha512, "sha384": hashlib.sha384, "sha256": hashlib.sha256}
+
+
+class RefusalError(Exception):
+    pass
+
+
+def current() -> dict[str, str]:
+    libc = "glibc" if platform.libc_ver()[0] == "glibc" else "musl"
+    machine = platform.machine().lower()
+    return {"os": "linux", "cpu": ARCHES.get(machine, machine), "libc": libc}
+
+
+def allowed(listed: list[str] | None, value: str) -> bool:
+    """npm's rule for `os`, `cpu` and `libc`: a name on a deny list rules a package out, and
+    when any plain names are listed, `value` must be one of them."""
+    if not listed:
+        return True
+    if f"!{value}" in listed:
+        return False
+    plain = [item for item in listed if not item.startswith("!")]
+    return not plain or value in plain
+
+
+def wanted(entry: dict[str, Any], where: dict[str, str]) -> bool:
+    return all(allowed(entry.get(key), where[key]) for key in ("os", "cpu", "libc"))
+
+
+def entries() -> list[dict[str, Any]]:
+    with open(LIST, encoding="utf-8") as handle:
+        return [json.loads(line) for line in handle if line.strip()]
+
+
+def file_name(entry: dict[str, Any]) -> str:
+    return hashlib.sha256(entry["path"].encode()).hexdigest() + ".tgz"
+
+
+def expected(integrity: str) -> tuple[str, bytes]:
+    algorithm, _, encoded = integrity.partition("-")
+    return algorithm, base64.b64decode(encoded)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def download(entry: dict[str, Any], target: Path) -> int:
+    """Fetch the tarball of `entry` into `target`, hashing as it arrives. Raises RefusalError for a
+    body that does not match its integrity, and OSError for anything a retry may fix."""
+    algorithm, digest = expected(entry["integrity"])
+    opener = urllib.request.build_opener(NoRedirect)
+    request = urllib.request.Request(entry["url"], headers={"User-Agent": "relay-deps"})
+    hasher = ALGORITHMS[algorithm]()
+    size = 0
+    temporary = target.with_suffix(".part")
+    try:
+        with opener.open(request, timeout=30) as response, open(temporary, "wb") as out:
+            while chunk := response.read(CHUNK):
+                size += len(chunk)
+                if size > MAX_TARBALL_BYTES:
+                    raise RefusalError(f"{entry['name']}@{entry['version']} is over the size limit")
+                hasher.update(chunk)
+                out.write(chunk)
+    except urllib.error.HTTPError as error:
+        temporary.unlink(missing_ok=True)
+        if error.code in (429, 500, 502, 503, 504):
+            raise OSError(f"HTTP error {error.code} for {entry['url']}") from error
+        raise RefusalError(
+            f"HTTP error {error.code} for {entry['name']}@{entry['version']}"
+        ) from error
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    if hasher.digest() != digest:
+        temporary.unlink(missing_ok=True)
+        raise RefusalError(f"MISMATCH {entry['name']}=={entry['version']} from {entry['url']}")
+    temporary.rename(target)
+    return size
+
+
+def fetch_one(entry: dict[str, Any], folder: Path) -> int:
+    target = folder / file_name(entry)
+    for attempt in range(ATTEMPTS):
+        try:
+            return download(entry, target)
+        except OSError as error:
+            if attempt == ATTEMPTS - 1:
+                raise
+            print(f"relay-fetch: retrying {entry['name']}: {error}", flush=True)
+            time.sleep(1 + attempt * 2)
+    raise AssertionError("unreachable")
+
+
+def attempt(entry: dict[str, Any], folder: Path) -> tuple[str, str, int]:
+    """(kind, text, bytes) for one tarball: kind is "" when it arrived, "mismatch" or "error"."""
+    try:
+        return "", "", fetch_one(entry, folder)
+    except RefusalError as error:
+        text = str(error)
+        if text.startswith("MISMATCH "):
+            return "mismatch", text[9:], 0
+        return "error", text, 0
+    except OSError as error:
+        return "error", f"{entry['name']}@{entry['version']}: {error}", 0
+
+
+def fetch() -> int:
+    folder = Path(TARBALLS)
+    where = current()
+    listed = [e for e in entries() if "url" in e]
+    todo = [e for e in listed if wanted(e, where)]
+    with ThreadPoolExecutor(WORKERS) as pool:
+        results = list(pool.map(lambda e: attempt(e, folder), todo))
+    errors = [text for kind, text, _ in results if kind == "error"]
+    if errors:
+        print(f"relay-fetch: {errors[0]}", file=sys.stderr)
+        return 1
+    mismatched = sorted(text for kind, text, _ in results if kind == "mismatch")
+    if mismatched:
+        print("THESE PACKAGES DO NOT MATCH THE HASHES in the lock:", file=sys.stderr)
+        for line in mismatched:
+            print(f"    {line}", file=sys.stderr)
+        return 1
+    total = sum(size for _, _, size in results)
+    if total > MAX_TOTAL_BYTES:
+        print(f"relay-fetch: the tarballs come to {total >> 20} MiB", file=sys.stderr)
+        return 1
+    print(f"relay-fetch: {len(todo)} tarballs, {total} bytes, {len(listed) - len(todo)} skipped")
+    return 0
+
+
+def clean(name: str) -> list[str]:
+    """The parts of an archive path with its first directory removed, or RefusalError for a path
+    that is absolute, climbs, or holds a character no package needs."""
+    if "\\" in name or "\0" in name or name.startswith("/"):
+        raise RefusalError(f"the archive path {name!r} is not a plain relative path")
+    parts = [part for part in name.split("/") if part not in ("", ".")]
+    if ".." in parts:
+        raise RefusalError(f"the archive path {name!r} climbs out of the package")
+    return parts[1:]
+
+
+class Names:
+    """The paths of one archive so far, folded to lower case, so a clash between two names or
+    between a file and a directory is found whatever the filesystem does with case."""
+
+    def __init__(self, label: str) -> None:
+        self.label = label
+        self.spelled: dict[str, str] = {}
+        self.kinds: dict[str, str] = {}
+
+    def add(self, parts: list[str], kind: str) -> str:
+        relative = "/".join(parts)
+        folded = relative.lower()
+        if self.spelled.setdefault(folded, relative) != relative:
+            raise RefusalError(
+                f"{self.label} has {relative} and {self.spelled[folded]}, which differ only by case"
+            )
+        for index in range(1, len(parts)):
+            if self.kinds.setdefault("/".join(parts[:index]).lower(), "d") != "d":
+                raise RefusalError(f"{self.label} has {relative} below a file")
+        if self.kinds.setdefault(folded, kind) != kind:
+            raise RefusalError(f"{self.label} has {relative} as a file and a directory")
+        return relative
+
+
+def write(source: Any, target: Path, size: int, mode: int, label: str) -> None:
+    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    with os.fdopen(descriptor, "wb") as out:
+        written = 0
+        while chunk := source.read(CHUNK):
+            written += len(chunk)
+            if written > size:
+                raise RefusalError(f"{label}: {target.name} is longer than its header says")
+            out.write(chunk)
+    if mode & UMASK:
+        os.chmod(target, mode)
+
+
+def unpack(tarball: Path, destination: Path, label: str) -> int:
+    """Write the files of `tarball` under `destination`: no links, no device files, no name that
+    differs from another only by case, nothing outside `destination`, bounded in size."""
+    names = Names(label)
+    unpacked = 0
+    count = 0
+    destination.mkdir(parents=True, exist_ok=True)
+    try:
+        with tarfile.open(tarball, "r|gz") as archive:
+            for member in archive:
+                count += 1
+                if count > MAX_MEMBERS:
+                    raise RefusalError(f"{label} has more than {MAX_MEMBERS} files")
+                if not (member.isfile() or member.isdir()):
+                    continue
+                try:
+                    parts = clean(member.name)
+                except RefusalError as error:
+                    raise RefusalError(f"{label}: {error}") from error
+                if not parts:
+                    continue
+                relative = names.add(parts, "d" if member.isdir() else "f")
+                target = destination / relative
+                if member.isdir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                unpacked += member.size
+                if unpacked > MAX_UNPACKED_BYTES:
+                    raise RefusalError(
+                        f"{label} unpacks to more than {MAX_UNPACKED_BYTES >> 20} MiB"
+                    )
+                target.parent.mkdir(parents=True, exist_ok=True)
+                source = archive.extractfile(member)
+                assert source is not None
+                write(source, target, member.size, 0o755 if member.mode & 0o100 else 0o644, label)
+    except (tarfile.TarError, OSError, EOFError) as error:
+        raise RefusalError(f"{label}: the tarball cannot be unpacked: {error}") from error
+    return unpacked
+
+
+def link_bins(root: Path, entry: dict[str, Any]) -> None:
+    """Link each command the package lists into the `.bin` of the node_modules it sits in, and
+    make its file executable, as npm does. A name already taken keeps its first owner."""
+    path = entry["path"]
+    split = path.rfind("node_modules/") + len("node_modules/")
+    modules, name = root / path[: split - 1], path[split:]
+    for command, relative in sorted((entry.get("bin") or {}).items()):
+        inside = posixpath.normpath(relative)
+        link = modules / ".bin" / command
+        if inside.startswith(("/", "..")) or link.is_symlink() or link.exists():
+            continue
+        link.parent.mkdir(exist_ok=True)
+        link.symlink_to(f"../{name}/{inside}")
+        file = root / path / inside
+        if file.is_file() and not file.is_symlink():
+            file.chmod(stat.S_IMODE(file.stat().st_mode) | 0o755)
+
+
+def verified(tarball: Path, integrity: str) -> bool:
+    algorithm, digest = expected(integrity)
+    hasher = ALGORITHMS[algorithm]()
+    with open(tarball, "rb") as handle:
+        while chunk := handle.read(CHUNK):
+            hasher.update(chunk)
+    return hasher.digest() == digest
+
+
+def unpacked(root: Path, entry: dict[str, Any]) -> str:
+    label = f"{entry['name']}@{entry['version']}"
+    tarball = Path(TARBALLS) / file_name(entry)
+    if not tarball.is_file() or not verified(tarball, entry["integrity"]):
+        return f"{label} was not fetched or does not match its integrity"
+    try:
+        unpack(tarball, root / entry["path"], label)
+    except RefusalError as error:
+        return str(error)
+    return ""
+
+
+def install(root: Path) -> int:
+    where = current()
+    chosen = sorted((e for e in entries() if wanted(e, where)), key=lambda e: e["path"])
+    registry = [e for e in chosen if "url" in e]
+    with ThreadPoolExecutor(WORKERS) as pool:
+        failures = [text for text in pool.map(lambda e: unpacked(root, e), registry) if text]
+    if failures:
+        print(f"relay-install: {failures[0]}", file=sys.stderr)
+        return 1
+    for entry in chosen:
+        if "url" in entry:
+            link_bins(root, entry)
+        elif "link" in entry:
+            place = root / entry["path"]
+            place.parent.mkdir(parents=True, exist_ok=True)
+            place.symlink_to(f"{TREE}/{entry['link']}")
+    print(f"relay-install: {len(registry)} packages")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) >= 2 and argv[1] == "fetch":
+        return fetch()
+    if len(argv) >= 3 and argv[1] == "install":
+        return install(Path(argv[2]))
+    print("usage: deps_node_run.py fetch | install MOUNT", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
