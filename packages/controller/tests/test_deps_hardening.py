@@ -42,8 +42,9 @@ def pick(files: dict[str, bytes]) -> Chosen | None:
         "a==1 ; python_version >= '3' " + " " * LONG + "#",
         "a \\\n" * (LONG // 4),
         "a==1 --hash=sha256:" + "a" * 64 + " --hash=" * (LONG // 8),
+        "a==1 ; x" + (" --hash=sha256:" + "a" * 64) * (LONG // 83) + " junk",
     ],
-    ids=["hashes", "marker", "name", "hash", "spaces", "continuations", "marks"],
+    ids=["hashes", "marker", "name", "hash", "spaces", "continuations", "marks", "quadratic"],
 )
 def test_a_very_long_line_is_refused_at_once(text: str) -> None:
     started = time.monotonic()
