@@ -348,10 +348,12 @@ def work_loop(
                         (lambda kind: None) if provider_hold is None else provider_hold.limited
                     ),
                     key_denied=(
-                        (lambda: False) if provider_hold is None else provider_hold.key_denied
+                        (lambda run_id, now: False)
+                        if provider_hold is None
+                        else provider_hold.key_denied
                     ),
-                    provider_answered=(
-                        (lambda: None) if provider_hold is None else provider_hold.answered
+                    provider_served=(
+                        (lambda: None) if provider_hold is None else provider_hold.served
                     ),
                     docker_failed=docker_hold.failed,
                 )

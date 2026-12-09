@@ -138,7 +138,7 @@ class RelayHooks(CustomLogger):
             if usage is None or not provider_id or binding is None:
                 return
             self._streams.pop(request_id, None)
-            current().answered(binding.attempt_scope)
+            current().completed(binding.attempt_scope)
             try:
                 self._settle(binding, request_id, observer.message, usage, str(provider_id))
             except Exception as error:
@@ -185,7 +185,7 @@ class RelayHooks(CustomLogger):
         except Exception:
             finished = False
         if finished:
-            current().answered(binding.attempt_scope)
+            current().completed(binding.attempt_scope)
         else:
             current().fault(binding.attempt_scope, AWAY)
 

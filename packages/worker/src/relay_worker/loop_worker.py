@@ -52,8 +52,8 @@ class LoopWorker:
         month_closed: Callable[[str], None] = lambda month: None,
         provider_failed: Callable[[], None] = lambda: None,
         provider_limited: Callable[[str], None] = lambda kind: None,
-        key_denied: Callable[[], bool] = lambda: False,
-        provider_answered: Callable[[], None] = lambda: None,
+        key_denied: Callable[[str, datetime], bool] = lambda run_id, now: False,
+        provider_served: Callable[[], None] = lambda: None,
         docker_failed: Callable[[], None] = lambda: None,
     ) -> None:
         self._records = records
@@ -70,7 +70,7 @@ class LoopWorker:
         self._provider_failed = provider_failed
         self._provider_limited = provider_limited
         self._key_denied = key_denied
-        self._provider_answered = provider_answered
+        self._provider_served = provider_served
         self._docker_failed = docker_failed
 
     def work(self, assignment: Assignment) -> TaskResult:
@@ -104,17 +104,23 @@ class LoopWorker:
                 self._docker_failed()
             if is_network_outage(error):
                 self._provider_failed()
+            if isinstance(error, ModelDeniedError):
+                if self._key_denied(assignment.run_id, self._clock()):
+                    raise OutageError(
+                        f"the provider denies the key access to its API: {error}"
+                    ) from error
+                raise
             self._note_provider(gateway, scope)
-            if isinstance(error, ModelDeniedError) and self._key_denied():
-                raise OutageError(
-                    f"the provider denies the key access to its API: {error}"
-                ) from error
             raise
         if result.candidate_commit is None:
             self._note_provider(gateway, scope)
-        elif gateway.provider_outcome(scope) == ANSWERED:
-            self._provider_answered()
+        else:
+            self._note_served(gateway, scope)
         return result
+
+    def _note_served(self, gateway: Serving, scope: str) -> None:
+        if gateway.provider_outcome(scope) == ANSWERED and gateway.provider_served(scope):
+            self._provider_served()
 
     def _note_provider(self, gateway: Serving, scope: str) -> None:
         if gateway.provider_outcome(scope) in (AWAY, REFUSED, DENIED):
@@ -123,5 +129,5 @@ class LoopWorker:
             limit := gateway.provider_limit(scope)
         ):
             self._provider_limited(limit[0])
-        elif gateway.provider_outcome(scope) == ANSWERED:
-            self._provider_answered()
+        else:
+            self._note_served(gateway, scope)

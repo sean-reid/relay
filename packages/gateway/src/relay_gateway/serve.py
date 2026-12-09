@@ -137,6 +137,10 @@ class Serving:
         for a 401 or 403, `away` for no answer, a 429 or a 5xx, None for neither."""
         return self.gateway.provider_faults.get(attempt_scope)
 
+    def provider_served(self, attempt_scope: str) -> bool:
+        """Whether the provider completed any request of the attempt."""
+        return attempt_scope in self.gateway.served
+
     def provider_limit(self, attempt_scope: str) -> tuple[str, str] | None:
         """The spend limit the provider said the attempt reached, as its kind and the provider's
         words, or None when it did not."""

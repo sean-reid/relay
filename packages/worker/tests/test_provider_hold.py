@@ -414,7 +414,7 @@ def test_a_403_for_one_models_access_holds_no_run_through_several_attempts(
     cycles(machine, 12, month_limit_usd=LIMIT)
     assert heard(machine) == []
     assert len(machine.worked()) > 1
-    assert len(fake.sent("/v1/models")) >= 1
+    assert len(fake.sent("/v1/models")) == len(machine.worked())
     assert all(entry["body"] == {} for entry in fake.sent("/v1/models"))
     reasons = [a.detail for run in three for a in machine.store.attempts(run, "api")]
     assert reasons
@@ -546,7 +546,8 @@ def test_a_key_the_provider_denies_everywhere_ends_no_task_however_long_it_lasts
     assert tasks
     assert TaskState.FAILED not in {t.state for t in tasks}
     attempts = [a for run in three for a in machine.store.attempts(run, "api")]
-    assert len(attempts) >= 4
+    assert len(attempts) == len(machine.worked()) == 8
+    assert len(machine.fake.sent("/v1/models")) == len(attempts)
     assert all(a.detail.startswith("the worker was cut off by an outage") for a in attempts)
     assert all(NO_PERMISSION in a.detail for a in attempts)
 
@@ -602,3 +603,63 @@ def test_a_limit_does_not_drop_a_probe_that_is_waiting(run: RunRecord) -> None:
     assert provider.asked == 0
     assert hold(run, limited.until) == Hold(AWAY_REASON, limited.until + FIRST_WAIT)
     assert provider.asked == 1
+
+
+def test_a_denial_asks_nothing_while_a_hold_that_knows_the_key_is_in_force(
+    run: RunRecord,
+) -> None:
+    provider, heard = Provider(), Heard()
+    provider.fault = DENIED
+    hold = ProviderHold(heard, provider, lambda line: None)
+    assert hold.key_denied(run.run_id, T0) is True
+    assert provider.asked == 1
+    assert hold.key_denied(run.run_id, T0 + timedelta(minutes=1)) is True
+    assert provider.asked == 1
+    assert hold(run, T0 + timedelta(minutes=1)) == Hold(DENIED_REASON, T0 + LONGEST_WAIT)
+    assert provider.asked == 1
+    assert [n.reason for n in heard.notices] == [DENIED_REASON]
+
+
+def test_a_denial_asks_nothing_during_an_away_backoff_and_a_clean_answer_uses_up_the_suspicion(
+    run: RunRecord,
+) -> None:
+    provider = Provider()
+    hold = ProviderHold(Heard(), provider, lambda line: None)
+    hold.failed()
+    assert hold(run, T0) is not None
+    assert provider.asked == 1
+    assert hold.key_denied(run.run_id, T0 + timedelta(seconds=1)) is False
+    assert provider.asked == 1
+    provider.fault = None
+    assert hold.key_denied(run.run_id, T0 + FIRST_WAIT) is False
+    assert provider.asked == 2
+    assert hold(run, T0 + FIRST_WAIT) is None
+    assert provider.asked == 2
+
+
+BAD_REQUEST = (
+    400,
+    "invalid_request_error",
+    "prompt is too long: 250000 tokens > 200000 maximum",
+)
+SERVER_ERROR = (500, "api_error", "Internal server error")
+
+
+def test_a_standing_cap_with_another_tasks_400s_and_clean_probes_is_told_once_in_an_hour(
+    machine: Machine, three: tuple[str, str, str]
+) -> None:
+    steps = [SPEND_CAP, BAD_REQUEST, SERVER_ERROR]
+    calls: list[int] = []
+
+    def step() -> Any:
+        calls.append(1)
+        return steps[(len(calls) - 1) % len(steps)]
+
+    machine.sandbox = _ending_badly_after(machine, step)
+    cycles(machine, 60, month_limit_usd=LIMIT)
+    capped = [
+        a for run in three for a in machine.store.attempts(run, "api") if "spend limit" in a.detail
+    ]
+    assert len(capped) >= 3
+    assert len(machine.fake.sent("/v1/models")) >= 1
+    assert heard(machine) == [CAP_REASON]

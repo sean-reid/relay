@@ -111,22 +111,23 @@ class ProviderHold:
         """An attempt ended because the provider was away, refused the key, or answered a 403."""
         self._suspect = True
 
-    def key_denied(self) -> bool:
-        """Whether the provider, asked now, refuses or denies the key itself. A key that does is
-        held at the next carry."""
-        if self._probe() not in (REFUSED, DENIED):
-            return False
-        self._suspect = True
-        return True
+    def key_denied(self, run_id: str, now: datetime) -> bool:
+        """Whether the key itself is refused or denied, after an attempt ended in a 403 for one
+        model. A hold in force already knows, so nothing is asked; otherwise the provider is
+        asked once, and the answer is the hold's own, so the next carry asks nothing."""
+        if self._until is not None and now < self._until:
+            return self._reason in (REFUSED_REASON, DENIED_REASON)
+        fault = self._ask(run_id, now)
+        return fault in (REFUSED, DENIED)
 
     def limited(self, kind: str) -> None:
         """An attempt ended because the provider said a spend limit is reached. The probe cannot
         see a limit, so the hold lasts five minutes and the next attempt asks again."""
         self._limit = kind
 
-    def answered(self) -> None:
-        """An attempt got an answer that was no fault, so a spend limit reached after this is a
-        new episode and its notice is told again."""
+    def served(self) -> None:
+        """The provider completed a request, so a spend limit reached after this is a new
+        episode and its notice is told again."""
         self._told -= {CAP_REASON, LIMIT_REASON}
 
     def __call__(self, run: RunRecord, now: datetime) -> Hold | None:
@@ -141,13 +142,21 @@ class ProviderHold:
             return Hold(self._reason, self._until)
         if not self._suspect:
             return None
+        if self._ask(run.run_id, now) is None:
+            return None
+        return Hold(self._reason, self._until) if self._until is not None else None
+
+    def _ask(self, run_id: str, now: datetime) -> str | None:
+        """Probe the provider. A clean answer uses up the suspicion and ends any hold; a fault
+        holds. Returns the fault, or None."""
         fault = self._probe()
         if fault is None:
             if self._failures:
                 self._say("loop: the provider answers again")
             self._suspect, self._until, self._failures = False, None, 0
-            self._told.clear()
+            self._told &= {CAP_REASON, LIMIT_REASON}
             return None
+        self._suspect = True
         self._failures += 1
         wait = (
             LONGEST_WAIT
@@ -156,8 +165,8 @@ class ProviderHold:
         )
         self._reason = REASONS[fault]
         self._until = now + min(wait, LONGEST_WAIT)
-        self._announce(run.run_id, now)
-        return Hold(self._reason, self._until)
+        self._announce(run_id, now)
+        return fault
 
     def _announce(self, run_id: str, now: datetime) -> None:
         if self._reason in self._told:

@@ -37,6 +37,7 @@ class Gateway:
     last_outcomes: dict[str, str] = field(default_factory=dict)
     denials: dict[str, str] = field(default_factory=dict)
     limits: dict[str, tuple[str, str]] = field(default_factory=dict)
+    served: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         self.admitter = Admitter(self.ledger, self.catalog)
@@ -70,6 +71,11 @@ class Gateway:
         """Keep that the provider's latest answer to an attempt was no fault: a success or an
         error that is the request's own."""
         self.last_outcomes[attempt] = ANSWERED
+
+    def completed(self, attempt: str) -> None:
+        """Keep that the provider completed a request of an attempt, as a message or a stream."""
+        self.served.add(attempt)
+        self.answered(attempt)
 
     def billing(self, attempt: str) -> None:
         """Keep that the provider's latest answer to an attempt said the account's credit balance
