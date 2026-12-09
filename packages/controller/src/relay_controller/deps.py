@@ -8,7 +8,7 @@ ecosystem found a lock, and holds each in use until the block ends.
 import contextlib
 import hashlib
 import json
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 
 from relay_controller.container import DockerSandbox
@@ -17,12 +17,14 @@ from relay_controller.deps_cache import FORMAT, TREE, Cache
 from relay_controller.deps_proxy import Egress
 from relay_controller.deps_python import PYTHON
 from relay_controller.deps_types import (
+    MAX_MORE,
     Chosen,
     DependencyError,
     DependencyOutageError,
     Ecosystem,
     Installed,
     Prepare,
+    Source,
 )
 from relay_controller.dockerio import SandboxError, docker
 from relay_controller.environments import Sandboxes
@@ -32,6 +34,34 @@ __all__ = ["Dependencies", "DependencyError", "DependencyOutageError", "Installe
 CACHE_BYTES = 4 << 30
 WORKER_PLATFORM = "linux/aarch64"
 ARCHITECTURES = {"arm64": "aarch64", "amd64": "x86_64"}
+
+
+def safe_path(path: str) -> bool:
+    """Whether `path` names a file inside the commit: relative, no `..`, no option-like start."""
+    parts = path.split("/")
+    return (
+        bool(path)
+        and not path.startswith(("/", "-"))
+        and "\0" not in path
+        and "\\" not in path
+        and all(part not in ("", ".", "..", ".git") for part in parts)
+    )
+
+
+def read_files(ecosystem: Ecosystem, source: Source) -> dict[str, bytes]:
+    """The files of the first round, then those `more` names after seeing them, at most MAX_MORE."""
+    found = {n: d for n in ecosystem.reads if (d := source.read(n)) is not None}
+    wanted = [p for p in dict.fromkeys(ecosystem.more(found, source.paths)) if p not in found]
+    if len(wanted) > MAX_MORE:
+        raise DependencyError(
+            f"the lock names {len(wanted)} more files to read; the limit is {MAX_MORE}"
+        )
+    for path in wanted:
+        if not safe_path(path):
+            raise DependencyError(f"{path!r} is not a path inside the source commit")
+        if (data := source.read(path)) is not None:
+            found[path] = data
+    return found
 
 
 def platform() -> str:
@@ -72,11 +102,11 @@ class Dependencies:
     def prepare(
         self,
         sandboxes: Sandboxes,
-        read: Callable[[str], bytes | None],
+        source: Source,
         environments: Iterable[str],
     ) -> Iterator[dict[str, Installed]]:
         """The install for each environment of `environments` whose ecosystem finds a lock among
-        the files `read` returns. `read` takes a path in the source commit.
+        the files `source` holds.
 
         Raises DependencyError for a lock that cannot be used, and DependencyOutageError when
         the registry, the network or the machine was away."""
@@ -85,8 +115,8 @@ class Dependencies:
         with contextlib.ExitStack() as stack:
             for ecosystem in self._ecosystems:
                 names = sorted(ecosystem.environments & wanted)
-                files = {n: d for n in ecosystem.reads if (d := read(n)) is not None}
-                chosen = ecosystem.choose(files) if names else None
+                files = read_files(ecosystem, source) if names else {}
+                chosen = ecosystem.choose(files, source.committed) if names else None
                 if chosen is None:
                     continue
                 for name in names:
@@ -134,4 +164,4 @@ def prepare_for(root: Path, sandboxes: Sandboxes) -> Prepare:
     """What a worker hands the controller: the dependencies cached under `root`, installed
     through `sandboxes`."""
     found = Dependencies(root / "dependencies")
-    return lambda read, environments: found.prepare(sandboxes, read, environments)
+    return lambda source, environments: found.prepare(sandboxes, source, environments)

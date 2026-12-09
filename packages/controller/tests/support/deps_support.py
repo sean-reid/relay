@@ -53,11 +53,21 @@ def requirement(name: str, version: str, data: bytes) -> str:
     return f"{name}=={version} --hash=sha256:{sha(data)}\n"
 
 
-def lock(packages: Mapping[str, tuple[str, bytes]], *, requires: str = ">=3.12") -> bytes:
+def lock(
+    packages: Mapping[str, tuple[str, bytes]],
+    *,
+    requires: str = ">=3.12",
+    markers: Mapping[str, str] | None = None,
+) -> bytes:
     """A uv.lock for a project that depends on every package in `packages`: name to the file
     name and bytes of its wheel, or an empty file name for one with only a source distribution."""
     lines = [f'version = 1\nrequires-python = "{requires}"\n']
-    deps = ", ".join(f'{{ name = "{name}" }}' for name in packages)
+    deps = ", ".join(
+        f'{{ name = "{name}"'
+        + (f', marker = "{markers[name]}"' if markers and name in markers else "")
+        + " }"
+        for name in packages
+    )
     lines.append(
         '[[package]]\nname = "demo"\nversion = "0.1.0"\nsource = { virtual = "." }\n'
         f"dependencies = [{deps}]\n"
@@ -81,6 +91,22 @@ def lock(packages: Mapping[str, tuple[str, bytes]], *, requires: str = ">=3.12")
             f'source = {{ registry = "https://pypi.org/simple" }}\n{sdist}{wheels}'
         )
     return "\n".join(lines).encode()
+
+
+class MapSource:
+    """A source commit that is a dictionary of files, and directories named by `directories`."""
+
+    def __init__(self, files: Mapping[str, bytes], directories: tuple[str, ...] = ()) -> None:
+        self.files, self.directories = files, directories
+
+    def read(self, path: str) -> bytes | None:
+        return self.files.get(path)
+
+    def committed(self, path: str) -> bool:
+        return path in self.files or path in self.directories
+
+    def paths(self) -> list[str]:
+        return sorted(self.files)
 
 
 PYPROJECT = b'[project]\nname = "demo"\nversion = "0.1.0"\nrequires-python = ">=3.12"\n'

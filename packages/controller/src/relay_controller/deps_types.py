@@ -1,9 +1,10 @@
 """What every ecosystem's dependency install shares: its description, its result and its errors."""
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NoReturn, Protocol
 
 
 class DependencyError(Exception):
@@ -29,11 +30,14 @@ class Resolved:
 
 @dataclass(frozen=True)
 class Step:
-    """A container to run: its command, the files it reads, and the variables it sees."""
+    """A container to run: its command, the files it reads (mounted read-only under /relay/in,
+    executable when named in `executable`), and the variables it sees. A file here is how an
+    ecosystem brings a program of its own that gets only the validated list."""
 
     argv: tuple[str, ...]
     files: Mapping[str, bytes] = field(default_factory=dict)
     env: Mapping[str, str] = field(default_factory=dict)
+    executable: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -47,10 +51,52 @@ class Chosen:
     lock: bytes | None = None
 
 
+class Source(Protocol):
+    """The pinned source commit, as an ecosystem may ask about it."""
+
+    def read(self, path: str) -> bytes | None:
+        """The bytes of the regular file at `path`, or None when the commit has none."""
+        ...
+
+    def committed(self, path: str) -> bool:
+        """Whether the commit has a file or directory at `path`."""
+        ...
+
+    def paths(self) -> Sequence[str]:
+        """The tracked paths of the commit, names only, at most MAX_TRACKED of them."""
+        ...
+
+
+@dataclass(frozen=True)
+class FetchContext:
+    """What a failed fetch's reader is told: the requests the proxy refused, the platform, the
+    hosts allowed, the fetch's variables, and a way to run one more step in the fetch network."""
+
+    refused: list[str]
+    platform: str
+    hosts: tuple[str, ...]
+    env: Mapping[str, str]
+    probe: Callable[[Step], str]
+
+
 @dataclass(frozen=True)
 class Ecosystem:
     """One ecosystem's whole part: the files it reads from the source commit, the hosts it may
-    reach, how a list is made, fetched and installed, and what a sandbox gets."""
+    reach, how a list is made, fetched, checked and installed, how its failures read, and what a
+    sandbox gets.
+
+    `more` names files to read once the first ones are known and the tracked paths can be asked for
+    (at most MAX_MORE paths), and
+    `choose` may return None to let a committed copy win. `verify` checks what was fetched against
+    the lock on the host, over the whole download folder, and returns how many files came for this
+    platform: it must account for every file, accept nothing extra and no links, and never unpack
+    an archive to disk. A relay-owned fetch program ends with FETCH_REFUSED and a line starting
+    `relay-fetch: refused` for an author's error, or FETCH_OUTAGE for an outage; otherwise
+    `fetch_failed` reads the output. An ecosystem's `variables` replace the environment's own of the
+    same name while an install is mounted. `fetch_failed` and
+    `install_failed` raise DependencyError or DependencyOutageError from a container's output, and
+    `oversize` words the size message. `setup` replaces the environment's setup while an install is
+    mounted; None keeps it."""
 
     name: str
     environments: frozenset[str]
@@ -59,11 +105,19 @@ class Ecosystem:
     mount: str
     path_dirs: tuple[str, ...]
     variables: Mapping[str, str]
-    choose: Callable[[Mapping[str, bytes]], Chosen | None]
+    choose: Callable[[Mapping[str, bytes], Callable[[str], bool]], Chosen | None]
     resolve: Callable[[Chosen, str], Resolved]
     fetch: Callable[[Resolved], Step]
     install: Callable[[Resolved], Step]
+    verify: Callable[[Resolved, Path], int]
+    fetch_failed: Callable[[str, FetchContext], NoReturn]
+    install_failed: Callable[[str], NoReturn]
+    oversize: Callable[[Path, int], str]
     note: str
+    more: Callable[[Mapping[str, bytes], Callable[[], Sequence[str]]], tuple[str, ...]] = (
+        lambda found, tracked: ()
+    )
+    setup: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -80,9 +134,11 @@ class Installed:
         return f"relay: dependencies key={self.key} list={self.digest} packages={self.count}"
 
 
-Prepare = Callable[
-    [Callable[[str], bytes | None], Iterable[str]], AbstractContextManager[dict[str, Installed]]
-]
+Prepare = Callable[[Source, Iterable[str]], AbstractContextManager[dict[str, Installed]]]
+FETCH_REFUSED = 3
+FETCH_OUTAGE = 4
+MAX_MORE = 64
+MAX_TRACKED = 200_000
 
 
 def refused(error: DependencyError) -> str:

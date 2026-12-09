@@ -8,7 +8,8 @@ from pathlib import Path
 
 from relay_controller.check_result import Executed
 from relay_controller.checks import LOCAL, CheckRunner, is_regular
-from relay_controller.deps_types import DependencyError, Prepare
+from relay_controller.deps_source import CommitSource
+from relay_controller.deps_types import Prepare
 from relay_controller.held_out import read_scanned
 from relay_controller.lean_checks import trusted_file, trusted_upstream
 from relay_controller.lean_scan import has_live_sorry
@@ -26,7 +27,7 @@ from relay_controller.prove_report import CheckLine, Report, TaskLine
 from relay_controller.prove_runner import command_environments
 from relay_controller.prove_strength import Facts, judge_task
 from relay_controller.verify import checked
-from relay_controller.workspace import Workspace, WorkspaceError
+from relay_controller.workspace import Workspace
 from relay_domain.acceptance import LEAN_ADAPTERS, CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.lean_imports import LIBRARY_ROOTS, HeaderError, header_imports
 from relay_domain.manifest import Task
@@ -262,18 +263,11 @@ def prove(
     if dependencies is None:
         return _prove(handoff, scratch, runner, workspace)
     names = command_environments(handoff)
-    with dependencies(lambda path: _blob(workspace, handoff.commit, path), names) as installed:
+    with dependencies(CommitSource(workspace, handoff.commit), names) as installed:
         bound = getattr(runner, "bound", None)
         return _prove(
             handoff, scratch, bound(installed) if installed and bound else runner, workspace
         )
-
-
-def _blob(workspace: Workspace, commit: str, path: str) -> bytes | None:
-    try:
-        return workspace.blob(commit, path)
-    except WorkspaceError as error:
-        raise DependencyError(str(error)) from error
 
 
 def _prove(handoff: Handoff, scratch: Path, runner: CheckRunner, workspace: Workspace) -> Report:

@@ -12,7 +12,8 @@ from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER, let_go
 from relay_controller.control import CONTROLLER, Wishes
-from relay_controller.deps_types import DependencyError, Installed, Prepare
+from relay_controller.deps_source import CommitSource
+from relay_controller.deps_types import Installed, Prepare
 from relay_controller.environments import names_in
 from relay_controller.held import NOT_HELD, Held, hold_spans, read_store
 from relay_controller.held_out import HeldOutFiles, collect, source_conflicts
@@ -20,7 +21,7 @@ from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.verify import Verdict
 from relay_controller.worker import Worker
-from relay_controller.workspace import Workspace, WorkspaceError
+from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.deadline_stop import past_deadline
 from relay_domain.escalation import FINISHED, EscalatedTask, pool_standing
@@ -124,13 +125,8 @@ class Session:
         if self.dependencies is None:
             return contextlib.nullcontext({})
 
-        def read(path: str) -> bytes | None:
-            try:
-                return self.workspace.blob(self.record.source_commit, path)
-            except WorkspaceError as error:
-                raise DependencyError(str(error)) from error
-
-        return self.dependencies(read, names_in(self.manifest, self.acceptance))
+        source = CommitSource(self.workspace, self.record.source_commit)
+        return self.dependencies(source, names_in(self.manifest, self.acceptance))
 
     def bind(self, installed: dict[str, Installed]) -> None:
         """Give the checks and the attempts of this run the installs."""

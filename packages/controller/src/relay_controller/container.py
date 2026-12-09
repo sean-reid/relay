@@ -161,6 +161,8 @@ class DockerSandbox:
         they have at the top of their log."""
         found = copy.copy(self)
         found._installed = installed
+        if installed.ecosystem.setup is not None:
+            found._setup = installed.ecosystem.setup
         return found
 
     def _env(self, env: Mapping[str, str], extra: Mapping[str, str]) -> dict[str, str]:

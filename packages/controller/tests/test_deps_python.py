@@ -1,11 +1,16 @@
 import pytest
 from deps_support import PYPROJECT, lock, wheel
 
-from relay_controller.deps_python import canonical, choose, fallback_text, parse, resolve
+from relay_controller.deps_python import canonical, fallback_text, parse, resolve
+from relay_controller.deps_python import choose as choose_with
 from relay_controller.deps_types import DependencyError
 
 H = "a" * 64
 G = "b" * 64
+
+
+def choose(files: dict[str, bytes]):  # type: ignore[no-untyped-def]
+    return choose_with(files, lambda path: False)
 
 
 def test_a_hashed_list_is_normalised_and_sorted() -> None:

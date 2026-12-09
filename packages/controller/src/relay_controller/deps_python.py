@@ -3,10 +3,19 @@
 import hashlib
 import re
 import tomllib
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any, NoReturn
 
-from relay_controller.deps_types import Chosen, DependencyError, Ecosystem, Resolved, Step
+from relay_controller.deps_types import (
+    Chosen,
+    DependencyError,
+    DependencyOutageError,
+    Ecosystem,
+    FetchContext,
+    Resolved,
+    Step,
+)
 from relay_controller.dockerio import IMAGES
 
 PYTHON_VERSION = (3, 12)
@@ -68,11 +77,11 @@ FETCH = (
     "-r",
     "/relay/in/requirements.txt",
     "-d",
-    "/relay/wheels",
+    "/relay/fetched",
 )
 INSTALL = (
     f"set -e; python -m venv --without-pip {VENV}; pip --python {VENV}/bin/python install "
-    "--no-index --find-links /relay/wheels --find-links /opt/relay/wheels --require-hashes "
+    "--no-index --find-links /relay/fetched --find-links /opt/relay/wheels --require-hashes "
     "--only-binary :all: --no-cache-dir --disable-pip-version-check --no-input "
     "-r /relay/in/requirements.txt"
 )
@@ -192,7 +201,7 @@ def _read_lock(raw: bytes) -> dict[str, dict[str, Any]]:
         raise DependencyError(f"uv.lock cannot be read: {error}") from error
 
 
-def choose(files: Mapping[str, bytes]) -> Chosen | None:
+def choose(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> Chosen | None:
     """The lock to use: uv.lock with pyproject.toml, else a requirements.txt that holds hashes,
     else nothing."""
     for name, raw in files.items():
@@ -244,6 +253,98 @@ def fallback_text(resolved: Resolved) -> str:
     return resolved.text + "".join(f"{line}\n" for line in extra)
 
 
+OUTAGE = re.compile(
+    r"Connection(?:Error| refused| reset| aborted)|Max retries exceeded|timed out|"
+    r"Temporary failure|Name or service not known|Read timed out|HTTP error 5\d\d|"
+    r"\b50[0234]\b|ProxyError|Network is unreachable|RemoteDisconnected",
+    re.IGNORECASE,
+)
+MISMATCH = re.compile(r"DO NOT MATCH THE HASHES")
+MISMATCHED = re.compile(r"^\s+(\S+==\S+) from ", re.MULTILINE)
+NO_WHEEL = re.compile(r"No matching distribution found for (\S+)")
+NEEDS = re.compile(r"Requires-Python|requires a different Python|python_requires", re.IGNORECASE)
+CONFLICT = re.compile(r"ResolutionImpossible|conflict|incompatible", re.IGNORECASE)
+UNPINNED = re.compile(r"Hashes are required|must have their versions pinned|not pinned")
+INDEX_URL = "https://pypi.org/simple"
+PAGE = (
+    "import os, ssl, sys, urllib.error, urllib.request as r\n"
+    "context = ssl.create_default_context(cafile=os.environ.get('PIP_CERT'))\n"
+    "try:\n"
+    "    print(r.urlopen(sys.argv[1], timeout=30, context=context).status)\n"
+    "except urllib.error.HTTPError as error:\n"
+    "    print(error.code)\n"
+    "except Exception:\n"
+    "    print(0)\n"
+)
+
+
+def _tail(text: str, lines: int = 6) -> str:
+    kept = [line.strip() for line in text.strip().splitlines() if line.strip()][-lines:]
+    return " | ".join(kept)
+
+
+def verify(resolved: Resolved, fetched: Path) -> int:
+    """Check every wheel in `fetched` against a hash of the list, here on the host, and return
+    how many wheels came."""
+    allowed = set(HASH.findall(resolved.text))
+    found = sorted(fetched.rglob("*"))
+    for path in found:
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise DependencyError(f"{path.name} is not a plain file")
+    wheels = [path for path in found if path.is_file()]
+    for path in wheels:
+        if path.parent != fetched or not path.name.endswith(".whl"):
+            raise DependencyError(f"{path.relative_to(fetched)} is not a wheel in the download")
+        if hashlib.sha256(path.read_bytes()).hexdigest() not in allowed:
+            raise DependencyError(f"{path.name} does not match any hash in the lock")
+    return len(wheels)
+
+
+def fetch_failed(text: str, context: FetchContext) -> NoReturn:
+    """Read pip's output: which package, and whether the author or the network is at fault."""
+    where = f" for {context.platform}" if context.platform else ""
+    if context.refused:
+        raise DependencyError(
+            f"a download was refused: {context.refused[0]} is not one of {', '.join(context.hosts)}"
+        )
+    if MISMATCH.search(text):
+        names = ", ".join(dict.fromkeys(MISMATCHED.findall(text))) or "a package"
+        raise DependencyError(f"the download does not match the hash in the lock: {names}")
+    found = NO_WHEEL.search(text)
+    if NEEDS.search(text) and found:
+        raise DependencyError(f"{found.group(1)} needs another Python version")
+    if OUTAGE.search(text):
+        raise DependencyOutageError(f"the registry could not be reached: {_tail(text)}")
+    if found is not None:
+        name = found.group(1)
+        url = context.env.get("PIP_INDEX_URL", INDEX_URL).rstrip("/")
+        answered = context.probe(Step(("python", "-c", PAGE, f"{url}/{name.split('==')[0]}/")))
+        status = int(answered.strip().splitlines()[-1]) if answered.strip() else 0
+        if status == 404:
+            raise DependencyError(f"{name} is not on the registry")
+        if status != 200:
+            raise DependencyOutageError(f"the registry answered {status or 'nothing'}")
+        raise DependencyError(f"{name} has no wheel{where}; relay installs wheels only")
+    raise DependencyError(f"the fetch failed: {_tail(text)}")
+
+
+def install_failed(text: str) -> NoReturn:
+    if UNPINNED.search(text):
+        raise DependencyError(f"the lock does not cover everything a package needs: {_tail(text)}")
+    if CONFLICT.search(text):
+        raise DependencyError(
+            "the packages conflict, or conflict with the pytest relay adds when the lock "
+            f"has none: {_tail(text)}"
+        )
+    raise DependencyError(f"the install failed: {_tail(text)}")
+
+
+def oversize(fetched: Path, total: int) -> str:
+    found = sorted(((p.stat().st_size, p.name) for p in fetched.glob("*.whl")), reverse=True)
+    largest = ", ".join(f"{name} ({size / 1e6:.0f} MB)" for size, name in found[:3])
+    return f"{total / 1e6:.0f} MB; the largest are {largest}"
+
+
 def fetch(resolved: Resolved) -> Step:
     return Step(FETCH, {"requirements.txt": resolved.text.encode()})
 
@@ -280,5 +381,9 @@ PYTHON = Ecosystem(
     resolve=resolve,
     fetch=fetch,
     install=install,
+    verify=verify,
+    fetch_failed=fetch_failed,
+    install_failed=install_failed,
+    oversize=oversize,
     note=NOTE,
 )

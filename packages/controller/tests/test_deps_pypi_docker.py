@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from deps_box import ENV
+from deps_support import MapSource
 from sandbox_fixtures import leftovers, remove_leftovers
 
 from relay_controller.container import DockerSandbox
@@ -36,7 +37,7 @@ def test_a_real_uv_lock_installs_from_pypi(docker_image: str, tmp_path: Path) ->
     deps = Dependencies(tmp_path / "cache")
     sandboxes = Sandboxes(DockerSandbox(docker_image))
     try:
-        with deps.prepare(sandboxes, files.get, [ENV]) as found:
+        with deps.prepare(sandboxes, MapSource(files), [ENV]) as found:
             sandbox = sandboxes.get(ENV).with_dependencies(found[ENV])
             out, tree, log = tmp_path / "out", tmp_path / "tree", tmp_path / "log"
             out.mkdir()

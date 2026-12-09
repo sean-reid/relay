@@ -18,7 +18,7 @@ pytestmark = pytest.mark.docker
 BUILDER = """
 import json, sys
 from pathlib import Path
-from deps_support import Index
+from deps_support import Index, MapSource
 from relay_controller.container import DockerSandbox
 from relay_controller.deps import Dependencies
 from relay_controller.environments import Sandboxes
@@ -27,7 +27,7 @@ spec = json.loads(sys.argv[1])
 files = {n: Path(p).read_bytes() for n, p in spec["files"].items()}
 served = Index(spec["port"], Path(spec["cert"]), [], {})
 deps = Dependencies(Path(spec["cache"]), egress={"python": served.egress()})
-with deps.prepare(Sandboxes(DockerSandbox(spec["image"])), files.get, ["shell@project"]):
+with deps.prepare(Sandboxes(DockerSandbox(spec["image"])), MapSource(files), ["shell@project"]):
     print("done", flush=True)
 """
 

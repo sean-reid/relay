@@ -5,7 +5,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from deps_support import PYPROJECT, Index, index, lock, wheel
+from deps_support import PYPROJECT, Index, MapSource, index, lock, wheel
 
 from relay_controller.container import DockerSandbox
 from relay_controller.deps import Dependencies
@@ -25,7 +25,7 @@ class Box:
     sandboxes: Sandboxes
 
     def prepare(self, files: Mapping[str, bytes]) -> AbstractContextManager[dict[str, Installed]]:
-        return self.deps.prepare(self.sandboxes, files.get, [ENV])
+        return self.deps.prepare(self.sandboxes, MapSource(files), [ENV])
 
     def another(self) -> Dependencies:
         """A second user of the same cache, as another process would be."""

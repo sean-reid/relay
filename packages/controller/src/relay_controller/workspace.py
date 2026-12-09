@@ -158,6 +158,10 @@ class Workspace:
             raise WorkspaceError(f"{path} is over {limit >> 20} MiB")
         return self._git(self.repo, "cat-file", "blob", sha)
 
+    def has_path(self, commit: str, path: str) -> bool:
+        """Whether `commit` has a file, link or directory at `path`."""
+        return bool(self._git(self.repo, "ls-tree", "-z", commit, "--", path).strip(b"\0"))
+
     def paths(self, commit: str) -> tuple[str, ...]:
         """Every file and gitlink path in the tree of `commit`."""
         return tuple(path for _, _, _, path in self._entries(commit))

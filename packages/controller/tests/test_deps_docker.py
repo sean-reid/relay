@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from check_support import definition
 from deps_box import ENV, Box, box, indexed, project, simple
-from deps_support import wheel
+from deps_support import PYPROJECT, MapSource, lock, wheel
 from sandbox_fixtures import leftovers, remove_leftovers
 
 from relay_controller.checks import run_check
@@ -25,8 +25,9 @@ pytestmark = pytest.mark.docker
 
 @pytest.fixture(autouse=True)
 def clean() -> Iterator[None]:
+    before = set(leftovers())
     yield
-    found = leftovers()
+    found = [item for item in leftovers() if item not in before]
     remove_leftovers()
     assert found == []
 
@@ -215,7 +216,7 @@ def test_a_damaged_entry_is_built_again(one: tuple[Box, dict[str, bytes]]) -> No
         path.write_text("VALUE = 'tampered'\n")
     served = len(ready.index.served)
     fresh = ready.another()
-    with fresh.prepare(ready.sandboxes, files.get, [ENV]) as second:
+    with fresh.prepare(ready.sandboxes, MapSource(files), [ENV]) as second:
         log = ready.run(second[ENV], "python -c 'import relaytest_pkg; print(relaytest_pkg.VALUE)'")
     assert "tampered" not in log
     assert len(ready.index.served) > served
@@ -228,7 +229,7 @@ def test_two_builders_of_one_lock_fetch_it_once(one: tuple[Box, dict[str, bytes]
 
     def build(deps: object) -> None:
         gate.wait()
-        with deps.prepare(ready.sandboxes, files.get, [ENV]) as found:  # type: ignore[attr-defined]
+        with deps.prepare(ready.sandboxes, MapSource(files), [ENV]) as found:  # type: ignore[attr-defined]
             keys.append(found[ENV].key)
 
     threads = [
@@ -315,3 +316,58 @@ def test_the_note_of_an_environment_with_an_install_says_what_is_there(
     )
     assert note != note_of(ENV)
     assert "nothing can be installed or fetched" in note_of(ENV)
+
+
+def test_a_mount_at_the_root_of_a_read_only_image_works(docker_image: str, tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from relay_controller.container import DockerSandbox
+    from relay_controller.deps_python import PYTHON
+    from relay_controller.deps_types import Installed
+
+    tree = tmp_path / "cargo"
+    (tree / "bin").mkdir(parents=True)
+    (tree / "bin" / "tool").write_text("#!/bin/sh\necho from-the-mount\n")
+    (tree / "bin" / "tool").chmod(0o755)
+    ecosystem = replace(PYTHON, mount="/.cargo", variables={"CARGO_HOME": "/.cargo"})
+    installed = Installed(ecosystem, "k" * 64, "d" * 64, 1, tree)
+    sandbox = DockerSandbox(docker_image).with_dependencies(installed)
+    out, work, log = tmp_path / "out", tmp_path / "work", tmp_path / "log"
+    for path in (out, work):
+        path.mkdir()
+    sandbox.run(
+        ["sh", "-c", "tool; echo $CARGO_HOME; touch /.cargo/x 2>&1; ls -d /.cargo"],
+        work,
+        env={},
+        files={},
+        out=out,
+        gateway_port=None,
+        timeout_seconds=60,
+        log=log,
+    )
+    text = log.read_text()
+    assert "from-the-mount" in text
+    assert "Read-only file system" in text
+    assert "/.cargo\n" in text
+
+
+def test_the_count_in_the_evidence_is_what_was_fetched_for_this_platform(
+    docker_image: str, tmp_path: Path
+) -> None:
+    here, windows = wheel("relaytest_pkg"), wheel("winonly")
+    files = {
+        "uv.lock": lock(
+            {"relaytest-pkg": here, "winonly": windows},
+            markers={"winonly": "sys_platform == 'win32'"},
+        ),
+        "pyproject.toml": PYPROJECT,
+    }
+    with (
+        box(docker_image, tmp_path, indexed(here, windows)) as ready,
+        ready.prepare(files) as found,
+    ):
+        assert found[ENV].count == 1
+        assert "packages=1" in found[ENV].line()
+        assert [p for p in ready.index.served if p.startswith("/packages/")] == [
+            "/packages/relaytest_pkg-1.0-py3-none-any.whl"
+        ]

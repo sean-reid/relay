@@ -54,8 +54,9 @@ TUNNEL = textwrap.dedent(
 
 @pytest.fixture(autouse=True)
 def clean() -> Iterator[None]:
+    before = set(leftovers())
     yield
-    found = leftovers()
+    found = [item for item in leftovers() if item not in before]
     remove_leftovers()
     assert found == []
 
@@ -303,8 +304,39 @@ def test_packages_over_the_size_limit_are_named_by_size(
     docker_image: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     big = wheel("relaytest_pkg", files={"blob.bin": "x" * (3 << 20)})
-    monkeypatch.setattr(deps_build, "MAX_WHEEL_BYTES", 1 << 20)
+    monkeypatch.setattr(deps_build, "MAX_FETCH_BYTES", 1 << 20)
     with box(docker_image, tmp_path, indexed(big)) as ready:
         error = refused(ready, project(**{"relaytest-pkg": big}))
     assert "over the 1 MiB limit" in str(error)
     assert "relaytest_pkg-1.0-py3-none-any.whl" in str(error)
+
+
+@pytest.mark.parametrize(
+    ("status", "error", "says"),
+    [
+        (3, DependencyError, "go.sum has no entry for example.com/x"),
+        (4, DependencyOutageError, "the proxy answered 503"),
+    ],
+)
+def test_a_fetch_program_of_relays_own_says_which_kind_of_failure_it_met(
+    docker_image: str, tmp_path: Path, status: int, error: type[Exception], says: str
+) -> None:
+    from dataclasses import replace
+
+    from deps_support import MapSource
+
+    from relay_controller.deps import Dependencies
+    from relay_controller.deps_python import PYTHON
+    from relay_controller.deps_types import Step
+
+    line = {3: f"relay-fetch: refused {says}", 4: f"relay-fetch: {says}"}[status]
+    program = f"echo '{line}'; exit {status}"
+    ecosystem = replace(PYTHON, fetch=lambda resolved: Step(("sh", "-c", program)))
+    built, files = simple()
+    with box(docker_image, tmp_path, indexed(built)) as ready:
+        deps = Dependencies(tmp_path / "other", [ecosystem], {"python": ready.index.egress()})
+        with (
+            pytest.raises(error, match=says),
+            deps.prepare(ready.sandboxes, MapSource(files), [ENV]),
+        ):
+            pass
