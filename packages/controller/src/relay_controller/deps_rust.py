@@ -4,13 +4,14 @@ against the sha256 the lock holds, then unpacked into a vendor directory cargo r
 import hashlib
 import posixpath
 import re
-import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NoReturn
 
+from relay_controller.cargo_glob import is_literal, matches
 from relay_controller.deps_build import FETCHED
 from relay_controller.deps_types import (
+    MAX_MORE,
     Chosen,
     DependencyError,
     DependencyOutageError,
@@ -28,6 +29,8 @@ MOUNT = "/.cargo"
 MAX_LOCK_BYTES = 16 << 20
 MAX_MANIFEST_BYTES = 1 << 20
 MAX_MANIFESTS = 500
+MAX_PATTERNS = 256
+MAX_PATTERN = 256
 SCRIPT = Path(__file__).with_name("deps_crates.py")
 CONFIGS = (".cargo/config.toml", ".cargo/config")
 TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
@@ -59,6 +62,10 @@ def _toml(name: str, raw: bytes) -> dict[str, Any]:
         return cargo_lock.load(name, raw)
     except LockError as error:
         raise DependencyError(str(error)) from error
+
+
+def _dict(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
 
 
 Triple = tuple[int, int, int]
@@ -250,44 +257,79 @@ def _own_sources(files: Mapping[str, bytes], committed: Callable[[str], bool]) -
     return False
 
 
-def _glob(pattern: str) -> re.Pattern[str]:
-    body = re.escape(pattern.strip("/")).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
-    return re.compile(body.replace(r"\?", "[^/]"))
+def _strings(value: object) -> list[str]:
+    return [x for x in value if isinstance(x, str)] if isinstance(value, list) else []
+
+
+def _path_targets(root: dict[str, Any], workspace: dict[str, Any]) -> list[str]:
+    tables: list[object] = [workspace.get("dependencies"), *_dict(root.get("patch")).values()]
+    found = [spec.get("path") for _, spec, _ in _specs(root, "") if isinstance(spec, dict)]
+    for table in tables:
+        found += [s.get("path") for s in _dict(table).values() if isinstance(s, dict)]
+    return [x for x in found if isinstance(x, str)]
+
+
+def _normal(pattern: str) -> str:
+    return posixpath.normpath(pattern) if pattern else pattern
 
 
 def more(found: Mapping[str, bytes], tracked: Callable[[], Sequence[str]]) -> tuple[str, ...]:
     """The member manifests of a workspace and the manifests of the root's path dependencies,
-    for those the commit tracks."""
+    for those the commit tracks, in sorted order and at most MAX_MORE of them: cargo judges the
+    rest when it runs."""
     if "Cargo.lock" not in found or "Cargo.toml" not in found:
         return ()
     try:
-        root = tomllib.loads(found["Cargo.toml"].decode("utf-8"))
-        if any(
-            name in found and "source" in tomllib.loads(found[name].decode()) for name in CONFIGS
-        ):
+        if cargo_lock.opened(found["Cargo.lock"]) is None:
             return ()
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
-        return ()
-    workspace: dict[str, Any] = root["workspace"] if isinstance(root.get("workspace"), dict) else {}
-    patterns = [m for m in workspace.get("members", []) if isinstance(m, str)]
-    skipped = [_glob(x) for x in workspace.get("exclude", []) if isinstance(x, str)]
-    targets = [
-        p for _, spec, _ in _specs(root, "") if isinstance(spec, dict) for p in [spec.get("path")]
-    ]
-    for table in (workspace.get("dependencies"), *(root.get("patch") or {}).values()):
-        if isinstance(table, dict):
-            targets += [s.get("path") for s in table.values() if isinstance(s, dict)]
-    patterns += [t for t in targets if isinstance(t, str)]
-    wanted = [_glob(posixpath.normpath(x)) for x in patterns if not x.startswith("/")]
-    manifests = [p for p in tracked() if p.endswith("/Cargo.toml") and p not in found]
-    return tuple(
-        sorted(
-            path
-            for path in manifests
-            if any(w.fullmatch(path.removesuffix("/Cargo.toml")) for w in wanted)
-            and not any(x.fullmatch(path.removesuffix("/Cargo.toml")) for x in skipped)
+    except LockError as error:
+        raise DependencyError(str(error)) from error
+    root = _toml("Cargo.toml", found["Cargo.toml"])
+    for name in CONFIGS:
+        if name in found and "source" in _toml(name, found[name]):
+            return ()
+    workspace = _dict(root.get("workspace"))
+    members, skipped = _strings(workspace.get("members")), _strings(workspace.get("exclude"))
+    targets = _path_targets(root, workspace)
+    wanted = [*members, *skipped, *targets]
+    if len(wanted) > MAX_PATTERNS:
+        raise DependencyError(
+            f"Cargo.toml names {len(wanted)} workspace members, excludes and path dependencies; "
+            f"relay reads at most {MAX_PATTERNS}"
         )
-    )
+    for pattern in wanted:
+        if len(pattern) > MAX_PATTERN or "\0" in pattern:
+            raise DependencyError(f"Cargo.toml has the path {show(pattern)}, which is too long")
+    directories: set[str] = set()
+    for path in tracked():
+        if path.endswith("/Cargo.toml") and path not in found:
+            try:
+                path.encode("utf-8")
+            except UnicodeEncodeError:
+                raise DependencyError(
+                    f"the commit tracks {show(path)}, whose name is not valid UTF-8"
+                ) from None
+            directories.add(path.removesuffix("/Cargo.toml"))
+    left_out = [_normal(x) for x in skipped if not x.startswith("/")]
+    named = {_normal(x) for x in members}
+    chosen: set[str] = set()
+    for pattern in [*members, *targets]:
+        if pattern.startswith("/"):
+            continue
+        pattern = _normal(pattern)
+        if is_literal(pattern):
+            if pattern in directories:
+                chosen.add(pattern)
+            elif pattern in named and not any(matches(x, pattern) for x in left_out):
+                raise DependencyError(
+                    f"the workspace member {show(pattern)} has no Cargo.toml in the commit: "
+                    "commit it, or take it out of the members"
+                )
+            continue
+        prefix = pattern.split("*")[0].split("?")[0].split("[")[0].rpartition("/")[0]
+        chosen.update(d for d in directories if d.startswith(prefix) and matches(pattern, d))
+    chosen = {d for d in chosen if not any(matches(x, d) for x in left_out)}
+    return tuple(f"{d}/Cargo.toml" for d in sorted(chosen)[:MAX_MORE])
 
 
 def listing(crates: list[tuple[str, str, str]]) -> str:

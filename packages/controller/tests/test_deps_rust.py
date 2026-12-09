@@ -1,4 +1,5 @@
 import hashlib
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from relay_controller.deps_rust import (
     resolve,
     verify,
 )
-from relay_controller.deps_types import Chosen, DependencyError, Resolved
+from relay_controller.deps_types import MAX_MORE, Chosen, DependencyError, Resolved
 
 H = "a" * 64
 G = "b" * 64
@@ -470,8 +471,78 @@ def test_nothing_is_asked_for_without_a_lock_or_with_a_committed_vendor() -> Non
     assert asked(root, **{".cargo__config_toml": config}) == ()
 
 
-def test_a_manifest_that_is_not_toml_asks_for_nothing_and_choose_says_why() -> None:
-    assert asked(b"[[[") == ()
+def test_a_root_manifest_that_is_not_toml_is_refused_by_name_in_both_steps() -> None:
+    with pytest.raises(DependencyError, match=r"Cargo\.toml cannot be read"):
+        asked(b"[[[")
+    with pytest.raises(DependencyError, match=r"Cargo\.toml cannot be read"):
+        choose(files(manifest=b"[[["))
+
+
+def test_a_lock_without_crates_io_packages_asks_for_nothing_even_with_a_broken_manifest() -> None:
+    path_only = lock(package("app", "0.1.0", source=None, checksum=None))
+    assert more(files(path_only, manifest=b"[[["), lambda: TRACKED) == ()
+
+
+def test_a_long_run_of_double_stars_against_a_long_path_is_decided_at_once() -> None:
+    root = b'[workspace]\nmembers = ["' + b"/".join([b"**"] * 60 + [b"zzz"]) + b'"]\n'
+    deep = "/".join(f"d{i}" for i in range(200))
+    tracked = [*TRACKED, f"{deep}/Cargo.toml", f"{deep}/a/Cargo.toml"]
+    started = time.monotonic()
+    assert more(files(manifest=root), lambda: tracked) == ()
+    assert time.monotonic() - started < 2
+
+
+def test_a_pattern_made_of_stars_against_a_long_name_is_decided_at_once() -> None:
+    root = b'[workspace]\nmembers = ["' + b"*a" * 100 + b'*b"]\n'
+    started = time.monotonic()
+    assert more(files(manifest=root), lambda: ["a" * 250 + "/Cargo.toml"]) == ()
+    assert time.monotonic() - started < 2
+
+
+def test_ten_thousand_patterns_are_refused_plainly() -> None:
+    members = ", ".join(f'"m{i}/*"' for i in range(10_000))
+    root = f"[workspace]\nmembers = [{members}]\n".encode()
+    with pytest.raises(DependencyError, match=r"names 10000 .* at most 256"):
+        more(files(manifest=root), lambda: TRACKED)
+
+
+def test_a_pattern_over_the_length_limit_is_refused_plainly() -> None:
+    root = b'[workspace]\nmembers = ["' + b"a/" * 200 + b'*"]\n'
+    with pytest.raises(DependencyError, match="too long"):
+        more(files(manifest=root), lambda: TRACKED)
+
+
+def test_literal_members_are_found_by_lookup_and_an_excluded_one_may_be_missing() -> None:
+    root = b'[workspace]\nmembers = ["crates/a", "gone"]\nexclude = ["gone"]\n'
+    assert asked(root) == ("crates/a/Cargo.toml",)
+
+
+def test_a_member_the_commit_does_not_track_is_refused_by_name() -> None:
+    root = b'[workspace]\nmembers = ["crates/a", "sparse/member"]\n'
+    with pytest.raises(DependencyError, match=r"member sparse/member has no Cargo\.toml"):
+        asked(root)
+
+
+def test_a_glob_that_matches_nothing_is_fine() -> None:
+    assert asked(b'[workspace]\nmembers = ["nothing/*"]\n') == ()
+
+
+def test_a_manifest_path_that_is_not_valid_utf8_is_refused() -> None:
+    bad = "crates/\udcff/Cargo.toml"
+    with pytest.raises(DependencyError, match="not valid UTF-8"):
+        more(files(manifest=b'[workspace]\nmembers = ["crates/*"]\n'), lambda: [*TRACKED, bad])
+
+
+def test_a_workspace_past_the_limit_reads_the_first_members_and_is_not_refused() -> None:
+    many = [f"crates/c{i:03}/Cargo.toml" for i in range(MAX_MORE + 40)]
+    root = b'[workspace]\nmembers = ["crates/*"]\n[package]\nname = "app"\n[dependencies]\nserde = "1"\n'
+    asked_for = more(files(manifest=root), lambda: many)
+    assert asked_for == tuple(many[:MAX_MORE])
+    unread = b'[package]\nname = "later"\n[dependencies]\nrand = "0.8"\n'
+    assert choose(files(manifest=root)) is not None
+    first = files(manifest=root, crates__c000__Cargo_toml=unread)
+    with pytest.raises(DependencyError, match=r"no rand.*crates/c000/Cargo\.toml"):
+        choose(first)
 
 
 def crates(tmp_path: Path, **files_: bytes) -> tuple[Path, Resolved]:
