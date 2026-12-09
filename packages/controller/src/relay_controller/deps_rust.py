@@ -35,8 +35,13 @@ SCRIPT = Path(__file__).with_name("deps_crates.py")
 CONFIGS = (".cargo/config.toml", ".cargo/config")
 TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 LINE = re.compile(r"(?P<name>\S+) (?P<version>\S+) sha256:(?P<sha>[0-9a-f]{64})")
-PART = re.compile(r"(\d+|[*xX])(?:\.(\d+|[*xX]))?(?:\.(\d+|[*xX]))?(?:-([0-9A-Za-z.-]+))?(?:\+.*)?")
-OPERATOR = re.compile(r"\s*(=|>=|<=|>|<|~|\^)?\s*(\S+)\s*")
+PART = re.compile(
+    r"(\d{1,9}|[*xX])(?:\.(\d{1,9}|[*xX]))?(?:\.(\d{1,9}|[*xX]))?"
+    r"(?:-([0-9A-Za-z.-]{1,64}))?(?:\+[0-9A-Za-z.-]{0,64})?"
+)
+OPERATORS = (">=", "<=", "=", ">", "<", "~", "^")
+MAX_REQUIREMENT = 256
+MAX_PATH = 512
 
 FETCH = (
     "python",
@@ -86,11 +91,12 @@ def _version(text: str) -> tuple[Triple, tuple[Any, ...]] | None:
 
 def _clause(clause: str, version: str) -> bool | None:
     """Whether one comparator of a requirement allows `version`; None when it cannot be read."""
-    found, have = OPERATOR.fullmatch(clause), _version(version)
-    part = PART.fullmatch(found[2]) if found else None
-    if found is None or part is None or have is None:
+    text, have = clause.strip(), _version(version)
+    op = next((o for o in OPERATORS if text.startswith(o)), "")
+    part = PART.fullmatch(text[len(op) :].strip())
+    if part is None or have is None:
         return None
-    op = found[1] or "^"
+    op = op or "^"
     if not part[1].isdigit():
         return True
     m = int(part[1])
@@ -129,6 +135,8 @@ def _clause(clause: str, version: str) -> bool | None:
 def _allows(requirement: str, version: str) -> bool:
     """Whether `version` meets `requirement`. Anything this cannot read allows the version: cargo
     judges it later."""
+    if len(requirement) > MAX_REQUIREMENT:
+        return True
     clauses = requirement.split(",")
     answers = [_clause(clause, version) for clause in clauses]
     if None in answers:
@@ -144,7 +152,13 @@ def _allows(requirement: str, version: str) -> bool:
 
 def _inside(manifest: str, path: object, who: str) -> None:
     """A path dependency of the manifest at `manifest` must stay in the repository."""
-    if not isinstance(path, str) or not path or path.startswith("/") or "\\" in path:
+    if (
+        not isinstance(path, str)
+        or not path
+        or len(path) > MAX_PATH
+        or path.startswith("/")
+        or "\\" in path
+    ):
         raise DependencyError(
             f"{who} has the path {show(path)}, which is not inside the repository"
         )
@@ -154,26 +168,24 @@ def _inside(manifest: str, path: object, who: str) -> None:
 
 
 def _specs(table: dict[str, Any], where: str) -> list[tuple[str, Any, str]]:
+    """The dependency entries of a manifest or a target table, for every kind of dependency."""
     found: list[tuple[str, Any, str]] = []
-    for kind in TABLES:
-        for key in (kind, kind.replace("-", "_")):
-            if isinstance(table.get(key), dict):
-                found += [(name, spec, where) for name, spec in table[key].items()]
-    for config in (table.get("target") or {}).values():
-        if isinstance(config, dict):
-            found += _specs(config, where)
+    tables = [table, *(t for t in _dict(table.get("target")).values() if isinstance(t, dict))]
+    for item in tables:
+        for kind in TABLES:
+            for key in dict.fromkeys((kind, kind.replace("-", "_"))):
+                found += [(name, spec, where) for name, spec in _dict(item.get(key)).items()]
     return found
 
 
 def _check_manifest(
     path: str, data: dict[str, Any], names: dict[str, set[str]], inherited: dict[str, Any]
 ) -> None:
-    where = path
-    specs = _specs(data, where)
-    for patch in (data.get("patch") or {}).values():
-        if isinstance(patch, dict):
-            specs += [(name, spec, where) for name, spec in patch.items()]
-    for name, spec, _ in specs:
+    for patch in _dict(data.get("patch")).values():
+        for name, spec in _dict(patch).items():
+            if isinstance(spec, dict) and "path" in spec:
+                _inside(path, spec["path"], f"{name} in {path}")
+    for name, spec, _ in _specs(data, path):
         if isinstance(spec, str):
             spec = {"version": spec}
         if not isinstance(spec, dict):
@@ -184,42 +196,32 @@ def _check_manifest(
             shared = {"version": shared} if isinstance(shared, str) else shared
             if isinstance(shared, dict):
                 spec, home = {**shared, **spec}, "Cargo.toml"
-        for key, what in (("git", "a git dependency"), ("registry", "from another registry")):
-            if key in spec:
-                fix = "publish it to crates.io, or commit vendor/ with its config"
-                raise DependencyError(
-                    f"{name} in {where} is {what}; only crates.io is allowed: {fix}"
-                )
-        if "registry-index" in spec:
-            raise DependencyError(
-                f"{name} in {where} names a registry index; only crates.io is allowed"
-            )
         if "path" in spec:
-            _inside(home, spec["path"], f"{name} in {where}")
+            _inside(home, spec["path"], f"{name} in {path}")
             continue
-        wanted = spec.get("package", name)
-        if spec.get("optional") or not isinstance(wanted, str) or wanted not in names:
-            if not spec.get("optional") and isinstance(wanted, str):
-                raise DependencyError(
-                    f"Cargo.lock has no {wanted}, which {where} depends on: run cargo update -w "
-                    "and commit Cargo.lock"
-                )
+        wanted, version = spec.get("package", name), spec.get("version")
+        if spec.get("optional") or not isinstance(wanted, str):
             continue
-        version = spec.get("version")
+        if wanted not in names:
+            raise DependencyError(
+                f"Cargo.lock has no {show(wanted)}, which {path} depends on: run cargo update -w "
+                "and commit Cargo.lock"
+            )
+        if isinstance(version, str) and len(version) > MAX_REQUIREMENT:
+            raise DependencyError(
+                f"{name} in {path} has a version requirement over {MAX_REQUIREMENT} characters"
+            )
         if isinstance(version, str) and not any(_allows(version, have) for have in names[wanted]):
             raise DependencyError(
-                f"Cargo.lock has {wanted} {', '.join(sorted(names[wanted]))}, and {where} "
+                f"Cargo.lock has {wanted} {', '.join(sorted(names[wanted]))}, and {path} "
                 f"asks for {show(version)}: run cargo update -w and commit Cargo.lock"
             )
-    members = (data.get("workspace") or {}).get("members") or []
-    for member in members if isinstance(members, list) else []:
-        if isinstance(member, str) and not member.startswith("*"):
-            _inside(path, member, f"the workspace member {show(member)} of {where}")
-    package = data.get("package")
-    named = package.get("name") if isinstance(package, dict) else None
+    for member in _strings(_dict(data.get("workspace")).get("members")):
+        _inside(path, member, f"the workspace member {show(member)} of {path}")
+    named = _dict(data.get("package")).get("name")
     if isinstance(named, str) and named not in names:
         raise DependencyError(
-            f"Cargo.lock has no package {show(named)}, which {where} defines: "
+            f"Cargo.lock has no package {show(named)}, which {path} defines: "
             "run cargo update -w and commit Cargo.lock"
         )
 
@@ -381,9 +383,9 @@ def choose(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> Chos
     if len(manifests) > MAX_MANIFESTS:
         raise DependencyError(f"there are over {MAX_MANIFESTS} Cargo.toml files")
     parsed = {name: _toml(name, files[name]) for name in manifests}
-    shared = (parsed.get("Cargo.toml", {}).get("workspace") or {}).get("dependencies") or {}
+    shared = _dict(_dict(_dict(parsed.get("Cargo.toml")).get("workspace")).get("dependencies"))
     for name, data in parsed.items():
-        _check_manifest(name, data, names, shared if isinstance(shared, dict) else {})
+        _check_manifest(name, data, names, shared)
     return Chosen("cargo", text=listing(list(locked.crates)), lock=files["Cargo.lock"])
 
 

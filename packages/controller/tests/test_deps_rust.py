@@ -279,26 +279,135 @@ def test_a_member_path_outside_the_repository_is_refused() -> None:
         choose(files(manifest=MANIFEST + b'[workspace]\nmembers = ["../other"]\n'))
 
 
-def test_a_patch_to_a_path_outside_or_a_git_source_is_refused() -> None:
+def test_a_patch_to_a_path_outside_the_repository_is_refused() -> None:
     patch = b'[patch.crates-io]\nserde = { path = "../serde" }\n'
     with pytest.raises(DependencyError, match="outside the repository"):
         choose(files(manifest=MANIFEST + patch))
+
+
+def test_a_git_patch_the_lock_does_not_contain_is_not_refused() -> None:
+    patch = b'[patch.crates-io]\nserde = { git = "https://example.com/serde" }\nunused = "1"\n'
+    assert choose(files(manifest=MANIFEST + patch)) is not None
+
+
+def test_a_git_patch_the_lock_contains_is_refused_by_its_package() -> None:
     patch = b'[patch.crates-io]\nserde = { git = "https://example.com/serde" }\n'
-    with pytest.raises(DependencyError, match=r"serde in Cargo\.toml is a git dependency"):
-        choose(files(manifest=MANIFEST + patch))
+    git = package("serde", "1.0.231", source=GIT, checksum=None)
+    with pytest.raises(DependencyError, match=r"serde 1\.0\.231 is a git dependency"):
+        choose(files(lock(APP, SERDE, git), manifest=MANIFEST + patch))
+
+
+def test_a_dependency_that_names_crates_io_as_its_registry_is_accepted() -> None:
+    spec = b'serde = { version = "1", registry = "crates-io" }'
+    assert choose(files(manifest=MANIFEST.replace(b'serde = "1"', spec))) is not None
 
 
 @pytest.mark.parametrize(
-    ("spec", "says"),
+    ("spec", "locked", "says"),
     [
-        (b'x = { git = "https://example.com/x" }', "a git dependency"),
-        (b'x = { version = "1", registry = "mine" }', "from another registry"),
-        (b'x = { version = "1", registry-index = "https://example.com" }', "registry index"),
+        (b'x = { git = "https://example.com/x" }', None, r"Cargo\.lock has no x"),
+        (
+            b'x = { git = "https://example.com/x" }',
+            package("x", "0.3.0", source=GIT, checksum=None),
+            r"x 0\.3\.0 is a git dependency",
+        ),
+        (
+            b'x = { version = "1", registry = "mine" }',
+            package("x", "1.0.0", source="registry+https://mine.example/index"),
+            r"x 1\.0\.0 is from another registry",
+        ),
+        (b'x = { version = "1", registry = "mine" }', None, r"Cargo\.lock has no x"),
     ],
 )
-def test_a_manifest_dependency_from_elsewhere_is_refused_by_name(spec: bytes, says: str) -> None:
+def test_a_git_or_registry_dependency_is_refused_only_for_what_the_lock_contains(
+    spec: bytes, locked: str | None, says: str
+) -> None:
+    found = files(lock(APP, SERDE, *([locked] if locked else [])), manifest=MANIFEST + spec + b"\n")
     with pytest.raises(DependencyError, match=says):
-        choose(files(manifest=MANIFEST + spec + b"\n"))
+        choose(found)
+
+
+def test_a_dependency_cargo_would_not_find_under_another_spelling_is_refused_like_cargo() -> None:
+    manifest = b'[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nfoo_bar = "1"\n'
+    with pytest.raises(DependencyError, match=r"Cargo\.lock has no foo_bar"):
+        choose(files(lock(APP, package("foo-bar", "1.0.0")), manifest=manifest))
+
+
+def said_by(step: Callable[[], object]) -> str:
+    """What a step refuses with, or an empty string when it does not refuse."""
+    try:
+        step()
+    except DependencyError as error:
+        return str(error)
+    return ""
+
+
+HOSTILE = {
+    "deep array": b"a = " + b"[" * 50_000,
+    "deep tables": b"[a" + b".a" * 20_000 + b"]\n",
+    "not utf-8": b"\xff\xfe[package]",
+    "workspace is a number": b"workspace = 1\n",
+    "workspace is a list": b"workspace = [1]\n",
+    "members is a string": b'[workspace]\nmembers = "abc"\n',
+    "members hold numbers": b"[workspace]\nmembers = [1, [2], {a = 3}]\n",
+    "workspace dependencies is a list": b"[workspace]\ndependencies = [1]\n",
+    "target is a list": b"target = [1]\n",
+    "target holds a number": b"[target]\nx = 1\n",
+    "target dependencies is a number": b"[target.x]\ndependencies = 3\n",
+    "patch is a number": b"patch = 5\n",
+    "patch holds numbers": b"[patch]\nx = 5\n",
+    "dependencies is a number": b"dependencies = 5\n",
+    "dependency is a number": b"[dependencies]\nx = 5\n",
+    "dependency is a list": b"[dependencies]\nx = [1]\n",
+    "version is a number": b"[dependencies.serde]\nversion = 5\n",
+    "package is a number": b"[dependencies.serde]\npackage = 5\n",
+    "path is a number": b"[dependencies.x]\npath = 5\n",
+    "workspace is not true": b'[dependencies.serde]\nworkspace = "yes"\n',
+    "package is a list": b"package = [1]\n",
+    "package name is a number": b"[package]\nname = 12\n",
+    "requirement of digits": b'[dependencies]\nserde = "' + b"1" * 5000 + b'"\n',
+    "digits in every part": b'[dependencies]\nserde = ">=' + b"9" * 50 + b"." + b"9" * 50 + b'"\n',
+    "spaces in a requirement": b'[dependencies]\nserde = "1' + b" " * 250 + b'x"\n',
+}
+
+
+@pytest.mark.parametrize("case", sorted(HOSTILE))
+def test_a_hostile_manifest_is_only_ever_a_dependency_error_that_names_the_file(case: str) -> None:
+    body = HOSTILE[case]
+    found = files(manifest=body)
+    member = files(lock(APP, SERDE), crates__a__Cargo_toml=body)
+    for step in (
+        lambda: choose(found),
+        lambda: more(found, lambda: TRACKED),
+        lambda: choose(member),
+    ):
+        said = said_by(step)
+        assert said == "" or "Cargo.toml" in said or "Cargo.lock" in said
+
+
+@pytest.mark.parametrize("config", [b"[[[", b"\xff", b"a = " + b"[" * 50_000, b"source = 3\n"])
+def test_a_hostile_cargo_config_is_a_dependency_error_that_names_the_file(config: bytes) -> None:
+    found = files(**{".cargo__config_toml": config})
+    said = said_by(lambda: (choose(found), more(found, lambda: TRACKED)))
+    assert said == "" or ".cargo/config.toml" in said
+
+
+def test_a_requirement_over_the_length_limit_is_refused_by_name() -> None:
+    manifest = MANIFEST.replace(b'serde = "1"', b'serde = "' + b"1, " * 100 + b'1"')
+    with pytest.raises(DependencyError, match=r"serde in Cargo\.toml has a version requirement"):
+        choose(files(manifest=manifest))
+
+
+def test_a_long_run_of_spaces_in_a_requirement_is_decided_at_once() -> None:
+    started = time.monotonic()
+    assert _allows(" " * 5_000_000 + "x", "1.0.0")
+    assert _allows(">=" + " " * 200 + "1.0.0 " + " " * 40, "1.0.0")
+    assert time.monotonic() - started < 2
+
+
+def test_a_requirement_with_huge_numbers_is_left_to_cargo() -> None:
+    assert _allows("1" * 5000, "1.0.0")
+    assert _allows(">=" + "9" * 50 + ".0.0", "1.0.0")
 
 
 def test_a_committed_vendor_directory_wins_and_nothing_is_fetched() -> None:
