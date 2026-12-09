@@ -59,7 +59,7 @@ You can also write a handoff yourself. `uv run agentctl init --help` describes t
 | Lean 4.36 with Mathlib | proofs against a fixed statement |
 | Documents | sections, length, links and quoted sources |
 
-Sandboxes can't download anything, so dependencies have to be committed with the project, or locked in a `uv.lock` for Python.
+Sandboxes can't download anything, so relay installs a project's dependencies before the run from its committed lock (`uv.lock`, `package-lock.json`, `go.sum` or `Cargo.lock`), or you commit them with the project.
 
 A code check runs the agent's code inside the test process, so code written to cheat could still fool it. Review the pull request before you merge it.
 
