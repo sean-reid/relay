@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 
 HEAD_BYTES = 8192
 HEAD_SECONDS = 10.0
@@ -66,6 +67,7 @@ class Egress:
     max_seconds: float = 900.0
     idle_seconds: float = IDLE_SECONDS
     extra_env: dict[str, str] = field(default_factory=dict)
+    files: dict[str, Path] = field(default_factory=dict)
 
 
 @dataclass
@@ -131,9 +133,7 @@ class _Tunnel:
         with contextlib.suppress(OSError):
             await writer.drain()
 
-    async def _connect(
-        self, host: str
-    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    async def _connect(self, host: str) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
         port = self.egress.port
         answers = await asyncio.wait_for(self.egress.resolve(host, port), CONNECT_SECONDS)
         if not answers:
