@@ -9,7 +9,10 @@ The export the verify container reads is derived from the hashed inputs by the r
 and is not hashed itself.
 
 FORMAT is the version of the encoding and of every controller-side rule that decides a verdict
-from what the containers leave; a change to either bumps it.
+from what the containers leave; a change to either bumps it. Format 2 hashes the theorem a
+challenge names and the file that carries it into the verify container, and requires the
+verdict's theorem line exactly when it asked for it; a result recorded under format 1 never
+matches a digest of format 2.
 """
 
 import hashlib

@@ -98,6 +98,14 @@ def test_a_theorem_name_is_one_word_of_bounded_length(theorem: str) -> None:
         CheckDefinition.model_validate(check(checks, "proof-statement") | {"theorem": theorem})
 
 
+def test_a_field_this_release_does_not_know_is_refused_as_an_older_release_refuses_theorem() -> (
+    None
+):
+    _, checks = load()
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        CheckDefinition.model_validate(check(checks, "proof-statement") | {"theorem_name": "t"})
+
+
 def test_a_command_check_names_no_proof_file() -> None:
     with pytest.raises(ValidationError, match="needs a proof file"):
         CheckDefinition.model_validate(

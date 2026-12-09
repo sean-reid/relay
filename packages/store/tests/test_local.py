@@ -345,6 +345,31 @@ def test_old_leftovers_are_swept_and_fresh_ones_are_not(store: LocalStore, bundl
     assert store.existing("key-1", run.input_revision) == run
 
 
+def test_a_check_field_the_release_does_not_know_is_refused_at_upload(
+    store: LocalStore, bundle: Bundle
+) -> None:
+    """What a store of an older release does with the theorem a challenge names."""
+    checks = json.loads(bundle.files["acceptance.json"])
+    checks["checks"][0]["theorem_name"] = "t"
+    bundle.files["acceptance.json"] = json.dumps(checks).encode()
+    with pytest.raises(UploadError) as refused:
+        store.finalize(bundle.upload(store))
+    assert refused.value.problems[0] == (
+        "acceptance.json: checks.0.theorem_name: Extra inputs are not permitted"
+    )
+
+
+def test_a_theorem_on_a_check_that_is_not_a_challenge_is_refused_at_upload(
+    store: LocalStore, bundle: Bundle
+) -> None:
+    checks = json.loads(bundle.files["acceptance.json"])
+    checks["checks"][0]["theorem"] = "t"
+    bundle.files["acceptance.json"] = json.dumps(checks).encode()
+    with pytest.raises(UploadError) as refused:
+        store.finalize(bundle.upload(store))
+    assert "names a theorem but is not a challenge" in refused.value.problems[0]
+
+
 @pytest.mark.parametrize("adapter", ["document_build", "claim_map"])
 def test_a_check_no_adapter_can_run_is_refused_at_upload(
     store: LocalStore, bundle: Bundle, adapter: str
