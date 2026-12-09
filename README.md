@@ -1,6 +1,6 @@
 # relay
 
-Relay runs coding tasks and Lean proofs that you've already scoped, without you watching. Each task is worked by an agent in a sealed container, under a budget, and nothing counts as done until separate checks pass.
+Relay runs coding tasks and Lean proofs that you've already scoped, without you watching. Each task is worked by an agent in a container that can reach only the model, under a budget, and nothing counts as done until separate checks pass.
 
 **[seanre.id/relay](https://seanre.id/relay/)** explains the design, with diagrams and screenshots.
 
@@ -67,7 +67,28 @@ A code check runs the agent's code inside the test process, so code written to c
 
 In the cloud, you submit from your laptop and can then turn it off. A worker machine starts when there's work and powers off when it's idle. You follow runs, answer questions and publish from a dashboard.
 
-The deployment is [OpenTofu](https://opentofu.org): `infra/bootstrap` makes the state bucket and `infra/platform` makes the rest. The worker machine is off until you set `worker_enabled`. Each setting is described in `infra/platform/variables.tf`.
+You need an AWS profile with administrator rights, [OpenTofu](https://opentofu.org), Node and a model provider API key. Then, from the relay folder:
+
+```sh
+uv run relay-cloud up
+```
+
+It asks a few questions, shows everything it will create and what that costs, and waits for your yes. Expect about $6 a month while idle and 7 cents for each hour the worker runs, plus what the models cost.
+
+Already using Terraform or OpenTofu? Run `uv run relay-cloud module` instead. Paste the block it prints into your stack, apply it as usual, then run `uv run relay-cloud finish`.
+
+| Command | What it does |
+| --- | --- |
+| `relay-cloud up` | Set relay up in your AWS account, or check the install that's there. |
+| `relay-cloud status` | Show what relay is doing and whether anything needs you. |
+| `relay-cloud update` | Bring relay in AWS to the commit you have checked out. |
+| `relay-cloud down` | Remove relay from your AWS account, with its run history. |
+| `relay-cloud module` | Get a module block for a Terraform or OpenTofu stack you already have. |
+| `relay-cloud finish` | Finish the setup after your stack has applied that block. |
+
+Each one explains its options with `--help`.
+
+Agents run in Docker containers on the worker machine. Code that broke out of Docker could use the API key and push to the repositories you allow. Give relay its own key with a monthly limit, and protect your main branches on GitHub.
 
 ## License
 

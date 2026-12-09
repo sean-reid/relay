@@ -71,8 +71,8 @@ def say_kept(chosen: Chosen) -> None:
     if chosen.kept and chosen.worker.release != chosen.head:
         say(
             f"Worker: it keeps release {chosen.worker.release[:12]}; this checkout is at "
-            f"{chosen.head[:12]}. `up` does not update a worker yet, and leaves its machine, "
-            "disks and release alone."
+            f"{chosen.head[:12]}. `up` leaves its machine, "
+            "disks and release alone. To move it to this commit, run `uv run relay-cloud update`."
         )
 
 

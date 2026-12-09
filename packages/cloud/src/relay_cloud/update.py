@@ -1,0 +1,824 @@
+"""`update`, in order. Brings an install to this checkout's commit, every part to the same one,
+and changes nothing in AWS before the owner types yes."""
+
+import os
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from relay_cloud import (
+    ancestry,
+    artifacts,
+    build,
+    checkout,
+    commits,
+    finish_outputs,
+    identity,
+    install,
+    lambdas,
+    module_digest,
+    module_record,
+    ownership,
+    plans,
+    preview,
+    prompts,
+    release,
+    removal,
+    settings,
+    signals,
+    stack_owner,
+    states,
+    survey,
+    tools,
+    update_screen,
+    worker_release,
+)
+from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
+from relay_cloud.errors import CloudError
+from relay_cloud.inventory import Inventory, Resource
+from relay_cloud.layout import Layout, home_directory
+from relay_cloud.parts import API, BROKER, FUNCTIONS
+from relay_cloud.plans import Plan
+from relay_cloud.prices import Worker
+from relay_cloud.prompts import say
+from relay_cloud.run import Run
+from relay_cloud.standin import StandIn
+from relay_cloud.status import REMOVAL
+from relay_cloud.target import region_for
+from relay_cloud.update_screen import Facts
+
+AGAIN = "uv run relay-cloud update"
+PACKAGERS = {API: build.package_api, BROKER: build.package_broker}
+NEEDED = ("api_url", "table_name", "dashboard_bucket", "dashboard_distribution_id")
+
+
+@dataclass(frozen=True)
+class Options:
+    profile: str | None = None
+    region: str | None = None
+    name_prefix: str = "relay"
+    allow_older: bool = False
+    outputs: str | None = None
+
+
+@dataclass(frozen=True)
+class Basis:
+    """What `update` needs to know of an install, from its state or from its stack's outputs."""
+
+    inventory: Inventory
+    names: dict[str, str]
+    email: str
+    month_limit: str
+    worker: Worker | None
+    recorded: str
+    installed: str | None
+    state: str | None
+    outputs: dict[str, Any] | None
+    stack: bool
+
+
+STACK_FUNCTIONS = {
+    "broker": "github_token_function_name",
+    "lifecycle": "lifecycle_function_name",
+    "notify": "notify_function_name",
+    "api": "api_function_name",
+}
+
+
+def _of_state(seen: install.Install, connection: Connection, ssm: Any, head: str) -> Basis:
+    inventory = ownership.verify(seen)
+    ownership.verify_parameters(ssm, inventory)
+    names = _refuse_unfinished(seen, inventory, connection)
+    stored = seen.settings
+    assert stored is not None
+    assert seen.state is not None
+    return Basis(
+        inventory,
+        names,
+        stored.owner_email,
+        stored.month_limit_usd,
+        _worker(seen, head),
+        stored.worker_release,
+        _installed(ssm, seen),
+        seen.state,
+        None,
+        False,
+    )
+
+
+def _of_stack(
+    options: Options,
+    seen: install.Install,
+    connection: Connection,
+    ssm: Any,
+    root: Path,
+    head: str,
+    env: Mapping[str, str],
+) -> Basis:
+    """An install the owner's stack looks after. The infrastructure is theirs, so I read what
+    their stack printed, check it as `finish` does, and require the stack's module to be this
+    checkout's."""
+    s3 = connection.client("s3")
+    record = module_record.read(
+        s3, seen.bucket.name, (seen.account, connection.region, seen.prefix)
+    )
+    if record is None:
+        raise CloudError(
+            f"The prefix {seen.prefix} in account {seen.account} is claimed by `module`, which "
+            "has not recorded its answers. Run `uv run relay-cloud module` again. I changed nothing."
+        )
+    if options.outputs is None:
+        raise CloudError(
+            "This install is looked after by your own stack, so I read its outputs and change "
+            "only the code, never the infrastructure.\n"
+            + finish_outputs.how_to_get_them(
+                profile=options.profile,
+                region=options.region,
+                prefix=options.name_prefix,
+                subcommand="update",
+            )
+        )
+    outputs = finish_outputs.check_forms(
+        finish_outputs.parse(finish_outputs.read_source(options.outputs)), record
+    )
+    finish_outputs.check_account(
+        connection, outputs, record, commits.load(connection, seen.bucket.name, seen.account)
+    )
+    if outputs["module_digest"]["value"] != module_digest.of(root, env):
+        raise CloudError(
+            "The infrastructure your stack applied is not this checkout's. Set the block's "
+            f"source to end in ?ref={head}, run your stack's init with the upgrade option and "
+            f"apply it, then run `{AGAIN} --outputs` again from its outputs. I changed nothing."
+        )
+    value = {name: item["value"] for name, item in outputs.items()}
+    names = {part: value[name] for part, name in STACK_FUNCTIONS.items()}
+    waiting = commits.unfinished(connection, names)
+    if waiting:
+        raise CloudError(
+            f"{', '.join(waiting)} has no live alias yet, so the stack's apply did not finish. "
+            "I changed nothing. Apply it again, then run me again."
+        )
+    instance = Resource(
+        "aws_instance", "worker", "module.relay", None, "", {"id": value["worker_instance_id"]}
+    )
+    found = worker_release.read(ssm)
+    if found is None:
+        raise CloudError(
+            f"{worker_release.PARAMETER} is not set, so I can't tell which commit this install "
+            "runs. I changed nothing. Apply your stack again."
+        )
+    return Basis(
+        Inventory((instance,), seen.account, {}),
+        names,
+        record.owner_email,
+        record.month_limit_usd,
+        Worker(head, value["worker_zone"], record.instance_type, record.data_volume_gb),
+        found,
+        found,
+        None,
+        outputs,
+        True,
+    )
+
+
+def _way_on(connection: Connection, seen: install.Install, stack: bool) -> str:
+    try:
+        held = removal.read_held(connection.client("s3"), seen.bucket.name, seen.account)
+    except CloudError:
+        return ""
+    return removal.way_on(held.marker if held else None, stack)
+
+
+def _recheck(run: Run) -> None:
+    again = identity.current_account(run.connection)
+    if again != run.account:
+        raise CloudError(
+            f"The profile now answers as account {again}, and you read account "
+            f"{run.account} on the screen. I changed nothing more. Run `{AGAIN}` again."
+        )
+
+
+def _stop(run: Run, step: str) -> None:
+    if run.stand_in is not None:
+        run.stand_in.reached(step)
+
+
+def update(
+    options: Options,
+    *,
+    stand_in: StandIn | None = None,
+    environ: Mapping[str, str] | None = None,
+    base: Path | None = None,
+) -> int:
+    given = dict(os.environ) if environ is None else environ
+    previous = os.umask(0o077)
+    try:
+        with signals.ending_on_hangup():
+            return _update(options, stand_in, given, base or home_directory())
+    finally:
+        os.umask(previous)
+
+
+def _refuse_unfinished(
+    seen: install.Install, inventory: Inventory, connection: Connection
+) -> dict[str, str]:
+    """The function names of an install that `up` finished, else the refusal that says to finish it."""
+    assert seen.state is not None
+    left = states.tainted_names(seen.state)
+    if left:
+        raise CloudError(
+            f"An earlier `uv run relay-cloud up` left {', '.join(left)} half made. I changed "
+            "nothing. Run `uv run relay-cloud up` to finish it, then run "
+            f"`{AGAIN}`."
+        )
+    names = commits.function_names(inventory)
+    machine = bool(states.worker_of(seen.state)["machine"])
+    needed = FUNCTIONS if machine else FUNCTIONS[-1:]
+    missing = [p.label.lower() for p in needed if p.resource not in names]
+    if missing:
+        raise CloudError(
+            f"The state does not hold the {', '.join(missing)}, so `up` did not finish this "
+            "install. I changed nothing. Run `uv run relay-cloud up` to finish it, then run "
+            f"`{AGAIN}`."
+        )
+    waiting = commits.unfinished(connection, names)
+    if waiting:
+        raise CloudError(
+            f"{', '.join(waiting)} has no live alias yet, which an install that `up` did not "
+            "finish leaves. I changed nothing. Run `uv run relay-cloud up` to finish it, then "
+            f"run `{AGAIN}`."
+        )
+    return names
+
+
+def _known(
+    records: Mapping[str, str | None], names: Mapping[str, str], release_now: str | None
+) -> dict[str, list[str]]:
+    """Every commit the install says it runs, with the parts that say it."""
+    found: dict[str, list[str]] = {}
+    for part in FUNCTIONS:
+        commit = records.get(part.resource)
+        if commit and part.resource in names:
+            found.setdefault(commit, []).append(part.label)
+    if release_now:
+        found.setdefault(release_now, []).append("worker release")
+    return found
+
+
+def _require_forward(
+    root: Path,
+    env: Mapping[str, str],
+    known: Mapping[str, list[str]],
+    head: str,
+    allow_older: bool,
+) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]]:
+    """Refuses to go back from any commit the install holds. With --allow-older it returns the
+    parts that go back, and those whose commit this checkout does not hold, as (part, commit)."""
+    back: list[tuple[str, str]] = []
+    unsure: list[tuple[str, str]] = []
+    for commit, labels in known.items():
+        found = ancestry.relation(root, env, commit, head)
+        if found in (ancestry.SAME, ancestry.NEWER):
+            continue
+        who = " and ".join(labels)
+        if not allow_older:
+            again = f"To go to {head[:12]} anyway, run `{AGAIN} --allow-older`."
+            if found == ancestry.UNKNOWN:
+                fetch = "git fetch --unshallow" if ancestry.is_shallow(root, env) else "git fetch"
+                raise CloudError(
+                    f"The {who} runs {commit[:12]}, which this checkout does not hold, so I can't "
+                    f"tell whether {head[:12]} is newer. I changed nothing. Fetch it with "
+                    f"`{fetch}` and run `{AGAIN}` again. {again}"
+                )
+            how = "older than" if found == ancestry.OLDER else "on another line from"
+            raise CloudError(
+                f"This checkout is at {head[:12]}, which is {how} {commit[:12]}, which the {who} "
+                f"runs. I changed nothing. Check out a commit that contains {commit[:12]}. {again}"
+            )
+        (unsure if found == ancestry.UNKNOWN else back).extend((label, commit) for label in labels)
+    return tuple(back), tuple(unsure)
+
+
+def _on_main(head: str, stand_in: StandIn | None) -> None:
+    api = release.API
+    if stand_in is not None:
+        if stand_in.github is None:
+            raise CloudError("A stand-in needs a GitHub of its own.")
+        api = stand_in.github
+    release.require_on_main(head, api)
+
+
+def _installed(ssm: Any, seen: install.Install) -> str | None:
+    """The release the worker takes at its next start, None for an install with no worker."""
+    assert seen.state is not None
+    if not states.worker_of(seen.state)["machine"]:
+        return None
+    found = worker_release.read(ssm)
+    if found is None:
+        raise CloudError(
+            f"{worker_release.PARAMETER} is not set, so I can't tell which commit this "
+            f"install runs. I changed nothing. Run `uv run relay-cloud up` and then `{AGAIN}`."
+        )
+    return found
+
+
+GONE = ("terminated", "shutting-down")
+
+
+def _awake(connection: Connection, inventory: Inventory) -> str | None:
+    """What the worker machine is doing when it is up or on its way up or down, None when it is
+    stopped, gone or the install has no worker."""
+    instance = inventory.attribute("aws_instance", "worker", "id")
+    if instance is None:
+        return None
+    state = worker_release.machine_state(connection, instance)
+    return (
+        None
+        if state == "stopped" or state in GONE
+        else f"The worker machine {instance} is {state}."
+    )
+
+
+def _gone(connection: Connection, inventory: Inventory) -> str | None:
+    instance = inventory.attribute("aws_instance", "worker", "id")
+    if instance is None:
+        return None
+    try:
+        state = worker_release.machine_state(connection, instance)
+    except CloudError as error:
+        raise CloudError(f"{error} I changed nothing. Run `{AGAIN}` again.") from None
+    if state not in GONE:
+        return None
+    return (
+        f"The worker machine {instance} is gone. Neither `update` nor `up` replaces a worker yet, "
+        "so I move the rest."
+    )
+
+
+def _require_asleep(connection: Connection, inventory: Inventory) -> None:
+    """Refuses while the worker machine is up. A machine that is up runs the release it started
+    with and takes a new one only when it next starts, so a run submitted to a new API in
+    between can carry a field it cannot read."""
+    try:
+        awake = _awake(connection, inventory)
+    except CloudError as error:
+        raise CloudError(f"{error} I changed nothing. Run `{AGAIN}` again.") from None
+    if awake:
+        raise CloudError(
+            f"{awake[:-1]}. It takes a new release only when it next starts, and a run with a "
+            "field it doesn't know fails on it and sits parked as damaged for up to 24 hours. "
+            "I changed nothing. Try again once it has stopped: it powers itself off after about "
+            "10 minutes with nothing to do, and `uv run relay-cloud status` shows its state."
+        )
+
+
+def _worker(seen: install.Install, head: str) -> Worker | None:
+    assert seen.state is not None
+    held = states.worker_of(seen.state)
+    if not held["machine"]:
+        return None
+    return Worker(head, str(held["zone"]), str(held["instance_type"]), int(held["volume_gb"]))
+
+
+def _upload(
+    run: Run,
+    packages: Mapping[str, Path],
+    seen: survey.Survey,
+    plan: Plan,
+    uploads: Mapping[str, tuple[str, str]],
+) -> dict[str, tuple[str, str]]:
+    """`uploads` with the packages some function or the plan needs and that are not in it yet,
+    each uploaded once to the state bucket. The functions take their code from there, since a
+    package sent in the request is more than a slow connection carries."""
+    needed = {item.part.package for item in seen.functions if not item.current}
+    if not plan.empty:
+        needed |= set(packages)
+    s3 = run.connection.client("s3", patient=True)
+    found = dict(uploads)
+    for kind in sorted(needed - set(found)):
+        name = "relay-api" if kind == API else "relay-broker"
+        found[kind] = artifacts.upload(s3, run.bucket, packages[kind], run.account, name=name)
+    return found
+
+
+def _apply_infra(
+    run: Run, uploads: Mapping[str, tuple[str, str]], previewed: Plan
+) -> dict[str, Any]:
+    def where(kind: str) -> dict[str, str]:
+        key, version = uploads[kind]
+        return {"s3_bucket": run.bucket, "s3_key": key, "s3_object_version": version}
+
+    runner = preview.prepare_platform(run, real=True)
+    variables = run.write_json(
+        "platform.tfvars.json", run.platform_variables(where(API), where(BROKER))
+    )
+    out = run.layout.root / "platform.tfplan"
+    shown = runner.plan(variables, out, lock=True, what="planning the update")
+    plans.require_same(previewed, plans.summarize(shown))
+    say("Applying the infrastructure changes.")
+    runner.apply(out, what="applying the plan")
+    run.layout.harden()
+    return runner.outputs()
+
+
+def _checker(lam: Any, item: survey.Function) -> Callable[[], str | None]:
+    return lambda: lambdas.checked(lam, item.part.resource, item.name, None)
+
+
+def _put_back(run: Run, moved: Mapping[str, tuple[lambdas.Served, str]]) -> list[str]:
+    """Moves each function's alias to the version it served before this run, if nothing else has
+    moved it since. Returns what it could not do."""
+    failed = []
+    for name, (after, before) in moved.items():
+        try:
+            lambdas.back(run.connection, name, before, after.revision)
+        except CloudError as error:
+            failed.append(str(error))
+    return failed
+
+
+def _release_step(run: Run, ssm: Any, head: str, write: bool) -> bool:
+    if not write:
+        return False
+    worker_release.write(ssm, head)
+    say(f"Worker release set to {head[:12]}.")
+    _stop(run, "worker")
+    return True
+
+
+def _woke(awake: str, wrote: bool, head: str, previous: str | None) -> CloudError:
+    release_now = (
+        f"The worker's release is set to {head[:12]}, and I left it: a new release with the old "
+        "API is the safe direction."
+        if wrote
+        else f"The worker's release is still {(previous or 'not set')[:12]}."
+    )
+    return CloudError(
+        f"{awake} I stopped before moving the API, because a run submitted to the new API could "
+        f"start it on a release that doesn't know the new fields. {release_now} Run `{AGAIN}` "
+        "again once the worker has stopped."
+    )
+
+
+def _api_state(run: Run, item: survey.Function) -> str:
+    """Where the API's alias stands after an error that was not a failed check, and puts it back
+    on the version it had when the revision it was read at is known."""
+    lam = run.connection.client("lambda")
+    try:
+        now = lambdas.served_or_none(lam, item.name)
+    except CloudError:
+        return "I couldn't read which version the API's alias serves now."
+    if now is None:
+        return "The API's alias is not there."
+    if now.version == item.served.version:
+        return f"The API's alias is still on version {now.version}."
+    try:
+        lambdas.back(run.connection, item.name, item.served.version, now.revision)
+    except CloudError as error:
+        return f"The API's alias is on version {now.version}, not the {item.served.version} it had. {error}"
+    return (
+        f"The API's alias was on version {now.version}; I put it back on version "
+        f"{item.served.version}."
+    )
+
+
+def _move_functions(
+    run: Run,
+    current: survey.Survey,
+    packages: Mapping[str, Path],
+    names: Mapping[str, str],
+    url: str | None,
+    head: str,
+    ssm: Any,
+    previous: str | None,
+    write_release: bool,
+    awake: Callable[[], str | None],
+    uploads: Mapping[str, tuple[str, str]],
+) -> None:
+    """The functions in order, with the worker's release just before the API. The worker is
+    asked again before the release is written and before the API moves. A failed API puts the
+    release and its package mates back."""
+    lam = run.connection.client("lambda")
+    moved: dict[str, tuple[lambdas.Served, str]] = {}
+    wrote = False
+    for item in current.functions:
+        part = item.part
+        if part.resource == "api":
+            if (write_release or item.moves) and (woke := awake()):
+                raise _woke(woke, False, head, previous)
+            wrote = _release_step(run, ssm, head, write_release)
+            if (wrote or item.moves) and (woke := awake()):
+                raise _woke(woke, wrote, head, previous)
+        if item.moves:
+            package = None if item.current else packages[part.package]
+            failure: lambdas.MoveFailedError | None = None
+            with signals.Held() as held:
+                try:
+                    after = lambdas.move(
+                        run.connection,
+                        run.root,
+                        item.name,
+                        package,
+                        url=url if part.resource == "api" else None,
+                        check=None if part.resource == "api" else _checker(lam, item),
+                        location=(run.bucket, *uploads[part.package]) if package else None,
+                    )
+                    moved[item.name] = (after, item.served.version)
+                except CloudError as error:
+                    unexpected = not isinstance(error, lambdas.MoveFailedError)
+                    failure = lambdas.MoveFailedError(str(error))
+                    if part.resource == "api":
+                        group = {
+                            n: v
+                            for n, v in moved.items()
+                            if n in (names.get("lifecycle"), names.get("notify"))
+                        }
+                        stuck = _put_back(run, group)
+                        text = _after_api(error, group, stuck)
+                        if unexpected:
+                            text += (
+                                f" {_api_state(run, item)} The worker's release was left at "
+                                f"{head[:12]}."
+                                if wrote
+                                else f" {_api_state(run, item)}"
+                            )
+                        elif wrote and previous:
+                            text += _restore_release(ssm, previous)
+                        failure = lambdas.MoveFailedError(text)
+            held.reraise()
+            if failure is not None:
+                raise failure
+            say(f"{part.label} moved to {head[:12]}.")
+        _stop(run, part.resource)
+
+
+def _restore_release(ssm: Any, previous: str) -> str:
+    try:
+        worker_release.write(ssm, previous)
+    except CloudError as error:
+        return f" {error}"
+    return f" I put the worker's release back to {previous[:12]}."
+
+
+def _after_api(
+    error: CloudError, group: Mapping[str, tuple[lambdas.Served, str]], stuck: list[str]
+) -> str:
+    """The lifecycle and notify functions are put back with the API: they run the package whose
+    import the API's health check is the only proof of, and the lifecycle function starts the
+    worker every five minutes, so a broken one there would stop every run."""
+    if not group:
+        return f"{error} The lifecycle and notify functions were not moved."
+    back = ", ".join(f"{name} to version {before}" for name, (_, before) in group.items())
+    text = f"{error} The lifecycle and notify functions run the same package, so I moved them back: {back}."
+    if stuck:
+        text += " " + " ".join(stuck)
+    return f"{text} The token function stays on its new version, since it passed its check."
+
+
+def _report(run: Run, again: Callable[[], survey.Survey], head: str) -> int:
+    """Reads every part back and says where each stands. 0 when none is behind."""
+    try:
+        found = again()
+    except CloudError as error:
+        say(f"I couldn't read the install back to check it: {error}")
+        return 1
+    say("")
+    for line in update_screen.readback(found, head):
+        say(line)
+    run.layout.harden()
+    broken = update_screen.failing(found) or update_screen.unchecked(found)
+    return 1 if update_screen.behind(found, head) or broken else 0
+
+
+def _update(
+    options: Options, stand_in: StandIn | None, environ: Mapping[str, str], base: Path
+) -> int:
+    refuse_endpoint_variables(environ)
+    plain = without_aws(environ)
+    tools.require(plain)
+    root = checkout.find()
+    tools.check_tofu(root, plain)
+    if not (stand_in and stand_in.allow_dirty_checkout):
+        checkout.require_clean(root, plain)
+    prefix = prompts.ask(
+        "Name prefix",
+        "--name-prefix",
+        prompts.PREFIX,
+        "3 to 12 lowercase letters, digits or hyphens, starting with a letter, "
+        "without aws, amazon or cognito in it",
+        given=options.name_prefix,
+    )
+    connection = Connection(
+        options.profile, region_for(options.profile, options.region, environ), stand_in
+    )
+    seen = install.read(connection, prefix)
+    by_stack = (
+        seen.bucket.exists
+        and not seen.bucket.problems
+        and stack_owner.owner_of(connection.client("s3"), seen.bucket.name, seen.account)
+        == stack_owner.MODULE
+    )
+    if not by_stack:
+        ownership.require_bucket(seen)
+        if options.outputs is not None:
+            raise CloudError(
+                "`up` looks after this install's infrastructure itself, so --outputs does not "
+                f"apply to it. Run `{AGAIN}` without it. I changed nothing."
+            )
+    if seen.removing:
+        raise CloudError(
+            f"{REMOVAL} {_way_on(connection, seen, by_stack)} I changed nothing. I don't update "
+            "an install being removed."
+        )
+    ssm = connection.client("ssm")
+    head = release.head(root, plain)
+    _on_main(head, stand_in)
+    basis = (
+        _of_stack(options, seen, connection, ssm, root, head, plain)
+        if by_stack
+        else _of_state(seen, connection, ssm, head)
+    )
+    names, inventory = basis.names, basis.inventory
+    records = commits.recorded(connection, seen.bucket.name, seen.account, names)
+    going_back, unsure = _require_forward(
+        root, plain, _known(records, names, basis.installed), head, options.allow_older
+    )
+    layout = Layout.for_target(base, seen.account, connection.region, prefix)
+    layout.create()
+    run = Run(
+        root,
+        base,
+        connection,
+        seen.identity,
+        layout,
+        environ,
+        prefix,
+        basis.email,
+        basis.month_limit,
+        seen.bucket.name,
+        basis.worker,
+    )
+    say("Building and planning. This changes nothing in AWS.")
+    reuse = bool(stand_in and stand_in.reuse_build)
+    packages = {key: packager(root, plain, reuse=reuse) for key, packager in PACKAGERS.items()}
+    dist = build.build_dashboard(root, plain, reuse=reuse)
+    if basis.stack:
+        plan = Plan({}, {})
+    else:
+        plan, _ = preview.plan_platform(run, packages[API], packages[BROKER], state=basis.state)
+        plans.refuse_removals(plan)
+    outputs = basis.outputs if basis.outputs is not None else run.tofu("platform").outputs()
+    if not all(name in outputs for name in NEEDED):
+        raise CloudError(
+            "The platform state has no outputs for the API, the table or the dashboard, so `up` "
+            f"did not finish this install. I changed nothing. Run `uv run relay-cloud up`, then `{AGAIN}`."
+        )
+
+    def read(found: Mapping[str, Any], held: str, *, check: bool) -> survey.Survey:
+        return survey.read(run, found, names, packages, dist, held, head, check=check)
+
+    before = read(outputs, basis.recorded, check=True)
+    facts = Facts(
+        seen.account,
+        connection.region,
+        options.profile or environ.get("AWS_PROFILE"),
+        seen.identity.caller_arn,
+        head,
+        plan,
+        before,
+        going_back,
+        tuple(
+            f.part.label.lower() if f.part.resource != "api" else f.part.label
+            for f in before.functions
+            if not f.current and f.record is None
+        ),
+        unsure,
+        _gone(connection, inventory),
+    )
+    if not update_screen.changes(facts):
+        _note_current(connection, run, before, packages, root, plain, head)
+        if not update_screen.failing(before) and not update_screen.unchecked(before):
+            say(f"Nothing to change: every part is already at {head[:12]}.")
+        return _report(run, lambda: before, head)
+    touches_code = (
+        not plan.empty
+        or before.machine.next_start != head
+        or any(item.moves for item in before.functions)
+    )
+    if touches_code:
+        _require_asleep(connection, inventory)
+    say(update_screen.render(facts))
+    if not prompts.confirm():
+        say("You didn't type yes, so I changed nothing.")
+        return 1
+    _recheck(run)
+    if touches_code:
+        _require_asleep(connection, inventory)
+    if plan.empty and plan.moved:
+        say(preview.MOVES_SAID)
+        preview.apply_moves(run)
+        plan = replace(plan, moved=0)
+        _stop(run, "moves")
+        say(preview.MOVES_DONE)
+    recorded = basis.recorded
+    try:
+        uploads = _upload(run, packages, before, plan, {})
+        _stop(run, "packages")
+        _record(
+            connection,
+            run,
+            commits.package_hashes(packages, head),
+            root,
+            plain,
+            {f.served.sha for f in before.functions},
+        )
+        if not plan.empty:
+            assert basis.state is not None
+            outputs = _apply_infra(run, uploads, plan)
+        _stop(run, "infra")
+        _recheck(run)
+        current = read(outputs, recorded, check=False)
+        uploads = _upload(run, packages, current, plan, uploads)
+        _move_functions(
+            run,
+            current,
+            packages,
+            names,
+            survey.health_url(run, outputs),
+            head,
+            ssm,
+            before.machine.next_start,
+            before.machine.next_start != head,
+            lambda: _awake(connection, inventory),
+            uploads,
+        )
+        _recheck(run)
+        if read(outputs, recorded, check=False).site.behind:
+            _deploy_dashboard(run, outputs, dist)
+        _stop(run, "dashboard")
+        if recorded != head:
+            if not basis.stack:
+                assert seen.settings is not None
+                settings.write(
+                    connection.client("s3"),
+                    run.bucket,
+                    replace(seen.settings, worker_release=head),
+                )
+            recorded = head
+        _stop(run, "settings")
+    except CloudError:
+        _report(run, lambda: read(outputs, recorded, check=True), head)
+        raise
+    return _report(run, lambda: read(outputs, recorded, check=True), head)
+
+
+def _record(
+    connection: Connection,
+    run: Run,
+    built: Mapping[str, str],
+    root: Path,
+    env: Mapping[str, str],
+    live: set[str],
+) -> None:
+    try:
+        replaced = commits.add(
+            connection, run.bucket, run.account, built, root=root, env=env, live=live
+        )
+    except CloudError as error:
+        raise CloudError(f"{error} Nothing else was changed. Run `{AGAIN}` again.") from None
+    if replaced:
+        say(commits.DAMAGED_LINE)
+
+
+def _note_current(
+    connection: Connection,
+    run: Run,
+    before: survey.Survey,
+    packages: Mapping[str, Path],
+    root: Path,
+    env: Mapping[str, str],
+    head: str,
+) -> None:
+    """A function whose code is this build's but is not in the commit file gets its entry, with
+    a line that says so. It is a note in the state bucket and changes nothing that runs."""
+    fresh = {
+        f.served.sha: head
+        for f in before.functions
+        if f.record is None and f.served.sha == lambdas.package_sha(packages[f.part.package])
+    }
+    if not fresh:
+        return
+    try:
+        _record(connection, run, fresh, root, env, {f.served.sha for f in before.functions})
+    except CloudError as error:
+        say(f"Warning: {error}")
+        return
+    say(f"I noted in {commits.KEY} that this code is commit {head[:12]}'s.")
+
+
+def _deploy_dashboard(run: Run, outputs: Mapping[str, Any], dist: Path) -> None:
+    listing = run.write_json("outputs.json", dict(outputs))
+    env = run.connection.dashboard_env(run.environ)
+    puts, _, deleted = build.deploy_dashboard(run.root, env, listing, dist, dry_run=False)
+    say(f"Dashboard: {puts} uploaded, {deleted} removed.")

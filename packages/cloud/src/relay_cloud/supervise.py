@@ -29,6 +29,7 @@ WATCHED = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
 POLL_SECONDS = 0.2
 TIMEOUT_GRACE_SECONDS = 1800
 PIPE_GRACE_SECONDS = 5
+FORCE_AGAIN_SECONDS = 2.0
 HALF_MADE = (
     "The next run finishes what OpenTofu recorded as half made. A function, table, role, user "
     "pool, API or dashboard distribution that it made and did not record, the next run stops "
@@ -44,6 +45,19 @@ STOP_APPLY = (
     "seconds, so a resource being made can be left half made. Press Ctrl-C once more to force "
     "it, which can leave a resource out of the state."
 )
+WAIT_FOR_DESTROY = (
+    "Stopping a removal halfway is not safe, so I'm letting it finish first. That takes a few "
+    "minutes, and a CloudFront distribution up to 15 minutes. I'll stop as soon as it is done. "
+    "Press Ctrl-C again to stop it now. What is already removed stays removed, and the next run "
+    "plans what is left."
+)
+STOP_DESTROY = (
+    "Stopping OpenTofu now. It starts nothing new and abandons what is in flight, usually within "
+    "seconds, so a resource being removed can be left half gone. What is already removed stays "
+    "removed. Press Ctrl-C once more to force it, which can leave a lock on the state. The next "
+    "run plans what is left."
+)
+FORCING_DESTROY = "Forcing OpenTofu to stop. It can leave a lock on the state."
 STOP_STEP = "Stopping OpenTofu. This step changes nothing in AWS. Press Ctrl-C again to force it."
 FORCING = "Forcing OpenTofu to stop. It can leave a resource out of the state."
 HOLD_APPLY = (
@@ -83,7 +97,9 @@ class _State:
     timed_out: bool = False
     slow_said: bool = False
     kill_at: float | None = None
+    force_at: float | None = None
     gone_at: float | None = None
+    removing: bool = False
 
 
 def _send(process: "subprocess.Popen[str]", state: _State) -> None:
@@ -105,14 +121,16 @@ def _react(
         state.interrupts += 1
         level = state.interrupts if state.safe else state.interrupts - 1
         if level == 0:
-            _tell(say, WAIT_FOR_APPLY)
+            _tell(say, WAIT_FOR_DESTROY if state.removing else WAIT_FOR_APPLY)
         elif level == 1:
             if state.sent == 0:
                 _send(process, state)
-                _tell(say, STOP_STEP if state.safe else STOP_APPLY)
+                stop = STOP_DESTROY if state.removing else STOP_APPLY
+                _tell(say, STOP_STEP if state.safe else stop)
         else:
             _send(process, state)
-            _tell(say, FORCING)
+            state.force_at = time.monotonic() + FORCE_AGAIN_SECONDS
+            _tell(say, FORCING_DESTROY if state.removing else FORCING)
         return
     state.asked.append(number)
     if len(state.asked) > 1:
@@ -143,6 +161,15 @@ def _deadline(process: "subprocess.Popen[str]", state: _State, say: Callable[[st
     state.timed_out = True
     _send(process, state)
     state.kill_at = now + TIMEOUT_GRACE_SECONDS
+
+
+def _force(process: "subprocess.Popen[str]", state: _State) -> None:
+    """Repeats a forced stop until the child has ended, because two interrupts that reach a busy
+    process together count as one."""
+    if state.force_at is None or time.monotonic() < state.force_at or process.poll() is not None:
+        return
+    _send(process, state)
+    state.force_at = time.monotonic() + FORCE_AGAIN_SECONDS
 
 
 def _gone(process: "subprocess.Popen[str]", state: _State) -> bool:
@@ -178,6 +205,7 @@ def run(
     progress: Callable[[str], bool] | None = None,
     hook: Callable[[str], None] | None = None,
     popen: Callable[..., "subprocess.Popen[str]"] = subprocess.Popen,
+    removing: bool = False,
 ) -> Outcome:
     """Runs the program and returns once it has ended. Raises only after that."""
     received: list[int] = []
@@ -190,7 +218,7 @@ def run(
             hook(point)
 
     previous: dict[int, Any] = {number: signal.getsignal(number) for number in WATCHED}
-    state = _State(safe=safe_to_stop, seconds=seconds)
+    state = _State(safe=safe_to_stop, seconds=seconds, removing=removing)
     lines: list[str] = []
     failure: BaseException | None = None
     process: subprocess.Popen[str] | None = None
@@ -246,11 +274,13 @@ def run(
                     arrived = received[state.seen]
                     state.seen += 1
                     _react(process, arrived, state, say)
+                _force(process, state)
                 _deadline(process, state, say)
         except BaseException as error:
             failure = error
             while True:
                 try:
+                    _force(process, state)
                     if output.get(timeout=1) is _END:
                         break
                 except queue.Empty:

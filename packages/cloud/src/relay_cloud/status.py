@@ -12,8 +12,18 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from relay_cloud import (
+    commits,
+    existing,
+    module_record,
+    ownership,
+    prompts,
+    removal,
+    stack_owner,
+    status_read,
+    status_screen,
+)
 from relay_cloud import install as reading
-from relay_cloud import ownership, prompts, status_read, status_screen
 from relay_cloud.aws import Connection, refuse_endpoint_variables
 from relay_cloud.errors import CloudError
 from relay_cloud.inventory import Inventory
@@ -46,6 +56,15 @@ def _parameters_are_ours(ssm: Any, inventory: Inventory) -> Unread | None:
     return None
 
 
+def _recorded(
+    connection: Connection, bucket: str, account: str, inventory: Inventory
+) -> dict[str, str | None] | Unread:
+    try:
+        return commits.recorded(connection, bucket, account, commits.function_names(inventory))
+    except CloudError as error:
+        return Unread(str(error))
+
+
 def _facts(
     found: reading.Install,
     environ: Mapping[str, str],
@@ -75,6 +94,11 @@ def _facts(
         if off
         else other or status_read.commit(status_read.plain(ssm, status_read.RELEASE_PARAMETER))
     )
+    ran = status_read.worker_ran(connection, inventory, ssm) if isinstance(release, str) else None
+    recorded = _recorded(connection, found.bucket.name, found.account, inventory)
+    reference = release if isinstance(release, str) else None
+    if reference is None and isinstance(recorded, dict):
+        reference = recorded.get("api")
     distribution = inventory.output("dashboard_distribution_id")
     return Facts(
         account=found.account,
@@ -89,7 +113,9 @@ def _facts(
         api_version=status_read.health(status_read.api_base(inventory, stand_in), spent),
         newest=status_read.newest(stand_in, spent),
         release=release,
-        behind=status_read.behind(release, stand_in, spent) if isinstance(release, str) else None,
+        ran=ran,
+        behind=status_read.behind(reference, stand_in, spent) if reference else None,
+        recorded=recorded,
         dashboard=inventory.output("dashboard_url"),
         dashboard_present=(
             None if not distribution else str(distribution) in found.found.distributions
@@ -100,6 +126,40 @@ def _facts(
         or status_read.repositories(status_read.plain(ssm, status_read.REPOSITORIES_PARAMETER)),
         spend=money,
     )
+
+
+def _stack_owns(found: reading.Install) -> int | None:
+    """Says what is known of an install the owner's own stack looks after, and whether it is one."""
+    s3 = found.connection.client("s3")
+    name = found.bucket.name
+    if stack_owner.owner_of(s3, name, found.account) != stack_owner.MODULE:
+        return None
+    target = (found.account, found.region, found.prefix)
+    record = module_record.read(s3, name, target)
+    say("Your own Terraform or OpenTofu stack looks after this install.")
+    say(
+        "`status` reads an install from the state `up` keeps, and this one has none there, so it "
+        "can tell you only this:"
+    )
+    if record is not None:
+        say(
+            f"  Recorded by `relay-cloud module`: release {record.release[:12]} in "
+            f"{record.zone}, for {record.owner_email}, with a ${record.month_limit_usd} a month "
+            "limit on model spend."
+        )
+    half = found.removing
+    if half:
+        marker = removal.peek(s3, name, found.account)
+        say(f"  {REMOVAL} {removal.way_on(marker, stack=True)}")
+    kinds = {kind for kind, _, _ in found.found.owned()}
+    if kinds:
+        say(f"  In the account, under relay's names: {found.found.describe()}.")
+        return 0 if len(kinds) == len(existing.KEYS) and not half else 3
+    say(
+        "  I found none of its functions, tables, roles, user pools, APIs or distributions under "
+        f"the prefix {found.prefix} in {found.region}."
+    )
+    return 3
 
 
 def status(
@@ -122,9 +182,20 @@ def status(
         options.profile, region_for(options.profile, options.region, environ), stand_in
     )
     found = reading.read(connection, prefix)
+    if found.bucket.exists:
+        told = _stack_owns(found)
+        if told is not None:
+            return told
     ownership.require_bucket(found)
     if found.removing:
-        say(REMOVAL)
+        marker = removal.peek(connection.client("s3"), found.bucket.name, found.account)
+        if marker is not None and marker.cancelled_at:
+            say(
+                f"A removal of this install was cancelled on {marker.cancelled_at[:10]}. Run "
+                "`uv run relay-cloud up` to put back what it turned off."
+            )
+            return 3
+        say(f"{REMOVAL} {removal.way_on(marker)}")
         return 3
     facts = _facts(found, environ, stand_in, datetime.now(UTC))
     screen, attention = status_screen.render(facts)

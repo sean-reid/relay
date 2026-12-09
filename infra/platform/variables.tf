@@ -10,24 +10,14 @@ variable "region" {
 }
 
 variable "name_prefix" {
-  description = "Short prefix for resource names. It ends up in bucket names, so it stays under 13 characters."
+  description = "Short prefix for resource names. It ends up in bucket names, so it stays under 13 characters. An account and region hold one relay, whatever the prefix, since the parameter path /relay/ is fixed."
   type        = string
   default     = "relay"
-
-  validation {
-    condition     = can(regex("^[a-z][a-z0-9-]{1,10}[a-z0-9]$", var.name_prefix))
-    error_message = "name_prefix must be 3 to 12 lowercase letters, digits, or hyphens, starting with a letter and not ending in a hyphen."
-  }
 }
 
 variable "owner_email" {
   description = "Address that receives questions, completion notices, and operational events."
   type        = string
-
-  validation {
-    condition     = can(regex("^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$", var.owner_email))
-    error_message = "owner_email must be an email address."
-  }
 }
 
 variable "api_artifact" {
@@ -38,14 +28,6 @@ variable "api_artifact" {
     s3_key            = optional(string)
     s3_object_version = optional(string)
   })
-
-  validation {
-    condition = (
-      (var.api_artifact.filename != null && var.api_artifact.s3_bucket == null && var.api_artifact.s3_key == null && var.api_artifact.s3_object_version == null) ||
-      (var.api_artifact.filename == null && var.api_artifact.s3_bucket != null && var.api_artifact.s3_key != null && var.api_artifact.s3_object_version != null)
-    )
-    error_message = "Set either filename, or all of s3_bucket, s3_key, and s3_object_version."
-  }
 }
 
 variable "broker_artifact" {
@@ -57,14 +39,6 @@ variable "broker_artifact" {
     s3_object_version = optional(string)
   })
   default = null
-
-  validation {
-    condition = var.broker_artifact == null || (
-      (var.broker_artifact.filename != null && var.broker_artifact.s3_bucket == null && var.broker_artifact.s3_key == null && var.broker_artifact.s3_object_version == null) ||
-      (var.broker_artifact.filename == null && var.broker_artifact.s3_bucket != null && var.broker_artifact.s3_key != null && var.broker_artifact.s3_object_version != null)
-    )
-    error_message = "Set either filename, or all of s3_bucket, s3_key, and s3_object_version."
-  }
 }
 
 variable "api_handler" {
@@ -77,142 +51,77 @@ variable "api_runtime" {
   description = "Lambda Python runtime for the control API."
   type        = string
   default     = "python3.13"
-
-  validation {
-    condition     = can(regex("^python3[.][0-9]+$", var.api_runtime))
-    error_message = "api_runtime must be a Python runtime such as python3.13."
-  }
 }
 
 variable "api_memory_mb" {
   description = "Memory for the control API function, in MB."
   type        = number
   default     = 512
-
-  validation {
-    condition     = var.api_memory_mb >= 128 && var.api_memory_mb <= 10240
-    error_message = "api_memory_mb must be between 128 and 10240."
-  }
 }
 
 variable "api_timeout_seconds" {
   description = "Timeout for the control API function. HTTP APIs cut requests off at 30 seconds."
   type        = number
   default     = 29
-
-  validation {
-    condition     = var.api_timeout_seconds >= 1 && var.api_timeout_seconds <= 29
-    error_message = "api_timeout_seconds must be between 1 and 29."
-  }
 }
 
 variable "api_throttle_rate" {
   description = "Steady-state requests per second allowed on the API stage."
   type        = number
   default     = 10
-
-  validation {
-    condition     = var.api_throttle_rate >= 1
-    error_message = "api_throttle_rate must be at least 1."
-  }
 }
 
 variable "api_throttle_burst" {
   description = "Burst request limit on the API stage."
   type        = number
   default     = 20
-
-  validation {
-    condition     = var.api_throttle_burst >= 1
-    error_message = "api_throttle_burst must be at least 1."
-  }
 }
 
 variable "cli_callback_url" {
   description = "Loopback URL the CLI listens on for the OAuth redirect."
   type        = string
   default     = "http://localhost:8976/callback"
-
-  validation {
-    condition     = can(regex("^http://(localhost|127[.]0[.]0[.]1)(:[0-9]+)?/", var.cli_callback_url))
-    error_message = "cli_callback_url must be an http loopback URL with a path, such as http://localhost:8976/callback."
-  }
 }
 
 variable "dashboard_domain" {
   description = "Host name to serve the dashboard on, such as dashboard.example.com. Empty keeps the CloudFront address."
   type        = string
   default     = ""
-
-  validation {
-    condition     = var.dashboard_domain == "" || (length(var.dashboard_domain) <= 64 && can(regex("^([a-z0-9]([a-z0-9-]*[a-z0-9])?[.])+[a-z0-9]([a-z0-9-]*[a-z0-9])?$", var.dashboard_domain)) && !can(regex("^[0-9.]+$", var.dashboard_domain)))
-    error_message = "dashboard_domain must be a host name of at least two lowercase labels, up to 64 characters, with no scheme and no trailing dot, and not an IP address."
-  }
 }
 
 variable "dashboard_domain_live" {
   description = "Serve the dashboard on dashboard_domain. Set it once the certificate's validation record is in DNS and the certificate is issued."
   type        = bool
   default     = false
-
-  validation {
-    condition     = !var.dashboard_domain_live || var.dashboard_domain != ""
-    error_message = "dashboard_domain_live needs dashboard_domain."
-  }
 }
 
 variable "log_retention_days" {
   description = "Retention for every CloudWatch log group, in days."
   type        = number
   default     = 30
-
-  validation {
-    condition     = contains([1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], var.log_retention_days)
-    error_message = "log_retention_days must be a value CloudWatch Logs accepts."
-  }
 }
 
 variable "controller_principal_arn" {
   description = "IAM user or role allowed to assume the controller role: the ARN of one user or role in your account."
   type        = string
-
-  validation {
-    condition     = can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:(user|role)/[A-Za-z0-9+=,.@_/-]+$", var.controller_principal_arn))
-    error_message = "controller_principal_arn must be the ARN of an IAM user or role."
-  }
 }
 
 variable "ci_deploy_repository" {
   description = "GitHub repository, as owner/name, allowed to deploy the dashboard and the API from CI. Empty creates nothing. The role trusts only the production environment's deploy workflow on main in this repository, matched by exact name and by ci_deploy_repository_id."
   type        = string
   default     = ""
-
-  validation {
-    condition     = var.ci_deploy_repository == "" || can(regex("^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$", var.ci_deploy_repository))
-    error_message = "ci_deploy_repository must look like owner/name, with no wildcard."
-  }
 }
 
 variable "ci_deploy_subject_prefix" {
   description = "Start of the subject GitHub puts in this repository's tokens, from `gh api repos/OWNER/NAME/actions/oidc/customization/sub --jq .sub_claim_prefix`. A repository with immutable subjects reports repo:OWNER@ID/NAME@ID. Empty means repo:OWNER/NAME."
   type        = string
   default     = ""
-
-  validation {
-    condition     = var.ci_deploy_subject_prefix == "" || can(regex("^repo:[A-Za-z0-9-]+(@[0-9]+)?/[A-Za-z0-9._-]+(@[0-9]+)?$", var.ci_deploy_subject_prefix))
-    error_message = "ci_deploy_subject_prefix must look like repo:OWNER/NAME or repo:OWNER@ID/NAME@ID, with no wildcard."
-  }
 }
 
 variable "ci_deploy_repository_id" {
   description = "Numeric id of ci_deploy_repository, from `gh api repos/OWNER/NAME --jq .id`. It survives a rename of the repository, so a new repository under the old name cannot assume the role."
   type        = string
   default     = ""
-
-  validation {
-    condition     = var.ci_deploy_repository == "" || can(regex("^[0-9]+$", var.ci_deploy_repository_id))
-    error_message = "ci_deploy_repository_id must be the numeric repository id whenever ci_deploy_repository is set."
-  }
 }
 
 variable "ci_oidc_provider_exists" {
@@ -225,11 +134,6 @@ variable "month_limit_usd" {
   description = "Monthly spend figure the API reports on GET /budget, as a USD decimal such as 250.00. It is never enforced. Null leaves it unset and the API reports no limit."
   type        = string
   default     = null
-
-  validation {
-    condition     = var.month_limit_usd == null || can(regex("^[0-9]{1,9}([.][0-9]{1,9})?$", var.month_limit_usd))
-    error_message = "month_limit_usd must be a non-negative decimal such as 250.00, with up to 9 digits on each side of the point."
-  }
 }
 
 variable "worker_enabled" {
@@ -242,38 +146,18 @@ variable "worker_instance_type" {
   description = "Instance type of the worker, an arm64 type. t4g.large is 2 vCPU and 8 GB. Changing it later resizes the stopped instance in place."
   type        = string
   default     = "t4g.large"
-
-  validation {
-    condition     = can(regex("^[a-z]+[0-9]+g[a-z]*[.][a-z0-9]+$", var.worker_instance_type))
-    error_message = "worker_instance_type must be a Graviton (arm64) type such as t4g.large."
-  }
 }
 
 variable "worker_data_volume_gb" {
   description = "Size in GB of the worker's data volume, which holds Docker's data root (the sandbox images and build cache) and the release trees. Raising it grows the volume in place; it can never be lowered."
   type        = number
   default     = 64
-
-  validation {
-    condition     = var.worker_data_volume_gb == floor(var.worker_data_volume_gb) && var.worker_data_volume_gb >= 64 && var.worker_data_volume_gb <= 500
-    error_message = "worker_data_volume_gb must be a whole number from 64 to 500."
-  }
 }
 
 variable "worker_release" {
   description = "Full commit SHA (40 lowercase hex characters) of this repository that the worker's first boot installs; the boot checks out exactly that commit and powers off if HEAD differs. It is also the first value of /relay/host/release. Required when worker_enabled is true. Afterwards the owner changes the parameter by hand, and later updates on the box accept a tag or a SHA there."
   type        = string
   default     = ""
-
-  validation {
-    condition     = var.worker_release == "" || can(regex("^[0-9a-f]{40}$", var.worker_release))
-    error_message = "worker_release must be a full commit SHA, 40 lowercase hex characters."
-  }
-
-  validation {
-    condition     = !var.worker_enabled || var.worker_release != ""
-    error_message = "worker_enabled needs worker_release, the commit SHA to run."
-  }
 }
 
 variable "worker_availability_zone" {
@@ -286,22 +170,12 @@ variable "worker_month_limit_usd" {
   description = "First value of /relay/config/month_limit_usd, the spend the worker's loop stops at. The owner changes the parameter by hand afterwards and this variable is ignored."
   type        = string
   default     = "5"
-
-  validation {
-    condition     = can(regex("^[0-9]{1,9}([.][0-9]{1,9})?$", var.worker_month_limit_usd))
-    error_message = "worker_month_limit_usd must be a non-negative decimal such as 5 or 12.50."
-  }
 }
 
 variable "budget_usd" {
   description = "Monthly AWS Budget in USD for the whole account, with an email to owner_email at 80 percent actual and 100 percent forecast. 0 creates none."
   type        = number
   default     = 20
-
-  validation {
-    condition     = var.budget_usd >= 0
-    error_message = "budget_usd must be zero or more."
-  }
 }
 
 variable "lifecycle_handler" {
@@ -326,20 +200,10 @@ variable "routing_repositories" {
   description = "Repositories, each owner/name, whose runs are sent to the classification service for advice when they are submitted. A run of any other repository sends nothing. Empty by default. The advice is stored with the run and does not change how it is routed."
   type        = list(string)
   default     = []
-
-  validation {
-    condition     = alltrue([for name in var.routing_repositories : can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", name))])
-    error_message = "Each routing repository must be owner/name."
-  }
 }
 
 variable "broker_repositories" {
   description = "First value of /relay/config/broker_repositories, the repositories the GitHub token function may issue tokens for, each owner/name, joined by commas. Empty is stored as a single comma, since a parameter cannot be empty, and refuses every request. The owner edits the parameter by hand afterwards and this variable is ignored; the function reads it on every request, so an edit needs no deploy. The function's limits (one token per run per 10 minutes, 10 per hour in all) are not a bound against the worker machine: its role can write run records, so a caller with that role can forge publishing runs and is bounded only by this list and the hourly limit."
   type        = list(string)
   default     = []
-
-  validation {
-    condition     = alltrue([for name in var.broker_repositories : can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", name))])
-    error_message = "Each broker repository must be owner/name."
-  }
 }

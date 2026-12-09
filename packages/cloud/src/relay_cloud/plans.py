@@ -1,4 +1,8 @@
-"""What a saved OpenTofu plan would do, read from its JSON."""
+"""What a saved OpenTofu plan would do, read from its JSON.
+
+Addresses are shown without the `module.relay.` that infra/platform puts them under, unless the
+bare address is in the plan too. The move of a resource into that module is the one move a plan
+may hold, with the two bucket lifecycle rules that were one resource before they were two."""
 
 from dataclasses import dataclass, field
 from typing import Any
@@ -10,6 +14,12 @@ PACKAGE_LOCATION = ("filename", "source_code_hash", "s3_bucket", "s3_key", "s3_o
 API_FUNCTION = "aws_lambda_function.api"
 REPUBLISHED = frozenset({"environment"})
 COMPUTED = ("qualified_arn", "qualified_invoke_arn", "version")
+MODULE = "module.relay."
+LIFECYCLE = "aws_s3_bucket_lifecycle_configuration"
+OLD_LIFECYCLE = {
+    f'{LIFECYCLE}.inputs_reports["{key}"]': f"{MODULE}{LIFECYCLE}.{key}"
+    for key in ("inputs", "reports")
+}
 
 
 @dataclass(frozen=True)
@@ -18,6 +28,7 @@ class Plan:
     types: dict[str, str]
     values: dict[str, dict[str, Any]] = field(default_factory=dict)
     changed: dict[str, list[str]] = field(default_factory=dict)
+    moved: int = 0
 
     @property
     def empty(self) -> bool:
@@ -40,18 +51,46 @@ class Plan:
         return sorted(a for a, actions in self.changes.items() if not set(actions) <= SAFE)
 
 
+def moves_text(count: int) -> str:
+    noun = "resource" if count == 1 else "resources"
+    return (
+        f"{count} {noun} move to the layout of relay's infra files in the state, "
+        "which changes nothing in AWS. An older checkout of relay can't be used with this "
+        "install after it."
+    )
+
+
+def moves_line(count: int) -> str:
+    return f"Addresses: {moves_text(count)}"
+
+
+def bare(address: str) -> str:
+    """An address as plans show it, without the module that infra/platform puts it under."""
+    return address.removeprefix(MODULE)
+
+
+def _known_move(previous: str, address: str) -> bool:
+    return address == MODULE + previous or OLD_LIFECYCLE.get(previous) == address
+
+
 def summarize(shown: dict[str, Any]) -> Plan:
     changes: dict[str, tuple[str, ...]] = {}
     types: dict[str, str] = {}
     values: dict[str, dict[str, Any]] = {}
     changed: dict[str, list[str]] = {}
+    moved = 0
+    present = {item["address"] for item in shown.get("resource_changes", [])}
     for item in shown.get("resource_changes", []):
         address = item["address"]
-        if item["change"].get("importing") or item.get("previous_address"):
+        previous = item.get("previous_address")
+        if item["change"].get("importing") or (previous and not _known_move(previous, address)):
             raise CloudError(
                 f"The plan imports or moves {address}, which I never do. I changed nothing. "
                 "Look at the plan with tofu by hand before going on."
             )
+        moved += bool(previous)
+        if address.startswith(MODULE) and address.removeprefix(MODULE) not in present:
+            address = address.removeprefix(MODULE)
         actions = tuple(item["change"]["actions"])
         if item.get("mode", "managed") != "managed" or actions in (("no-op",), ("read",)):
             continue
@@ -68,7 +107,7 @@ def summarize(shown: dict[str, Any]) -> Plan:
                 for k in set(before) | set(after)
                 if k not in PACKAGE_LOCATION + COMPUTED and before.get(k) != after.get(k)
             )
-    return Plan(changes, types, values, changed)
+    return Plan(changes, types, values, changed, moved)
 
 
 def refuse_removals(plan: Plan) -> None:

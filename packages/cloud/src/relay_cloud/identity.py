@@ -68,7 +68,7 @@ def resolve(connection: Connection) -> Identity:
 
 def current_account(connection: Connection) -> str:
     try:
-        return str(connection.client("sts").get_caller_identity()["Account"])
+        return str(connection.fresh("sts").get_caller_identity()["Account"])
     except (ClientError, BotoCoreError) as error:
         raise CloudError(
             f"AWS stopped accepting this profile ({_explain(error)}). I changed nothing. "

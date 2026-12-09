@@ -66,7 +66,7 @@ def test_the_broker_role_reads_exactly_its_two_secrets_and_the_list() -> None:
     kms = parts["DecryptParametersWithTheDefaultKey"]
     assert resources(kms) == "[data.aws_kms_alias.worker_ssm[0].target_key_arn]"
     assert 'variable = "kms:ViaService"' in kms
-    assert 'values   = ["ssm.${var.region}.amazonaws.com"]' in kms
+    assert 'values   = ["ssm.${local.region}.amazonaws.com"]' in kms
 
 
 def test_the_broker_role_writes_only_under_the_broker_partition_and_reads_only_manifests() -> None:
@@ -141,7 +141,7 @@ def test_errors_suspect_refusals_and_a_busy_hour_alarm_the_owner() -> None:
     assert "threshold           = 6" in issued
     assert 'comparison_operator = "GreaterThanThreshold"' in issued
     for alarm in (errors, refusals, issued):
-        assert "alarm_actions       = [aws_sns_topic.owner.arn]" in alarm
+        assert "alarm_actions       = [local.alarm_topic_arn]" in alarm
     suspect = block("resource", "aws_cloudwatch_log_metric_filter", "broker_refusals")
     reasons = set(re.findall(r'\$\.reason = \\"(\w+)\\"', suspect))
     assert reasons == {

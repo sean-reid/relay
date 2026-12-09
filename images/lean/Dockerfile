@@ -21,7 +21,8 @@ RUN set -eu; \
     echo "$sum  /tmp/lean.tar.zst" | sha256sum --check --status; \
     mkdir /opt/lean; \
     tar --zstd --extract --file /tmp/lean.tar.zst --directory /opt/lean --strip-components=1; \
-    rm /tmp/lean.tar.zst
+    rm /tmp/lean.tar.zst; \
+    chmod -R go-w /opt/lean
 
 ENV PATH=/opt/lean/bin:/usr/local/bin:/usr/bin:/bin
 
@@ -32,7 +33,8 @@ COPY relay-lean/Export.lean /build/Export.lean
 RUN set -eu; \
     cd /build; \
     lean Export.lean -c Export.c; \
-    leanc Export.c -o relay-export -lLeanExport
+    leanc Export.c -o relay-export -lLeanExport; \
+    chmod go-w relay-export
 
 FROM export AS full
 
@@ -55,12 +57,10 @@ RUN set -eu; \
     rm -rf /opt/lean-libs/mathlib/Archive /opt/lean-libs/mathlib/Archive.* \
       /opt/lean-libs/mathlib/Counterexamples /opt/lean-libs/mathlib/Counterexamples.* \
       /opt/lean-libs/mathlib/MathlibTest /opt/lean-libs/mathlib/Cache /opt/lean-libs/mathlib/Cache.*; \
-    chmod -R a+rX /opt/lean-libs
-
-# The cache holds compiled files nothing else verifies, so the build refuses any other tree.
-RUN set -eu; \
+    chmod -R a+rX /opt/lean-libs; \
     found=$(python3 /project/digest.py /opt/lean-libs); \
-    [ "$found" = "$LIBS_SHA256" ] || { echo "compiled libraries hash to $found, not $LIBS_SHA256" >&2; exit 1; }
+    [ "$found" = "$LIBS_SHA256" ] || { echo "compiled libraries hash to $found, not $LIBS_SHA256" >&2; exit 1; }; \
+    chmod -R go-w /opt/lean-libs
 
 FROM export AS bare
 
@@ -78,12 +78,12 @@ RUN pip install --no-cache-dir pytest==9.2.0 claude-agent-sdk==0.2.189 \
 COPY --from=fetch /opt/lean /opt/lean
 COPY --from=fetch /opt/lean-libs /opt/lean-libs
 COPY relay-lean /opt/relay-lean
+RUN chmod -R go-w /opt/relay-lean
 COPY --from=fetch /build/relay-export /opt/relay-lean/native/relay-export
 RUN ln -s /opt/relay-lean/bin/lean /usr/local/bin/lean \
     && ln -s /opt/relay-lean/bin/lean /usr/local/bin/leanexport \
     && ln -s /opt/relay-lean/bin/lean /usr/local/bin/relay-export \
-    && ln -s /opt/relay-lean/compile_project.py /usr/local/bin/relay-lean-compile \
-    && chmod -R go-w /opt
+    && ln -s /opt/relay-lean/compile_project.py /usr/local/bin/relay-lean-compile
 
 USER sandbox
 WORKDIR /work

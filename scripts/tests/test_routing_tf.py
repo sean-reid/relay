@@ -13,14 +13,14 @@ def test_the_api_role_reads_exactly_the_one_parameter_and_decrypts_through_ssm()
         "DecryptParametersWithTheDefaultKey": {"kms:Decrypt"},
     }
     assert resources(parts["ReadTheRoutingKey"]) == (
-        '["arn:${data.aws_partition.routing.partition}:ssm:${var.region}:'
+        '["arn:${data.aws_partition.routing.partition}:ssm:${local.region}:'
         '${data.aws_caller_identity.routing.account_id}:parameter${local.routing_key_parameter}"]'
     )
     assert f'routing_key_parameter = "{PARAMETER}"' in ALL
     kms = parts["DecryptParametersWithTheDefaultKey"]
     assert resources(kms) == "[data.aws_kms_alias.routing_ssm.target_key_arn]"
     assert 'variable = "kms:ViaService"' in kms
-    assert 'values   = ["ssm.${var.region}.amazonaws.com"]' in kms
+    assert 'values   = ["ssm.${local.region}.amazonaws.com"]' in kms
     assert "*" not in policy
 
 

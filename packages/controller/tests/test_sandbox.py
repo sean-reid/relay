@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import signal
@@ -8,7 +9,8 @@ import time
 from pathlib import Path
 
 import pytest
-from sandbox_fixtures import OWN, Run, leftovers, session_env, snapshot
+from sandbox_fixtures import OWN, Run, leftovers, remove_leftovers, session_env, snapshot
+from stop_support import stacks_env, wait_for_exit
 
 from relay_controller.container import DockerSandbox, RefusedError, SandboxError
 from relay_controller.dockerio import docker
@@ -286,7 +288,7 @@ def test_interrupting_the_controller_removes_everything(
             str(tmp_path / "log"),
         ],
         start_new_session=True,
-        env={**os.environ, **session_env()},
+        env={**os.environ, **session_env(), **stacks_env(tmp_path / "controller")},
     )
     try:
         deadline = time.monotonic() + 60
@@ -298,8 +300,11 @@ def test_interrupting_the_controller_removes_everything(
         else:
             pytest.fail("the sandbox never started")
         os.killpg(child.pid, signal.SIGINT)
-        child.wait(timeout=60)
+        wait_for_exit(child, 60, log=tmp_path / "controller")
+        assert leftovers() == []
     finally:
         if child.poll() is None:
-            child.kill()
-    assert leftovers() == []
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
+        remove_leftovers()

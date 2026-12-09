@@ -5,25 +5,22 @@ The earlier install is made by the earlier code itself, unpacked from the base b
 beside this one, so nothing about its shape is assumed."""
 
 import dataclasses
-import io
 import json
 import os
-import shutil
-import subprocess
-import tarfile
 from pathlib import Path
 from typing import Any
 
 import pytest
+from plan_base import unpack
 
 from aws_sandbox import REGION, Sandbox, make_sandbox
-from relay_cloud import bucket, build
+from relay_cloud import bucket
 from relay_cloud.checkout import find
 from stand_in_world import ACCOUNT, Moto, Released, Terminal, require_programs, run_with_yes
 
 pytestmark = pytest.mark.tofu
 
-BASE = os.environ.get("RELAY_PLAN_BASE", "abba392d46eb863c4588657a5e827b3b53d823ca")
+BASE = os.environ.get("RELAY_UPGRADE_BASE", "abba392d46eb863c4588657a5e827b3b53d823ca")
 STATE_BUCKET = bucket.name_for(ACCOUNT, REGION, "relay")
 OLD_ARGS = [
     "--profile",
@@ -46,30 +43,7 @@ class Upgrade:
 
 
 def unpack_base(root: Path, destination: Path) -> Released:
-    try:
-        archive = subprocess.run(
-            ["git", "-C", str(root), "archive", BASE],
-            capture_output=True,
-            check=True,
-            timeout=120,
-        ).stdout
-    except subprocess.CalledProcessError:
-        if os.environ.get("RELAY_REQUIRE_TOFU") == "1":
-            pytest.fail(f"{BASE} is not in this checkout, so there is no earlier version to run")
-        pytest.skip(f"{BASE} is not in this checkout")
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        tar.extractall(destination, filter="data")
-    subprocess.run(["git", "init", "-q"], cwd=destination, check=True)
-    subprocess.run(["git", "add", "-A"], cwd=destination, check=True)
-    (destination / "dist").mkdir()
-    shutil.copy2(
-        build.package_api(root, os.environ, reuse=True), destination / "dist" / "relay-api.zip"
-    )
-    (destination / "dashboard" / "dist").symlink_to(
-        build.build_dashboard(root, os.environ, reuse=True)
-    )
-    main = destination / "packages" / "cloud" / "tests" / "support" / "stand_in_main.py"
-    return Released(main, {"PYTHONPATH": str(destination / "packages" / "cloud" / "src")})
+    return unpack(root, destination, BASE)
 
 
 def inventory(moto: Moto) -> dict[str, Any]:

@@ -124,9 +124,11 @@ class Moto:
                     lifecycle.beat(Beat(at=at, host=instance["InstanceId"], started_at=at, cycle=0))
                     self._beaten.add(mark)
 
-    def hold(self, action: str) -> None:
-        """Hold every call of service:Action until release."""
-        (self.control / f"hold-{action}").touch()
+    def hold(self, action: str, spare_key: str = "") -> None:
+        """Hold every call of service:Action until release, except the calls that carry the
+        access key `spare_key`, which is how a second profile's calls go through."""
+        (self.control / f"held-{action}").unlink(missing_ok=True)
+        (self.control / f"hold-{action}").write_text(spare_key)
 
     def wait_held(self, action: str, seconds: float = 300) -> None:
         deadline = time.monotonic() + seconds
@@ -141,10 +143,15 @@ class Moto:
         if abandon:
             (self.control / f"abandon-{action}").touch()
         (self.control / f"hold-{action}").unlink(missing_ok=True)
+        (self.control / f"held-{action}").unlink(missing_ok=True)
 
     def drop(self, action: str) -> None:
         """Do every call of service:Action and close the connection without the answer."""
         (self.control / f"drop-{action}").touch()
+
+    def drop_once(self, action: str) -> None:
+        """Do the next call of service:Action and close the connection without the answer."""
+        (self.control / f"dropone-{action}").touch()
 
     def undrop(self, action: str) -> None:
         (self.control / f"drop-{action}").unlink(missing_ok=True)
@@ -180,6 +187,27 @@ class Moto:
         worker use their own access key and are not the command's."""
         return [c for c in self.calls() if is_write(c) and c.get("key") != WORKER_KEY]
 
+    def set_answer(self, function: str, body: str | None) -> None:
+        """What an invoke of the function answers, as the stand-in cannot run its code. Without
+        one, the token function's refusal for a run that does not exist."""
+        path = self.control / f"answer-{function}"
+        if body is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(body)
+
+    def drop_parts(self, *numbers: int) -> None:
+        """Each of these upload parts loses its answer once, so the client sends it again."""
+        (self.control / "dropparts").write_text(",".join(str(n) for n in numbers))
+
+    def make_unreadable(self, text: str | None) -> None:
+        """Every GET of a path that holds `text` fails with a server error until None is given."""
+        path = self.control / "unreadable"
+        if text is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(text)
+
     def deny(self, action: str) -> None:
         """Answer every call of service:Action as a profile that may not make it."""
         (self.control / f"deny-{action}").touch()
@@ -187,21 +215,34 @@ class Moto:
     def allow(self, action: str) -> None:
         (self.control / f"deny-{action}").unlink(missing_ok=True)
 
+    def refuse_settings(self, action: str) -> None:
+        """Answer every call of service:Action with InvalidParameterException."""
+        (self.control / f"invalid-{action}").touch()
+
+    def accept_settings(self, action: str) -> None:
+        (self.control / f"invalid-{action}").unlink(missing_ok=True)
+
     def reset(self) -> None:
         self.beats = True
         self.forget_calls()
+        for path in self.control.glob("answer-*"):
+            path.unlink()
         for path in self.control.glob("confirmed-*"):
             path.unlink()
         self._beaten.clear()
-        for name in ("quota", "quota-applied"):
+        for name in ("quota", "quota-applied", "dropparts", "unreadable"):
             (self.control / name).unlink(missing_ok=True)
         for path in self.control.glob("hold-*"):
             path.unlink()
         for path in self.control.glob("deny-*"):
             path.unlink()
+        for path in self.control.glob("invalid-*"):
+            path.unlink()
         for path in self.control.glob("held-*"):
             path.unlink()
         for path in self.control.glob("drop-*"):
+            path.unlink()
+        for path in self.control.glob("dropone-*"):
             path.unlink()
         for path in self.control.glob("abandon-*"):
             path.unlink()
@@ -226,7 +267,7 @@ class Moto:
 
 
 WORKER_KEY = "stand-in-worker"
-READS = re.compile(r"^(Get|Describe|List|Head|BatchGet|TransactGet|Query|Scan)")
+READS = re.compile(r"^(Get|Describe|List|Head|BatchGet|TransactGet|AdminGet|Query|Scan|Invoke)")
 
 
 def is_write(call: dict[str, str]) -> bool:
@@ -252,11 +293,11 @@ class Result:
     output: str
 
 
-def _take_terminal() -> None:
+def _take_terminal(fd: int = 0) -> None:
     """Make the pseudo-terminal the child's controlling terminal, so Ctrl-C reaches it as it would
     from a shell."""
     os.setsid()
-    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    fcntl.ioctl(fd, termios.TIOCSCTTY, 0)
 
 
 def _descendants(pid: int) -> list[int]:
@@ -306,7 +347,10 @@ class Terminal:
         released: Released | None = None,
         command: str = "up",
         argv: list[str] | None = None,
+        stdin_text: str | None = None,
     ) -> None:
+        """`stdin_text` is what a pipe gives the command on its standard input, while the
+        terminal is still its own, as in `output | relay-cloud finish --outputs -`."""
         assert_sandboxed(sandbox)
         master, slave = pty.openpty()
         self.master = master
@@ -315,14 +359,18 @@ class Terminal:
         self.process = subprocess.Popen(
             argv
             or [sys.executable, str(main), sandbox.endpoint, stop_after or "-", command, *args],
-            stdin=slave,
+            stdin=slave if stdin_text is None else subprocess.PIPE,
             stdout=slave,
             stderr=slave,
             env={**sandbox.env, **(released.env if released else {})},
             close_fds=True,
-            preexec_fn=_take_terminal,
+            preexec_fn=lambda: _take_terminal(0 if stdin_text is None else 1),
         )
         os.close(slave)
+        if stdin_text is not None:
+            assert self.process.stdin is not None
+            self.process.stdin.write(stdin_text.encode())
+            self.process.stdin.close()
         self._changed = time.monotonic()
         self._answered = 0
         OPEN.append(self)
@@ -431,8 +479,9 @@ def run_with_yes(
     answer: str = "yes",
     *,
     released: Released | None = None,
+    command: str = "up",
 ) -> Result:
-    terminal = Terminal(sandbox, args, stop_after, released=released)
+    terminal = Terminal(sandbox, args, stop_after, released=released, command=command)
     try:
         terminal.wait_for("Type yes to go ahead")
     except AssertionError:
@@ -464,7 +513,7 @@ def in_flight(output: str) -> set[str]:
     applying = output.partition("Applying the plan.")[2]
     started = set(re.findall(r"^\s*(\S+): Creating\.\.\.", applying, re.MULTILINE))
     done = set(re.findall(r"^\s*(\S+): Creation complete", applying, re.MULTILINE))
-    return started - done
+    return {address.removeprefix("module.relay.") for address in started - done}
 
 
 def wait_until_only_held_creates_remain(

@@ -27,7 +27,7 @@ from relay_cloud.tofu import Tofu
 
 FAKE = """#!/bin/bash
 log="$FAKE_LOG"
-trap 'echo int >> "$log"; if [ "$FAKE_EXIT_ON_INT" = 1 ]; then exit 130; fi' INT
+trap 'echo int >> "$log"; if [ "$(grep -c int "$log")" = "$FAKE_EXIT_ON_INT" ]; then exit 130; fi' INT
 trap 'echo end >> "$log"' EXIT
 echo "own $$ $(ps -o pgid= -p $$ | tr -d ' ')" >> "$log"
 for i in $(seq 1 "${FAKE_LINES:-30}"); do
@@ -315,7 +315,10 @@ def test_two_ctrl_c_back_to_back_send_the_child_exactly_one_interrupt(
     assert screen.text.count("Stopping OpenTofu now") == 1
 
 
-def test_the_third_ctrl_c_forces_an_apply(tmp_path: Path, screen: Screen) -> None:
+def test_the_third_ctrl_c_forces_an_apply(
+    tmp_path: Path, screen: Screen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(supervise, "FORCE_AGAIN_SECONDS", 600.0)
     child = Child(tmp_path)
     with pytest.raises(KeyboardInterrupt):
         run(screen, child.runner(hook=at("line", *[signal.SIGINT] * 3)), apply=True)
@@ -323,9 +326,39 @@ def test_the_third_ctrl_c_forces_an_apply(tmp_path: Path, screen: Screen) -> Non
     assert "end" in child.seen()
 
 
-def test_two_ctrl_c_back_to_back_on_a_plan_stop_it_and_force_it(
-    tmp_path: Path, screen: Screen
+@pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError])
+def test_a_forced_stop_works_when_both_interrupts_reach_a_busy_child_as_one(
+    tmp_path: Path, screen: Screen, error: type[BaseException]
 ) -> None:
+    """Also when something unexpected is raised in the loop after the stop was forced."""
+    child = Child(tmp_path, FAKE_EXIT_ON_INT="2", FAKE_LINES="1000")
+
+    def wake() -> None:
+        while len(child.sent) < 2:
+            time.sleep(0.01)
+        os.kill(child.process.pid, signal.SIGCONT)
+
+    def hook(reached: str) -> None:
+        if reached == "line" and not child.sent and not waker.is_alive():
+            os.kill(child.process.pid, signal.SIGSTOP)
+            waker.start()
+            fire(*[signal.SIGINT] * 3)
+        elif reached == "line" and len(child.sent) == 2 and error is RuntimeError:
+            raise RuntimeError("unexpected")
+
+    waker = threading.Thread(target=wake, daemon=True)
+    with pytest.raises(error):
+        run(screen, child.runner(hook=hook), apply=True)
+    assert child.code() == 130
+    assert child.ints() == 2
+    assert len(child.sent) >= 3
+    assert "finished" not in child.seen()
+
+
+def test_two_ctrl_c_back_to_back_on_a_plan_stop_it_and_force_it(
+    tmp_path: Path, screen: Screen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(supervise, "FORCE_AGAIN_SECONDS", 600.0)
     child = Child(tmp_path)
     with pytest.raises(KeyboardInterrupt):
         run(screen, child.runner(hook=at("line", signal.SIGINT, signal.SIGINT)), apply=False)

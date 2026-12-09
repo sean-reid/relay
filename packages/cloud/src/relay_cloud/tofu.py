@@ -30,11 +30,19 @@ COLLISION = re.compile(
 PROVIDER_OVERRIDE = "relay_cloud_provider_override.tf"
 BACKEND_OVERRIDE = "relay_cloud_backend_override.tf"
 PROGRESS = re.compile(
-    r": (Creating|Modifying|Destroying)\.\.\.|: (Creation|Modifications) complete"
+    r": (Creating|Modifying|Destroying)\.\.\.|: (Creation|Modifications|Destruction) complete"
 )
 
 
-def provider_override(account: str, stand_in: StandIn | None, aliases: tuple[str, ...] = ()) -> str:
+def provider_override(
+    account: str,
+    stand_in: StandIn | None,
+    aliases: tuple[str, ...] = (),
+    regions: Mapping[str, str] | None = None,
+) -> str:
+    """The account pin for every aws provider block. With `regions`, which maps an alias (the
+    empty string for the default provider) to its region, each block names its region too, for a
+    configuration that has no provider blocks of its own."""
     lines = [f'  allowed_account_ids = ["{account}"]']
     if stand_in is not None:
         lines += [
@@ -43,10 +51,13 @@ def provider_override(account: str, stand_in: StandIn | None, aliases: tuple[str
             "  skip_metadata_api_check     = true",
             "  max_retries                 = 2",
         ]
-    body = "\n".join(lines) + "\n}\n"
-    blocks = ['provider "aws" {\n' + body]
-    blocks += [f'provider "aws" {{\n  alias = "{alias}"\n' + body for alias in aliases]
-    return "\n".join(blocks)
+
+    def block(alias: str) -> str:
+        head = f'  alias = "{alias}"\n' if alias else ""
+        where = f'  region = "{regions[alias]}"\n' if regions is not None else ""
+        return 'provider "aws" {\n' + head + where + "\n".join(lines) + "\n}\n"
+
+    return "\n".join(block(alias) for alias in ("", *aliases))
 
 
 def _blocks(text: str) -> list[str]:
@@ -119,13 +130,25 @@ def _pin(destination: Path, account: str, stand_in: StandIn | None) -> None:
 
 
 def prepare(
-    root: Path, relative: str, destination: Path, account: str, stand_in: StandIn | None
+    root: Path,
+    relative: str,
+    destination: Path,
+    account: str,
+    stand_in: StandIn | None,
+    modules: tuple[str, ...] = (),
 ) -> None:
-    """A fresh private copy of an infra directory's tracked files, pinned to the account."""
+    """A fresh private copy of an infra directory's tracked files, pinned to the account. Each
+    module it calls is copied beside it, under the module's own directory name."""
     if destination.exists():
         shutil.rmtree(destination)
     destination.mkdir(mode=0o700, parents=True)
     _copy_tracked(root, relative, destination)
+    for module in modules:
+        beside = destination.parent / Path(module).name
+        if beside.exists():
+            shutil.rmtree(beside)
+        beside.mkdir(mode=0o700)
+        _copy_tracked(root, module, beside)
     _pin(destination, account, stand_in)
 
 
@@ -177,7 +200,7 @@ class Tofu:
         parts.append(f"tofu -chdir={shlex.quote(str(self.workdir))} force-unlock {lock}")
         return " ".join(parts)
 
-    def _failure(self, what: str, text: str) -> CloudError:
+    def _failure(self, what: str, text: str, *, mode: str = "make") -> CloudError:
         if "Error acquiring the state lock" in text:
             return CloudError(
                 f"Another run holds the state lock while I was {what}. If one is still going, "
@@ -201,6 +224,17 @@ class Tofu:
                 " AWS has not yet verified this account for CloudFront, which new accounts "
                 "often wait on. Ask AWS Support to enable it, then run me again."
             )
+        if mode == "read":
+            return CloudError(
+                f"OpenTofu failed while {what}: {reasons}.{hint} This step changes nothing. Fix "
+                "the cause and run me again."
+            )
+        if mode == "remove":
+            return CloudError(
+                f"OpenTofu failed while {what}: {reasons}.{hint} Whatever it already removed is "
+                "gone, and the state records that. Fix the cause and run me again; I'll plan "
+                "what is left."
+            )
         return CloudError(
             f"OpenTofu failed while {what}: {reasons}.{hint} Whatever it already created "
             f"stays. {HALF_MADE} Fix the cause and run me again."
@@ -214,6 +248,7 @@ class Tofu:
         seconds: int,
         progress: bool = False,
         safe_to_stop: bool = True,
+        mode: str = "make",
     ) -> str:
         """Runs tofu to its own end. Only a step that changes nothing may be stopped, and none is
         ever killed except when it has run far past its time."""
@@ -227,6 +262,7 @@ class Tofu:
             progress=(lambda line: bool(PROGRESS.search(line))) if progress else None,
             hook=self.hook,
             popen=self.popen,
+            removing=mode == "remove",
         )
         if done.asked:
             raise Terminated(done.asked[0])
@@ -238,7 +274,7 @@ class Tofu:
                 "Run me again and I'll carry on from where it got to."
             )
         if done.returncode:
-            raise self._failure(what, done.text)
+            raise self._failure(what, done.text, mode=mode)
         return done.text
 
     def _json(self, args: list[str], *, what: str) -> Any:
@@ -282,6 +318,22 @@ class Tofu:
             seconds=APPLY_SECONDS,
             progress=True,
             safe_to_stop=False,
+        )
+
+    def destroy_plan(self, out: Path, *, what: str) -> dict[str, Any]:
+        """The plan that deletes everything the state holds, as `tofu show -json` prints it."""
+        args = ["plan", "-destroy", "-input=false", "-no-color", f"-out={out}"]
+        self._run(args, what=what, seconds=PLAN_SECONDS, mode="read")
+        return dict(self._json(["show", "-json", str(out)], what="reading the plan"))
+
+    def destroy(self, plan: Path, *, what: str) -> None:
+        self._run(
+            ["apply", "-input=false", "-no-color", str(plan)],
+            what=what,
+            seconds=APPLY_SECONDS,
+            progress=True,
+            safe_to_stop=False,
+            mode="remove",
         )
 
     def untaint(self, address: str) -> None:

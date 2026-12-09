@@ -29,20 +29,76 @@ class Settings:
     format: int = 1
 
 
-def read(s3: Any, bucket: str, account: str) -> Settings | None:
+def get_json(s3: Any, bucket: str, key: str, account: str) -> Any | None:
+    """The JSON document at the key, or None when there is none."""
     try:
-        body = s3.get_object(Bucket=bucket, Key=KEY, ExpectedBucketOwner=account)["Body"].read()
+        body = s3.get_object(Bucket=bucket, Key=key, ExpectedBucketOwner=account)["Body"].read()
     except ClientError as error:
-        if error.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
+        if error.response.get("Error", {}).get("Code") in ("NoSuchKey", "NoSuchBucket", "404"):
             return None
         raise CloudError(
-            f"I couldn't read {KEY} from {bucket}. Check the profile's S3 access."
+            f"I couldn't read {key} from {bucket}. Check the profile's S3 access."
         ) from None
     except BotoCoreError:
-        raise CloudError(f"I couldn't reach S3 to read {KEY} from {bucket}.") from None
+        raise CloudError(f"I couldn't reach S3 to read {key} from {bucket}.") from None
     try:
-        return Settings(**json.loads(body))
-    except (ValueError, TypeError):
+        document = json.loads(body)
+    except ValueError:
+        document = None
+    if not isinstance(document, dict):
+        raise CloudError(
+            f"{key} in {bucket} is not something I wrote. I changed nothing. "
+            "Look at it, and remove it if it is stale."
+        )
+    return document
+
+
+class AlreadyThereError(Exception):
+    """The document was written first by someone else."""
+
+
+def put_json(
+    s3: Any,
+    bucket: str,
+    key: str,
+    account: str,
+    document: dict[str, Any],
+    *,
+    only_new: bool = False,
+) -> None:
+    body = json.dumps(document, indent=2, sort_keys=True).encode() + b"\n"
+    options = {"IfNoneMatch": "*"} if only_new else {}
+    try:
+        s3.put_object(
+            Bucket=bucket,
+            Key=key,
+            Body=body,
+            ContentType="application/json",
+            ExpectedBucketOwner=account,
+            **options,
+        )
+    except ClientError as error:
+        if only_new and error.response.get("Error", {}).get("Code") in (
+            "PreconditionFailed",
+            "ConditionalRequestConflict",
+        ):
+            raise AlreadyThereError from None
+        raise CloudError(
+            f"I couldn't write {key} to {bucket}. Check the profile's S3 access and run me again."
+        ) from None
+    except BotoCoreError:
+        raise CloudError(
+            f"I couldn't write {key} to {bucket}. Check the profile's S3 access and run me again."
+        ) from None
+
+
+def read(s3: Any, bucket: str, account: str) -> Settings | None:
+    found = get_json(s3, bucket, KEY, account)
+    if found is None:
+        return None
+    try:
+        return Settings(**found)
+    except TypeError:
         raise CloudError(
             f"{KEY} in {bucket} is not something I wrote. I changed nothing. "
             "Look at it, and remove it if it is stale."
@@ -50,19 +106,7 @@ def read(s3: Any, bucket: str, account: str) -> Settings | None:
 
 
 def write(s3: Any, bucket: str, settings: Settings) -> None:
-    body = json.dumps(asdict(settings), indent=2, sort_keys=True).encode() + b"\n"
-    try:
-        s3.put_object(
-            Bucket=bucket,
-            Key=KEY,
-            Body=body,
-            ContentType="application/json",
-            ExpectedBucketOwner=settings.account,
-        )
-    except (ClientError, BotoCoreError):
-        raise CloudError(
-            f"I couldn't write {KEY} to {bucket}. Check the profile's S3 access and run me again."
-        ) from None
+    put_json(s3, bucket, KEY, settings.account, asdict(settings))
 
 
 def state_text(s3: Any, bucket: str, account: str) -> str | None:

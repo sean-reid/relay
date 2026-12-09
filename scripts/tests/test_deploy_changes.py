@@ -35,6 +35,7 @@ NONE = {"dashboard": False, "api": False}
         (["packages/worker/src/relay_worker/loop.py"], NONE),
         (["packages/cli/src/relay_cli/main.py", "images/x"], NONE),
         (["infra/platform/api.tf"], NONE),
+        (["infra/relay/api.tf"], NONE),
         (["dashboard/a.ts", "packages/api/b.py"], {"dashboard": True, "api": True}),
     ],
 )

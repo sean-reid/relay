@@ -49,7 +49,7 @@ def test_a_table_created_in_aws_but_never_recorded_is_named_and_left_alone(
     moto.drop("dynamodb:CreateTable")
     failed = run_with_yes(sandbox, ARGS)
     assert failed.code == 1, failed.output[-3000:]
-    assert TABLE not in states.tainted(platform_state(moto))
+    assert TABLE not in states.tainted_names(platform_state(moto))
     assert ("aws_dynamodb_table", "relay-main") not in existing.recorded(platform_state(moto))
     assert moto.client("dynamodb").list_tables()["TableNames"] == ["relay-main"]
     moto.undrop("dynamodb:CreateTable")

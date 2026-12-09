@@ -11,25 +11,30 @@ from relay_cloud import (
     bucket,
     build,
     checkout,
+    commits,
     envfile,
     existing,
     github_step,
     identity,
     login,
+    next_steps,
     plans,
     preview,
     prompts,
     provider_key,
+    removal,
     republish,
     screen,
     settings,
     signals,
+    stack_owner,
     tools,
     worker_step,
 )
 from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
 from relay_cloud.errors import CloudError
 from relay_cloud.layout import Layout, home_directory
+from relay_cloud.parts import API, BROKER
 from relay_cloud.plans import Plan
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
@@ -85,6 +90,13 @@ def _settle_bucket(run: Run, saved: Path | None, previewed: Plan, left: list[str
     bucket.require_safe(state)
 
 
+def _move_addresses(run: Run) -> None:
+    say(preview.MOVES_SAID)
+    preview.apply_moves(run)
+    _stop(run, "moves")
+    say(preview.MOVES_DONE)
+
+
 def _apply_platform(
     run: Run,
     s3: Any,
@@ -95,10 +107,11 @@ def _apply_platform(
     left: list[str],
 ) -> dict[str, Any]:
     package, broker = packages
-    say("Uploading the API package and the token function's package.")
-    key, version = artifacts.upload(s3, run.bucket, package, run.account)
+    stack_owner.claim(s3, run.bucket, run.account, stack_owner.UP, "up")
+    patient = run.connection.client("s3", patient=True)
+    key, version = artifacts.upload(patient, run.bucket, package, run.account)
     broker_key, broker_version = artifacts.upload(
-        s3, run.bucket, broker, run.account, name="relay-broker"
+        patient, run.bucket, broker, run.account, name="relay-broker"
     )
     _stop(run, "packages")
     worker = run.worker
@@ -218,7 +231,20 @@ def _env_line(run: Run, extra: Any) -> str | None:
     return f"Settings file: write {path}."
 
 
-def _answers(options: Options, stored: settings.Settings | None) -> tuple[str, str]:
+def _prefix(options: Options) -> str:
+    return prompts.ask(
+        "Name prefix",
+        "--name-prefix",
+        prompts.PREFIX,
+        "3 to 12 lowercase letters, digits or hyphens, starting with a letter, "
+        "without aws, amazon or cognito in it",
+        given=options.name_prefix,
+    )
+
+
+def _answers(options: Options, stored: Any) -> tuple[str, str]:
+    """The email and month limit, from the flags, else what an earlier run stored (anything with
+    owner_email and month_limit_usd), else a question."""
     email = prompts.ask(
         "Your email address",
         "--email",
@@ -237,6 +263,37 @@ def _answers(options: Options, stored: settings.Settings | None) -> tuple[str, s
     return email, limit
 
 
+def _cancelled_removal(s3: Any, name: str, account: str, exists: bool) -> removal.Held | None:
+    """A removal that was cancelled is set right by this run, which then deletes its marker. One
+    that was not, or whose marker can't be read, stops the run."""
+    if not exists or not settings.removal_started(s3, name, account):
+        return None
+    try:
+        held = removal.read_held(s3, name, account)
+    except CloudError:
+        held = None
+    if held is not None and held.marker.cancelled_at and not held.marker.deleting_since:
+        return held
+    raise CloudError(
+        f"A removal of this install is half done in account {account}. I changed nothing. "
+        f"{removal.way_on(held.marker if held else None)} Then I can set it up again."
+    )
+
+
+def _clear_marker(s3: Any, name: str, account: str, held: removal.Held | None) -> None:
+    """Deletes the marker of a cancelled removal once the apply has worked."""
+    if held is None:
+        return
+    try:
+        removal.remove(s3, name, account, held)
+    except removal.MarkerChanged:
+        raise CloudError(
+            "The platform is set up again, but a removal was started again while I was working, "
+            "so I left its marker. Run `uv run relay-cloud status`."
+        ) from None
+    say("The cancelled removal's marker is deleted.")
+
+
 def up(
     options: Options,
     *,
@@ -248,15 +305,22 @@ def up(
         options, app=github_step.check(options.app, interactive=prompts.interactive())
     )
     if environ is None:
-        environ = dict(os.environ)
-        if options.provider_key_env:
-            os.environ.pop(options.provider_key_env, None)
+        environ = take_key_out_of_the_environment(options.provider_key_env)
     previous = os.umask(0o077)
     try:
         with signals.ending_on_hangup():
             return _up(options, stand_in, environ, base or home_directory())
     finally:
         os.umask(previous)
+
+
+def take_key_out_of_the_environment(variable: str | None) -> dict[str, str]:
+    """The environment as it was, for reading the key from; the process itself no longer has the
+    variable, so nothing it starts can inherit it."""
+    environ = dict(os.environ)
+    if variable:
+        os.environ.pop(variable, None)
+    return environ
 
 
 def without_variable(environ: Mapping[str, str], name: str | None) -> dict[str, str]:
@@ -274,24 +338,20 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     tools.check_tofu(root, plain)
     if not (stand_in and stand_in.allow_dirty_checkout):
         checkout.require_clean(root, plain)
-    prefix = prompts.ask(
-        "Name prefix",
-        "--name-prefix",
-        prompts.PREFIX,
-        "3 to 12 lowercase letters, digits or hyphens, starting with a letter, "
-        "without aws, amazon or cognito in it",
-        given=options.name_prefix,
-    )
+    prefix = _prefix(options)
     connection = Connection(options.profile, _region(options, environ), stand_in)
     who = identity.resolve(connection)
     s3 = connection.client("s3")
     name = bucket.name_for(who.account, connection.region, prefix)
     state = bucket.inspect(s3, name, who.account)
+    cancelled = _cancelled_removal(s3, name, who.account, state.exists)
     layout = Layout.for_target(base, who.account, connection.region, prefix)
     layout.create()
     resuming = state.exists and (layout.root / "bootstrap" / "terraform.tfstate").exists()
     if not resuming:
         bucket.require_safe(state)
+    if state.exists:
+        stack_owner.refuse_if_a_stack_owns(s3, name, who.account, "up")
     stored = settings.read(s3, name, who.account) if state.exists else None
     platform_state = settings.state_text(s3, name, who.account) if state.exists else None
     found = existing.look(connection, prefix)
@@ -335,6 +395,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         if planned is not None:
             plans.refuse_removals(planned)
     plans.refuse_unpublished(platform_plan)
+    moves_only = has_state and not left and platform_plan.empty and bool(platform_plan.moved)
     extra = preview.inspect_existing(run, dist) if has_state else None
     puts = extra.dashboard_puts if extra else sum(f.is_file() for f in dist.rglob("*")) + 1
     missing = extra.user_missing if extra else True
@@ -344,21 +405,56 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     api_stale = plans.goes_live_by_republish(platform_plan) or bool(extra and extra.api_stale)
     if api_stale and extra:
         republish.require_sound(connection, extra.outputs["api_function_name"]["value"])
+    late = (
+        commits.late_in_state(
+            connection,
+            run.bucket,
+            run.account,
+            platform_state,
+            {API: package, BROKER: broker},
+            chosen.head,
+            left,
+        )
+        if platform_state is not None
+        else []
+    )
+    if late and not chosen.kept:
+        raise commits.refuse_adding_a_worker(late, chosen.head)
     only_dashboard = (
         bool(extra) and platform_plan.empty and bucket_idle and not unfinished and secret is None
     )
-    if (
+    rest_quiet = bool(
         platform_plan.empty
         and bucket_idle
         and extra
         and not (puts or missing or stale or unfinished or api_stale or secret)
-    ):
+    )
+    if rest_quiet and moves_only:
+        say(
+            f"\nAccount {who.account}, region {connection.region}, using "
+            f"{options.profile or environ.get('AWS_PROFILE') or 'the default credentials'} "
+            f"({who.caller_arn}).\n\n  {plans.moves_line(platform_plan.moved)}\n\n"
+            "Nothing has been changed in AWS so far."
+        )
+        if not prompts.confirm():
+            say("You didn't type yes, so I changed nothing.")
+            return 1
+        _recheck(run)
+        stack_owner.refuse_if_a_stack_owns(s3, name, who.account, "up")
+        _move_addresses(run)
+        platform_plan = replace(platform_plan, moved=0)
+        moves_only = False
+    if rest_quiet and extra and not platform_plan.moved:
         layout.harden()
         bucket.require_safe(state)
+        if late:
+            say(commits.say_late(late, chosen.head, extra.outputs["dashboard_url"]["value"]))
+            return 1
         if run.stand_in is None:
             login.check_health(extra.outputs["api_url"]["value"])
         env_path = run.base / "env"
         _save_env(run, extra.outputs, missing_note=not env_path.exists())
+        _clear_marker(s3, name, who.account, cancelled)
         say(
             f"Nothing to change: relay is already set up at {extra.outputs['dashboard_url']['value']}"
         )
@@ -370,7 +466,10 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         for line in github_step.closing(app):
             say(line)
         waited = worker_step.wait_for_beat(run, extra.outputs)
+        next_steps.say_next(run, extra.outputs, new_login=False)
         return 130 if not waited else 1 if app.failed else 0
+    if late:
+        say(commits.note_late(late, chosen.head))
     say(
         screen.render(
             screen.Facts(
@@ -404,10 +503,30 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         say("You didn't type yes, so I changed nothing.")
         return 1
     _recheck(run)
+    stack_owner.refuse_if_a_stack_owns(s3, name, who.account, "up")
+    if moves_only:
+        _move_addresses(run)
+        platform_plan = replace(platform_plan, moved=0)
     if bucket_plan is not None:
         _settle_bucket(run, saved, bucket_plan, bucket_left)
     _stop(run, "bucket")
     _recheck(run)
+    record_warning: str | None = None
+    if not only_dashboard:
+        try:
+            if commits.add(
+                connection,
+                run.bucket,
+                run.account,
+                commits.package_hashes({API: package, BROKER: broker}, chosen.head),
+                root=root,
+                env=plain,
+            ):
+                say(commits.DAMAGED_LINE)
+        except CloudError as error:
+            record_warning = (
+                f"{error} The install itself is done. Run `uv run relay-cloud update` to record it."
+            )
     outputs = (
         extra.outputs
         if only_dashboard and extra
@@ -415,6 +534,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
             run, s3, (package, broker), secret, mode == KEY_REPLACE, platform_plan, left
         )
     )
+    _clear_marker(s3, name, who.account, cancelled)
     unpublished: CloudError | None = None
     try:
         worker_step.put_settings_live(run, outputs)
@@ -426,6 +546,8 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     _save_env(run, outputs)
     app = github_step.run_step(run, options.app)
     _finish(run, outputs, new_login=new_login, new_topic=bool(platform_plan.emails()), app=app)
+    if record_warning:
+        say(record_warning)
     if app.stop is not None:
         if unpublished is not None:
             say(str(unpublished))
@@ -438,4 +560,5 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         raise
     if unpublished is not None:
         raise unpublished
+    next_steps.say_next(run, outputs, new_login=new_login)
     return 130 if not waited else 1 if app.failed else 0

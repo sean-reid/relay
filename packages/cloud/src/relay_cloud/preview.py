@@ -86,7 +86,7 @@ def prepare_platform(run: Run, *, real: bool, local_state: str | None = None) ->
     (or the given state, with its tainted marks removed) when not."""
     kind = "platform" if real else "preview"
     directory = run.layout.directory(kind)
-    tofu.prepare(run.root, "infra/platform", directory, run.account, run.stand_in)
+    tofu.prepare(run.root, "infra/platform", directory, run.account, run.stand_in, ("infra/relay",))
     runner = run.tofu(kind)
     if real:
         runner.init(backend_file(run, directory))
@@ -125,6 +125,18 @@ def plan_platform(
     return plans.summarize(shown), left
 
 
+MOVES_SAID = "Updating the addresses in the state. Nothing in AWS changes."
+MOVES_DONE = "The state is up to date."
+
+
+def apply_moves(run: Run) -> None:
+    """Applies the saved preview, which holds nothing but the move of each resource's address
+    into the module, so the state follows the files. It changes nothing in AWS."""
+    run.tofu("platform").apply(
+        run.layout.root / "preview.tfplan", what="bringing the state up to date"
+    )
+
+
 @dataclass(frozen=True)
 class Existing:
     """What a deployment this command already made lacks beyond the platform plan."""
@@ -138,11 +150,16 @@ class Existing:
 
 def inspect_existing(run: Run, dist: Path) -> Existing | None:
     """Reads the finished deployment's outputs, if the state has any, to see what is not done."""
-    runner = run.tofu("platform")
-    outputs = runner.outputs()
+    outputs = run.tofu("platform").outputs()
     needed = ("user_pool_id", "api_url", "auth_url", "dashboard_bucket", "cli_env")
     if not all(name in outputs for name in needed):
         return None
+    return read_outputs(run, outputs, dist)
+
+
+def read_outputs(run: Run, outputs: dict[str, Any], dist: Path) -> Existing:
+    """What a deployment with these outputs still lacks: the login, the dashboard files, the
+    cache clearing and the API's live settings."""
     listing = run.write_json("outputs.json", outputs)
     pool = outputs["user_pool_id"]["value"]
     missing = not login.user_exists(run.connection.client("cognito-idp"), pool, run.email)

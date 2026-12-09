@@ -1,9 +1,15 @@
-"""Put on a child's PYTHONPATH by the tests: label what its sandboxes create with the session.
-The child exits when the labelling did not apply."""
+"""Put on a child's PYTHONPATH by the tests: label what its sandboxes create with the session,
+and write its thread stacks to the file RELAY_TEST_STACKS names on SIGUSR1. The child exits when
+the labelling did not apply."""
 
+import faulthandler
 import os
+import signal
 import sys
 from collections.abc import Mapping
+
+if stacks := os.environ.get("RELAY_TEST_STACKS"):
+    faulthandler.register(signal.SIGUSR1, file=open(stacks, "w"), all_threads=True)  # noqa: SIM115
 
 if label := os.environ.get("RELAY_TEST_LABEL"):
     try:

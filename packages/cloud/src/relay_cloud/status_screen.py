@@ -3,9 +3,10 @@ so, and is never worded as if it were fine."""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
-from relay_cloud.status_read import Machine, Notice, SignedOut, Unread
+from relay_cloud.status_read import Machine, Notice, Ran, SignedOut, Unread
 from relay_cloud.status_read import when as when_of
 
 LABEL = 12
@@ -39,12 +40,14 @@ class Facts:
     newest: str | Unread
     release: str | Unread | None
     behind: tuple[str, int] | Unread | None
+    recorded: dict[str, str | None] | Unread
     dashboard: str | None
     dashboard_present: bool | Unread | None
     notices: list[Notice]
     app: tuple[bool, bool] | Unread
     repositories: str | Unread | None
     spend: Any
+    ran: Ran | Unread | None = None
 
 
 @dataclass(frozen=True)
@@ -167,30 +170,113 @@ def worker_line(facts: Facts) -> Line:
     return Line("Worker", text, bad or machine_bad or signed_out)
 
 
-def _compare(facts: Facts) -> tuple[str, bool]:
-    sha, behind = facts.release, facts.behind
-    if sha is None:
-        return "The worker's release is not set.", True
-    if isinstance(sha, Unread):
-        return f"Couldn't read the worker's release: {sha.why}.", True
-    short = sha[:12]
+UPDATE = "Run `uv run relay-cloud update`."
+LABELS = {
+    "api": "API",
+    "broker": "token function",
+    "lifecycle": "lifecycle function",
+    "notify": "notify function",
+}
+
+
+def _main(behind: tuple[str, int] | Unread | None) -> tuple[str, bool]:
     if isinstance(behind, Unread):
-        return (
-            f"Worker is set to release {short}; couldn't compare it with main ({behind.why}).",
-            True,
-        )
+        return f"couldn't compare it with main ({behind.why})", True
     if behind is None:
-        return f"Worker is set to release {short}, which GitHub's main doesn't have.", True
+        return "which GitHub's main doesn't have", True
     status, count = behind
     if status == "identical":
-        return f"Worker is set to release {short}, level with main.", False
+        return "level with main", False
     if status == "behind":
-        return f"Worker is set to release {short}, {_count(count, 'commit')} behind main.", False
-    return f"Worker is set to release {short}, which GitHub says is {status} against main.", True
+        return f"{_count(count, 'commit')} behind main", False
+    return f"which GitHub says is {status} against main", True
+
+
+def _compare(facts: Facts) -> tuple[str, bool]:
+    """Which commit each function and the worker run, and whether they agree."""
+    found, sha = facts.recorded, facts.release
+    if isinstance(found, Unread):
+        return f"Couldn't read which commit each function runs ({found.why}).", True
+    missing = [LABELS[key] for key in LABELS if key in found and found[key] is None]
+    if missing:
+        who = (
+            f"The {missing[0]}'s commit isn't"
+            if len(missing) == 1
+            else f"The commits of the {' and the '.join(missing)} aren't"
+        )
+        return f"{who} recorded. {UPDATE}", True
+    parts = {LABELS[key]: str(found[key]) for key in LABELS if key in found}
+    if facts.worker_off:
+        pass
+    elif sha is None:
+        return "The worker's release is not set.", True
+    elif isinstance(sha, Unread):
+        return f"Couldn't read the worker's release: {sha.why}.", True
+    else:
+        parts["worker"] = sha
+    if len(set(parts.values())) > 1:
+        shown = ", ".join(f"{name} {commit[:12]}" for name, commit in parts.items())
+        return f"Parts run different commits: {shown}. {UPDATE}", True
+    commit = next(iter(parts.values()))
+    where, bad = _main(facts.behind)
+    if len(parts) == 1:
+        return f"API at {commit[:12]}, {where}.", bad
+    if _other(facts):
+        return f"Every function is at {commit[:12]}, {where}.", bad
+    return f"Every function and the worker's release at {commit[:12]}, {where}.", bad
 
 
 def _count(count: int, noun: str) -> str:
     return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+def _other(facts: Facts) -> bool:
+    ran = facts.ran
+    return (
+        not facts.worker_off
+        and isinstance(ran, Ran)
+        and isinstance(facts.release, str)
+        and ran.release != facts.release
+    )
+
+
+def _took(facts: Facts) -> tuple[str, bool] | None:
+    """What to say about the release the worker's loop last ran when it is not the one set, or
+    could not be read. None when it ran the set one or never ran."""
+    ran, sha, machine = facts.ran, facts.release, facts.machine
+    if facts.worker_off or not isinstance(sha, str):
+        return None
+    if isinstance(ran, Unread):
+        return f"Couldn't read which release the worker last ran ({ran.why}).", True
+    if not isinstance(ran, Ran) or ran.release == sha:
+        return None
+    old, new = ran.release[:12], sha[:12]
+    launched = machine.launched if isinstance(machine, Machine) else None
+    if ran.set_at is None or launched is None or not isinstance(machine, Machine):
+        return (
+            f"The worker last ran {old}, not {new}. I can't tell whether it has started since "
+            f"{new} was set.",
+            False,
+        )
+    if launched < ran.set_at:
+        return f"The worker last ran {old}. It takes {new} at its next start.", False
+    if ran.slept_at >= launched:
+        return (
+            f"The worker still ran {old} the last time it was on, so its update failed. It "
+            "tries again at each start.",
+            True,
+        )
+    if machine.state in ("running", "pending"):
+        return (
+            f"The worker started after {new} was set and has not gone to sleep since, so I "
+            f"can't yet tell whether it took it. It last ran {old}.",
+            False,
+        )
+    return (
+        f"The worker started after {new} was set and turned off without recording which "
+        f"release it ran, so its update may have failed. It last ran {old}.",
+        True,
+    )
 
 
 def versions_line(facts: Facts) -> Line:
@@ -205,10 +291,11 @@ def versions_line(facts: Facts) -> Line:
         else f"The newest release is {facts.newest}."
     )
     bad = isinstance(facts.api_version, Unread) or isinstance(facts.newest, Unread)
-    if facts.worker_off:
-        return Line("Versions", [f"{api} {latest}"], bad)
-    worker, worker_bad = _compare(facts)
-    return Line("Versions", [f"{api} {latest} {worker}"], bad or worker_bad)
+    commits, commits_bad = _compare(facts)
+    took = _took(facts)
+    if took:
+        commits, commits_bad = f"{commits} {took[0]}", commits_bad or took[1]
+    return Line("Versions", [f"{api} {latest} {commits}"], bad or commits_bad)
 
 
 def dashboard_line(facts: Facts) -> Line:
@@ -303,18 +390,32 @@ def _unread_reason(found: Any) -> str:
     return "the API's answer had no total"
 
 
+def dollars(amount: str) -> str:
+    """Whole cents from one cent up, and a plain `less than` below it, so a little spent never
+    reads as nothing."""
+    try:
+        value = Decimal(amount)
+        if 0 < value < Decimal("0.01"):
+            return "less than $0.01"
+        return f"${value.quantize(Decimal('0.01'), ROUND_HALF_UP)}"
+    except InvalidOperation:
+        return f"${amount}"
+
+
 def spend_line(facts: Facts) -> Line:
     spend, limit = facts.spend, facts.month_limit
     if not isinstance(spend, dict) or "settled_usd" not in spend:
         return Line(
             "Spend",
             [
-                f"Couldn't read this month's spend: {_unread_reason(spend)}. The limit is set to ${limit}."
+                f"Couldn't read this month's spend: {_unread_reason(spend)}. The limit is set to {dollars(limit)}."
             ],
             True,
         )
     held = spend.get("held_usd")
-    in_hand = f" (${held} held for work in progress)" if held and held != "0.00" else ""
+    in_hand = (
+        f" ({dollars(held)} held for work in progress)" if held and dollars(held) != "$0.00" else ""
+    )
     cap = spend.get("limit_usd") or limit
     unusable = int(spend.get("unusable") or 0)
     low = (
@@ -322,7 +423,10 @@ def spend_line(facts: Facts) -> Line:
         if unusable
         else ""
     )
-    text = f"${spend['settled_usd']} of ${cap} model spend this month{in_hand}.{low}"
+    text = (
+        f"{dollars(spend['settled_usd'])} of {dollars(str(cap))} model spend this month"
+        f"{in_hand}.{low}"
+    )
     return Line("Spend", [text], bool(unusable))
 
 

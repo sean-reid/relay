@@ -14,7 +14,18 @@ from relay_cloud import build, checkout
 from relay_cloud.aws import without_aws
 from stand_in_world import ACCOUNT, Moto, Result, objects
 
-CONTROL_FILES = ("hold-", "held-", "drop-", "abandon-", "deny-", "confirmed-", "quota")
+CONTROL_FILES = (
+    "hold-",
+    "held-",
+    "drop-",
+    "abandon-",
+    "deny-",
+    "confirmed-",
+    "quota",
+    "answer-",
+    "unreadable",
+    "dropparts",
+)
 STANDARD = "installed"
 _beaten: dict[str, set[tuple[str, str]]] = {}
 _built = False

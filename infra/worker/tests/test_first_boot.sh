@@ -6,7 +6,7 @@ set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 sandbox
 
-SCRIPT=$WORKER_DIR/../platform/first-boot.sh
+SCRIPT=$WORKER_DIR/../relay/first-boot.sh
 RELEASE=0123456789abcdef0123456789abcdef01234567
 VOLUME=vol-0abc123
 export RELAY_FIRST_BOOT_ENV=$T/env RELAY_FIRST_BOOT_DONE=$T/var/done RELAY_FIRST_BOOT_SRC=$T/var/src
@@ -100,7 +100,7 @@ run
 check "a mark that cannot be written re-arms the power-off" test "$(grep -c 'shutdown -P +45' "$CALLS")" -eq 2
 rm -f "$FAKEBIN/touch"
 
-UNIT=$WORKER_DIR/../platform/first-boot.service
+UNIT=$WORKER_DIR/../relay/first-boot.service
 check "the unit arms the power-off itself before the script, and ignores its failure" grep -qx 'ExecStartPre=-/usr/sbin/shutdown -P +45' "$UNIT"
 check "the unit does not run once the setup is marked done" grep -qx 'ConditionPathExists=!/var/lib/relay/first-boot-done' "$UNIT"
 check "the unit's marker is the one the script writes" grep -q 'first-boot-done' "$SCRIPT"

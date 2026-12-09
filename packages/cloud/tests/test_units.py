@@ -413,6 +413,40 @@ def test_a_plan_that_imports_or_moves_is_refused() -> None:
         plans.summarize({"resource_changes": [moved]})
 
 
+def test_the_move_into_the_relay_module_is_not_a_change_and_its_addresses_are_shown_bare() -> None:
+    moved = _entry("module.relay.aws_sns_topic.owner", "aws_sns_topic", ["no-op"])
+    moved["previous_address"] = "aws_sns_topic.owner"
+    updated = _entry("module.relay.aws_s3_bucket.dashboard", "aws_s3_bucket", ["update"])
+    updated["previous_address"] = "aws_s3_bucket.dashboard"
+    plan = plans.summarize({"resource_changes": [moved, updated]})
+    assert plan.changes == {"aws_s3_bucket.dashboard": ("update",)}
+    assert plan.moved == 2
+    old = _entry("module.relay.aws_s3_bucket_lifecycle_configuration.inputs", "t", ["no-op"])
+    old["previous_address"] = 'aws_s3_bucket_lifecycle_configuration.inputs_reports["inputs"]'
+    assert plans.summarize({"resource_changes": [old]}).moved == 1
+    wrong = _entry("module.relay.aws_s3_bucket_lifecycle_configuration.reports", "t", ["no-op"])
+    wrong["previous_address"] = 'aws_s3_bucket_lifecycle_configuration.inputs_reports["inputs"]'
+    with pytest.raises(CloudError, match="imports or moves"):
+        plans.summarize({"resource_changes": [wrong]})
+    elsewhere = _entry("module.relay.aws_sns_topic.owner", "aws_sns_topic", ["no-op"])
+    elsewhere["previous_address"] = "aws_sns_topic.other"
+    with pytest.raises(CloudError, match="imports or moves"):
+        plans.summarize({"resource_changes": [elsewhere]})
+
+
+def test_a_bare_address_and_the_same_one_in_the_module_are_both_kept() -> None:
+    gone = _entry("aws_sns_topic.owner", "aws_sns_topic", ["delete"])
+    made = _entry("module.relay.aws_sns_topic.owner", "aws_sns_topic", ["create"])
+    plan = plans.summarize({"resource_changes": [gone, made]})
+    assert plan.changes == {
+        "aws_sns_topic.owner": ("delete",),
+        "module.relay.aws_sns_topic.owner": ("create",),
+    }
+    assert plan.moved == 0
+    with pytest.raises(CloudError, match="delete or replace 1"):
+        plans.refuse_removals(plan)
+
+
 def test_an_update_is_compared_by_the_values_it_would_set_but_not_the_package_location() -> None:
     def plan(**after: object) -> plans.Plan:
         entry = _entry("aws_lambda_function.api", "aws_lambda_function", ["update"], after=after)
@@ -578,6 +612,26 @@ def test_only_tracked_files_are_copied_into_the_private_infra_directory(tmp_path
         assert 'alias = "east"' in override
 
 
+def test_a_module_the_infra_calls_is_copied_beside_it_and_replaced_each_time(
+    tmp_path: Path,
+) -> None:
+    with isolated_git(tmp_path / "git-home"):
+        (tmp_path / "git-home").mkdir()
+        repo = Repo(tmp_path / "work")
+        repo.root.mkdir()
+        repo.git("init", "--quiet")
+        repo.write("infra/platform/main.tf", 'provider "aws" {\n}\n')
+        repo.write("infra/relay/main.tf", "module\n")
+        repo.commit("first")
+        target = tmp_path / "private" / "platform"
+        prepare(repo.root, "infra/platform", target, "123456789012", None, ("infra/relay",))
+        beside = tmp_path / "private" / "relay"
+        assert [path.name for path in beside.iterdir()] == ["main.tf"]
+        (beside / "stale.tf").write_text("left from a run before\n")
+        prepare(repo.root, "infra/platform", target, "123456789012", None, ("infra/relay",))
+        assert [path.name for path in beside.iterdir()] == ["main.tf"]
+
+
 def _prefix_ok(prefix: str) -> bool:
     return prompts.PREFIX.match(prefix) is not None
 
@@ -597,7 +651,7 @@ def test_an_ordinary_prefix_is_still_accepted() -> None:
 def _resource_types() -> set[str]:
     root = Path(__file__).resolve().parents[3] / "infra"
     found: set[str] = set()
-    for path in [*root.glob("platform/*.tf"), *root.glob("bootstrap/*.tf")]:
+    for path in [*root.glob("relay/*.tf"), *root.glob("bootstrap/*.tf")]:
         found |= set(re.findall(r'^resource "([a-z0-9_]+)"', path.read_text(), re.MULTILINE))
     return found
 

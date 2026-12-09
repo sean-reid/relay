@@ -1,0 +1,124 @@
+"""An install made by `up` from the files before infra/relay, whose addresses have yet to move."""
+
+import dataclasses
+import json
+from typing import Any
+
+import pytest
+from plan_base import base_commit, unpack
+
+from aws_sandbox import REGION, Sandbox, make_sandbox
+from relay_cloud import bucket
+from relay_cloud.checkout import find
+from stand_in_world import ACCOUNT, Moto, objects, require_programs, run_with_yes
+
+ARGS = [
+    "--profile",
+    "stand-in",
+    "--region",
+    REGION,
+    "--email",
+    "owner@example.com",
+    "--month-limit-usd",
+    "5",
+]
+STATE_BUCKET = bucket.name_for(ACCOUNT, REGION, "relay")
+STATE_KEY = "platform/terraform.tfstate"
+NOTICE = "Updating the addresses in the state. Nothing in AWS changes."
+UP_SCREEN = "Addresses: "
+UPDATE_SCREEN = "  Addresses           "
+WRITTEN = {STATE_KEY, f"{STATE_KEY}.tflock"}
+
+
+@dataclasses.dataclass
+class Installed:
+    moto: Moto
+    sandbox: Sandbox
+    ids: dict[str, Any]
+    objects: dict[str, list[tuple[str, str]]]
+    state: str
+
+
+def inventory(moto: Moto) -> dict[str, Any]:
+    """What the install made, by name and id."""
+    lam = moto.client("lambda")
+    return {
+        "buckets": sorted(b["Name"] for b in moto.client("s3").list_buckets()["Buckets"]),
+        "functions": {
+            f["FunctionName"]: (f["FunctionArn"], f["CodeSha256"])
+            for f in lam.list_functions()["Functions"]
+        },
+        "pools": [
+            p["Id"] for p in moto.client("cognito-idp").list_user_pools(MaxResults=10)["UserPools"]
+        ],
+        "tables": moto.client("dynamodb").list_tables()["TableNames"],
+        "distributions": sorted(
+            d["Id"]
+            for d in moto.client("cloudfront").list_distributions()["DistributionList"]["Items"]
+        ),
+        "topics": sorted(t["TopicArn"] for t in moto.client("sns").list_topics()["Topics"]),
+        "instances": sorted(
+            i["InstanceId"]
+            for r in moto.client("ec2").describe_instances()["Reservations"]
+            for i in r["Instances"]
+        ),
+        "volumes": sorted(v["VolumeId"] for v in moto.client("ec2").describe_volumes()["Volumes"]),
+        "roles": sorted(r["RoleName"] for r in moto.client("iam").list_roles()["Roles"]),
+        "parameters": sorted(
+            p["Name"] for p in moto.client("ssm").describe_parameters()["Parameters"]
+        ),
+    }
+
+
+def modules(moto: Moto) -> set[str | None]:
+    body = moto.client("s3").get_object(Bucket=STATE_BUCKET, Key=STATE_KEY)["Body"].read()
+    return {r.get("module") for r in json.loads(body)["resources"] if r["mode"] == "managed"}
+
+
+def install_before_the_module(
+    stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory
+) -> Installed:
+    """An install made by `up` from the files before infra/relay."""
+    require_programs()
+    stand_in_server.reset()
+    iam = stand_in_server.client("iam")
+    iam.create_user(UserName="owner")
+    key = iam.create_access_key(UserName="owner")["AccessKey"]
+    sandbox = make_sandbox(tmp_path_factory.mktemp("moves") / "home", stand_in_server.endpoint)
+    sandbox.use_keys(key["AccessKeyId"], key["SecretAccessKey"])
+    sandbox.env["RELAY_TEST_REUSE_BUILD"] = "1"
+    released = unpack(find(), tmp_path_factory.mktemp("before"), base_commit(find()))
+    old = run_with_yes(sandbox, ARGS, released=released)
+    assert old.code == 0, old.output[-4000:]
+    assert modules(stand_in_server) == {None}
+    state = stand_in_server.client("s3").get_object(Bucket=STATE_BUCKET, Key=STATE_KEY)
+    return Installed(
+        stand_in_server,
+        sandbox,
+        inventory(stand_in_server),
+        objects(stand_in_server),
+        state["Body"].read().decode(),
+    )
+
+
+def restore(installed: Installed) -> None:
+    """The state as the earlier layout left it, with no lock, so a run moves it again."""
+    s3 = installed.moto.client("s3")
+    s3.put_object(Bucket=STATE_BUCKET, Key=STATE_KEY, Body=installed.state.encode())
+    s3.delete_object(Bucket=STATE_BUCKET, Key=f"{STATE_KEY}.tflock")
+    assert modules(installed.moto) == {None}
+
+
+def only_state_written(installed: Installed) -> None:
+    after = objects(installed.moto)
+    assert set(after) == set(installed.objects)
+    for name, before in installed.objects.items():
+        assert set(before) <= set(after[name]), name
+        new = {key for key, _ in set(after[name]) - set(before)}
+        assert new <= (WRITTEN if name == STATE_BUCKET else set()), (name, new)
+    assert inventory(installed.moto) == installed.ids
+
+
+def resources_in_state(moto: Moto) -> int:
+    body = moto.client("s3").get_object(Bucket=STATE_BUCKET, Key=STATE_KEY)["Body"].read()
+    return sum(len(r["instances"]) for r in json.loads(body)["resources"] if r["mode"] == "managed")

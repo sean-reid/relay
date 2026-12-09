@@ -164,3 +164,54 @@ def test_parallel_below_one_is_refused() -> None:
         runner.run([T + "test_up_signals.py"], 0, fake("print(1)", []), lambda: None)
     with pytest.raises(SystemExit):
         runner.main(["--parallel", "0", T + "test_up_signals.py"])
+
+
+def test_every_unit_but_the_registry_ones_installs_providers_from_the_mirror() -> None:
+    record: list[tuple[str, dict[str, str]]] = []
+    units = [T + "test_up_upgrade.py", T + "test_up_install.py", T + "test_up_signals.py"]
+    made: list[Path] = []
+
+    def mirror(folder: Path) -> Path:
+        folder.mkdir()
+        made.append(folder)
+        return folder
+
+    script = "flag = FLAG\nif flag:\n    open(flag, 'w').close()"
+    code = runner.run(units, 3, fake(script, record), lambda: None, poll=0.01, mirror=mirror)
+    assert code == 0
+    by_unit = {unit: env.get("RELAY_TEST_PROVIDER_MIRROR") for unit, env in record}
+    assert by_unit[T + "test_up_install.py"] is None
+    assert by_unit[T + "test_up_upgrade.py"] == str(made[0])
+    assert by_unit[T + "test_up_signals.py"] == str(made[0])
+    assert not made[0].exists()
+
+
+def test_without_a_mirror_the_run_adds_no_variable_for_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("RELAY_TEST_PROVIDER_MIRROR", raising=False)
+    record: list[tuple[str, dict[str, str]]] = []
+    runner.run([T + "test_up_upgrade.py"], 1, fake("print(1)", record), lambda: None, poll=0.01)
+    assert "RELAY_TEST_PROVIDER_MIRROR" not in record[0][1]
+
+
+def test_a_mirror_that_cannot_be_made_fails_the_run_before_any_unit_starts(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    record: list[tuple[str, dict[str, str]]] = []
+
+    def broken(folder: Path) -> Path:
+        raise RuntimeError("could not download")
+
+    code = runner.run(
+        [T + "test_up_upgrade.py"], 1, fake("print(1)", record), lambda: None, mirror=broken
+    )
+    assert code == 1
+    assert record == []
+    assert "no provider mirror, so nothing runs: could not download" in capsys.readouterr().out
+
+
+def test_the_registry_units_are_files_the_cloud_tests_have() -> None:
+    assert runner.REGISTRY
+    assert set(runner.SECONDS) >= runner.REGISTRY
+    assert runner.OWNS_THE_BUILD in runner.REGISTRY

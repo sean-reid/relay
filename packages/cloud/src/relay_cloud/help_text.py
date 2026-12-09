@@ -1,0 +1,66 @@
+"""What `--help` says about each command. The README's list of commands is SUMMARIES."""
+
+from relay_cloud import finish_command
+
+SUMMARIES = {
+    "up": "Set relay up in your AWS account, or check the install that's there.",
+    "status": "Show what relay is doing and whether anything needs you.",
+    "update": "Bring relay in AWS to the commit you have checked out.",
+    "down": "Remove relay from your AWS account, with its run history.",
+    "module": "Get a module block for a Terraform or OpenTofu stack you already have.",
+    "finish": "Finish the setup after your stack has applied that block.",
+}
+
+_DETAILS = {
+    "up": (
+        "It asks a few questions, shows everything it will create and what that costs, and "
+        "changes nothing until you type yes. You get a dashboard, a worker machine that runs "
+        "only when there's work, and a GitHub App that opens the pull requests.",
+        "It sets up the commit you have checked out, which must be on relay's main branch. If "
+        "it stops, run it again and it carries on.",
+    ),
+    "status": (
+        "It changes nothing. Sign in with `agentctl login` first to see the worker and this "
+        "month's spend too.",
+        "Exit code 0: nothing needs you. 3: something needs you, or a line couldn't be read. "
+        "1: no install was found, or AWS couldn't be read.",
+    ),
+    "update": (
+        "Pull relay's main branch first. It shows which parts move from which commit, and "
+        "changes nothing until you type yes. If the worker machine is running, it refuses, and "
+        "you try again later. If it stops halfway, run it again and it carries on.",
+        "For an install in your own Terraform stack, set the commit in the module block and "
+        "apply it first. Then run `update`, and it prints the command with --outputs to use.",
+    ),
+    "down": (
+        "It lists what goes and what stays, and asks for the account number. The run history, "
+        "the stored keys and relay's files on this computer go too. The GitHub App stays on "
+        "GitHub, where only you can delete it.",
+        "If it stops, run it again and it carries on. At the end it looks for anything left in "
+        "AWS and names it.",
+        "For an install in your own Terraform stack, it empties the data and turns off what "
+        "starts the worker, then you take the module block out of your stack and apply. Run it "
+        "again after that and it removes the rest. The first time it needs --outputs, and it "
+        "prints the command that gets it.",
+    ),
+    "module": (
+        "Use it instead of `up` when your own stack should own relay's resources. It asks the "
+        "same questions, shows what the block will create and what that costs, and changes "
+        "nothing until you type yes. Then it stores the API key, uploads relay's code and "
+        "prints the block.",
+        "Paste the block into your stack and apply it as usual. Then run this from the relay "
+        "folder:",
+        finish_command.command(),
+    ),
+    "finish": (
+        "Run it from the relay folder, at the commit the block names. It uploads the dashboard, "
+        "makes your login and sets up the GitHub App. It changes nothing until you type yes, "
+        "and never anything your stack owns. If it stops, run it again and it carries on.",
+        "It needs what your stack's `relay` output says:",
+        finish_command.command(),
+    ),
+}
+
+
+def of(command: str) -> str:
+    return "\n\n".join((SUMMARIES[command], *_DETAILS[command]))

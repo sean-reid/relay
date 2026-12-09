@@ -26,6 +26,8 @@ jobs:
       cloud: ${{ steps.paths.outputs.cloud }}
       pages: ${{ steps.paths.outputs.pages }}
       lean: ${{ steps.paths.outputs.lean }}
+      heavy: ${{ steps.paths.outputs.heavy }}
+      cloud_matrix: ${{ steps.matrix.outputs.cloud_matrix }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,12 +35,22 @@ jobs:
       - id: paths
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          NARROW: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release-please') && '--narrow' || '' }}
         run: |
           if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            git -c core.quotePath=false diff --no-renames --name-only "$BASE" "$GITHUB_SHA" | python3 scripts/ci_changes.py | tee -a "$GITHUB_OUTPUT"
+            git -c core.quotePath=false diff --no-renames --name-only "$BASE" "$GITHUB_SHA" | python3 scripts/ci_changes.py $NARROW | tee -a "$GITHUB_OUTPUT"
           else
-            echo .github/workflows/ci.yml | python3 scripts/ci_changes.py | tee -a "$GITHUB_OUTPUT"
+            echo .github/workflows/ci.yml | python3 scripts/ci_changes.py $NARROW | tee -a "$GITHUB_OUTPUT"
           fi
+      - id: matrix
+        env:
+          HEAVY: ${{ steps.paths.outputs.heavy }}
+        run: |
+          jobs=8
+          if [ "$HEAVY" != true ]; then jobs=11; fi
+          matrix="$(python3 scripts/ci_cloud_tests.py --matrix "$jobs")"
+          test -n "$matrix"
+          echo "cloud_matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   check:
     needs: changes
@@ -97,7 +109,7 @@ jobs:
   container:
     name: container (${{ matrix.shard }})
     needs: changes
-    if: needs.changes.outputs.python == 'true' || needs.changes.outputs.dashboard == 'true'
+    if: needs.changes.outputs.heavy == 'true' || needs.changes.outputs.dashboard == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -186,7 +198,7 @@ jobs:
 
   agent:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -202,7 +214,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        dir: [infra/bootstrap, infra/platform]
+        dir: [infra/bootstrap, infra/relay, infra/platform, infra/examples/existing-stack]
     defaults:
       run:
         working-directory: ${{ matrix.dir }}
@@ -240,7 +252,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        dir: [infra/bootstrap, infra/platform]
+        dir: [infra/bootstrap, infra/relay, infra/platform, infra/examples/existing-stack]
     defaults:
       run:
         working-directory: ${{ matrix.dir }}
@@ -261,30 +273,10 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - group: installed
-            tofu: 1.12.4
-            parallel: '4'
-            paths: packages/cloud/tests/test_up_install.py packages/cloud/tests/test_up_republish.py packages/cloud/tests/test_up_github_app.py packages/cloud/tests/test_status.py,packages/cloud/tests/test_up_github_app_existing.py
-          - group: recovery
-            tofu: 1.12.4
-            parallel: '4'
-            paths: packages/cloud/tests/test_up_recovery.py packages/cloud/tests/test_up_halfway.py packages/cloud/tests/test_up_worker_boot.py packages/cloud/tests/test_up_whole.py
-          - group: interrupt
-            tofu: 1.12.4
-            parallel: '4'
-            paths: packages/cloud/tests/test_up_cut_short.py packages/cloud/tests/test_up_apply_failures.py packages/cloud/tests/test_up_whole_function.py packages/cloud/tests/test_up_changes.py,packages/cloud/tests/test_up_refusals.py
-          - group: signals
-            tofu: 1.12.4
-            parallel: '4'
-            paths: packages/cloud/tests/test_up_signals.py packages/cloud/tests/test_up_upgrade.py packages/cloud/tests/test_platform_plan.py packages/cloud/tests/test_up_worker.py
-          - group: opentofu
-            tofu: 1.13.10
-            parallel: '5'
-            paths: packages/cloud/tests/test_up_signals.py packages/cloud/tests/test_up_cut_short.py packages/cloud/tests/test_up_apply_failures.py packages/cloud/tests/test_platform_plan.py packages/cloud/tests/test_up_upgrade.py
+      matrix: ${{ fromJSON(needs.changes.outputs.cloud_matrix) }}
     env:
       RELAY_REQUIRE_TOFU: "1"
+      RELAY_REQUIRE_TERRAFORM: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -295,16 +287,20 @@ jobs:
         with:
           tofu_version: ${{ matrix.tofu }}
           tofu_wrapper: false
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ matrix.tofu == '1.12.4' && '1.13.0' || '1.17.2' }}
+          terraform_wrapper: false
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
-      - run: python3 scripts/ci_cloud_tests.py --parallel ${{ matrix.parallel }} --deadline 780 ${{ matrix.paths }}
+      - run: python3 scripts/ci_cloud_tests.py --parallel ${{ matrix.parallel }} --deadline 780 --mirror ${{ matrix.paths }}
 
   dynamodb:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     env:
       RELAY_DYNAMODB_ENDPOINT: http://localhost:8000
@@ -322,7 +318,7 @@ jobs:
 
   stores:
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     env:
       RELAY_DYNAMODB_ENDPOINT: http://localhost:8000
@@ -350,7 +346,7 @@ jobs:
   api:
     name: api (${{ matrix.shard }})
     needs: changes
-    if: needs.changes.outputs.python == 'true'
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -403,7 +399,7 @@ jobs:
 
   dashboard:
     needs: changes
-    if: needs.changes.outputs.python == 'true' || needs.changes.outputs.dashboard == 'true'
+    if: needs.changes.outputs.heavy == 'true' || needs.changes.outputs.dashboard == 'true'
     runs-on: ubuntu-latest
     env:
       RELAY_DYNAMODB_ENDPOINT: http://localhost:8000

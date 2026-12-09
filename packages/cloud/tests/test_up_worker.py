@@ -199,7 +199,7 @@ def test_a_new_checkout_does_not_change_the_release_of_a_worker_that_is_there(
         assert (
             f"Worker: it keeps release {old[:12]}; this checkout is at {head()[:12]}" in done.output
         )
-        assert "does not update a worker yet" in done.output
+        assert "To move it to this commit, run `uv run relay-cloud update`." in done.output
         assert moto.client("ec2").describe_instances()["Reservations"] == machines["Reservations"]
         param = moto.client("ssm").get_parameter(Name="/relay/host/release")["Parameter"]
         assert param["Value"] == head()
