@@ -13,11 +13,19 @@ from relay_domain.catalog import load_catalog
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
-from relay_gateway.runtime import AWAY, REFUSED
+from relay_gateway.runtime import AWAY, DENIED, REFUSED
 from relay_worker.loop_holds import FIRST_WAIT, LONGEST_WAIT
 
 AWAY_REASON = "the provider is not answering, so runs wait until it does"
-REFUSED_REASON = "the provider refused the key, so runs wait until it accepts it"
+REFUSED_REASON = (
+    "the provider rejected the key as revoked, expired or malformed, "
+    "so runs wait until it is replaced"
+)
+DENIED_REASON = (
+    "the provider denies the key access to its API, so runs wait until "
+    "the organization's access or the key's permissions are fixed"
+)
+REASONS = {AWAY: AWAY_REASON, REFUSED: REFUSED_REASON, DENIED: DENIED_REASON}
 PROBE_SECONDS = 5.0
 
 Probe = Callable[[], str | None]
@@ -28,7 +36,8 @@ def provider_probe(api_base: str | None) -> Probe:
     completion. It goes to the base URL the gateway sends requests to, with the key the gateway
     reads, and does not retry. The whole probe, name lookup and reading the answer included,
     ends after five seconds, and one that runs out of time is `away`. It returns `refused` for a
-    401 or 403, `away` for no answer, a 429 or a 5xx, and None when the provider answers
+    401, `denied` for a 403, which the model list gives only when the key itself has no access,
+    `away` for no answer, a 429 or a 5xx, and None when the provider answers
     otherwise."""
 
     def ask() -> str | None:
@@ -42,8 +51,10 @@ def provider_probe(api_base: str | None) -> Probe:
         try:
             with client:
                 client.models.list(limit=1)
-        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
+        except anthropic.AuthenticationError:
             return REFUSED
+        except anthropic.PermissionDeniedError:
+            return DENIED
         except anthropic.APIConnectionError:
             return AWAY
         except anthropic.APIStatusError as error:
@@ -65,8 +76,9 @@ class ProviderHold:
 
     Nothing is sent while attempts work: the first probe follows an attempt that `failed`. A
     probe that fails is repeated after 15 seconds, then 30, doubling to five minutes; a refused
-    key waits five minutes each time, since waiting does not mend it. The owner hears once per
-    outage, and again if the outage turns into a refused key. A run in verifying is never held:
+    or denied key waits five minutes each time, since waiting does not mend it. The owner hears
+    once per cause. A 403 for one model's access holds nothing: the probe lists models, which that
+    key can do, so the hold stays clear. A run in verifying is never held:
     its checks do not use the provider.
     """
 
@@ -81,7 +93,7 @@ class ProviderHold:
         self._told: set[str] = set()
 
     def failed(self) -> None:
-        """An attempt ended because the provider was away or refused the key."""
+        """An attempt ended because the provider was away, refused the key, or answered a 403."""
         self._suspect = True
 
     def __call__(self, run: RunRecord, now: datetime) -> Hold | None:
@@ -99,8 +111,12 @@ class ProviderHold:
             self._told.clear()
             return None
         self._failures += 1
-        wait = LONGEST_WAIT if fault == REFUSED else FIRST_WAIT * (1 << min(self._failures - 1, 16))
-        self._reason = REFUSED_REASON if fault == REFUSED else AWAY_REASON
+        wait = (
+            LONGEST_WAIT
+            if fault in (REFUSED, DENIED)
+            else FIRST_WAIT * (1 << min(self._failures - 1, 16))
+        )
+        self._reason = REASONS[fault]
         self._until = now + min(wait, LONGEST_WAIT)
         self._announce(run.run_id, now)
         return Hold(self._reason, self._until)

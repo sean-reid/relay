@@ -116,10 +116,10 @@ def test_ten_attempts_whose_last_answer_was_a_provider_fault_do_not_fail_the_tas
     assert {n["reason"] for n in _notices(machine)} == {NOTICE_REASON}
 
 
-@pytest.mark.parametrize("status", [401, 403])
 def test_a_key_only_the_messages_endpoint_refuses_fails_the_task_with_one_notice(
-    machine: Machine, submit: Callable[..., str], status: int
+    machine: Machine, submit: Callable[..., str]
 ) -> None:
+    status = 401
     run_id = submit("one")
     machine.sandbox = _gateway_then(
         machine, [((status, "authentication_error"), 1)], ENDED | {"api_error_status": status}
@@ -133,6 +133,23 @@ def test_a_key_only_the_messages_endpoint_refuses_fails_the_task_with_one_notice
     assert [n["reason"] for n in _notices(machine)] == [REPEATED_REASON]
     attempts = machine.store.attempts(run_id, "api")
     assert all(a.detail.startswith(REFUSED) for a in attempts)
+
+
+def test_a_403_for_the_attempts_model_fails_the_task_with_the_model_and_the_providers_words(
+    machine: Machine, submit: Callable[..., str]
+) -> None:
+    said = "Your API key does not have permission to use the specified resource."
+    run_id = submit("one")
+    machine.fake.denied = {"claude-sonnet-5-5": said}
+    machine.sandbox = _gateway_then(machine, [(None, 1)], ENDED | {"api_error_status": 403})
+    for _ in range(2):
+        _cycle(machine)
+    task = _task(machine, run_id)
+    assert task.state is TaskState.FAILED
+    assert task.blocker is not None
+    assert f"the provider denied the key access to claude-sonnet-5-5: {said}" in task.blocker
+    assert "refused the attempt's key" not in task.blocker
+    assert [n["reason"] for n in _notices(machine)] == [REPEATED_REASON]
 
 
 def test_a_fault_then_an_answer_then_the_attempts_own_failure_stays_bounded(

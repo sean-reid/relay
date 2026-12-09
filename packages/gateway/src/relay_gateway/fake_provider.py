@@ -40,6 +40,7 @@ class FakeUpstream:
         self.disconnects = 0
         self.responder: Responder | None = None
         self.failing: tuple[int, str] | tuple[int, str, str] | None = None
+        self.denied: dict[str, str] = {}
         self._serial = 0
         self.app = Starlette(
             routes=[
@@ -64,13 +65,21 @@ class FakeUpstream:
     def sent(self, path: str = "/v1/messages") -> list[dict[str, Any]]:
         return [entry for entry in self.requests if entry["path"] == path]
 
-    def _failure(self) -> Response | None:
-        """The error answer every route gives while `failing` holds a status and error type."""
-        if self.failing is None:
+    def _failure(self, model: str = "") -> Response | None:
+        """The error answer every route gives while `failing` holds a status and error type, and
+        the 403 a request for a model in `denied` gets, with the message kept for that model."""
+        if self.failing is None and model not in self.denied:
             return None
-        status, kind, *message = self.failing
-        said = message[0] if message else "failing"
-        error = {"type": "error", "error": {"type": kind, "message": said}}
+        if self.failing is None:
+            status, kind, said = 403, "permission_error", self.denied[model]
+        else:
+            status, kind, *message = self.failing
+            said = message[0] if message else "failing"
+        error = {
+            "type": "error",
+            "error": {"type": kind, "message": said},
+            "request_id": f"req_fake{self._serial:04d}",
+        }
         return JSONResponse(error, status_code=status)
 
     async def _models(self, request: Request) -> Response:
@@ -80,8 +89,9 @@ class FakeUpstream:
         return JSONResponse({"data": [], "has_more": False, "first_id": None, "last_id": None})
 
     async def _count(self, request: Request) -> Response:
-        self._record(request, await request.json())
-        if (failure := self._failure()) is not None:
+        body = await request.json()
+        self._record(request, body)
+        if (failure := self._failure(str(body.get("model", "")))) is not None:
             return failure
         return JSONResponse({"input_tokens": COUNTED_TOKENS})
 
@@ -89,7 +99,7 @@ class FakeUpstream:
         body = await request.json()
         serial = self._record(request, body)
         headers = {"request-id": f"req_fake{serial}"}
-        if (failure := self._failure()) is not None:
+        if (failure := self._failure(str(body.get("model", "")))) is not None:
             return failure
         scripted = self.responder(body) if self.responder else None
         scenario = "script" if scripted is not None else _scenario(body)

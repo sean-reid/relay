@@ -37,6 +37,7 @@ class RelayHooks(CustomLogger):
         super().__init__()
         self._admitted: dict[str, AttemptBinding] = {}
         self._streams: dict[str, StreamObserver] = {}
+        self._models: dict[str, str] = {}
 
     async def async_pre_call_hook(
         self,
@@ -82,6 +83,7 @@ class RelayHooks(CustomLogger):
             raise HTTPException(status_code=402, detail=f"budget: {short}") from None
 
         self._admitted[request_id] = binding
+        self._models[request_id] = str(body.get("model", ""))
         try:
             gateway.ledger.mark_sent(request_id)
             self._audit(
@@ -93,7 +95,7 @@ class RelayHooks(CustomLogger):
                 counted_by=counted_by,
             )
         except Exception:
-            self._admitted.pop(request_id, None)
+            self._forget(request_id)
             if gateway.ledger.record(request_id).state is RequestState.RESERVED:
                 gateway.ledger.release_unsent(request_id)
             else:
@@ -228,7 +230,7 @@ class RelayHooks(CustomLogger):
             usage=usage,
             provider_request_id=provider_id,
         )
-        self._admitted.pop(request_id, None)
+        self._forget(request_id)
         counted = normalize(usage)
         self._audit(
             "settled",
@@ -262,8 +264,11 @@ class RelayHooks(CustomLogger):
         binding = self._open(request_id)
         if binding is None:
             return
+        model = self._models.get(request_id, "")
         if (fault := _provider_fault(error)) is not None:
             current().fault(binding.attempt_scope, fault)
+        elif (denial := _denial(error, model)) is not None:
+            current().denied(binding.attempt_scope, denial)
         elif _balance_too_low(error):
             current().billing(binding.attempt_scope)
         else:
@@ -278,7 +283,7 @@ class RelayHooks(CustomLogger):
         except LedgerError as conflict:
             self._unknown(binding, request_id, str(conflict))
             return
-        self._admitted.pop(request_id, None)
+        self._forget(request_id)
         self._audit("settled", binding, request_id, settled=0, provider_error=provider_error)
 
     def _open(self, request_id: str) -> AttemptBinding | None:
@@ -290,8 +295,12 @@ class RelayHooks(CustomLogger):
             return None
         return binding
 
-    def _unknown(self, binding: AttemptBinding, request_id: str, reason: str) -> None:
+    def _forget(self, request_id: str) -> None:
         self._admitted.pop(request_id, None)
+        self._models.pop(request_id, None)
+
+    def _unknown(self, binding: AttemptBinding, request_id: str, reason: str) -> None:
+        self._forget(request_id)
         try:
             current().ledger.mark_unknown(request_id, reason)
         except LedgerError:
@@ -325,17 +334,30 @@ def _raw_message(kwargs: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _provider_fault(error: object) -> str | None:
-    """`refused` for a 401 or 403 from the provider, `away` for a connection failure, a timeout,
+    """`refused` for a 401 from the provider, `away` for a connection failure, a timeout,
     a 429 or a 5xx, and None for any other failure. A request is admitted and sent before it can
     fail here, so a 429 is the provider's; the gateway's own 429 is answered before admission."""
     status = getattr(error, "status_code", None)
-    if status in (401, 403):
+    if status == 401:
         return REFUSED
     if isinstance(status, int) and (status == 429 or status >= 500):
         return AWAY
     if isinstance(error, litellm.exceptions.Timeout | litellm.exceptions.APIConnectionError):
         return AWAY
     return None
+
+
+def _denial(error: object, model: str) -> str | None:
+    """What the provider said to a 403, with the model the request named. A 403 is a
+    `permission_error`: the key may lack access to one model, or to everything, and only the
+    key's own requests tell which, so the denial is never taken as a refused key."""
+    if getattr(error, "status_code", None) != 403:
+        return None
+    envelope = _provider_envelope(error)
+    said = "" if envelope is None else str(envelope["error"].get("message", ""))
+    return f"the provider denied the key access to {model or 'the requested model'}: {said or 'no reason given'}"[
+        :500
+    ]
 
 
 def _provider_envelope(error: object) -> dict[str, Any] | None:

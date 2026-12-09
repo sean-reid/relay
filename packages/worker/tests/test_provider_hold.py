@@ -20,12 +20,13 @@ from relay_controller.notices import Notice
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_gateway.fake_provider import FakeUpstream
-from relay_gateway.runtime import AWAY, REFUSED
+from relay_gateway.runtime import AWAY, DENIED, REFUSED
 from relay_gateway.serve import free_port
 from relay_store.local import LocalStore
 from relay_worker.loop_holds import FIRST_WAIT, LONGEST_WAIT
 from relay_worker.provider_hold import (
     AWAY_REASON,
+    DENIED_REASON,
     PROBE_SECONDS,
     REFUSED_REASON,
     ProviderHold,
@@ -126,7 +127,23 @@ def test_a_refused_key_is_probed_at_the_five_minute_cap_with_its_own_notice(
         assert held == Hold(REFUSED_REASON, now + LONGEST_WAIT)
         now = held.until
     assert [n.reason for n in heard.notices] == [REFUSED_REASON]
-    assert "key" in REFUSED_REASON
+    assert "revoked" in REFUSED_REASON
+
+
+def test_a_denied_key_is_probed_at_the_five_minute_cap_and_its_notice_names_the_access(
+    run: RunRecord,
+) -> None:
+    provider, heard = Provider(), Heard()
+    provider.fault = DENIED
+    hold = ProviderHold(heard, provider, lambda line: None)
+    hold.failed()
+    now = T0
+    for _ in range(3):
+        held = hold(run, now)
+        assert held == Hold(DENIED_REASON, now + LONGEST_WAIT)
+        now = held.until
+    assert [n.reason for n in heard.notices] == [DENIED_REASON]
+    assert "access" in DENIED_REASON
 
 
 def test_an_outage_that_becomes_a_refused_key_is_announced_again(run: RunRecord) -> None:
@@ -195,7 +212,7 @@ def test_the_probe_lists_one_model_and_sends_no_completion(
     ("failing", "found"),
     [
         ((401, "authentication_error"), REFUSED),
-        ((403, "permission_error"), REFUSED),
+        ((403, "permission_error"), DENIED),
         ((500, "api_error"), AWAY),
         ((529, "overloaded_error"), AWAY),
         ((429, "rate_limit_error"), AWAY),
@@ -272,7 +289,7 @@ def three(tmp_path: Path, store: LocalStore) -> tuple[str, str, str]:
 
 def heard(machine: Machine) -> list[str]:
     reasons = [n["reason"] for n in notices(machine)]
-    return [reason for reason in reasons if reason in (AWAY_REASON, REFUSED_REASON)]
+    return [r for r in reasons if r in (AWAY_REASON, REFUSED_REASON, DENIED_REASON)]
 
 
 def secret_free(machine: Machine) -> bool:
@@ -378,3 +395,79 @@ def test_a_429_that_ended_the_attempt_arms_the_hold(
     machine.sandbox = _ending_badly_after(machine, (429, "rate_limit_error"))
     cycles(machine, 4, month_limit_usd=LIMIT)
     assert machine.fake.sent("/v1/models")
+
+
+NO_PERMISSION = "Your API key does not have permission to use the specified resource."
+MODEL = "claude-sonnet-5-5"
+
+
+def test_a_403_for_one_models_access_holds_no_run_through_several_attempts(
+    machine: Machine, three: tuple[str, str, str]
+) -> None:
+    fake = machine.fake
+    fake.denied = {MODEL: NO_PERMISSION}
+    machine.sandbox = _ending_badly_after(machine, None)
+    cycles(machine, 12, month_limit_usd=LIMIT)
+    assert heard(machine) == []
+    assert len(machine.worked()) > 1
+    assert len(fake.sent("/v1/models")) >= 1
+    assert all(entry["body"] == {} for entry in fake.sent("/v1/models"))
+    reasons = [a.detail for run in three for a in machine.store.attempts(run, "api")]
+    assert reasons
+    assert all(
+        f"the provider denied the key access to {MODEL}: {NO_PERMISSION}" in reason
+        for reason in reasons
+    )
+    assert not any("refused the worker's key" in reason for reason in reasons)
+    assert secret_free(machine)
+
+
+def test_a_key_the_provider_denies_holds_once_and_a_denied_model_after_it_never_holds_again(
+    machine: Machine, three: tuple[str, str, str]
+) -> None:
+    fake = machine.fake
+    seen: dict[str, Any] = {}
+
+    def each(number: int) -> None:
+        if number == 8:
+            seen["held"] = heard(machine)
+            seen["asked"] = len(fake.sent("/v1/models"))
+            fake.failing = None
+            fake.denied = {MODEL: NO_PERMISSION}
+        if number == 9:
+            seen["worked"] = len(machine.worked())
+
+    fake.failing = (403, "permission_error", NO_PERMISSION)
+    cycles(machine, 40, each, month_limit_usd=LIMIT)
+    assert seen["held"] == [DENIED_REASON]
+    assert seen["asked"] >= 1
+    assert len(machine.worked()) > seen["worked"]
+    assert heard(machine) == [DENIED_REASON]
+    assert any("the provider answers again" in line for line in machine.said)
+
+
+def test_a_hold_that_clears_and_a_denial_that_probes_clean_never_loop_over_several_cycles(
+    run: RunRecord,
+) -> None:
+    provider, heard = Provider(), Heard()
+    said: list[str] = []
+    hold = ProviderHold(heard, provider, said.append)
+    now = T0
+    for cycle in range(5):
+        provider.fault = DENIED
+        hold.failed()
+        held = hold(run, now)
+        assert held == Hold(DENIED_REASON, now + LONGEST_WAIT)
+        provider.fault = None
+        now = held.until
+        assert hold(run, now) is None
+        for _ in range(3):
+            hold.failed()
+            asked = provider.asked
+            assert hold(run, now) is None
+            assert provider.asked == asked + 1
+            now += timedelta(seconds=60)
+        assert hold(run, now) is None
+        assert len(heard.notices) == cycle + 1
+    assert {n.reason for n in heard.notices} == {DENIED_REASON}
+    assert said.count("loop: the provider answers again") == 5

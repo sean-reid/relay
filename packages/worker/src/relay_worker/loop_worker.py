@@ -11,7 +11,7 @@ from relay_controller.environments import Sandboxes
 from relay_controller.worker import Assignment, AttemptHeldError
 from relay_domain.results import TaskResult
 from relay_gateway.admission import attempt_scope
-from relay_gateway.runtime import AWAY, REFUSED
+from relay_gateway.runtime import AWAY, DENIED, REFUSED
 from relay_gateway.serve import Serving
 from relay_store.evidence import EVIDENCE_DIRECTORY, EvidenceStore
 from relay_store.inputs import Inputs
@@ -104,5 +104,5 @@ class LoopWorker:
         return result
 
     def _note_provider(self, gateway: Serving, scope: str) -> None:
-        if gateway.provider_outcome(scope) in (AWAY, REFUSED):
+        if gateway.provider_outcome(scope) in (AWAY, REFUSED, DENIED):
             self._provider_failed()

@@ -15,6 +15,7 @@ REFUSED = "refused"
 AWAY = "away"
 ANSWERED = "answered"
 BILLING = "billing"
+DENIED = "denied"
 TokenCounter = Callable[[Mapping[str, Any], tuple[str, ...]], Awaitable[int]]
 
 
@@ -31,6 +32,7 @@ class Gateway:
     funds_refusals: dict[str, str] = field(default_factory=dict)
     provider_faults: dict[str, str] = field(default_factory=dict)
     last_outcomes: dict[str, str] = field(default_factory=dict)
+    denials: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.admitter = Admitter(self.ledger, self.catalog)
@@ -69,6 +71,12 @@ class Gateway:
         """Keep that the provider's latest answer to an attempt said the account's credit balance
         is too low."""
         self.last_outcomes[attempt] = BILLING
+
+    def denied(self, attempt: str, reason: str) -> None:
+        """Keep that the provider's latest answer to an attempt was a 403: the key has no access to
+        what the request named. It says nothing about the key's other requests."""
+        self.denials[attempt] = reason
+        self.last_outcomes[attempt] = DENIED
 
     def revoke(self, attempt_scope: str) -> None:
         """Cancel or fence an attempt: no new admissions and no valid credential."""
