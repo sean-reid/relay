@@ -114,6 +114,10 @@ def _download(name: str, version: str, digest: str, out: str) -> None:
                 raise CrateError(f"{name} {version} was answered {error.code}") from error
             last, pause = f"HTTP error {error.code} for {name} {version}", _wait(error, attempt + 1)
         except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as error:
+            if "Tunnel connection failed: 403" in str(error):
+                raise CrateError(
+                    f"{name} {version} is served from a host the proxy refused"
+                ) from error
             last, pause = f"{name} {version} could not be reached: {error}", 3.0 * (attempt + 1)
     raise OutageError(last)
 

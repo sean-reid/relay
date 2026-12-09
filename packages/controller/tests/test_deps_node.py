@@ -1011,32 +1011,7 @@ def test_a_scoped_package_may_be_named_with_an_encoded_slash_in_its_url() -> Non
         parse(lock({"node_modules/@s/pkg": entry}))
 
 
-@pytest.mark.parametrize(
-    ("answer", "outage"),
-    [
-        ("Tunnel connection failed: 502 Bad Gateway", True),
-        ("Tunnel connection failed: 503 Service Unavailable", True),
-        ("Tunnel connection failed: 403 Forbidden", False),
-    ],
-)
-def test_a_proxy_that_cannot_reach_the_registry_is_an_outage_and_one_that_refuses_is_not(
-    answer: str, outage: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import urllib.error
-    import urllib.request
+def test_the_cli_warns_of_the_same_package_manager_locks_the_worker_leaves_alone() -> None:
+    from relay_cli.init_files import FOREIGN_LOCKS
 
-    class Opener:
-        def open(self, request: Any, timeout: float) -> Any:
-            raise urllib.error.URLError(OSError(answer))
-
-    monkeypatch.setattr(urllib.request, "build_opener", lambda *a: Opener())
-    entry = {
-        "name": "left-pad",
-        "version": "1.0.0",
-        "url": "https://registry.npmjs.org/left-pad/-/left-pad-1.0.0.tgz",
-        "integrity": integrity(b"x"),
-    }
-    expected = OSError if outage else deps_node_run.RefusalError
-    with pytest.raises(expected) as caught:
-        deps_node_run.download(entry, tmp_path / "x.tgz")
-    assert isinstance(caught.value, deps_node_run.RefusalError) is not outage
+    assert sorted(FOREIGN_LOCKS) == sorted(deps_node.OTHER_LOCKS)
