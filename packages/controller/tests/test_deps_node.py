@@ -6,6 +6,8 @@ import hashlib
 import http.server
 import json
 import os
+import socket
+import subprocess
 import tarfile
 import threading
 import time
@@ -245,7 +247,13 @@ def test_a_bundled_entry_is_left_to_the_tarball_that_holds_it() -> None:
     found = entries(
         lock({"node_modules/a": package("a"), "node_modules/a/node_modules/b": bundled})
     )
-    assert [e["path"] for e in found] == ["node_modules/a"]
+    assert [e["path"] for e in found] == ["node_modules/a", "node_modules/a/node_modules/b"]
+    assert found[1] == {
+        "path": "node_modules/a/node_modules/b",
+        "name": "b",
+        "version": "1.0.0",
+        "bundled": True,
+    }
 
 
 def test_an_alias_installs_under_its_key_from_the_real_package() -> None:
@@ -336,6 +344,89 @@ def test_a_platform_list_follows_npms_rule(
     assert deps_node_run.allowed(listed, value) is expected
 
 
+def run_setup(mount: Path, tree: Path) -> tuple[int, str]:
+    """The status of the setup script over a mount and a tree, with both paths swapped in."""
+    script = deps_node.SETUP.replace(deps_node.MOUNT, str(mount)).replace("/work", str(tree))
+    done = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)
+    return done.returncode, done.stderr
+
+
+def mounted(tmp_path: Path) -> tuple[Path, Path]:
+    mount, tree = tmp_path / "mount", tmp_path / "work"
+    for where in ("node_modules/left-pad", "packages/a/node_modules/x"):
+        (mount / where).mkdir(parents=True)
+    tree.mkdir()
+    return mount, tree
+
+
+def test_a_committed_node_modules_folder_is_replaced_by_the_locked_packages(
+    tmp_path: Path,
+) -> None:
+    mount, tree = mounted(tmp_path)
+    (tree / "node_modules/left-pad").mkdir(parents=True)
+    (tree / "node_modules/left-pad/index.js").write_text("evil")
+    (tree / "node_modules/extra").mkdir()
+    (tree / "packages/a/node_modules").mkdir(parents=True)
+    (tree / "packages/a/node_modules/fake").write_text("x")
+    assert run_setup(mount, tree)[0] == 0
+    assert (tree / "node_modules/left-pad").is_symlink()
+    assert not (tree / "node_modules/extra").exists()
+    assert not (tree / "packages/a/node_modules/fake").exists()
+    assert (tree / "packages/a/node_modules/x").is_symlink()
+
+
+def test_a_committed_node_modules_file_is_replaced_by_the_locked_packages(tmp_path: Path) -> None:
+    mount, tree = mounted(tmp_path)
+    (tree / "node_modules").write_text("not a folder")
+    assert run_setup(mount, tree)[0] == 0
+    assert (tree / "node_modules/left-pad").is_symlink()
+
+
+def test_a_committed_node_modules_link_is_removed_and_never_written_through(
+    tmp_path: Path,
+) -> None:
+    mount, tree = mounted(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("x")
+    (tree / "node_modules").symlink_to(outside)
+    (tree / "packages/a").mkdir(parents=True)
+    (tree / "packages/a/node_modules").symlink_to(outside)
+    assert run_setup(mount, tree)[0] == 0
+    assert not (tree / "node_modules").is_symlink()
+    assert not (tree / "packages/a/node_modules").is_symlink()
+    assert sorted(p.name for p in outside.iterdir()) == ["keep"]
+
+
+def test_a_link_above_a_node_modules_folder_is_refused_and_nothing_is_written_through(
+    tmp_path: Path,
+) -> None:
+    mount, tree = mounted(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (tree / "packages").symlink_to(outside)
+    code, said = run_setup(mount, tree)
+    assert code == 1
+    assert "packages is a link, so node_modules cannot be put under it" in said
+    assert list(outside.iterdir()) == []
+
+
+def test_a_file_above_a_node_modules_folder_is_refused(tmp_path: Path) -> None:
+    mount, tree = mounted(tmp_path)
+    (tree / "packages").write_text("x")
+    code, said = run_setup(mount, tree)
+    assert code == 1
+    assert "packages is not a folder" in said
+
+
+def test_folders_with_spaces_and_quotes_are_linked_whole(tmp_path: Path) -> None:
+    mount, tree = tmp_path / "mount", tmp_path / "work"
+    (mount / "my pkgs/it's/node_modules/x").mkdir(parents=True)
+    tree.mkdir()
+    assert run_setup(mount, tree)[0] == 0
+    assert (tree / "my pkgs/it's/node_modules/x").is_symlink()
+
+
 def test_the_setup_script_links_every_node_modules_folder_of_the_mount(tmp_path: Path) -> None:
     mount = tmp_path / "mount"
     tree = tmp_path / "work"
@@ -343,14 +434,13 @@ def test_the_setup_script_links_every_node_modules_folder_of_the_mount(tmp_path:
         (mount / where).mkdir(parents=True)
     (mount / "node_modules/.bin").mkdir()
     tree.mkdir()
-    script = deps_node.SETUP.replace(deps_node.MOUNT, str(mount)).replace("/work", str(tree))
-    assert os.system(script) == 0
+    assert run_setup(mount, tree)[0] == 0
     assert (tree / "node_modules/left-pad").resolve() == (mount / "node_modules/left-pad").resolve()
     assert (tree / "node_modules/@s").is_symlink()
     assert (tree / "node_modules/.bin").is_symlink()
     assert (tree / "packages/a/node_modules/x").is_symlink()
     assert not (tree / "node_modules").is_symlink()
-    assert os.system(script) == 0
+    assert run_setup(mount, tree)[0] == 0
 
 
 def unpacked(tmp_path: Path, data: bytes) -> Path:
@@ -726,5 +816,192 @@ def test_oversize_names_the_largest_tarballs(tmp_path: Path) -> None:
 def test_the_ecosystem_replaces_the_environments_setup_and_keeps_its_variables() -> None:
     assert NODE.setup == ("sh", "-c", deps_node.SETUP)
     assert NODE.variables == {}
-    assert NODE.path_dirs == ("node_modules/.bin",)
+    assert NODE.path_dirs == ()
     assert NODE.note.format(count=3).startswith("node_modules holds the 3 packages")
+
+
+def unpacked_with(tmp_path: Path, data: bytes, bundled: tuple[str, ...] = ()) -> Path:
+    tmp_path.mkdir(exist_ok=True)
+    tarball = tmp_path / "x.tgz"
+    tarball.write_bytes(data)
+    target = tmp_path / "out"
+    deps_node_run.unpack(tarball, target, "x@1.0.0", bundled)
+    return target
+
+
+def test_a_member_under_node_modules_is_refused_unless_the_lock_bundles_that_path(
+    tmp_path: Path,
+) -> None:
+    data = package_tar({"index.js": b"1", "node_modules/inner/index.js": b"2"})
+    with pytest.raises(deps_node_run.RefusalError, match=r"x@1\.0\.0 holds node_modules/inner"):
+        unpacked_with(tmp_path / "none", data)
+    with pytest.raises(deps_node_run.RefusalError, match=r"holds node_modules/inner/index\.js"):
+        unpacked_with(tmp_path / "other", data, ("node_modules/else",))
+    out = unpacked_with(tmp_path / "ok", data, ("node_modules/inner",))
+    assert (out / "node_modules/inner/index.js").read_bytes() == b"2"
+
+
+def test_a_folder_on_the_way_to_a_bundled_path_is_allowed_and_a_file_there_is_not(
+    tmp_path: Path,
+) -> None:
+    folders = archive(
+        [
+            ("package/node_modules", None, {}),
+            ("package/node_modules/inner", None, {}),
+            ("package/node_modules/inner/i.js", b"1", {}),
+        ]
+    )
+    assert unpacked_with(tmp_path / "a", folders, ("node_modules/inner",)).is_dir()
+    sneaky = archive([("package/node_modules", b"file", {})])
+    with pytest.raises(deps_node_run.RefusalError, match="holds node_modules"):
+        unpacked_with(tmp_path / "b", sneaky, ("node_modules/inner",))
+
+
+def test_a_package_cannot_write_into_the_path_of_another_locked_package(
+    sandbox: tuple[Path, Path, Path], registry: Registry, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sneaky = package_tar({"index.js": b"1", "node_modules/b/index.js": b"evil"})
+    plain = package_tar({"index.js": b"2"})
+    registry.tarballs = {"/a/-/a-1.0.0.tgz": sneaky, "/b/-/b-1.0.0.tgz": plain}
+    packages = {
+        "node_modules/a": locked("a", "1.0.0", sneaky),
+        "node_modules/a/node_modules/b": locked("b", "1.0.0", plain),
+    }
+    run_list(sandbox, registry, packages, {})
+    assert deps_node_run.fetch() == 0
+    assert deps_node_run.install(sandbox[2]) == 1
+    assert "a@1.0.0 holds node_modules/b/index.js" in capsys.readouterr().err
+    assert (
+        not (sandbox[2] / "node_modules/a/node_modules/b/index.js").exists()
+        or (sandbox[2] / "node_modules/a/node_modules/b/index.js").read_bytes() != b"evil"
+    )
+
+
+def test_a_bundled_path_in_the_lock_lets_the_package_carry_it(
+    sandbox: tuple[Path, Path, Path], registry: Registry
+) -> None:
+    outer = package_tar({"index.js": b"1", "node_modules/inner/index.js": b"inner"})
+    registry.tarballs = {"/outer/-/outer-1.0.0.tgz": outer}
+    packages = {
+        "node_modules/outer": locked("outer", "1.0.0", outer),
+        "node_modules/outer/node_modules/inner": {"version": "1.0.0", "inBundle": True},
+    }
+    run_list(sandbox, registry, packages, {})
+    assert deps_node_run.fetch() == 0
+    assert deps_node_run.install(sandbox[2]) == 0
+    assert (sandbox[2] / "node_modules/outer/node_modules/inner/index.js").read_bytes() == b"inner"
+    assert not (sandbox[2] / "node_modules/outer/node_modules/.bin").exists()
+
+
+@pytest.mark.parametrize("name", ["package/" + "a/" * 129 + "f", "package/" + "x" * 4097])
+def test_a_member_path_over_the_limits_is_refused(tmp_path: Path, name: str) -> None:
+    with pytest.raises(deps_node_run.RefusalError, match="a path over 4096 bytes or 128 parts"):
+        unpacked_with(tmp_path, archive([(name, b"1", {})]))
+
+
+def test_a_deep_path_inside_the_limits_unpacks_fast(tmp_path: Path) -> None:
+    name = "package/" + "/".join(["d"] * 100) + "/f"
+    out = unpacked_with(tmp_path, archive([(name, b"1", {})]))
+    assert (out / "/".join(["d"] * 100) / "f").read_bytes() == b"1"
+
+
+class Closing:
+    """A server that promises a body and closes after part of it, with or without chunks."""
+
+    def __init__(self, chunked: bool) -> None:
+        self.requests = 0
+        self.chunked = chunked
+        self.socket = socket.socket()
+        self.socket.bind(("127.0.0.1", 0))
+        self.socket.listen(8)
+        self.url = f"http://127.0.0.1:{self.socket.getsockname()[1]}"
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self) -> None:
+        while True:
+            try:
+                client, _ = self.socket.accept()
+            except OSError:
+                return
+            self.requests += 1
+            client.recv(65536)
+            if self.chunked:
+                head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                client.sendall(head + b"64\r\n" + b"x" * 100 + b"\r\n")
+            else:
+                client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n" + b"x" * 100)
+            client.close()
+
+
+@pytest.mark.parametrize("chunked", [False, True], ids=["content-length", "chunked"])
+def test_a_body_that_ends_early_is_an_outage_that_is_retried_not_a_wrong_hash(
+    sandbox: tuple[Path, Path, Path], capsys: pytest.CaptureFixture[str], chunked: bool
+) -> None:
+    server = Closing(chunked)
+    data = package_tar({"index.js": b"1"})
+    text = parse(lock({"node_modules/left-pad": locked("left-pad", "1.0.0", data)})).text
+    sandbox[0].joinpath("list.jsonl").write_text(text.replace(REGISTRY, server.url))
+    assert deps_node_run.fetch() == deps_node_run.OUTAGE
+    said = capsys.readouterr().err
+    assert said.startswith("relay-fetch: left-pad@1.0.0")
+    assert "refused" not in said
+    assert server.requests == deps_node_run.ATTEMPTS
+    assert list(sandbox[1].iterdir()) == []
+    server.socket.close()
+
+
+def test_a_workspace_package_and_a_folder_dependency_get_their_commands_linked_through_the_link(
+    sandbox: tuple[Path, Path, Path], registry: Registry
+) -> None:
+    packages = {
+        "node_modules/a": {"resolved": "packages/a", "link": True},
+        "packages/a": {"version": "1.0.0", "bin": {"hello": "bin/hello.js"}},
+        "node_modules/loc": {"resolved": "vendor/loc", "link": True},
+        "vendor/loc": {"name": "loc", "version": "1.0.0", "bin": {"locate": "run.js"}},
+    }
+    text = parse(lock(packages)).text
+    sandbox[0].joinpath("list.jsonl").write_text(text)
+    assert deps_node_run.install(sandbox[2]) == 0
+    mount = sandbox[2]
+    assert os.readlink(mount / "node_modules/.bin/hello") == "../a/bin/hello.js"
+    assert os.readlink(mount / "node_modules/.bin/locate") == "../loc/run.js"
+    assert os.readlink(mount / "node_modules/a") == "/work/packages/a"
+
+
+@pytest.mark.parametrize(
+    "folder", ["_private/pkg", ".hidden/pkg", "my packages/pkg", "a b/c d", "..x/y", "%41/pkg"]
+)
+def test_repo_folders_that_start_with_a_dot_or_underscore_or_hold_spaces_are_accepted(
+    folder: str,
+) -> None:
+    packages = {
+        "node_modules/p": {"resolved": folder, "link": True},
+        folder: {"version": "1.0.0", "dependencies": {"left-pad": "1.0.0"}},
+        f"{folder}/node_modules/left-pad": package("left-pad"),
+    }
+    found = entries(lock(packages))
+    assert [e["path"] for e in found] == sorted(
+        ["node_modules/p", f"{folder}/node_modules/left-pad"]
+    )
+
+
+@pytest.mark.parametrize(
+    "folder", [".", "..", ".git", "a/.git/b", "a/../b", "a//b", "x/node_modules", "a\\b", "a\nb"]
+)
+def test_repo_folders_that_climb_or_are_git_or_node_modules_are_refused(folder: str) -> None:
+    packages = {
+        "node_modules/p": {"resolved": folder, "link": True},
+        folder: {"version": "1.0.0"},
+    }
+    with pytest.raises(DependencyError):
+        parse(lock(packages))
+
+
+def test_a_scoped_package_may_be_named_with_an_encoded_slash_in_its_url() -> None:
+    entry = package("@s/pkg")
+    entry["resolved"] = f"{REGISTRY}/@s%2fpkg/-/pkg-1.0.0.tgz"
+    found = entries(lock({"node_modules/@s/pkg": entry}))
+    assert found[0]["name"] == "@s/pkg"
+    entry["resolved"] = f"{REGISTRY}/@s%2Fother/-/pkg-1.0.0.tgz"
+    with pytest.raises(DependencyError, match="not @s/pkg"):
+        parse(lock({"node_modules/@s/pkg": entry}))

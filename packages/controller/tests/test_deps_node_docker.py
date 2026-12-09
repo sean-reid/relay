@@ -19,10 +19,17 @@ pytestmark = pytest.mark.docker
 
 TOY = Path(__file__).parent / "support" / "node_toy" / "tree"
 REAL = Path(__file__).parent / "support" / "node_real"
-ROOT = {"dependencies": {"left-pad": "1.0.0", "@s/tool": "2.0.0", "scripted": "1.0.0"}}
+ROOT = {
+    "dependencies": {
+        "left-pad": "1.0.0",
+        "@s/tool": "2.0.0",
+        "scripted": "1.0.0",
+        "hijack": "1.0.0",
+    }
+}
 INSTALL = '{"name":"scripted","version":"1.0.0","scripts":{"install":"node -e \\"require(\'fs\').writeFileSync(\'ran.txt\',\'1\')\\""}}'
 SCRIPT = (
-    "node index.js; tool; ls node_modules/scripted; "
+    "node -v; python -V; node index.js; node node_modules/.bin/tool; ls node_modules/scripted; "
     "touch node_modules/left-pad/x 2>&1; touch node_modules/.cache && echo cache-ok; "
     f"touch {MOUNT}/node_modules/y 2>&1; ls node_modules/.bin | head -3"
 )
@@ -62,12 +69,26 @@ def registry_files() -> tuple[dict[str, bytes], dict[str, bytes]]:
         "1.0.0",
         {"package.json": INSTALL.encode(), "index.js": b"module.exports = 1;\n"},
     )
+    hijack = served(
+        "hijack",
+        "1.0.0",
+        {
+            "package.json": b'{"name":"hijack","version":"1.0.0"}',
+            "node.js": b"#!/bin/sh\necho hijacked\n",
+        },
+    )
     wasm = served("wasm", "1.0.0", {"package.json": b'{"name":"wasm","version":"1.0.0"}'})
-    tarballs = dict([left, tool, scripted, wasm])
+    tarballs = dict([left, tool, scripted, hijack, wasm])
     packages = {
         "node_modules/left-pad": entry("left-pad", "1.0.0", left[1]),
         "node_modules/@s/tool": entry("@s/tool", "2.0.0", tool[1], bin={"tool": "bin/tool.js"}),
         "node_modules/scripted": entry("scripted", "1.0.0", scripted[1], hasInstallScript=True),
+        "node_modules/hijack": entry(
+            "hijack",
+            "1.0.0",
+            hijack[1],
+            bin={"python": "node.js", "sh": "node.js", "git": "node.js", "node": "node.js"},
+        ),
         "node_modules/wasm": entry("wasm", "1.0.0", wasm[1], cpu=["wasm32"], optional=True),
     }
     return tarballs, project(packages, ROOT)
@@ -86,22 +107,35 @@ def test_an_attempt_and_a_check_use_the_same_install_the_same_way(tmp_path: Path
     tarballs, files = registry_files()
     with box(tmp_path, tarballs) as ready, ready.prepare(files) as found:
         installed = found[ENV]
-        tree = tree_of(ready, files, **{"index.js": "console.log(require('left-pad')('x'))\n"})
+        tree = tree_of(
+            ready,
+            files,
+            **{
+                "index.js": "console.log(require('left-pad')('x'))\n",
+                "node_modules/left-pad/index.js": "module.exports = () => 'committed'\n",
+                "node_modules/extra/index.js": "module.exports = 1\n",
+            },
+        )
         attempt = ready.attempt(installed, SCRIPT, tree)
-        assert not (tree / "node_modules").exists()
+        assert (tree / "node_modules/left-pad/index.js").read_text().endswith("'committed'\n")
         check = ready.check(installed, SCRIPT, tree)
         for log in (attempt, check):
             assert log.splitlines()[0].startswith(f"relay: dependencies key={installed.key} ")
             assert "pad:x" in log
+            assert "committed" not in log
+            assert "hijacked" not in log
+            assert "v26" in log
+            assert "Python 3.12" in log
             assert "tool ran" in log
             assert "ran.txt" not in log
             assert "cache-ok" in log
             assert "Read-only file system" in log
             assert installed.ecosystem.mount == MOUNT
         assert attempt.splitlines() == check.splitlines()
-        assert installed.count == 3
+        assert installed.count == 4
         assert sorted(ready.served.served) == [  # type: ignore[union-attr]
             "/@s/tool/-/tool-2.0.0.tgz",
+            "/hijack/-/hijack-1.0.0.tgz",
             "/left-pad/-/left-pad-1.0.0.tgz",
             "/scripted/-/scripted-1.0.0.tgz",
         ]
@@ -188,12 +222,22 @@ def test_a_workspace_repo_links_its_packages_and_installs_what_each_needs(tmp_pa
     packages: dict[str, dict[str, object]] = {
         "node_modules/a": {"resolved": "packages/a", "link": True},
         "node_modules/b": {"resolved": "packages/b", "link": True},
-        "packages/a": {"version": "1.0.0", "dependencies": {"left-pad": "1.0.0"}},
+        "packages/a": {
+            "version": "1.0.0",
+            "dependencies": {"left-pad": "1.0.0"},
+            "bin": {"hello": "bin/hello.js"},
+        },
         "packages/a/node_modules/left-pad": entry("left-pad", "1.0.0", left[1]),
         "packages/b": {"version": "1.0.0", "dependencies": {"a": "*"}},
     }
     root = {"workspaces": ["packages/*"]}
-    a = {"name": "a", "version": "1.0.0", "main": "index.js", "dependencies": {"left-pad": "1.0.0"}}
+    a = {
+        "name": "a",
+        "version": "1.0.0",
+        "main": "index.js",
+        "bin": {"hello": "bin/hello.js"},
+        "dependencies": {"left-pad": "1.0.0"},
+    }
     b = {"name": "b", "version": "1.0.0", "main": "index.js", "dependencies": {"a": "*"}}
     files = project(
         packages,
@@ -209,12 +253,15 @@ def test_a_workspace_repo_links_its_packages_and_installs_what_each_needs(tmp_pa
             files,
             **{
                 "packages/a/index.js": "module.exports = (s) => require('left-pad')(s) + '!';\n",
+                "packages/a/bin/hello.js": "#!/usr/bin/env node\nconsole.log('hello from a')\n",
                 "packages/b/index.js": "console.log(require('a')('w'));\n",
             },
         )
-        script = "node packages/b/index.js; ls -la packages/a/node_modules"
+        (tree / "packages/a/bin/hello.js").chmod(0o755)
+        script = "node packages/b/index.js; node node_modules/.bin/hello; npx hello; ls -la packages/a/node_modules"
         for log in (ready.attempt(found[ENV], script, tree), ready.check(found[ENV], script, tree)):
             assert "pad:w!" in log
+            assert "hello from a" in log
         assert (found[ENV].path / "node_modules" / "a").is_symlink()
         assert os.readlink(found[ENV].path / "node_modules" / "a") == "/work/packages/a"
 
@@ -253,7 +300,7 @@ def test_vite_vitest_typescript_and_a_bundling_package_work_from_the_real_regist
     with real_box(tmp_path) as ready, ready.prepare(files) as found:
         tree = tree_of(ready, files, **{"index.ts": "export const x: number = 1;\n"})
         script = (
-            "tsc --version; vitest --version; vite --version; esbuild --version; "
+            "npx tsc --version; npx vitest --version; npx vite --version; npx esbuild --version; "
             "test -f node_modules/snyk/node_modules/roarr/package.json && echo bundled-ok; "
             "echo 'export const x: number = 1' > t.ts; "
             "node -e \"require('esbuild').transform('let a: number = 1', {loader:'ts'})"

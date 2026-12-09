@@ -8,6 +8,7 @@ runs it as a file.
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -32,6 +33,8 @@ MAX_TARBALL_BYTES = 256 << 20
 MAX_TOTAL_BYTES = 1 << 30
 MAX_UNPACKED_BYTES = 768 << 20
 MAX_MEMBERS = 40_000
+MAX_PATH_BYTES = 4096
+MAX_PARTS = 128
 CHUNK = 1 << 16
 UMASK = os.umask(0)
 os.umask(UMASK)
@@ -101,12 +104,17 @@ def download(entry: dict[str, Any], target: Path) -> int:
     temporary = target.with_suffix(".part")
     try:
         with opener.open(request, timeout=30) as response, open(temporary, "wb") as out:
+            promised = response.headers.get("Content-Length")
+            if promised is not None and promised.isdigit() and int(promised) > MAX_TARBALL_BYTES:
+                raise RefusalError(f"{label} is over {MAX_TARBALL_BYTES >> 20} MiB")
             while chunk := response.read(CHUNK):
                 size += len(chunk)
                 if size > MAX_TARBALL_BYTES:
                     raise RefusalError(f"{label} is over {MAX_TARBALL_BYTES >> 20} MiB")
                 hasher.update(chunk)
                 out.write(chunk)
+            if promised is not None and promised.isdigit() and size != int(promised):
+                raise OSError(f"the connection closed after {size} of {promised} bytes of {label}")
     except urllib.error.HTTPError as error:
         temporary.unlink(missing_ok=True)
         if error.code in (429, 500, 502, 503, 504):
@@ -114,6 +122,9 @@ def download(entry: dict[str, Any], target: Path) -> int:
         if error.code == 404:
             raise RefusalError(f"{label} is not on the registry") from error
         raise RefusalError(f"the registry answered {error.code} for {label}") from error
+    except http.client.HTTPException as error:
+        temporary.unlink(missing_ok=True)
+        raise OSError(f"the connection broke while downloading {label}: {error!r}") from error
     except OSError as error:
         temporary.unlink(missing_ok=True)
         if "Tunnel connection failed" in str(error):
@@ -202,8 +213,10 @@ class Names:
             raise RefusalError(
                 f"{self.label} has {relative} and {self.spelled[folded]}, which differ only by case"
             )
-        for index in range(1, len(parts)):
-            if self.kinds.setdefault("/".join(parts[:index]).lower(), "d") != "d":
+        prefix = ""
+        for part in parts[:-1]:
+            prefix = f"{prefix}/{part}" if prefix else part
+            if self.kinds.setdefault(prefix.lower(), "d") != "d":
                 raise RefusalError(f"{self.label} has {relative} below a file")
         if self.kinds.setdefault(folded, kind) != kind:
             raise RefusalError(f"{self.label} has {relative} as a file and a directory")
@@ -223,9 +236,21 @@ def write(source: Any, target: Path, size: int, mode: int, label: str) -> None:
         os.chmod(target, mode)
 
 
-def unpack(tarball: Path, destination: Path, label: str) -> int:
+def bundled_ok(relative: str, kind: str, bundled: tuple[str, ...]) -> bool:
+    """Whether a member with a node_modules part is one the lock bundles: it is inside a bundled
+    path, or it is a folder on the way to one."""
+    return any(
+        relative == path
+        or relative.startswith(f"{path}/")
+        or (kind == "d" and path.startswith(f"{relative}/"))
+        for path in bundled
+    )
+
+
+def unpack(tarball: Path, destination: Path, label: str, bundled: tuple[str, ...] = ()) -> int:
     """Write the files of `tarball` under `destination`: no links, no device files, no name that
-    differs from another only by case, nothing outside `destination`, bounded in size."""
+    differs from another only by case, nothing outside `destination`, no node_modules except
+    the paths in `bundled`, bounded in size."""
     names = Names(label)
     unpacked = 0
     count = 0
@@ -236,6 +261,13 @@ def unpack(tarball: Path, destination: Path, label: str) -> int:
                 count += 1
                 if count > MAX_MEMBERS:
                     raise RefusalError(f"{label} has more than {MAX_MEMBERS} files")
+                if (
+                    len(member.name.encode(errors="surrogateescape")) > MAX_PATH_BYTES
+                    or member.name.count("/") >= MAX_PARTS
+                ):
+                    raise RefusalError(
+                        f"{label} has a path over {MAX_PATH_BYTES} bytes or {MAX_PARTS} parts"
+                    )
                 if not (member.isfile() or member.isdir()):
                     continue
                 try:
@@ -245,6 +277,10 @@ def unpack(tarball: Path, destination: Path, label: str) -> int:
                 if not parts:
                     continue
                 relative = names.add(parts, "d" if member.isdir() else "f")
+                if "node_modules" in parts and not bundled_ok(
+                    relative, "d" if member.isdir() else "f", bundled
+                ):
+                    raise RefusalError(f"{label} holds {relative}, which the lock does not bundle")
                 target = destination / relative
                 if member.isdir():
                     target.mkdir(parents=True, exist_ok=True)
@@ -277,7 +313,7 @@ def link_bins(root: Path, entry: dict[str, Any]) -> None:
         link.parent.mkdir(exist_ok=True)
         link.symlink_to(f"../{name}/{inside}")
         file = root / path / inside
-        if file.is_file() and not file.is_symlink():
+        if "link" not in entry and file.is_file() and not file.is_symlink():
             file.chmod(stat.S_IMODE(file.stat().st_mode) | 0o755)
 
 
@@ -290,13 +326,19 @@ def verified(tarball: Path, integrity: str) -> bool:
     return hasher.digest() == digest
 
 
-def unpacked(root: Path, entry: dict[str, Any]) -> str:
+def unpacked(root: Path, entry: dict[str, Any], bundled: list[str]) -> str:
     label = f"{entry['name']}@{entry['version']}"
     tarball = Path(TARBALLS) / file_name(entry)
     if not tarball.is_file() or not verified(tarball, entry["integrity"]):
         return f"{label} was not fetched or does not match its integrity"
     try:
-        unpack(tarball, root / entry["path"], label)
+        inside = f"{entry['path']}/"
+        unpack(
+            tarball,
+            root / entry["path"],
+            label,
+            tuple(p[len(inside) :] for p in bundled if p.startswith(inside)),
+        )
     except RefusalError as error:
         return str(error)
     return ""
@@ -306,8 +348,11 @@ def install(root: Path) -> int:
     where = current()
     chosen = sorted((e for e in entries() if wanted(e, where)), key=lambda e: e["path"])
     registry = [e for e in chosen if "url" in e]
+    bundled = [e["path"] for e in chosen if e.get("bundled")]
     with ThreadPoolExecutor(WORKERS) as pool:
-        failures = [text for text in pool.map(lambda e: unpacked(root, e), registry) if text]
+        failures = [
+            text for text in pool.map(lambda e: unpacked(root, e, bundled), registry) if text
+        ]
     if failures:
         print(f"relay-install: {failures[0]}", file=sys.stderr)
         return 1
@@ -318,6 +363,7 @@ def install(root: Path) -> int:
             place = root / entry["path"]
             place.parent.mkdir(parents=True, exist_ok=True)
             place.symlink_to(f"{TREE}/{entry['link']}")
+            link_bins(root, entry)
     print(f"relay-install: {len(registry)} packages")
     return 0
 

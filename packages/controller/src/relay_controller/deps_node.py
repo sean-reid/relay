@@ -38,11 +38,14 @@ SCRIPT = Path(__file__).with_name("deps_node_run.py")
 
 NAME = re.compile(r"(?:@[A-Za-z0-9][A-Za-z0-9._~-]{0,213}/)?[A-Za-z0-9][A-Za-z0-9._~-]{0,213}")
 PART = re.compile(r"[A-Za-z0-9@][A-Za-z0-9._~@-]{0,213}")
+FOLDER = re.compile(r"[^/\x00-\x1f\x7f\\]{1,255}")
+NOT_FOLDERS = frozenset({".", "..", ".git", "node_modules"})
 VERSION = re.compile(r"[0-9][0-9A-Za-z.+-]{0,127}")
 COMMAND = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
 PLATFORM = re.compile(r"!?[a-z0-9_-]{1,32}")
 URL = re.compile(
-    rf"https://{re.escape(REGISTRY)}/((?:@[A-Za-z0-9][A-Za-z0-9._~-]*/)?[A-Za-z0-9][A-Za-z0-9._~-]*)"
+    rf"https://{re.escape(REGISTRY)}/((?:@[A-Za-z0-9][A-Za-z0-9._~-]*(?:/|%2[fF]))?"
+    r"[A-Za-z0-9][A-Za-z0-9._~-]*)"
     r"/-/([A-Za-z0-9._~+-]+)\.tgz"
 )
 EXACT = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?")
@@ -50,14 +53,23 @@ SIZES = {"sha512": 64, "sha384": 48, "sha256": 32}
 STRENGTH = ("sha512", "sha384", "sha256")
 WEAK = "sha1"
 
-SETUP = (
-    f"(cd {MOUNT} 2>/dev/null || exit 0; "
-    "for d in $(find . -name node_modules -type d -prune); do d=${d#./}; "
-    'mkdir -p "/work/$d" || exit 1; '
+LINK_FARM = (
+    "for d; do d=${d#./}; p=/work; rest=${d%node_modules}; rest=${rest%/}; "
+    'while [ -n "$rest" ]; do c=${rest%%/*}; '
+    'if [ "$c" = "$rest" ]; then rest=; else rest=${rest#*/}; fi; p="$p/$c"; '
+    'if [ -L "$p" ]; then echo "relay: $p is a link, so node_modules cannot be put under it" >&2; '
+    "exit 1; fi; "
+    'if [ -e "$p" ] && [ ! -d "$p" ]; then '
+    'echo "relay: $p is not a folder, so node_modules cannot be put under it" >&2; exit 1; fi; '
+    "done; "
+    't="/work/$d"; rm -rf -- "$t" || exit 1; mkdir -p -- "$t" || exit 1; '
     f'for e in "{MOUNT}/$d"/* "{MOUNT}/$d"/.[!.]*; do '
     '[ -e "$e" ] || [ -L "$e" ] || continue; '
-    'n="/work/$d/${e##*/}"; [ -e "$n" ] || [ -L "$n" ] || ln -s "$e" "$n" || exit 1; '
-    "done; done)"
+    'ln -s -- "$e" "$t/${e##*/}" || exit 1; done; done'
+)
+SETUP = (
+    f"cd {MOUNT} 2>/dev/null || exit 0; "
+    f"find . -name node_modules -type d -prune -exec sh -c '{LINK_FARM}' sh {{}} +"
 )
 
 
@@ -163,22 +175,29 @@ def _commands(name: str, entry: Mapping[str, Any]) -> dict[str, str]:
     return found
 
 
+def _folder(part: str) -> bool:
+    return bool(FOLDER.fullmatch(part)) and part.lower() not in NOT_FOLDERS
+
+
 def _chain(key: str) -> list[str] | None:
-    """The package names a lock key passes through, or None for a key that is not a path of
-    plain parts under node_modules. A key with no node_modules gives []."""
+    """The package names a lock key passes through, [] for the key of a folder of the repo, or
+    None for a key that is neither: a repo folder, then node_modules and package names."""
     parts = key.split("/")
-    if not all(PART.fullmatch(part) for part in parts):
+    first = parts.index("node_modules") if "node_modules" in parts else len(parts)
+    if not all(_folder(part) for part in parts[:first]):
         return None
     names: list[str] = []
     here: list[str] = []
     seen = False
-    for part in parts:
+    for part in parts[first:]:
         if part == "node_modules":
             if here and seen:
                 names.append("/".join(here))
             here, seen = [], True
-        elif seen:
+        elif PART.fullmatch(part):
             here.append(part)
+        else:
+            return None
     if seen:
         if not here:
             return None
@@ -190,9 +209,7 @@ def _repo_path(value: Any) -> str | None:
     if not isinstance(value, str) or not value or len(value) > 1024:
         return None
     parts = value.split("/")
-    if value.startswith("/") or not all(PART.fullmatch(p) for p in parts):
-        return None
-    return value if "node_modules" not in parts else None
+    return value if all(_folder(p) for p in parts) else None
 
 
 def _kind(value: str) -> str:
@@ -233,7 +250,7 @@ def _registry(name: str, key: str, entry: Mapping[str, Any], real: str) -> dict[
     version = entry.get("version")
     if not isinstance(version, str) or not VERSION.fullmatch(version):
         raise DependencyError(f"{name} has no usable version in the lock")
-    if found[1] != real:
+    if found[1].replace("%2f", "/").replace("%2F", "/") != real:
         raise DependencyError(f"{name} has a resolved URL for {found[1]}, which is not {real}")
     return {
         "path": key,
@@ -248,7 +265,9 @@ def _registry(name: str, key: str, entry: Mapping[str, Any], real: str) -> dict[
     }
 
 
-def _linked(name: str, key: str, entry: Mapping[str, Any], keys: set[str]) -> dict[str, Any]:
+def _linked(
+    name: str, key: str, entry: Mapping[str, Any], packages: Mapping[str, Any]
+) -> dict[str, Any]:
     target = entry.get("resolved")
     inside = _repo_path(target)
     if inside is None or inside in (".", ".."):
@@ -256,9 +275,9 @@ def _linked(name: str, key: str, entry: Mapping[str, Any], keys: set[str]) -> di
             f"{name} links to {str(target)[:120]}, which is not a folder inside the repository; "
             "relay installs only what the lock holds and the repository's own packages"
         )
-    if inside not in keys:
+    if inside not in packages:
         raise DependencyError(f"{name} links to {inside}, which the lock does not list")
-    return {"path": key, "name": name, "link": inside}
+    return {"path": key, "name": name, "link": inside, "bin": _commands(name, packages[inside])}
 
 
 def entries(lock: bytes, manifest: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -284,7 +303,6 @@ def entries(lock: bytes, manifest: Mapping[str, Any] | None = None) -> list[dict
     if manifest is not None and "" in packages:
         _same_specs(manifest, packages[""], "package.json", "package.json")
     folded: dict[str, str] = {}
-    keys = set(packages)
     found: list[dict[str, Any]] = []
     for key, entry in packages.items():
         if key == "":
@@ -300,12 +318,16 @@ def entries(lock: bytes, manifest: Mapping[str, Any] | None = None) -> list[dict
             continue
         name = chain[-1]
         if entry.get("inBundle") is True:
+            version_ = entry.get("version")
+            if not isinstance(version_, str) or not VERSION.fullmatch(version_):
+                raise DependencyError(f"{name} has no usable version in the lock")
+            found.append({"path": key, "name": name, "version": version_, "bundled": True})
             continue
         real = entry.get("name", name)
         if not isinstance(real, str) or not NAME.fullmatch(real):
             raise DependencyError(f"{name} has a name the lock cannot be trusted on")
         if entry.get("link") is True:
-            found.append(_linked(name, key, entry, keys))
+            found.append(_linked(name, key, entry, packages))
         elif "resolved" not in entry:
             raise DependencyError(
                 f"{name} has no resolved URL in the lock; run npm install and commit it"
@@ -488,7 +510,7 @@ NOTE = (
     "add or change packages: changing package-lock.json or package.json in the tree changes "
     "nothing installed. Each folder under node_modules is a link into a read-only copy, so do "
     "not write inside a package; node_modules itself is yours to write caches in, and is "
-    "discarded when the attempt ends. Node 26.14.0 (node, npm, npx) and Python 3.12 are on "
+    "discarded when the attempt ends. The commands of locked packages run through npx and npm scripts, as with npm, and are not on PATH. Node 26.14.0 (node, npm, npx) and Python 3.12 are on "
     "PATH; there is no compiler, make, git or pandoc. There is no network. CI, NO_COLOR, "
     "NODE_OPTIONS, NPM_CONFIG_CACHE, NPM_CONFIG_OFFLINE, NPM_CONFIG_IGNORE_SCRIPTS, "
     "NPM_CONFIG_UPDATE_NOTIFIER, NPM_CONFIG_FUND and NPM_CONFIG_AUDIT are set; leave them alone. "
@@ -505,7 +527,7 @@ NODE = Ecosystem(
     reads=("package.json", *LOCKS, *OTHER_LOCKS),
     hosts=(REGISTRY,),
     mount=MOUNT,
-    path_dirs=("node_modules/.bin",),
+    path_dirs=(),
     variables={},
     choose=choose,
     resolve=resolve,
