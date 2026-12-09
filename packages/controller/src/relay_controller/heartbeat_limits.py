@@ -1,5 +1,13 @@
 """How long each step of the loop may take before it must be presumed hung."""
 
+from relay_controller.deps import ECOSYSTEMS
+from relay_controller.deps_build import (
+    EXPORT_SECONDS,
+    FETCH_SECONDS,
+    INSTALL_SECONDS,
+    PROBE_SECONDS,
+)
+from relay_controller.deps_cache import BUILD_WAIT_SECONDS
 from relay_controller.dockerio import BUILD_TIMEOUT_SECONDS
 from relay_controller.environments import ENVIRONMENTS, names_in
 from relay_controller.evidence import runs
@@ -52,10 +60,22 @@ def verification_seconds(manifest: RunManifest, acceptance: AcceptanceManifest) 
     return checks + builds
 
 
+def install_seconds(manifest: RunManifest, acceptance: AcceptanceManifest) -> float:
+    """The longest the dependencies of a run can take to install in one carry: each step of a
+    build, and a wait for another builder of the same install."""
+    names = set(map(str, names_in(manifest, acceptance)))
+    if not any(eco.environments & names for eco in ECOSYSTEMS):
+        return 0.0
+    steps = EXPORT_SECONDS + FETCH_SECONDS + PROBE_SECONDS + INSTALL_SECONDS
+    return float(steps + BUILD_WAIT_SECONDS)
+
+
 def carry_seconds(manifest: RunManifest, acceptance: AcceptanceManifest) -> float:
-    """The run's attempt hours plus its verification, which is at least an hour."""
+    """The run's attempt hours plus its verification, which is at least an hour, plus the time
+    its dependencies can take to install."""
     attempt = manifest.execution.max_attempt_hours * HOUR
-    return min(attempt + max(verification_seconds(manifest, acceptance), CARRY_FLOOR), MAX_LIMIT)
+    checks = max(verification_seconds(manifest, acceptance), CARRY_FLOOR)
+    return min(attempt + checks + install_seconds(manifest, acceptance), MAX_LIMIT)
 
 
 class CarryLimits:

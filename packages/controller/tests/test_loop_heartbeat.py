@@ -29,6 +29,7 @@ from relay_controller.heartbeat_limits import (
     START_LIMIT,
     CarryLimits,
     carry_seconds,
+    install_seconds,
 )
 from relay_controller.holds import Hold
 from relay_controller.loop_state import write_atomically
@@ -60,6 +61,9 @@ def steps(writes: list[dict[str, Any]], name: str | None = None) -> list[dict[st
     return [beat for beat in writes if "step" in beat and name in (None, beat["step"])]
 
 
+INSTALL = 180 + 900 + 120 + 900 + 3600.0
+
+
 def slice_manifest(**execution: int) -> RunManifest:
     document = yaml.safe_load((SLICE / "run.yaml").read_text())
     document["execution"].update(execution)
@@ -85,7 +89,7 @@ def test_a_carry_is_announced_before_it_starts_with_the_runs_attempt_limit(
         "cycle": 1,
         "host": short_host(socket.gethostname()),
         "last": f"carry {run}",
-        "limit_seconds": 5 * HOUR + HOUR,
+        "limit_seconds": 5 * HOUR + HOUR + INSTALL,
         "pid": os.getpid(),
         "run": run,
         "started_at": START.isoformat(),
@@ -96,12 +100,32 @@ def test_a_carry_is_announced_before_it_starts_with_the_runs_attempt_limit(
     assert writes[-2]["limit_seconds"] == BETWEEN_LIMIT
 
 
+def test_the_install_of_a_pythons_dependencies_is_part_of_its_carry_limit() -> None:
+    manifest, acceptance = slice_manifest(), slice_acceptance()
+    assert install_seconds(manifest, acceptance) == INSTALL > 0
+    without = carry_seconds(manifest, acceptance) - INSTALL
+    assert without == slice_manifest().execution.max_attempt_hours * HOUR + HOUR
+    elsewhere = acceptance.model_copy(
+        update={
+            "checks": tuple(
+                c.model_copy(update={"environment": "go@1.27"}) for c in acceptance.checks
+            )
+        }
+    )
+    other = manifest.model_copy(
+        update={
+            "tasks": tuple(t.model_copy(update={"environment": "go@1.27"}) for t in manifest.tasks)
+        }
+    )
+    assert install_seconds(other, elsewhere) == 0
+
+
 def test_the_checks_of_a_run_are_part_of_its_carry_limit() -> None:
     manifest = slice_manifest(max_attempt_hours=2)
     short = carry_seconds(manifest, slice_acceptance())
-    assert short == 2 * HOUR + HOUR
+    assert short == 2 * HOUR + HOUR + INSTALL
     long = carry_seconds(manifest, slice_acceptance(timeout=2 * HOUR))
-    assert long == 2 * HOUR + 2 * 3 * 2 * HOUR + SHELL_BUILD
+    assert long == 2 * HOUR + 2 * 3 * 2 * HOUR + SHELL_BUILD + INSTALL
 
 
 def test_a_start_up_phase_is_announced_with_its_own_limit_before_any_cycle(
@@ -152,8 +176,8 @@ def record(revision: str = "r1") -> Any:
 def test_limits_come_from_the_manifest_and_its_checks_and_are_read_once_per_revision() -> None:
     inputs = Inputs(slice_manifest(max_attempt_hours=3), SLICE / "acceptance.json")
     carry = limits(inputs)
-    assert carry.of(record()) == 3 * HOUR + HOUR
-    assert carry.of(record()) == 3 * HOUR + HOUR
+    assert carry.of(record()) == 3 * HOUR + HOUR + INSTALL
+    assert carry.of(record()) == 3 * HOUR + HOUR + INSTALL
     assert inputs.reads == 1
 
 
@@ -171,7 +195,7 @@ def test_a_default_manifest_gives_a_carry_its_attempt_and_an_hour(
 ) -> None:
     shop.submit("one")
     shop.loop()
-    assert steps(writes)[0]["limit_seconds"] == 1 * HOUR + HOUR
+    assert steps(writes)[0]["limit_seconds"] == 1 * HOUR + HOUR + INSTALL
 
 
 def test_a_control_step_is_announced_with_its_own_limit(
