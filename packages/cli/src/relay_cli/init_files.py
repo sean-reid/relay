@@ -193,8 +193,28 @@ def typescript_inputs_missing(paths: frozenset[str]) -> list[str]:
     return []
 
 
+def _allowed(listed: object, *values: str) -> bool:
+    """npm's rule for an os, cpu or libc list: no name on a deny list, and one of `values` among
+    the plain names when there are any."""
+    if not isinstance(listed, list) or not listed:
+        return True
+    names = [item for item in listed if isinstance(item, str)]
+    plain = [item for item in names if not item.startswith("!")]
+    return any(f"!{value}" not in names and (not plain or value in plain) for value in values)
+
+
+def _on_linux(entry: dict[str, object]) -> bool:
+    """Whether npm would install the package on linux with glibc, on x64 or arm64."""
+    return (
+        _allowed(entry.get("os"), "linux")
+        and _allowed(entry.get("cpu"), "x64", "arm64")
+        and _allowed(entry.get("libc"), "glibc")
+    )
+
+
 def install_scripts(repo: Path) -> list[str]:
-    """The packages the root lockfile lists whose install script the sandbox will not run."""
+    """The packages the root lockfile lists, that linux installs, whose install script the
+    sandbox will not run."""
     raw = tracked_file(repo, "npm-shrinkwrap.json") or tracked_file(repo, "package-lock.json")
     if raw is None or len(raw) > LOCK_LIMIT:
         return []
@@ -210,6 +230,7 @@ def install_scripts(repo: Path) -> list[str]:
         if isinstance(entry, dict)
         and entry.get("hasInstallScript") is True
         and "node_modules/" in key
+        and _on_linux(entry)
     }
     return sorted(found)
 

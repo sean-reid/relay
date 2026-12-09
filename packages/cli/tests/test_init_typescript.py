@@ -77,9 +77,7 @@ def test_the_defaults_cover_the_package_files_the_cache_the_configs_and_committe
     assert made.warnings == [
         f"check {name} gave no protected_paths, so init used {', '.join(PINNED)}"
         for name in ("unit", "held")
-    ] + [
-        "task toy runs in node@26, and the lock lists esbuild, fsevents: its install script won't run"
-    ]
+    ] + ["task toy runs in node@26, and the lock lists esbuild: its install script won't run"]
 
 
 def test_a_commit_without_tests_still_gets_the_package_files_and_the_configs(
@@ -368,7 +366,7 @@ def test_a_locked_package_with_an_install_script_is_named(node: Repo, tmp_path: 
     node.commit("a lock with install scripts")
     made = initialize(spec_in(tmp_path), tmp_path / "handoff", node.root)
     assert [w for w in made.warnings if "install script" in w] == [
-        "task toy runs in node@26, and the lock lists esbuild, fsevents, sharp: its install script won't run"
+        "task toy runs in node@26, and the lock lists esbuild, sharp: its install script won't run"
     ]
 
 
@@ -395,3 +393,25 @@ def test_no_typescript_default_is_built_from_a_committed_name() -> None:
     committed = frozenset({"a[1]/x.test.ts", "we?rd/test-y.js", "{b}/__tests__/z.ts", "s*/q.snap"})
     for pattern in typescript_protected(committed):
         TypeAdapter(RelativeGlob).validate_python(pattern)
+
+
+def test_a_package_that_linux_will_not_install_is_not_named_for_its_install_script(
+    node: Repo, tmp_path: Path
+) -> None:
+    lock = json.loads((node.root / "package-lock.json").read_text())
+    for name, extra in {
+        "mac-only": {"os": ["darwin"]},
+        "win-only": {"os": ["win32"], "cpu": ["x64"]},
+        "musl-only": {"libc": ["musl"], "os": ["linux"]},
+        "ppc": {"cpu": ["ppc64"]},
+        "not-linux": {"os": ["!linux"]},
+        "both": {"os": ["linux", "darwin"], "cpu": ["arm64"], "libc": ["glibc"]},
+    }.items():
+        lock["packages"][f"node_modules/{name}"] = {"hasInstallScript": True, **extra}
+    node.write("package-lock.json", json.dumps(lock))
+    node.commit("a lock with platform packages")
+    made = initialize(spec_in(tmp_path), tmp_path / "handoff", node.root)
+    said = [w for w in made.warnings if "install script" in w]
+    assert said == [
+        "task toy runs in node@26, and the lock lists both, esbuild: its install script won't run"
+    ]
