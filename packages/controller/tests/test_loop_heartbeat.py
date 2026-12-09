@@ -364,3 +364,25 @@ def test_a_pid_the_file_cannot_hold_is_not_written_and_the_loop_is_told(tmp_path
     said: list[str] = []
     Beacon(tmp_path, lambda: START, said.append, 2**31).between(1, "x")
     assert said == ["loop: the heartbeat was not written (ValidationError)"]
+
+
+def test_each_language_a_run_installs_adds_its_own_time_to_the_carry_limit() -> None:
+    manifest, acceptance = slice_manifest(), slice_acceptance()
+    shell = manifest.tasks[0]
+    names = ["shell@project", "node@26", "go@1.27", "rust@1.100"]
+    tasks = tuple(
+        shell.model_copy(update={"id": f"t{i}", "environment": name})
+        for i, name in enumerate(names)
+    )
+    checks = tuple(
+        item.model_copy(update={"environment": names[i % 4]})
+        for i, item in enumerate(acceptance.checks)
+    )
+    many = manifest.model_copy(update={"tasks": tasks})
+    seen = acceptance.model_copy(update={"checks": checks})
+    assert install_seconds(many, seen) == 4 * INSTALL
+    one = many.model_copy(update={"tasks": tasks[:1]})
+    plain = acceptance.model_copy(
+        update={"checks": tuple(c.model_copy(update={"environment": names[0]}) for c in checks)}
+    )
+    assert install_seconds(one, plain) == INSTALL

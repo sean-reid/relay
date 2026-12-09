@@ -61,13 +61,13 @@ def verification_seconds(manifest: RunManifest, acceptance: AcceptanceManifest) 
 
 
 def install_seconds(manifest: RunManifest, acceptance: AcceptanceManifest) -> float:
-    """The longest the dependencies of a run can take to install in one carry: each step of a
-    build, and a wait for another builder of the same install."""
+    """The longest the dependencies of a run can take to install in one carry. They are installed
+    one ecosystem after another, so each ecosystem the run's environments name counts: each step
+    of a build, and a wait for another builder of the same install."""
     names = set(map(str, names_in(manifest, acceptance)))
-    if not any(eco.environments & names for eco in ECOSYSTEMS):
-        return 0.0
+    ecosystems = sum(1 for eco in ECOSYSTEMS if eco.environments & names)
     steps = EXPORT_SECONDS + FETCH_SECONDS + PROBE_SECONDS + INSTALL_SECONDS
-    return float(steps + BUILD_WAIT_SECONDS)
+    return float(ecosystems * (steps + BUILD_WAIT_SECONDS))
 
 
 def carry_seconds(manifest: RunManifest, acceptance: AcceptanceManifest) -> float:
