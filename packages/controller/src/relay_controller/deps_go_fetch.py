@@ -208,6 +208,11 @@ class Client:
                 if retry.isdigit():
                     pause = min(float(retry), 20.0)
             except (OSError, http.client.HTTPException) as error:
+                if "Tunnel connection failed: 403" in str(error):
+                    host = urllib.parse.urlsplit(url).netloc
+                    raise RefusedError(
+                        f"{what} is served from {host}, which the proxy refused"
+                    ) from error
                 last = f"{type(error).__name__}: {error}"
             for known in {url, self.base}:
                 parts = urllib.parse.urlsplit(known)
