@@ -1,5 +1,6 @@
 """The Rust paths a manifest names as code a check runs, protected by what the manifest says."""
 
+import copy
 from pathlib import Path
 from typing import Any
 
@@ -215,8 +216,10 @@ def test_a_task_that_writes_inside_a_proc_macro_crate_leaves_it_unprotected_and_
     made = initialize(spec_in(tmp_path, inside), out, rust.root)
     assert made.problems == []
     said = [w for w in made.warnings if "may write only crates/derive/src/**" in w]
-    assert said
+    assert said, (made.problems, made.warnings)
     assert "replaces all the defaults" in said[0]
+    assert "unprotected for this check" in said[0]
+    assert "for this task" not in said[0]
     for check in acceptance_checks(out):
         assert not covers(tuple(check["protected_paths"]), "crates/derive/src/lib.rs")
     assert prepare(out, rust.root).ready
@@ -234,3 +237,21 @@ def test_a_task_that_writes_only_inside_the_name_defaults_is_still_refused(
 
     made = initialize(spec_in(tmp_path, inside), tmp_path / "handoff", rust.root)
     assert [p for p in made.problems if "Cargo.toml" in p]
+
+
+def test_the_warning_names_the_other_tasks_that_share_the_check(repo: Repo, tmp_path: Path) -> None:
+    rust = rust_repo(repo)
+    rust.write("crates/derive/Cargo.toml", CRATE.format("derive", MACRO))
+    rust.write("crates/derive/src/lib.rs", "")
+    rust.commit("a proc-macro crate")
+
+    def two(data: dict[str, Any]) -> None:
+        data["tasks"][0]["writable_paths"] = ["crates/derive/src/**"]
+        data["tasks"].append(
+            {**copy.deepcopy(data["tasks"][0]), "id": "other", "writable_paths": ["src/**"]}
+        )
+
+    made = initialize(spec_in(tmp_path, two), tmp_path / "handoff", rust.root)
+    said = [w for w in made.warnings if "may write only crates/derive/src/**" in w]
+    assert said, (made.problems, made.warnings)
+    assert "and so for the tasks that share it (other)" in said[0]

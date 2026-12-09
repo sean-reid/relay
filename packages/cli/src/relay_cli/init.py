@@ -424,11 +424,13 @@ def _left_unprotected(
             continue
         dropped = [p for p in derived if any(_covered(p, path) for path in task.writable)]
         found[check_id] = tuple(p for p in pinned if p not in dropped)
+        shared = [t.id for t in spec.tasks if check_id in t.check_ids and t.id != task.id]
+        also = f", and so for the tasks that share it ({', '.join(shared)})" if shared else ""
         said.append(
             f"task {task.id} may write only {', '.join(task.writable)}, inside "
             f"{', '.join(dropped)} of check {check_id}, which init read from a manifest or a "
-            "cargo config, so init left it unprotected for this task; setting protected_paths "
-            "on the check replaces all the defaults, the manifest ones included"
+            f"cargo config, so init left it unprotected for this check{also}; setting "
+            "protected_paths on the check replaces all the defaults, the manifest ones included"
         )
     return said
 
