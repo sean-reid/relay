@@ -197,6 +197,13 @@ class Dependencies:
                 found[name] = got
         return found
 
+    @staticmethod
+    def _given_up(last: str, count: int) -> str:
+        return (
+            f"{last}; the same install has timed out {count} times in a row, so it will not be "
+            "tried again until the lock changes"
+        )
+
     def _one(
         self,
         stack: contextlib.ExitStack,
@@ -215,16 +222,16 @@ class Dependencies:
             raise DependencyOutageError(str(error)) from error
         key = cache_key(ecosystem, environment, image, where, files, chosen)
         builder = Builder(sandbox, ecosystem, self._egress.get(ecosystem.name), where)
+        count, last = self.cache.timeouts(key)
+        if count >= TIMEOUT_LIMIT:
+            raise DependencyError(self._given_up(last, count))
         try:
             manifest = self.cache.acquire(stack, key, lambda work: builder.build(chosen, work))
         except DependencyTimeoutError as error:
             error.hosts = ecosystem.hosts
             count = self.cache.timed_out(key, str(error))
             if count >= TIMEOUT_LIMIT:
-                raise DependencyError(
-                    f"{error}; the same install has timed out {count} times in a row, so it "
-                    "will not be tried again until the lock changes"
-                ) from error
+                raise DependencyError(self._given_up(str(error), count)) from error
             raise
         except DependencyOutageError as error:
             error.hosts = ecosystem.hosts

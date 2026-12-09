@@ -208,14 +208,19 @@ class Cache:
                 os.rename(path, target)
         self._hashed.discard(key)
 
+    def timeouts(self, key: str) -> tuple[int, str]:
+        """How many times in a row the build of `key` timed out, and what the last said."""
+        try:
+            found = json.loads(self._lock(f"{key}.timeouts").read_text("utf-8"))
+            return int(found.get("count", 0)), str(found.get("last", ""))
+        except (OSError, ValueError, AttributeError, TypeError):
+            return 0, ""
+
     def timed_out(self, key: str, what: str) -> int:
         """Count one more timeout of the build of `key` in a row, kept beside the locks, and say
         how many there are."""
         path = self._lock(f"{key}.timeouts")
-        try:
-            count = int(json.loads(path.read_text("utf-8")).get("count", 0))
-        except (OSError, ValueError, AttributeError, TypeError):
-            count = 0
+        count = self.timeouts(key)[0]
         count += 1
         scratch = path.with_suffix(f".{uuid.uuid4().hex[:6]}")
         scratch.write_text(json.dumps({"count": count, "last": what[:300]}), encoding="utf-8")

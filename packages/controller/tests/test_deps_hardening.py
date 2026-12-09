@@ -382,7 +382,7 @@ def test_a_timeout_is_an_outage_until_it_has_happened_three_times_in_a_row(
         assert caught.value.hosts == ("pypi.org", "files.pythonhosted.org")
     with pytest.raises(DependencyError, match="timed out 3 times in a row"):
         attempt()
-    with pytest.raises(DependencyError, match="timed out 4 times in a row"):
+    with pytest.raises(DependencyError, match="timed out 3 times in a row, so it will not be tried again"):
         attempt()
 
 
@@ -420,3 +420,28 @@ def test_a_registry_that_is_down_stays_an_outage_however_often_it_is_asked(
 
 def test_the_notice_of_an_outage_that_is_not_the_networks_does_not_blame_the_registry() -> None:
     assert "downloaded" not in DependencyOutageError("the machine").notice()
+
+
+def test_an_install_that_has_timed_out_three_times_is_not_built_a_fourth_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[int] = []
+    timeout = DependencyTimeoutError("the fetch timed out after 900 seconds")
+    attempt = timing_out(tmp_path, monkeypatch, [timeout] * 3)
+    real = Builder.build
+
+    def counted(self: Builder, chosen: Chosen, work: Path) -> dict[str, Any]:
+        calls.append(1)
+        return real(self, chosen, work)
+
+    monkeypatch.setattr(Builder, "build", counted)
+    for _ in range(2):
+        with pytest.raises(DependencyTimeoutError):
+            attempt()
+    with pytest.raises(DependencyError, match="timed out 3 times in a row"):
+        attempt()
+    assert len(calls) == 3
+    for _ in range(3):
+        with pytest.raises(DependencyError, match=r"900 seconds; the same install has timed out 3"):
+            attempt()
+    assert len(calls) == 3
