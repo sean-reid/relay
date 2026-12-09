@@ -13,7 +13,7 @@ from relay_domain.catalog import load_catalog
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
-from relay_gateway.runtime import AWAY, DENIED, REFUSED
+from relay_gateway.runtime import AWAY, DENIED, REFUSED, SPEND_CAP, SPEND_LIMIT
 from relay_worker.loop_holds import FIRST_WAIT, LONGEST_WAIT
 
 AWAY_REASON = "the provider is not answering, so runs wait until it does"
@@ -25,7 +25,21 @@ DENIED_REASON = (
     "the provider denies the key access to its API, so runs wait until "
     "the organization's access or the key's permissions are fixed"
 )
-REASONS = {AWAY: AWAY_REASON, REFUSED: REFUSED_REASON, DENIED: DENIED_REASON}
+CAP_REASON = (
+    "the account's monthly spend cap with the provider is reached, "
+    "so runs wait until access resumes, which the provider's console shows"
+)
+LIMIT_REASON = (
+    "the spend limit set in the provider's console is reached, "
+    "so runs wait until it is raised or resets"
+)
+REASONS = {
+    AWAY: AWAY_REASON,
+    REFUSED: REFUSED_REASON,
+    DENIED: DENIED_REASON,
+    SPEND_CAP: CAP_REASON,
+    SPEND_LIMIT: LIMIT_REASON,
+}
 PROBE_SECONDS = 5.0
 
 Probe = Callable[[], str | None]
@@ -90,15 +104,26 @@ class ProviderHold:
         self._until: datetime | None = None
         self._reason = AWAY_REASON
         self._failures = 0
+        self._limit: str | None = None
         self._told: set[str] = set()
 
     def failed(self) -> None:
         """An attempt ended because the provider was away, refused the key, or answered a 403."""
         self._suspect = True
 
+    def limited(self, kind: str) -> None:
+        """An attempt ended because the provider said a spend limit is reached. The probe cannot
+        see a limit, so the hold lasts five minutes and the next attempt asks again."""
+        self._limit = kind
+
     def __call__(self, run: RunRecord, now: datetime) -> Hold | None:
         if run.state is RunState.VERIFYING:
             return None
+        if self._limit is not None:
+            self._reason, self._until, self._limit = REASONS[self._limit], now + LONGEST_WAIT, None
+            self._suspect, self._failures = False, 0
+            self._announce(run.run_id, now)
+            return Hold(self._reason, self._until)
         if self._until is not None and now < self._until:
             return Hold(self._reason, self._until)
         if not self._suspect:

@@ -344,6 +344,9 @@ def work_loop(
                     provider_failed=(
                         (lambda: None) if provider_hold is None else provider_hold.failed
                     ),
+                    provider_limited=(
+                        (lambda kind: None) if provider_hold is None else provider_hold.limited
+                    ),
                     docker_failed=docker_hold.failed,
                 )
 

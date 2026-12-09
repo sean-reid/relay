@@ -18,7 +18,7 @@ from scripted import ScriptedSandbox
 from relay_controller.holds import Hold
 from relay_controller.notices import Notice
 from relay_domain.runs import RunRecord
-from relay_domain.states import RunState
+from relay_domain.states import RunState, TaskState
 from relay_gateway.fake_provider import FakeUpstream
 from relay_gateway.runtime import AWAY, DENIED, REFUSED
 from relay_gateway.serve import free_port
@@ -26,7 +26,9 @@ from relay_store.local import LocalStore
 from relay_worker.loop_holds import FIRST_WAIT, LONGEST_WAIT
 from relay_worker.provider_hold import (
     AWAY_REASON,
+    CAP_REASON,
     DENIED_REASON,
+    LIMIT_REASON,
     PROBE_SECONDS,
     REFUSED_REASON,
     ProviderHold,
@@ -289,7 +291,8 @@ def three(tmp_path: Path, store: LocalStore) -> tuple[str, str, str]:
 
 def heard(machine: Machine) -> list[str]:
     reasons = [n["reason"] for n in notices(machine)]
-    return [r for r in reasons if r in (AWAY_REASON, REFUSED_REASON, DENIED_REASON)]
+    known = (AWAY_REASON, REFUSED_REASON, DENIED_REASON, CAP_REASON, LIMIT_REASON)
+    return [r for r in reasons if r in known]
 
 
 def secret_free(machine: Machine) -> bool:
@@ -360,7 +363,7 @@ def test_a_healthy_provider_is_never_probed(machine: Machine, three: tuple[str, 
     assert len(machine.clock.slept) == 20
 
 
-def _ending_badly_after(machine: Machine, *failing: tuple[int, str] | None) -> ScriptedSandbox:
+def _ending_badly_after(machine: Machine, *failing: Any) -> ScriptedSandbox:
     """A sandbox that asks the gateway once per entry, the provider failing as the entry says
     (None for answering), and then ends with an error and no result."""
 
@@ -369,7 +372,7 @@ def _ending_badly_after(machine: Machine, *failing: tuple[int, str] | None) -> S
         assigned = json.loads(call["files"]["assignment.json"])
         base = f"http://127.0.0.1:{call['gateway_port']}"
         for step in failing:
-            machine.fake.failing = step
+            machine.fake.failing = step() if callable(step) else step
             ask(base, call["env"]["RELAY_ATTEMPT_TOKEN"], 1000, assigned["model"])
         machine.fake.failing = None
         session = {"turns": 1, "subtype": "success", "is_error": True, "errors": ["failed"]}
@@ -471,3 +474,59 @@ def test_a_hold_that_clears_and_a_denial_that_probes_clean_never_loop_over_sever
         assert len(heard.notices) == cycle + 1
     assert {n.reason for n in heard.notices} == {DENIED_REASON}
     assert said.count("loop: the provider answers again") == 5
+
+
+SPEND_CAP = (
+    429,
+    "rate_limit_error",
+    "You have reached your API usage limits: access resumes on the first of the month.",
+    {"error_code": "enforced_spend_limit_reached"},
+)
+OWNER_SPEND_LIMIT = (
+    400,
+    "invalid_request_error",
+    "You have reached your specified workspace API usage limits. You will regain access soon.",
+)
+
+
+@pytest.mark.parametrize(
+    ("failing", "reason"), [(SPEND_CAP, CAP_REASON), (OWNER_SPEND_LIMIT, LIMIT_REASON)]
+)
+def test_a_spend_limit_holds_the_runs_with_its_own_notice_asks_again_and_lifts_when_it_is_raised(
+    machine: Machine, three: tuple[str, str, str], failing: tuple[Any, ...], reason: str
+) -> None:
+    limit: list[Any] = [failing]
+    machine.sandbox = _ending_badly_after(machine, lambda: limit[0])
+    seen: dict[str, Any] = {}
+
+    def each(number: int) -> None:
+        if number == 14:
+            seen["worked"] = len(machine.worked())
+            seen["heard"] = heard(machine)
+            limit[0] = None
+
+    cycles(machine, 40, each, month_limit_usd=LIMIT)
+    assert seen["heard"] == [reason]
+    assert 2 <= seen["worked"] <= 4
+    assert machine.fake.sent("/v1/models") == []
+    assert len(machine.worked()) > seen["worked"]
+    assert heard(machine) == [reason]
+    assert secret_free(machine)
+
+
+def test_an_attempt_that_met_the_spend_cap_is_cut_off_and_not_counted(
+    machine: Machine, three: tuple[str, str, str]
+) -> None:
+    machine.sandbox = _ending_badly_after(machine, SPEND_CAP)
+    cycles(machine, 30, month_limit_usd=LIMIT)
+    details = [a.detail for run in three for a in machine.store.attempts(run, "api")]
+    assert details
+    assert all(
+        d.startswith("the worker was cut off by an outage: the provider's spend limit")
+        for d in details
+    )
+    assert all(SPEND_CAP[2] in d for d in details)
+    assert heard(machine) == [CAP_REASON]
+    tasks = [t for run in three for t in machine.store.tasks(run) if t.task_id == "api"]
+    assert tasks
+    assert TaskState.FAILED not in {t.state for t in tasks}

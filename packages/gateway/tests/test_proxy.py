@@ -455,6 +455,53 @@ def test_a_403_for_a_model_is_kept_with_the_model_and_the_providers_words_and_is
     assert proxy.gateway.denials[scope] == f"the provider denied the key access to {MODEL}: {said}"
 
 
+CAP = (
+    429,
+    "rate_limit_error",
+    "You have reached your API usage limits: access resumes on the first of the month.",
+    {"error_code": "enforced_spend_limit_reached"},
+)
+OWNER_LIMIT = (
+    400,
+    "invalid_request_error",
+    "You have reached your specified workspace API usage limits. You will regain access soon.",
+)
+
+
+@pytest.mark.parametrize(
+    ("failing", "outcome", "kind"),
+    [
+        (CAP, "limited", "spend_cap"),
+        (OWNER_LIMIT, "limited", "spend_limit"),
+        (
+            (429, "rate_limit_error", "Number of request tokens has exceeded your rate limit."),
+            "away",
+            None,
+        ),
+        (
+            (400, "invalid_request_error", "prompt is too long: 250000 tokens > 200000 maximum"),
+            "answered",
+            None,
+        ),
+    ],
+)
+def test_a_spend_limit_is_told_from_a_rate_limit_and_from_a_bad_request(
+    proxy: Harness, failing: tuple[Any, ...], outcome: str, kind: str | None
+) -> None:
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = failing
+    try:
+        assert proxy.post(token).status_code == failing[0]
+        proxy.events("settled")
+    finally:
+        proxy.upstream.failing = None
+    scope = binding.attempt_scope
+    assert proxy.gateway.last_outcomes[scope] == outcome
+    assert (proxy.gateway.limits[scope][0] if kind else None) == kind
+    if kind:
+        assert proxy.gateway.limits[scope][1] == failing[2]
+
+
 def test_a_connection_failure_is_away_and_a_refused_key_outranks_it() -> None:
     import litellm
 
@@ -751,7 +798,7 @@ def test_the_gateway_keeps_the_kind_of_the_providers_last_error(
     proxy: Harness, failing: tuple[int, ...], outcome: str
 ) -> None:
     binding, token = proxy.attempt()
-    proxy.upstream.failing = failing  # type: ignore[assignment]
+    proxy.upstream.failing = failing
     assert proxy.post(token).status_code == failing[0]
     assert _last_outcome(proxy, binding) == outcome
     if outcome == "refused":

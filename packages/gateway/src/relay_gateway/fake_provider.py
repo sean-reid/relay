@@ -39,7 +39,7 @@ class FakeUpstream:
         self.requests: list[dict[str, Any]] = []
         self.disconnects = 0
         self.responder: Responder | None = None
-        self.failing: tuple[int, str] | tuple[int, str, str] | None = None
+        self.failing: tuple[Any, ...] | None = None
         self.denied: dict[str, str] = {}
         self._serial = 0
         self.app = Starlette(
@@ -71,13 +71,15 @@ class FakeUpstream:
         if self.failing is None and model not in self.denied:
             return None
         if self.failing is None:
-            status, kind, said = 403, "permission_error", self.denied[model]
+            status, kind, said, details = 403, "permission_error", self.denied[model], None
         else:
-            status, kind, *message = self.failing
-            said = message[0] if message else "failing"
+            status, kind, *rest = self.failing
+            said = rest[0] if rest else "failing"
+            details = rest[1] if len(rest) > 1 else None
         error = {
             "type": "error",
-            "error": {"type": kind, "message": said},
+            "error": {"type": kind, "message": said}
+            | ({} if details is None else {"details": details}),
             "request_id": f"req_fake{self._serial:04d}",
         }
         return JSONResponse(error, status_code=status)

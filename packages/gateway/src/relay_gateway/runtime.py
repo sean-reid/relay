@@ -16,6 +16,9 @@ AWAY = "away"
 ANSWERED = "answered"
 BILLING = "billing"
 DENIED = "denied"
+LIMITED = "limited"
+SPEND_CAP = "spend_cap"
+SPEND_LIMIT = "spend_limit"
 TokenCounter = Callable[[Mapping[str, Any], tuple[str, ...]], Awaitable[int]]
 
 
@@ -33,6 +36,7 @@ class Gateway:
     provider_faults: dict[str, str] = field(default_factory=dict)
     last_outcomes: dict[str, str] = field(default_factory=dict)
     denials: dict[str, str] = field(default_factory=dict)
+    limits: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.admitter = Admitter(self.ledger, self.catalog)
@@ -71,6 +75,12 @@ class Gateway:
         """Keep that the provider's latest answer to an attempt said the account's credit balance
         is too low."""
         self.last_outcomes[attempt] = BILLING
+
+    def limited(self, attempt: str, kind: str, said: str) -> None:
+        """Keep that the provider's latest answer to an attempt said a spend limit is reached:
+        `kind` is the account's monthly cap or a limit its owner set, `said` the provider's words."""
+        self.limits[attempt] = (kind, said)
+        self.last_outcomes[attempt] = LIMITED
 
     def denied(self, attempt: str, reason: str) -> None:
         """Keep that the provider's latest answer to an attempt was a 403: the key has no access to

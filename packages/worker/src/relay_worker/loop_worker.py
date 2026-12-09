@@ -11,7 +11,7 @@ from relay_controller.environments import Sandboxes
 from relay_controller.worker import Assignment, AttemptHeldError
 from relay_domain.results import TaskResult
 from relay_gateway.admission import attempt_scope
-from relay_gateway.runtime import AWAY, DENIED, REFUSED
+from relay_gateway.runtime import AWAY, DENIED, LIMITED, REFUSED
 from relay_gateway.serve import Serving
 from relay_store.evidence import EVIDENCE_DIRECTORY, EvidenceStore
 from relay_store.inputs import Inputs
@@ -30,7 +30,7 @@ class LoopWorker:
     when the month's limit refused a request of an attempt, whether the attempt then ends or
     returns the candidate it had handed in, and `provider_failed` when an
     attempt that produced no candidate met a provider that was away or refused the key, or the
-    network was. `docker_failed` is told when an attempt ends in a Docker error.
+    network was. `provider_limited` is told the kind of spend limit an attempt reached. `docker_failed` is told when an attempt ends in a Docker error.
     """
 
     isolated = True
@@ -50,6 +50,7 @@ class LoopWorker:
         clock: Callable[[], datetime],
         month_closed: Callable[[str], None] = lambda month: None,
         provider_failed: Callable[[], None] = lambda: None,
+        provider_limited: Callable[[str], None] = lambda kind: None,
         docker_failed: Callable[[], None] = lambda: None,
     ) -> None:
         self._records = records
@@ -64,6 +65,7 @@ class LoopWorker:
         self._clock = clock
         self._month_closed = month_closed
         self._provider_failed = provider_failed
+        self._provider_limited = provider_limited
         self._docker_failed = docker_failed
 
     def work(self, assignment: Assignment) -> TaskResult:
@@ -106,3 +108,7 @@ class LoopWorker:
     def _note_provider(self, gateway: Serving, scope: str) -> None:
         if gateway.provider_outcome(scope) in (AWAY, REFUSED, DENIED):
             self._provider_failed()
+        elif gateway.provider_outcome(scope) == LIMITED and (
+            limit := gateway.provider_limit(scope)
+        ):
+            self._provider_limited(limit[0])

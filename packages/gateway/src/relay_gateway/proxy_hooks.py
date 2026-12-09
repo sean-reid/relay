@@ -22,12 +22,14 @@ from relay_gateway.request_policy import (
     check_request,
     has_binary_input,
 )
-from relay_gateway.runtime import AWAY, REFUSED, current
+from relay_gateway.runtime import AWAY, REFUSED, SPEND_CAP, SPEND_LIMIT, current
 from relay_gateway.stream import StreamObserver
 
 MESSAGES = "anthropic_messages"
 _MAX_OPEN_STREAMS = 1_000
 BALANCE_MESSAGE = "credit balance is too low"
+SPEND_CAP_CODE = "enforced_spend_limit_reached"
+SPEND_LIMIT_WORDS = ("usage limit", "spend limit")
 _STATUS = {"revoked": 401, "model": 403, "concurrent": 429, "binding": 403}
 _PROVIDER_ERROR = re.compile(r"^litellm\.\w+: Anthropic(?:Error|Exception) - (\{.*)$", re.DOTALL)
 
@@ -265,7 +267,9 @@ class RelayHooks(CustomLogger):
         if binding is None:
             return
         model = self._models.get(request_id, "")
-        if (fault := _provider_fault(error)) is not None:
+        if (limit := _spend_limit(error)) is not None:
+            current().limited(binding.attempt_scope, *limit)
+        elif (fault := _provider_fault(error)) is not None:
             current().fault(binding.attempt_scope, fault)
         elif (denial := _denial(error, model)) is not None:
             current().denied(binding.attempt_scope, denial)
@@ -344,6 +348,30 @@ def _provider_fault(error: object) -> str | None:
         return AWAY
     if isinstance(error, litellm.exceptions.Timeout | litellm.exceptions.APIConnectionError):
         return AWAY
+    return None
+
+
+def _spend_limit(error: object) -> tuple[str, str] | None:
+    """The kind of spend limit the provider's answer says is reached, with its message. The
+    account's monthly cap is a 429 `rate_limit_error` whose `error.details.error_code` is
+    `enforced_spend_limit_reached`. A limit the owner set is a 400 `invalid_request_error` with no
+    code of its own, so it is told apart by its message saying usage or spend limit."""
+    envelope = _provider_envelope(error)
+    if envelope is None:
+        return None
+    detail = envelope["error"]
+    said = str(detail.get("message", ""))
+    status = getattr(error, "status_code", None)
+    details = detail.get("details")
+    code = details.get("error_code") if isinstance(details, dict) else None
+    if status == 429 and detail.get("type") == "rate_limit_error" and code == SPEND_CAP_CODE:
+        return SPEND_CAP, said
+    if (
+        status == 400
+        and detail.get("type") == "invalid_request_error"
+        and any(words in said.lower() for words in SPEND_LIMIT_WORDS)
+    ):
+        return SPEND_LIMIT, said
     return None
 
 
