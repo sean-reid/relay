@@ -4,7 +4,6 @@ against a real HTTP server and real tarballs."""
 import base64
 import hashlib
 import http.server
-import io
 import json
 import os
 import tarfile
@@ -15,36 +14,23 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from deps_node_support import (
+    REGISTRY,
+    archive,
+    integrity,
+    lock,
+    locked,
+    package,
+    package_tar,
+)
 
 from relay_controller import deps_node, deps_node_run
 from relay_controller.deps_node import NODE, entries, parse
 from relay_controller.deps_types import DependencyError, FetchContext
 
-REGISTRY = "https://registry.npmjs.org"
-
 
 def choose(found: Any, cached: tuple[str, ...] = ()) -> Any:
     return deps_node.choose(found, lambda path: path in cached)
-
-
-def integrity(data: bytes = b"x", algorithm: str = "sha512") -> str:
-    digest = hashlib.new(algorithm, data).digest()
-    return f"{algorithm}-{base64.b64encode(digest).decode()}"
-
-
-def package(name: str, version: str = "1.0.0", **more: Any) -> dict[str, Any]:
-    bare = name.rsplit("/", 1)[-1]
-    return {
-        "version": version,
-        "resolved": f"{REGISTRY}/{name}/-/{bare}-{version}.tgz",
-        "integrity": integrity(name.encode()),
-        **more,
-    }
-
-
-def lock(packages: dict[str, Any], root: dict[str, Any] | None = None, version: int = 3) -> bytes:
-    body = {"name": "app", "lockfileVersion": version, "packages": {"": root or {}, **packages}}
-    return json.dumps(body).encode()
 
 
 def files(
@@ -367,30 +353,6 @@ def test_the_setup_script_links_every_node_modules_folder_of_the_mount(tmp_path:
     assert os.system(script) == 0
 
 
-def archive(members: list[tuple[str, bytes | None, dict[str, Any]]]) -> bytes:
-    """A gzipped tar: (name, content or None for a directory, extra TarInfo fields)."""
-    out = io.BytesIO()
-    with tarfile.open(fileobj=out, mode="w:gz") as tar:
-        for name, content, extra in members:
-            info = tarfile.TarInfo(name)
-            info.mode = extra.pop("mode", 0o644)
-            for key, value in extra.items():
-                setattr(info, key, value)
-            if content is None and "type" not in extra:
-                info.type = tarfile.DIRTYPE
-                tar.addfile(info)
-            elif content is None:
-                tar.addfile(info)
-            else:
-                info.size = len(content)
-                tar.addfile(info, io.BytesIO(content))
-    return out.getvalue()
-
-
-def package_tar(files_: dict[str, bytes], **modes: int) -> bytes:
-    return archive([(f"package/{n}", c, {"mode": modes.get(n, 0o644)}) for n, c in files_.items()])
-
-
 def unpacked(tmp_path: Path, data: bytes) -> Path:
     tmp_path.mkdir(exist_ok=True)
     tarball = tmp_path / "x.tgz"
@@ -518,14 +480,6 @@ def registry() -> Iterator[Registry]:
     found.server.server_close()
 
 
-def locked(path: str, name: str, version: str, data: bytes, **more: Any) -> dict[str, Any]:
-    bare = name.rsplit("/", 1)[-1]
-    entry = package(name, version, **more)
-    entry["resolved"] = f"{REGISTRY}/{name}/-/{bare}-{version}.tgz"
-    entry["integrity"] = integrity(data)
-    return entry
-
-
 @pytest.fixture
 def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, Path]:
     inbox, tarballs, mount = tmp_path / "in", tmp_path / "tarballs", tmp_path / "mount"
@@ -559,17 +513,17 @@ def test_a_lock_is_fetched_and_installed_the_way_npm_lays_it_out(
         "/left-pad/-/left-pad-0.5.0.tgz": nested,
     }
     packages = {
-        "node_modules/left-pad": locked("", "left-pad", "1.0.0", left),
-        "node_modules/@s/tool": locked("", "@s/tool", "2.0.0", tool, bin={"tool": "bin/tool.js"}),
+        "node_modules/left-pad": locked("left-pad", "1.0.0", left),
+        "node_modules/@s/tool": locked("@s/tool", "2.0.0", tool, bin={"tool": "bin/tool.js"}),
         "node_modules/a": {"resolved": "packages/a", "link": True},
         "packages/a": {"version": "1.0.0"},
-        "packages/a/node_modules/left-pad": locked("", "left-pad", "0.5.0", nested),
+        "packages/a/node_modules/left-pad": locked("left-pad", "0.5.0", nested),
         "node_modules/wasm": {
-            **locked("", "wasm", "1.0.0", b"never fetched"),
+            **locked("wasm", "1.0.0", b"never fetched"),
             "cpu": ["wasm32"],
         },
         "node_modules/windows": {
-            **locked("", "windows", "1.0.0", b"never fetched"),
+            **locked("windows", "1.0.0", b"never fetched"),
             "os": ["win32"],
         },
     }
@@ -599,9 +553,7 @@ def test_a_body_that_does_not_match_the_lock_is_not_kept_and_is_named(
 ) -> None:
     good = package_tar({"index.js": b"1"})
     registry.tarballs = {"/left-pad/-/left-pad-1.0.0.tgz": package_tar({"index.js": b"evil"})}
-    run_list(
-        sandbox, registry, {"node_modules/left-pad": locked("", "left-pad", "1.0.0", good)}, {}
-    )
+    run_list(sandbox, registry, {"node_modules/left-pad": locked("left-pad", "1.0.0", good)}, {})
     assert deps_node_run.fetch() == deps_node_run.REFUSED
     assert (
         "refused the download does not match the hash in the lock: left-pad@1.0.0"
@@ -615,7 +567,7 @@ def test_an_install_refuses_a_tarball_that_changed_after_the_fetch(
 ) -> None:
     data = package_tar({"index.js": b"1"})
     registry.tarballs = {"/left-pad/-/left-pad-1.0.0.tgz": data}
-    packages = {"node_modules/left-pad": locked("", "left-pad", "1.0.0", data)}
+    packages = {"node_modules/left-pad": locked("left-pad", "1.0.0", data)}
     run_list(sandbox, registry, packages, {})
     assert deps_node_run.fetch() == 0
     (sandbox[1] / next(iter(os.listdir(sandbox[1])))).write_bytes(package_tar({"index.js": b"2"}))
@@ -629,7 +581,7 @@ def test_an_install_names_the_package_whose_archive_climbs_out(
 ) -> None:
     evil = archive([("package/../../../escaped", b"x", {})])
     registry.tarballs = {"/left-pad/-/left-pad-1.0.0.tgz": evil}
-    packages = {"node_modules/left-pad": locked("", "left-pad", "1.0.0", evil)}
+    packages = {"node_modules/left-pad": locked("left-pad", "1.0.0", evil)}
     run_list(sandbox, registry, packages, {})
     assert deps_node_run.fetch() == 0
     assert deps_node_run.install(sandbox[2]) == 1
@@ -654,9 +606,7 @@ def test_a_registry_that_errors_or_redirects_fails_the_fetch_with_the_package_na
     words: str,
 ) -> None:
     data = package_tar({"index.js": b"1"})
-    run_list(
-        sandbox, registry, {"node_modules/left-pad": locked("", "left-pad", "1.0.0", data)}, {}
-    )
+    run_list(sandbox, registry, {"node_modules/left-pad": locked("left-pad", "1.0.0", data)}, {})
     registry.tarballs = {}
     registry.fail = {"/left-pad/-/left-pad-1.0.0.tgz": code}
     assert deps_node_run.fetch() == status
@@ -675,9 +625,7 @@ def test_a_tarball_over_the_size_limit_is_refused_while_it_downloads(
 ) -> None:
     data = package_tar({"index.js": os.urandom(3 << 20)})
     registry.tarballs = {"/left-pad/-/left-pad-1.0.0.tgz": data}
-    run_list(
-        sandbox, registry, {"node_modules/left-pad": locked("", "left-pad", "1.0.0", data)}, {}
-    )
+    run_list(sandbox, registry, {"node_modules/left-pad": locked("left-pad", "1.0.0", data)}, {})
     monkeypatch.setattr(deps_node_run, "MAX_TARBALL_BYTES", 2 << 20)
     assert deps_node_run.fetch() == deps_node_run.REFUSED
     assert "refused left-pad@1.0.0 is over 2 MiB" in capsys.readouterr().err
@@ -717,7 +665,7 @@ def test_more_names_the_manifest_of_each_linked_folder() -> None:
 
 def fetched(tmp_path: Path, tarballs: dict[str, bytes]) -> tuple[Any, Path]:
     packages = {
-        f"node_modules/{name}": locked("", name, "1.0.0", data) for name, data in tarballs.items()
+        f"node_modules/{name}": locked(name, "1.0.0", data) for name, data in tarballs.items()
     }
     resolved = parse(lock(packages))
     folder = tmp_path / "fetched"
