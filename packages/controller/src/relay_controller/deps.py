@@ -8,7 +8,7 @@ ecosystem found a lock, and holds each in use until the block ends.
 import contextlib
 import hashlib
 import json
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 
 from relay_controller.container import DockerSandbox
@@ -21,17 +21,23 @@ from relay_controller.deps_types import (
     Chosen,
     DependencyError,
     DependencyOutageError,
+    DependencyTimeoutError,
     Ecosystem,
     Installed,
     Prepare,
+    Resolved,
     Source,
+    Step,
+    guarded,
 )
 from relay_controller.dockerio import SandboxError, docker
 from relay_controller.environments import Sandboxes
 
 __all__ = ["Dependencies", "DependencyError", "DependencyOutageError", "Installed"]
 
+ECOSYSTEMS = (PYTHON,)
 CACHE_BYTES = 4 << 30
+TIMEOUT_LIMIT = 3
 WORKER_PLATFORM = "linux/aarch64"
 ARCHITECTURES = {"arm64": "aarch64", "amd64": "x86_64"}
 
@@ -49,12 +55,23 @@ def safe_path(path: str) -> bool:
 
 
 def read_files(ecosystem: Ecosystem, source: Source) -> dict[str, bytes]:
-    """The files of the first round, then those `more` names after seeing them, at most MAX_MORE."""
-    found = {n: d for n in ecosystem.reads if (d := source.read(n)) is not None}
-    wanted = [p for p in dict.fromkeys(ecosystem.more(found, source.paths)) if p not in found]
+    """The files of the first round, then those `more` names after seeing them, at most MAX_MORE.
+    A file in the ecosystem's `optional` that cannot be read counts as absent."""
+    found: dict[str, bytes] = {}
+    for path in ecosystem.reads:
+        try:
+            data = source.read(path)
+        except DependencyError:
+            if path in ecosystem.optional:
+                continue
+            raise
+        if data is not None:
+            found[path] = data
+    asked = guarded(", ".join(found) or ecosystem.name, lambda: ecosystem.more(found, source.paths))
+    wanted = [p for p in dict.fromkeys(asked) if p not in found]
     if len(wanted) > MAX_MORE:
         raise DependencyError(
-            f"the lock names {len(wanted)} more files to read; the limit is {MAX_MORE}"
+            f"the lock names {len(wanted)} {ecosystem.more_what} to read; the limit is {MAX_MORE}"
         )
     for path in wanted:
         if not safe_path(path):
@@ -70,11 +87,42 @@ def platform() -> str:
     return f"linux/{ARCHITECTURES.get(found, found)}"
 
 
+def _step(step: Step, *, files: bool) -> list[object]:
+    found: list[object] = [list(step.argv), sorted(step.env.items()), sorted(step.executable)]
+    if files:
+        found.append(sorted((n, hashlib.sha256(d).hexdigest()) for n, d in step.files.items()))
+    return found
+
+
+def how_made(ecosystem: Ecosystem, chosen: Chosen) -> list[object]:
+    """What decides how an install comes out besides what it installs: the commands, variables and
+    program files of the steps, run for an empty list, and the setup, mount, path and variables
+    the ecosystem gives a sandbox. A change to any of them is a new key."""
+    empty = Resolved("", frozenset(), hashlib.sha256(b"").hexdigest())
+    steps = [
+        _step(ecosystem.fetch(empty), files=True),
+        _step(ecosystem.install(empty), files=True),
+        [] if chosen.export is None else _step(chosen.export, files=False),
+    ]
+    return [
+        steps,
+        ecosystem.setup,
+        ecosystem.mount,
+        list(ecosystem.path_dirs),
+        sorted(ecosystem.variables.items()),
+    ]
+
+
 def cache_key(
-    ecosystem: Ecosystem, environment: str, image: str, where: str, files: Mapping[str, bytes]
+    ecosystem: Ecosystem,
+    environment: str,
+    image: str,
+    where: str,
+    files: Mapping[str, bytes],
+    chosen: Chosen,
 ) -> str:
     """A hash over the format, the ecosystem, the environment, the image's content id, the
-    platform, and each lock file's name and content."""
+    platform, each lock file's name and content, and how the install is made."""
     parts = [
         FORMAT,
         ecosystem.name,
@@ -82,6 +130,7 @@ def cache_key(
         image,
         where,
         sorted((name, hashlib.sha256(data).hexdigest()) for name, data in files.items()),
+        guarded(ecosystem.name, lambda: how_made(ecosystem, chosen)),
     ]
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
@@ -90,10 +139,12 @@ class Dependencies:
     def __init__(
         self,
         root: Path,
-        ecosystems: Iterable[Ecosystem] = (PYTHON,),
+        ecosystems: Iterable[Ecosystem] = ECOSYSTEMS,
         egress: Mapping[str, Egress] | None = None,
         max_bytes: int = CACHE_BYTES,
+        say: Callable[[str], None] = lambda text: None,
     ) -> None:
+        self.say = say
         self.cache = Cache(root, max_bytes)
         self._ecosystems = tuple(ecosystems)
         self._egress = dict(egress or {})
@@ -114,17 +165,34 @@ class Dependencies:
         found: dict[str, Installed] = {}
         with contextlib.ExitStack() as stack:
             for ecosystem in self._ecosystems:
-                names = sorted(ecosystem.environments & wanted)
-                files = read_files(ecosystem, source) if names else {}
-                chosen = ecosystem.choose(files, source.committed) if names else None
-                if chosen is None:
-                    continue
-                for name in names:
-                    got = self._one(stack, sandboxes.get(name), ecosystem, name, files, chosen)
-                    if got is not None:
-                        found[name] = got
+                found |= self._ecosystem(stack, sandboxes, ecosystem, source, wanted)
             self.cache.prune(frozenset(i.key for i in found.values()))
             yield found
+
+    def _ecosystem(
+        self,
+        stack: contextlib.ExitStack,
+        sandboxes: Sandboxes,
+        ecosystem: Ecosystem,
+        source: Source,
+        wanted: set[str],
+    ) -> dict[str, Installed]:
+        names = sorted(ecosystem.environments & wanted)
+        if not names:
+            return {}
+        files = read_files(ecosystem, source)
+        what = ", ".join(files) or ecosystem.name
+        chosen = guarded(what, lambda: ecosystem.choose(files, source.committed))
+        if chosen is None:
+            if why := guarded(what, lambda: ecosystem.why_not(files)):
+                self.say(why)
+            return {}
+        found: dict[str, Installed] = {}
+        for name in names:
+            got = self._one(stack, sandboxes.get(name), ecosystem, name, files, chosen)
+            if got is not None:
+                found[name] = got
+        return found
 
     def _one(
         self,
@@ -142,10 +210,22 @@ class Dependencies:
             where = platform()
         except SandboxError as error:
             raise DependencyOutageError(str(error)) from error
-        key = cache_key(ecosystem, environment, image, where, files)
+        key = cache_key(ecosystem, environment, image, where, files, chosen)
         builder = Builder(sandbox, ecosystem, self._egress.get(ecosystem.name), where)
         try:
             manifest = self.cache.acquire(stack, key, lambda work: builder.build(chosen, work))
+        except DependencyTimeoutError as error:
+            error.hosts = ecosystem.hosts
+            count = self.cache.timed_out(key, str(error))
+            if count >= TIMEOUT_LIMIT:
+                raise DependencyError(
+                    f"{error}; the same install has timed out {count} times in a row, so it "
+                    "will not be tried again until the lock changes"
+                ) from error
+            raise
+        except DependencyOutageError as error:
+            error.hosts = ecosystem.hosts
+            raise
         except DependencyError as error:
             note = (
                 ""
@@ -153,6 +233,7 @@ class Dependencies:
                 else (f" (checked here for {where}; workers run {WORKER_PLATFORM})")
             )
             raise DependencyError(f"{error}{note}") from error
+        self.cache.succeeded(key)
         if manifest.get("empty"):
             return None
         return Installed(
@@ -160,8 +241,10 @@ class Dependencies:
         )
 
 
-def prepare_for(root: Path, sandboxes: Sandboxes) -> Prepare:
+def prepare_for(
+    root: Path, sandboxes: Sandboxes, say: Callable[[str], None] = lambda text: None
+) -> Prepare:
     """What a worker hands the controller: the dependencies cached under `root`, installed
-    through `sandboxes`."""
-    found = Dependencies(root / "dependencies")
+    through `sandboxes`. `say` hears one line for each lock that was found and is not used."""
+    found = Dependencies(root / "dependencies", say=say)
     return lambda source, environments: found.prepare(sandboxes, source, environments)

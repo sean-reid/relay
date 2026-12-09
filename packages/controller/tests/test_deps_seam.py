@@ -4,15 +4,16 @@ import subprocess
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
-from deps_support import MapSource, sha
+from deps_support import MapSource, sha, wheel
 
 from relay_controller.container import DockerSandbox
-from relay_controller.deps import read_files, safe_path
+from relay_controller.deps import cache_key, read_files, safe_path
 from relay_controller.deps_python import PYTHON, parse, verify
 from relay_controller.deps_source import CommitSource
-from relay_controller.deps_types import DependencyError, Installed
+from relay_controller.deps_types import Chosen, DependencyError, Installed, Step
 from relay_controller.workspace import Workspace
 
 
@@ -30,12 +31,20 @@ def test_a_second_round_of_reads_follows_what_the_first_found() -> None:
     assert read_files(eco, source) == {"lock": b"a b", "a/x": b"1", "b/x": b"2"}
 
 
-def test_a_second_round_is_bounded() -> None:
-    eco = replace(
-        PYTHON, reads=(), more=lambda found, tracked: tuple(f"d{i}/package.json" for i in range(65))
-    )
-    with pytest.raises(DependencyError, match="65 more files"):
-        read_files(eco, MapSource({}))
+def test_a_second_round_is_bounded_and_names_what_it_asked_for() -> None:
+    def asking(count: int) -> Any:
+        return replace(
+            PYTHON,
+            reads=(),
+            more=lambda found, tracked: tuple(f"d{i}/package.json" for i in range(count)),
+            more_what="workspace package.json files",
+        )
+
+    assert read_files(asking(256), MapSource({})) == {}
+    with pytest.raises(
+        DependencyError, match=r"names 257 workspace package\.json files to read; the limit is 256"
+    ):
+        read_files(asking(257), MapSource({}))
 
 
 @pytest.mark.parametrize(
@@ -54,7 +63,7 @@ def test_ordinary_paths_are_allowed() -> None:
 
 
 def test_the_check_of_what_was_fetched_is_made_here_on_the_host(tmp_path: Path) -> None:
-    good, other = b"wheel one", b"wheel two"
+    good, other = wheel("a")[1], wheel("b")[1]
     listed = parse(f"a==1 --hash=sha256:{sha(good)}\n")
     (tmp_path / "a-1-py3-none-any.whl").write_bytes(good)
     assert verify(listed, tmp_path) == 1
@@ -140,11 +149,12 @@ def test_an_ecosystem_is_given_the_tracked_paths_to_choose_what_it_reads() -> No
 
 
 def test_the_host_check_is_strict_over_the_whole_folder(tmp_path: Path) -> None:
-    listed = parse(f"a==1 --hash=sha256:{sha(b'one')}\n")
-    (tmp_path / "a-1-py3-none-any.whl").write_bytes(b"one")
+    one = wheel("a")[1]
+    listed = parse(f"a==1 --hash=sha256:{sha(one)}\n")
+    (tmp_path / "a-1-py3-none-any.whl").write_bytes(one)
     assert verify(listed, tmp_path) == 1
     (tmp_path / "nested").mkdir()
-    (tmp_path / "nested" / "b-1-py3-none-any.whl").write_bytes(b"one")
+    (tmp_path / "nested" / "b-1-py3-none-any.whl").write_bytes(one)
     with pytest.raises(DependencyError, match="is not a wheel in the download"):
         verify(listed, tmp_path)
     (tmp_path / "nested" / "b-1-py3-none-any.whl").unlink()
@@ -153,7 +163,7 @@ def test_the_host_check_is_strict_over_the_whole_folder(tmp_path: Path) -> None:
     with pytest.raises(DependencyError, match="is not a plain file"):
         verify(listed, tmp_path)
     (tmp_path / "link.whl").unlink()
-    (tmp_path / "notes.txt").write_bytes(b"one")
+    (tmp_path / "notes.txt").write_bytes(one)
     with pytest.raises(DependencyError, match="is not a wheel in the download"):
         verify(listed, tmp_path)
 
@@ -167,3 +177,61 @@ def test_a_variable_of_an_ecosystem_replaces_the_environments_only_while_mounted
     assert found["GOFLAGS"] == "-mod=readonly"
     assert found["KEEP"] == "1"
     assert base._env({}, {})["GOFLAGS"] == "-mod=vendor"
+
+
+def key(ecosystem: Any, chosen: Chosen | None = None) -> str:
+    return cache_key(
+        ecosystem,
+        "shell@project",
+        "sha256:" + "1" * 64,
+        "linux/aarch64",
+        {"uv.lock": b"lock"},
+        chosen or Chosen("uv", export=Step(("uv", "export"), {"uv.lock": b"lock"}, {"A": "1"})),
+    )
+
+
+def with_files(extra: dict[str, bytes], executable: frozenset[str] = frozenset()) -> Any:
+    def make(resolved: Any) -> Step:
+        base = PYTHON.fetch(resolved)
+        return Step(base.argv, {**base.files, **extra}, base.env, executable)
+
+    return make
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"fetch": lambda r: Step(("pip", "download", "--other"))},
+        {"install": lambda r: Step(("sh", "-c", "different"))},
+        {"fetch": lambda r: Step(PYTHON.fetch(r).argv, env={"X": "1"})},
+        {"install": lambda r: Step(PYTHON.install(r).argv, env={"X": "1"})},
+        {"fetch": with_files({"unpack.py": b"one"})},
+        {"install": with_files({"unpack.py": b"two"})},
+        {"fetch": with_files({"unpack.py": b"one"}, frozenset({"unpack.py"}))},
+        {"setup": ("sh", "-c", "setup")},
+        {"setup": ()},
+        {"mount": "/opt/other"},
+        {"path_dirs": ("bin", "sbin")},
+        {"variables": {"VIRTUAL_ENV": "/opt/other"}},
+    ],
+    ids=lambda change: next(iter(change)),
+)
+def test_the_cache_key_covers_how_an_install_is_made(change: dict[str, Any]) -> None:
+    assert key(PYTHON) == key(PYTHON)
+    assert key(replace(PYTHON, **change)) != key(PYTHON)
+
+
+def test_the_cache_key_covers_the_unpacker_file_by_content() -> None:
+    one = replace(PYTHON, install=with_files({"unpack.py": b"one"}))
+    two = replace(PYTHON, install=with_files({"unpack.py": b"two"}))
+    assert key(one) != key(two)
+    assert key(one) == key(replace(PYTHON, install=with_files({"unpack.py": b"one"})))
+
+
+def test_the_cache_key_covers_the_command_that_reads_the_lock() -> None:
+    other = Chosen(
+        "uv", export=Step(("uv", "export", "--all-groups"), {"uv.lock": b"lock"}, {"A": "1"})
+    )
+    assert key(PYTHON, other) != key(PYTHON)
+    env = Chosen("uv", export=Step(("uv", "export"), {"uv.lock": b"lock"}, {"A": "2"}))
+    assert key(PYTHON, env) != key(PYTHON)

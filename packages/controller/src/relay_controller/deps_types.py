@@ -1,5 +1,6 @@
 """What every ecosystem's dependency install shares: its description, its result and its errors."""
 
+import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
@@ -12,7 +13,40 @@ class DependencyError(Exception):
 
 
 class DependencyOutageError(Exception):
-    """The registry, the network, or the machine was away or too slow: a retry may succeed."""
+    """The registry, the network, or the machine was away or too slow: a retry may succeed.
+    `network` says the registry or the connection to it is at fault, and `hosts` is set by the
+    caller that knows which registry was asked."""
+
+    hosts: tuple[str, ...] = ()
+
+    def __init__(self, message: str = "", *, network: bool = False) -> None:
+        super().__init__(message)
+        self.network = network
+
+    def notice(self) -> str:
+        """What the owner is told, in plain words and with no detail that varies."""
+        if self.network:
+            where = " and ".join(self.hosts) or "the package registry"
+            return f"the packages could not be downloaded from {where}; relay tries again"
+        return (
+            "the packages could not be installed because this machine was busy; relay tries again"
+        )
+
+
+class DependencyTimeoutError(DependencyOutageError):
+    """A step of the install ran out of time."""
+
+
+def guarded[T](what: str, call: Callable[[], T]) -> T:
+    """`call()`, with any exception an ecosystem's code was not written to raise turned into a
+    DependencyError that names `what`; the exception's type and text go to the log."""
+    try:
+        return call()
+    except (DependencyError, DependencyOutageError):
+        raise
+    except Exception as error:
+        print(f"relay: reading {what} raised {type(error).__name__}: {error}", file=sys.stderr)
+        raise DependencyError(f"{what} could not be read") from error
 
 
 @dataclass(frozen=True)
@@ -86,7 +120,7 @@ class Ecosystem:
     sandbox gets.
 
     `more` names files to read once the first ones are known and the tracked paths can be asked for
-    (at most MAX_MORE paths), and
+    (at most MAX_MORE paths, named in `more_what` when there are too many), and
     `choose` may return None to let a committed copy win. `verify` checks what was fetched against
     the lock on the host, over the whole download folder, and returns how many files came for this
     platform: it must account for every file, accept nothing extra and no links, and never unpack
@@ -96,7 +130,8 @@ class Ecosystem:
     same name while an install is mounted. `fetch_failed` and
     `install_failed` raise DependencyError or DependencyOutageError from a container's output, and
     `oversize` words the size message. `setup` replaces the environment's setup while an install is
-    mounted; None keeps it."""
+    mounted; None keeps it. A file in `optional` that is a link, a directory or too large to read
+    counts as absent, and `why_not` says in one line why a lock that was found is not used."""
 
     name: str
     environments: frozenset[str]
@@ -118,6 +153,9 @@ class Ecosystem:
         lambda found, tracked: ()
     )
     setup: tuple[str, ...] | None = None
+    optional: tuple[str, ...] = ()
+    more_what: str = "more files"
+    why_not: Callable[[Mapping[str, bytes]], str] = lambda files: ""
 
 
 @dataclass(frozen=True)
@@ -137,7 +175,7 @@ class Installed:
 Prepare = Callable[[Source, Iterable[str]], AbstractContextManager[dict[str, Installed]]]
 FETCH_REFUSED = 3
 FETCH_OUTAGE = 4
-MAX_MORE = 64
+MAX_MORE = 256
 MAX_TRACKED = 200_000
 
 
