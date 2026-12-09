@@ -148,3 +148,89 @@ def test_init_adds_what_the_manifests_name_to_the_default_protected_paths(
             assert covers(pinned, path), (check["id"], path)
         assert not covers(pinned, "src/lib.rs")
     assert prepare(out, rust.root).ready
+
+
+def test_a_config_is_matched_only_as_whole_path_segments(repo: Repo) -> None:
+    repo.write("Cargo.toml", CRATE.format("app", ""))
+    repo.write("not.cargo/config.toml", SOURCE.format("elsewhere"))
+    repo.write("x/.cargo/config.toml", SOURCE.format("deps"))
+    repo.commit("a look-alike")
+    assert found(repo)[0] == ("x/deps/**",)
+
+
+def test_a_config_paths_override_is_protected(repo: Repo) -> None:
+    repo.write("Cargo.toml", CRATE.format("app", ""))
+    repo.write(".cargo/config.toml", 'paths = ["local/dep", "../outside"]\n')
+    repo.commit("a paths override")
+    patterns, _, notes = found(repo)
+    assert patterns == ("local/dep/**",)
+    assert [note for note in notes if "outside the tree" in note]
+
+
+def test_a_manifest_or_config_that_is_a_link_is_said(repo: Repo) -> None:
+    repo.write("real.toml", CRATE.format("app", 'build = "x.rs"\n'))
+    repo.write("Cargo.toml", CRATE.format("app", ""))
+    (repo.root / "crates").mkdir()
+    (repo.root / "crates" / "Cargo.toml").symlink_to("../real.toml")
+    (repo.root / ".cargo").mkdir()
+    (repo.root / ".cargo" / "config.toml").symlink_to("../real.toml")
+    repo.commit("links")
+    patterns, _, notes = found(repo)
+    assert patterns == ()
+    assert [note.split(" is a link")[0] for note in notes if "is a link" in note] == [
+        ".cargo/config.toml",
+        "crates/Cargo.toml",
+    ]
+
+
+def test_a_proc_macro_library_path_outside_its_crate_is_protected(repo: Repo) -> None:
+    lib = MACRO + 'path = "../shared/macros.rs"\n'
+    repo.write("Cargo.toml", CRATE.format("app", ""))
+    repo.write("crates/derive/Cargo.toml", CRATE.format("derive", lib))
+    repo.write("crates/shared/macros.rs", "")
+    repo.commit("a macro source elsewhere")
+    patterns, _, _ = found(repo)
+    assert patterns == ("crates/shared/macros.rs", "crates/derive/**")
+
+
+def test_a_proc_macro_library_path_inside_its_crate_adds_nothing_more(repo: Repo) -> None:
+    repo.write("Cargo.toml", CRATE.format("app", ""))
+    repo.write("crates/derive/Cargo.toml", CRATE.format("derive", MACRO + 'path = "src/m.rs"\n'))
+    repo.commit("a macro source inside")
+    assert found(repo)[0] == ("crates/derive/**",)
+
+
+def test_a_task_that_writes_inside_a_proc_macro_crate_leaves_it_unprotected_and_says_so(
+    repo: Repo, tmp_path: Path
+) -> None:
+    rust = rust_repo(repo)
+    rust.write("crates/derive/Cargo.toml", CRATE.format("derive", MACRO))
+    rust.write("crates/derive/src/lib.rs", "")
+    rust.commit("a proc-macro crate")
+
+    def inside(data: dict[str, Any]) -> None:
+        data["tasks"][0]["writable_paths"] = ["crates/derive/src/**"]
+
+    out = tmp_path / "handoff"
+    made = initialize(spec_in(tmp_path, inside), out, rust.root)
+    assert made.problems == []
+    said = [w for w in made.warnings if "may write only crates/derive/src/**" in w]
+    assert said
+    assert "replaces all the defaults" in said[0]
+    for check in acceptance_checks(out):
+        assert not covers(tuple(check["protected_paths"]), "crates/derive/src/lib.rs")
+    assert prepare(out, rust.root).ready
+
+
+def test_a_task_that_writes_only_inside_the_name_defaults_is_still_refused(
+    repo: Repo, tmp_path: Path
+) -> None:
+    rust = rust_repo(repo)
+    rust.write("crates/derive/Cargo.toml", CRATE.format("derive", MACRO))
+    rust.commit("a proc-macro crate")
+
+    def inside(data: dict[str, Any]) -> None:
+        data["tasks"][0]["writable_paths"] = ["Cargo.toml"]
+
+    made = initialize(spec_in(tmp_path, inside), tmp_path / "handoff", rust.root)
+    assert [p for p in made.problems if "Cargo.toml" in p]

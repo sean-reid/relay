@@ -255,19 +255,19 @@ def _protection(
         language = check_environment(spec, check.id)
         left_out: list[str] = []
         notes: list[str] = []
+        derived: tuple[str, ...] = ()
         if language == GO:
             found[check.id] = go_protected(paths)
         elif language == RUST:
             defaults = rust_protected(paths, left_out)
-            found[check.id] = (
-                *defaults,
-                *manifest_protected(repo, paths, left_out, notes, defaults),
-            )
+            derived = manifest_protected(repo, paths, left_out, notes, defaults)
+            found[check.id] = (*defaults, *derived)
         elif language == NODE:
             found[check.id] = typescript_protected(paths)
         elif check.held_out is not None or looks_python(paths):
             found[check.id] = default_protected(paths, left_out)
         if found.get(check.id):
+            warnings += _left_unprotected(spec, check.id, found, derived)
             used = ", ".join(found[check.id])
             warnings.append(f"check {check.id} gave no protected_paths, so init used {used}")
             warnings += [
@@ -402,6 +402,35 @@ def _blocked(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> li
 
 def _every_path_covered(writable: tuple[str, ...], protected: tuple[str, ...]) -> bool:
     return all(any(_covered(pin, pattern) for pin in protected) for pattern in writable)
+
+
+def _left_unprotected(
+    spec: HandoffSpec, check_id: str, found: dict[str, tuple[str, ...]], derived: tuple[str, ...]
+) -> list[str]:
+    """Drop from the check's defaults the paths init read from a manifest or cargo config that
+    cover every writable path of a task, since that task could write nothing, and say so. The task
+    may be changing that code on purpose; a protected_paths list in the spec replaces all the
+    defaults, the manifest ones included."""
+    if not derived:
+        return []
+    said: list[str] = []
+    for task in spec.tasks:
+        pinned = found[check_id]
+        if check_id not in task.check_ids or not task.writable:
+            continue
+        if not _every_path_covered(task.writable, pinned) or _every_path_covered(
+            task.writable, tuple(p for p in pinned if p not in derived)
+        ):
+            continue
+        dropped = [p for p in derived if any(_covered(p, path) for path in task.writable)]
+        found[check_id] = tuple(p for p in pinned if p not in dropped)
+        said.append(
+            f"task {task.id} may write only {', '.join(task.writable)}, inside "
+            f"{', '.join(dropped)} of check {check_id}, which init read from a manifest or a "
+            "cargo config, so init left it unprotected for this task; setting protected_paths "
+            "on the check replaces all the defaults, the manifest ones included"
+        )
+    return said
 
 
 def _unwritable(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> list[str]:

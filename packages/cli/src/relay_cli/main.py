@@ -147,8 +147,9 @@ def init_handoff(
     result must not depend only on that process. A passed go test, cargo test, pytest or
     node --test check with no complete test report fails where no honest run ends without one:
     in Go only when its protected_paths cover every _test.go file, and in node --test only when
-    it names its test files. Each task still lists its own checks; init
-    derives none for it.
+    it names its test files. A protected TestMain that may skip its package also hides an
+    init() in that package that exits 0, which the check cannot tell from the skip. Each task
+    still lists its own checks; init derives none for it.
 
     A top-level escalate_to (small, standard or top) lets a code task on a cheaper tier move to
     that tier once its attempts run out; documentation tasks and tasks already on or above it

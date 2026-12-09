@@ -7,6 +7,7 @@ from pathlib import Path
 
 from relay_cli.init_files import literal_pattern, tracked_file
 from relay_domain.identifiers import glob_covers
+from relay_store.gitio import git
 
 MAX_MANIFESTS = 200
 CONFIGS = (".cargo/config.toml", ".cargo/config")
@@ -24,6 +25,18 @@ def _parsed(repo: Path, path: str) -> Mapping[str, object] | None:
         return None
 
 
+def _is_link(repo: Path, path: str) -> bool:
+    """Whether the commit holds `path` as a symbolic link."""
+    listed = git(repo, "ls-tree", "--full-tree", "HEAD", "--", path, check=False)
+    return listed.returncode == 0 and listed.stdout.startswith(b"120000 ")
+
+
+def _is_config(path: str) -> bool:
+    """Whether `path` is a cargo config: `.cargo/config.toml` or `.cargo/config` as whole path
+    segments."""
+    return any(path == name or path.endswith(f"/{name}") for name in CONFIGS)
+
+
 def _inside(base: str, relative: str) -> str | None:
     """`relative` resolved against `base`, or None when it leaves the tree or is absolute."""
     if relative.startswith(("/", "\\", "~")) or relative[1:2] == ":":
@@ -35,28 +48,40 @@ def _inside(base: str, relative: str) -> str | None:
 def _vendor_directories(repo: Path, config: str) -> list[str | None]:
     """The directories a cargo config reads crate sources from, None for one that leaves the tree."""
     found = _parsed(repo, config)
-    sources = found.get("source") if found else None
-    if not isinstance(sources, dict):
+    if not found:
         return []
     base = posixpath.dirname(posixpath.dirname(config))
-    return [
-        _inside(base, value)
-        for table in sources.values()
-        if isinstance(table, dict)
-        for key in SOURCE_KEYS
-        if isinstance(value := table.get(key), str)
+    sources = found.get("source")
+    tables = (
+        [table for table in sources.values() if isinstance(table, dict)]
+        if isinstance(sources, dict)
+        else []
+    )
+    values = [
+        value for table in tables for key in SOURCE_KEYS if isinstance(value := table.get(key), str)
     ]
+    overrides = found.get("paths")
+    values += (
+        [item for item in overrides if isinstance(item, str)] if isinstance(overrides, list) else []
+    )
+    return [_inside(base, value) for value in values]
 
 
-def _manifest_targets(parsed: Mapping[str, object]) -> tuple[str | None, bool]:
-    """The build script a manifest names, and whether its library is a proc-macro."""
+def _manifest_targets(parsed: Mapping[str, object]) -> tuple[str | None, bool, str | None]:
+    """The build script a manifest names, whether its library is a proc-macro, and the library's
+    own source path when it names one."""
     package = parsed.get("package")
     build = package.get("build") if isinstance(package, dict) else None
     library = parsed.get("lib")
     macro = isinstance(library, dict) and (
         library.get("proc-macro") is True or library.get("proc_macro") is True
     )
-    return (build if isinstance(build, str) else None), macro
+    source = library.get("path") if isinstance(library, dict) else None
+    return (
+        build if isinstance(build, str) else None,
+        macro,
+        source if isinstance(source, str) else None,
+    )
 
 
 def manifest_protected(
@@ -85,10 +110,16 @@ def manifest_protected(
         else:
             left_out.append(target)
 
-    for config in (p for p in own if p.endswith(CONFIGS)):
+    for config in (p for p in own if _is_config(p)):
         for directory in _vendor_directories(repo, config):
             protect(directory, True, f"{config} names a source directory that")
     manifests = [p for p in own if p.split("/")[-1] == "Cargo.toml"]
+    notes += [
+        f"{path} is a link, so init could not read it; list what it makes cargo run in "
+        "protected_paths"
+        for path in sorted(paths)
+        if (path in manifests or _is_config(path)) and _is_link(repo, path)
+    ]
     if len(manifests) > MAX_MANIFESTS:
         notes.append(
             f"the commit has {len(manifests)} manifests, so init read none of them for build "
@@ -100,9 +131,15 @@ def manifest_protected(
         if parsed is None:
             continue
         directory = posixpath.dirname(manifest)
-        build, macro = _manifest_targets(parsed)
+        build, macro, source = _manifest_targets(parsed)
         if build is not None:
             protect(_inside(directory, build), False, f"{manifest} names a build script that")
+        if macro and source is not None:
+            outside = _inside(directory, source)
+            if outside is None or not (outside + "/").startswith(
+                f"{directory}/" if directory else ""
+            ):
+                protect(outside, False, f"{manifest} names a library source that")
         if macro and directory:
             protect(directory, True, directory)
         elif macro:
