@@ -6,6 +6,7 @@ from typing import Protocol
 
 IN_DIR = "/relay/in"
 OUT_DIR = "/relay/out"
+TOKEN_FILE = "attempt-token"
 
 
 class Sandbox(Protocol):

@@ -80,7 +80,7 @@ def test_a_requests_lines_hold_its_id_and_nanos_and_fold_to_the_evidence(
     worker.work(assignment)
     evidence_file, journal = journaled.attempt_files(assignment)
     raw = journal.read_bytes()
-    token = sandbox.calls[0]["env"]["RELAY_ATTEMPT_TOKEN"]
+    token = sandbox.calls[0]["token"]
     for secret in (PROMPT, "and the second", token, "sk-ant", "Bearer", "authorization", "ok"):
         assert secret.encode() not in raw
     entries = [json.loads(line) for line in raw.splitlines()]

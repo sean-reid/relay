@@ -50,7 +50,7 @@ def refused_in_flight(machine: Machine) -> None:
     the month's arithmetic still says there is room for the smallest request."""
 
     def asks_again(call: dict[str, Any]) -> None:
-        ask(f"http://127.0.0.1:{call['gateway_port']}", call["env"]["RELAY_ATTEMPT_TOKEN"])
+        ask(f"http://127.0.0.1:{call['gateway_port']}", call["token"])
 
     machine.after_post = asks_again
     cycles(machine, 3, month_limit_usd=LIMIT)

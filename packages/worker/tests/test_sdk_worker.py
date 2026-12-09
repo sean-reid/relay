@@ -56,8 +56,8 @@ def test_a_candidate_is_committed_and_the_attempt_is_recorded(
 
     (call,) = sandbox.calls
     assert call["argv"] == ["python", "/relay/in/agent_main.py"]
-    assert list(call["env"]) == ["RELAY_ATTEMPT_TOKEN"]
-    assert call["env"]["RELAY_ATTEMPT_TOKEN"].startswith("relay-")
+    assert call["env"] == {}
+    assert call["token"].startswith("relay-")
     assert (call["gateway_port"], call["timeout_seconds"], call["empty_out"]) == (
         gateway.port,
         3300,

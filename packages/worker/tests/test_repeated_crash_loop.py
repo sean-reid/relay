@@ -80,7 +80,7 @@ def _gateway_then(
         call = machine.sandbox.calls[-1]
         assigned = json.loads(call["files"]["assignment.json"])
         base = f"http://127.0.0.1:{call['gateway_port']}"
-        token = call["env"]["RELAY_ATTEMPT_TOKEN"]
+        token = call["token"]
         for failing, _ in steps:
             machine.fake.failing = failing
             ask(base, token, 1000, assigned["model"])

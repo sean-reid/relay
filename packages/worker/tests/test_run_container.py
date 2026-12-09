@@ -223,7 +223,7 @@ def test_the_flags_reach_the_agent_and_its_environment_is_the_sandboxs_own(
     )
 
     (passed,) = container_calls["envs"]
-    assert set(passed) == {"RELAY_ATTEMPT_TOKEN"}
+    assert passed == {}
     (attempt,) = store.attempts(run_id, "api")
     assert attempt.result is not None
     commit = attempt.result.candidate_commit

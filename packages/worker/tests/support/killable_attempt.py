@@ -67,7 +67,7 @@ def main(root: str, api_base: str, run_id: str, number: str, scenario: str) -> N
     )
 
     def behave(tree: Path, out: Path) -> int | None:
-        token = sandbox.calls[-1]["env"]["RELAY_ATTEMPT_TOKEN"]
+        token = sandbox.calls[-1]["token"]
         journal = journals.path(run_id, task.id, assignment.attempt_id)
         for done in range({"first": 1, "second": 2, "settled": 2}[scenario]):
             post(handle.base_url, token)

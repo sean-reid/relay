@@ -353,7 +353,7 @@ def _ending_badly_after(machine: Machine, *failing: tuple[int, str] | None) -> S
         base = f"http://127.0.0.1:{call['gateway_port']}"
         for step in failing:
             machine.fake.failing = step
-            ask(base, call["env"]["RELAY_ATTEMPT_TOKEN"], 1000, assigned["model"])
+            ask(base, call["token"], 1000, assigned["model"])
         machine.fake.failing = None
         session = {"turns": 1, "subtype": "success", "is_error": True, "errors": ["failed"]}
         (out / "session.json").write_text(json.dumps(session))

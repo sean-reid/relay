@@ -2,9 +2,12 @@
 
 Standard library and claude_agent_sdk only: the image carries nothing of relay.
 Reads $RELAY_IN/assignment.json, writes $RELAY_OUT/result.json and $RELAY_OUT/session.json.
+The attempt's gateway token arrives as $RELAY_OUT/attempt-token, which is read once and deleted
+before the CLI starts, so it is in no environment of a process the model's tools can see.
 """
 
 import asyncio
+import ctypes
 import json
 import os
 import sys
@@ -12,6 +15,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+import claude_agent_sdk
 from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
@@ -23,6 +27,21 @@ from claude_agent_sdk import (
 )
 
 EARLIER_ATTEMPTS = "earlier-attempts"
+TOKEN_FILE = "attempt-token"
+KEY_VARIABLE = "RELAY_ATTEMPT_KEY"
+PR_SET_DUMPABLE = 4
+LAUNCHER = """#!{python}
+import os
+import sys
+
+key = os.environ.pop("{variable}").encode()
+reader, writer = os.pipe()
+os.write(writer, key)
+os.close(writer)
+os.set_inheritable(reader, True)
+os.environ["CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR"] = str(reader)
+os.execv({cli!r}, [{cli!r}, *sys.argv[1:]])
+"""
 KEPT_TEXT = 8000
 OUTPUT_LIMIT = "max_tokens"
 TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]
@@ -151,7 +170,7 @@ def sdk_env(token: str, url: str, assignment: dict[str, Any], config_dir: str) -
     model = assignment["model"]
     return {
         "ANTHROPIC_BASE_URL": url,
-        "ANTHROPIC_AUTH_TOKEN": token,
+        KEY_VARIABLE: token,
         "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
         "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
         "ANTHROPIC_DEFAULT_OPUS_MODEL": model,
@@ -164,8 +183,23 @@ def sdk_env(token: str, url: str, assignment: dict[str, Any], config_dir: str) -
     }
 
 
+def launcher(directory: str) -> str:
+    """A program the SDK starts in place of the CLI. It moves the key from its environment into
+    a pipe the CLI reads at start, so no process the CLI starts has the key in its environment
+    or in an open descriptor."""
+    cli = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
+    path = Path(directory, "cli")
+    path.write_text(
+        LAUNCHER.format(python=sys.executable, variable=KEY_VARIABLE, cli=str(cli)),
+        encoding="utf-8",
+    )
+    path.chmod(0o700)
+    return str(path)
+
+
 def options(assignment: dict[str, Any], env: dict[str, str]) -> ClaudeAgentOptions:
     return ClaudeAgentOptions(
+        cli_path=launcher(env["CLAUDE_CONFIG_DIR"]),
         model=assignment["model"],
         effort=assignment["effort"],
         cwd=os.getcwd(),
@@ -276,12 +310,28 @@ async def session(assignment: dict[str, Any], out: Path, env: dict[str, str]) ->
     return status
 
 
+def hide_memory() -> None:
+    """Make this process undumpable, so a process of the same user can read neither its
+    /proc/<pid>/environ and /proc/<pid>/mem nor ptrace it."""
+    if sys.platform == "linux" and ctypes.CDLL(None, use_errno=True).prctl(PR_SET_DUMPABLE, 0) != 0:
+        raise OSError(ctypes.get_errno(), "could not make the agent undumpable")
+
+
+def take_token(out: Path) -> str:
+    """The attempt's token from its file, which is deleted before this returns."""
+    path = out / TOKEN_FILE
+    token = path.read_text(encoding="utf-8").strip()
+    path.unlink()
+    return token
+
+
 def main() -> int:
+    hide_memory()
     source, out = Path(os.environ["RELAY_IN"]), Path(os.environ["RELAY_OUT"])
     assignment = json.loads((source / "assignment.json").read_text(encoding="utf-8"))
     with tempfile.TemporaryDirectory(prefix="claude-config-") as config_dir:
         env = sdk_env(
-            os.environ.pop("RELAY_ATTEMPT_TOKEN"),
+            take_token(out),
             os.environ["RELAY_GATEWAY_URL"],
             assignment,
             config_dir,

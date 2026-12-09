@@ -5,6 +5,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 RUN pip install --no-cache-dir pytest==9.2.0 claude-agent-sdk==0.2.189 \
+    && chmod 0711 "$(python -c 'import claude_agent_sdk as c, pathlib; print(pathlib.Path(c.__file__).parent / "_bundled" / "claude")')" \
     && useradd --uid 1000 --create-home --shell /bin/sh sandbox \
     && mkdir /work \
     && chown sandbox:sandbox /work

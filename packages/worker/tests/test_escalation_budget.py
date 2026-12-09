@@ -124,7 +124,7 @@ def test_a_task_budget_the_attempts_settled_spend_used_up_escalates(
         assigned = json.loads(call["files"]["assignment.json"])
         machine.report = dict(REPORT)
         if assigned["model"] == SMALL.model:
-            ask(f"http://127.0.0.1:{call['gateway_port']}", call["env"]["RELAY_ATTEMPT_TOKEN"])
+            ask(f"http://127.0.0.1:{call['gateway_port']}", call["token"])
             machine.report = {**REPORT, "status": "failed", "summary": "could not do it"}
 
     machine.after_post = asks_again
@@ -142,7 +142,7 @@ def test_a_candidate_handed_in_before_the_task_budget_refused_a_request_is_accep
     machine: Machine, tmp_path: Path, store: LocalStore
 ) -> None:
     def asks_again(call: dict[str, Any]) -> None:
-        ask(f"http://127.0.0.1:{call['gateway_port']}", call["env"]["RELAY_ATTEMPT_TOKEN"])
+        ask(f"http://127.0.0.1:{call['gateway_port']}", call["token"])
 
     machine.after_post = asks_again
     run_id = submit(tmp_path, store, "0.03")
