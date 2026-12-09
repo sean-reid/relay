@@ -466,8 +466,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         for line in github_step.closing(app):
             say(line)
         waited = worker_step.wait_for_beat(run, extra.outputs)
-        if waited:
-            next_steps.say_next(run, extra.outputs, new_login=False)
+        next_steps.say_next(run, extra.outputs, new_login=False)
         return 130 if not waited else 1 if app.failed else 0
     if late:
         say(commits.note_late(late, chosen.head))
@@ -561,6 +560,5 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         raise
     if unpublished is not None:
         raise unpublished
-    if waited:
-        next_steps.say_next(run, outputs, new_login=new_login)
+    next_steps.say_next(run, outputs, new_login=new_login)
     return 130 if not waited else 1 if app.failed else 0

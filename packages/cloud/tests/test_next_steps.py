@@ -120,3 +120,18 @@ def test_settings_written_beside_an_existing_env_file_are_named_in_the_login_lin
         "After the cp above, run `uv run agentctl login` in this folder so this computer can "
         "submit work. It opens your browser."
     ]
+
+
+def test_a_login_file_that_cannot_be_read_counts_as_not_signed_in(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    FileStore(tmp_path / "auth").set("this-client", "[" * 60000)
+    assert said(capsys, tmp_path, new_login=False) == [LOGIN_LINE]
+
+
+def test_outputs_without_the_settings_still_end_with_the_login_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for given in ({}, {"cli_env": {"value": None}}):
+        next_steps.say_next(run_in(tmp_path), given, new_login=False)
+        assert LOGIN_LINE in capsys.readouterr().out

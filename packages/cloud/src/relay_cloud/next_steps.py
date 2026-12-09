@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from relay_cli import config as cli_config
-from relay_cli.auth import STOPS, AuthConfig, ConfigError, login_state
+from relay_cli.auth import STOPS, AuthConfig, login_state
 from relay_cli.tokenstore import FileStore
 from relay_cloud import envfile
 from relay_cloud.prompts import say
@@ -24,7 +24,7 @@ def signed_in(run: Run, outputs: Mapping[str, Any]) -> bool:
         directory = run.environ.get("RELAY_AUTH_DIR")
         store = FileStore(Path(directory) if directory else run.base / "auth")
         return login_state(auth, store, datetime.now(UTC))[0] != STOPS
-    except (cli_config.EnvFileError, ConfigError, KeyError, TypeError, OSError):
+    except Exception:  # the install is finished, and a hint must not fail it
         return False
 
 
@@ -33,7 +33,7 @@ def _beside(run: Run, outputs: Mapping[str, Any]) -> bool:
         return (
             envfile.outcome(outputs["cli_env"]["value"], run.base, run.env_tag)[1] == envfile.BESIDE
         )
-    except (cli_config.EnvFileError, KeyError, TypeError, OSError):
+    except Exception:
         return False
 
 
