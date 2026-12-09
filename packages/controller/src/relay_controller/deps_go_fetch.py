@@ -24,7 +24,8 @@ OUT = "/relay/fetched"
 WORKERS = 6
 ATTEMPTS = 3
 TIMEOUT = 60.0
-STORE = "storage.googleapis.com"
+STORE = "https://storage.googleapis.com"
+UTF8_FLAG = 0x800
 MAX_ARCHIVE = 256 << 20
 MAX_UNPACKED = 512 << 20
 MAX_MOD = 1 << 20
@@ -76,9 +77,28 @@ def _unsafe(name: str) -> bool:
     return name.startswith("/") or "\\" in name or any(p in ("", ".", "..") for p in parts)
 
 
+def _check_name(module: str, version: str, info: zipfile.ZipInfo, prefix: str) -> str:
+    """The name of an entry as Go reads it, or a refusal. Go hashes the raw bytes, so a name
+    Python would decode differently, hold a NUL, or a newline cannot be hashed the same way, and Go
+    hashes a directory entry as a file."""
+    name = info.filename
+    shown = name[:80]
+    if "\0" in info.orig_filename or "\n" in name:
+        raise RefusedError(f"{module} {version} holds a name with a NUL or a newline: {shown!r}")
+    if not info.flag_bits & UTF8_FLAG and not name.isascii():
+        raise RefusedError(f"{module} {version} holds a non-ASCII name without the UTF-8 flag")
+    if name.endswith("/"):
+        raise RefusedError(f"{module} {version} holds the directory entry {shown!r}")
+    if not name.startswith(prefix) or _unsafe(name):
+        raise RefusedError(f"{module} {version} holds the path {shown!r}")
+    return name
+
+
 def zip_hash(path: Path, module: str, version: str) -> str:
-    """The go.sum hash of an archive, refusing one that unpacks outside its own directory, holds
-    a link, a case clash or a duplicate, or claims to be bigger than it is."""
+    """The go.sum hash of an archive, which is Go's own: the sorted names and the sha256 of each
+    file. An archive that unpacks outside its directory, holds a link, a directory entry, a case
+    clash, a duplicate, or anything Python and Go would read differently is refused, and so is one
+    that cannot be read at all."""
     prefix = f"{module}@{version}/"
     entries: list[tuple[str, str]] = []
     seen: set[str] = set()
@@ -86,11 +106,7 @@ def zip_hash(path: Path, module: str, version: str) -> str:
     try:
         with zipfile.ZipFile(path) as archive:
             for info in archive.infolist():
-                name = info.filename
-                if name.endswith("/"):
-                    continue
-                if not name.startswith(prefix) or _unsafe(name):
-                    raise RefusedError(f"{module} {version} holds the path {name[:80]!r}")
+                name = _check_name(module, version, info, prefix)
                 if name.lower() in seen:
                     raise RefusedError(
                         f"{module} {version} holds {name[:80]!r} twice or in two cases"
@@ -116,8 +132,15 @@ def zip_hash(path: Path, module: str, version: str) -> str:
                 if size != info.file_size:
                     raise RefusedError(f"{module} {version} holds {name[:80]!r} with a wrong size")
                 entries.append((name, digest.hexdigest()))
+    except RefusedError:
+        raise
     except zipfile.BadZipFile as error:
         raise RefusedError(f"{module} {version} is not a zip archive: {error}") from error
+    except Exception as error:
+        raise RefusedError(
+            f"{module} {version} cannot be read as a zip archive: {type(error).__name__}: "
+            f"{str(error)[:80]}"
+        ) from error
     return hash1(entries)
 
 
@@ -167,9 +190,14 @@ class Client:
         """The one redirect that is followed: from the proxy to the archive store."""
         target = urllib.parse.urlsplit(urllib.parse.urljoin(url, location))
         came = urllib.parse.urlsplit(url).netloc
-        if came != urllib.parse.urlsplit(self.base).netloc or target.netloc != self.store:
+        store = urllib.parse.urlsplit(self.store)
+        if came != urllib.parse.urlsplit(self.base).netloc or (target.scheme, target.netloc) != (
+            store.scheme,
+            store.netloc,
+        ):
             raise RefusedError(
-                f"{what} is redirected to {target.netloc[:60]}, which is not allowed"
+                f"{what} is redirected to {target.scheme}://{target.netloc[:60]}, "
+                "which is not allowed"
             )
         return target.geturl()
 

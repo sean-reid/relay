@@ -179,7 +179,7 @@ def test_a_redirect_from_the_proxy_to_the_archive_store_is_followed() -> None:
         location = store + f"/{MODULE}/@v/{VERSION}.zip"
         routes[f"/{MODULE}/@v/{VERSION}.zip"] = (302, b"", {"Location": location})
         with serving(routes) as (base, _):
-            fetch.run([line()], base, store.removeprefix("http://"))
+            fetch.run([line()], base, store)
     assert seen_store == [f"/{MODULE}/@v/{VERSION}.zip"]
 
 
@@ -191,7 +191,7 @@ def test_a_redirect_to_any_other_host_is_refused() -> None:
         with (
             serving(routes) as (base, _),
             pytest.raises(
-                RefusedError, match=r"redirected to 127\.0\.0\.1:\d+, which is not allowed"
+                RefusedError, match=r"redirected to http://127\.0\.0\.1:\d+, which is not allowed"
             ),
         ):
             fetch.run([line()], base)
@@ -201,7 +201,7 @@ def test_a_redirect_to_any_other_host_is_refused() -> None:
 def test_a_second_redirect_from_the_archive_store_is_refused() -> None:
     routes = serve_module(CLEAN)
     with serving(routes) as (base, _):
-        store = base.removeprefix("http://")
+        store = base
         routes[f"/{MODULE}/@v/{VERSION}.zip"] = (302, b"", {"Location": base + "/again"})
         routes["/again"] = (302, b"", {"Location": base + "/again"})
         with pytest.raises(RefusedError, match="redirected twice"):
@@ -214,7 +214,7 @@ def test_a_redirect_from_the_store_back_to_the_proxy_is_refused_as_a_second_hop(
         routes[f"/{MODULE}/@v/{VERSION}.zip"] = (302, b"", {"Location": base + "/x"})
         routes["/x"] = (302, b"", {"Location": base + f"/{MODULE}/@v/{VERSION}.zip"})
         with pytest.raises(RefusedError, match="redirected twice"):
-            fetch.run([line()], base, base.removeprefix("http://"))
+            fetch.run([line()], base, base)
 
 
 def test_an_archive_over_the_size_limit_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -302,3 +302,16 @@ def test_the_script_reports_the_module_count_and_bytes_it_kept(
         monkeypatch.setenv("RELAY_GO_PROXY", base)
         assert fetch.main() == 0
     assert "relay-fetch: ok modules=1" in capsys.readouterr().out
+
+
+def test_the_store_is_an_https_origin_and_a_redirect_to_it_over_http_is_refused() -> None:
+    assert fetch.STORE.startswith("https://")
+    with serving(serve_module(CLEAN)) as (elsewhere, seen):
+        routes = serve_module(CLEAN)
+        location = elsewhere + f"/{MODULE}/@v/{VERSION}.zip"
+        routes[f"/{MODULE}/@v/{VERSION}.zip"] = (302, b"", {"Location": location})
+        with serving(routes) as (base, _):
+            store = "https://" + elsewhere.removeprefix("http://")
+            with pytest.raises(RefusedError, match=r"redirected to http://127\.0\.0\.1:\d+"):
+                fetch.run([line()], base, store)
+    assert seen == []
