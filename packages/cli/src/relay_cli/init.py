@@ -31,6 +31,7 @@ from relay_cli.init_files import (
     typescript_protected,
     vendors_crates_io,
 )
+from relay_cli.init_rust import manifest_protected
 from relay_cli.init_lean import (
     held_dir,
     proof_checks,
@@ -253,10 +254,15 @@ def _protection(
             continue
         language = check_environment(spec, check.id)
         left_out: list[str] = []
+        notes: list[str] = []
         if language == GO:
             found[check.id] = go_protected(paths)
         elif language == RUST:
-            found[check.id] = rust_protected(paths, left_out)
+            defaults = rust_protected(paths, left_out)
+            found[check.id] = (
+                *defaults,
+                *manifest_protected(repo, paths, left_out, notes, defaults),
+            )
         elif language == NODE:
             found[check.id] = typescript_protected(paths)
         elif check.held_out is not None or looks_python(paths):
@@ -269,6 +275,7 @@ def _protection(
                 "its name cannot stand as a pattern; list it in protected_paths to protect it"
                 for path in left_out
             ]
+            warnings += [f"check {check.id}: {note}" for note in notes]
             warnings += _blocked(spec, check.id, found[check.id])
             problems += _unwritable(spec, check.id, found[check.id])
     return found

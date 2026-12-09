@@ -125,7 +125,9 @@ def init_handoff(
     A code task with language: rust runs in rust@1.100 the same way. A check of such a task
     without protected_paths gets Cargo.toml, Cargo.lock, .cargo/**, vendor/** and build.rs at any
     depth, whether or not the commit has them, and the tests/** and benches/** directories beside
-    each Cargo.toml the commit has when they hold files. rust-toolchain files are not listed:
+    each Cargo.toml the commit has when they hold files. The committed manifests and cargo
+    configs add the source directories they name, a build script under another name, and the
+    directory of each proc-macro crate below the root. rust-toolchain files are not listed:
     the image has no rustup, so they change nothing.
 
     A code task with language: typescript runs in node@26 the same way. The packages of the
@@ -142,7 +144,10 @@ def init_handoff(
 
     In every language a check runs the task's own code inside the test process, so code the
     task may write can end that process early or print what it likes; hold out a check whose
-    result must not depend only on that process. Each task still lists its own checks; init
+    result must not depend only on that process. A passed go test, cargo test, pytest or
+    node --test check with no complete test report fails where no honest run ends without one:
+    in Go only when its protected_paths cover every _test.go file, and in node --test only when
+    it names its test files. Each task still lists its own checks; init
     derives none for it.
 
     A top-level escalate_to (small, standard or top) lets a code task on a cheaper tier move to
