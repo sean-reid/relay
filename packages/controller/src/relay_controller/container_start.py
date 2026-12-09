@@ -84,9 +84,15 @@ def _open_log(log: Path, failed: threading.Event) -> Iterator[BinaryIO]:
             failed.set()
 
 
-def start(name: str, timeout_seconds: float, log: Path, max_log_bytes: int) -> Finished:
+def start(
+    name: str, timeout_seconds: float, log: Path, max_log_bytes: int, preface: bytes = b""
+) -> Finished:
     failed = threading.Event()
     with _open_log(log, failed) as sink:
+        try:
+            sink.write(preface)
+        except OSError:
+            failed.set()
         try:
             client = subprocess.Popen(
                 ["docker", "start", "--attach", name],

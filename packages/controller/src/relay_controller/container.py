@@ -1,6 +1,7 @@
 """Run untrusted commands in a locked-down container and take the results back safely."""
 
 import contextlib
+import copy
 import os
 import re
 import tempfile
@@ -11,6 +12,7 @@ from pathlib import Path
 
 from relay_controller import sandbox_tree
 from relay_controller.container_start import IMAGE_ID, Finished, start
+from relay_controller.deps_types import Installed
 from relay_controller.dockerio import (
     SandboxError,
     available,
@@ -27,6 +29,7 @@ from relay_domain.acceptance import UNMOUNTABLE
 __all__ = [
     "DockerSandbox",
     "Finished",
+    "Mount",
     "RefusedError",
     "SandboxError",
     "SetupError",
@@ -81,7 +84,7 @@ def _tail(log: Path) -> str:
 
 
 @dataclass(frozen=True)
-class _Mount:
+class Mount:
     source: Path
     target: str
     writable: bool
@@ -196,6 +199,23 @@ class DockerSandbox:
         self._max_log = max_log_bytes
         self._labels = dict(labels or {})
         self._inherited: tuple[str, ...] | None = None
+        self._installed: Installed | None = None
+
+    def with_dependencies(self, installed: Installed) -> "DockerSandbox":
+        """A sandbox like this one that mounts `installed` read-only, puts its programs first on
+        PATH and sets the variables its ecosystem names; containers it starts say which install
+        they have at the top of their log."""
+        found = copy.copy(self)
+        found._installed = installed
+        return found
+
+    def _env(self, env: Mapping[str, str], extra: Mapping[str, str]) -> dict[str, str]:
+        found = _environment(env, extra, self._variables)
+        if self._installed is not None:
+            eco = self._installed.ecosystem
+            front = ":".join(f"{eco.mount}/{name}" for name in eco.path_dirs)
+            found = {**found, **eco.variables, "PATH": f"{front}:{found['PATH']}"}
+        return found
 
     def image_id(self) -> str | None:
         """The content id the image has now, which is what a container created now is made
@@ -209,7 +229,7 @@ class DockerSandbox:
     def settings(self) -> dict[str, object]:
         """Every setting of this sandbox that changes what a container does or what is taken
         back from it. The image is named by the content id each container reports."""
-        return {
+        found: dict[str, object] = {
             "memory": self._memory,
             "tmp_size": self._tmp_size,
             "home_size": self._home_size,
@@ -222,6 +242,9 @@ class DockerSandbox:
             "setup_seconds": self._setup_seconds,
             "discard": list(self._discard),
         }
+        if self._installed is not None:
+            found["dependencies"] = {"key": self._installed.key, "list": self._installed.digest}
+        return found
 
     def run(
         self,
@@ -267,20 +290,20 @@ class DockerSandbox:
     ) -> Finished:
         """`run`, saying also whether the memory limit killed the container."""
         _user()
-        mounts = [_Mount(out, "/relay/out", True)]
+        mounts = [Mount(out, "/relay/out", True)]
         for name, source in files.items():
             if not FILE_NAME.fullmatch(name) or name in (".", ".."):
                 raise ValueError(f"{name!r} is not a file name")
-            mounts.append(_Mount(source, f"/relay/in/{name}", False))
+            mounts.append(Mount(source, f"/relay/in/{name}", False))
         extra = {"RELAY_IN": "/relay/in", "RELAY_OUT": "/relay/out"}
-        environment = _environment(env, extra, self._variables)
+        environment = self._env(env, extra)
         with tempfile.TemporaryDirectory(prefix="relay-sandbox-") as scratch:
             copy = Path(scratch, "work")
             sandbox_tree.stage(tree, copy)
-            mounts.append(_Mount(copy, "/work", True))
+            mounts.append(Mount(copy, "/work", True))
             try:
                 self.set_up(copy)
-                with self._network(gateway_port) as net:
+                with self.network(gateway_port) as net:
                     if net is not None:
                         environment["RELAY_GATEWAY_URL"] = net.url
                     finished = self._launch(
@@ -312,8 +335,8 @@ class DockerSandbox:
             try:
                 finished = self._launch(
                     self._setup,
-                    [_Mount(tree, "/work", True)],
-                    _environment({}, {}, self._variables),
+                    [Mount(tree, "/work", True)],
+                    self._env({}, {}),
                     "none",
                     self._setup_seconds,
                     log,
@@ -357,8 +380,8 @@ class DockerSandbox:
         try:
             return self._launch(
                 argv,
-                [_Mount(tree, "/work", True)],
-                _environment(env, {}, self._variables),
+                [Mount(tree, "/work", True)],
+                self._env(env, {}),
                 "none",
                 timeout_seconds,
                 log,
@@ -367,13 +390,29 @@ class DockerSandbox:
             with contextlib.suppress(OSError):
                 sandbox_tree.open_up(tree)
 
+    def run_step(
+        self,
+        argv: Sequence[str],
+        mounts: Sequence[Mount],
+        env: Mapping[str, str],
+        network: str,
+        timeout_seconds: float,
+        log: Path,
+    ) -> Finished:
+        """One container of this image on `network` with exactly `mounts` and `env`, hardened
+        like every sandbox: relay's own steps, which are not given the dependencies."""
+        _user()
+        return self._launch(
+            argv, mounts, {"HOME": HOME, "PATH": PATH, **env}, network, timeout_seconds, log
+        )
+
     def runnable(self, program: str, tree: Path) -> bool:
         """Whether `program` resolves to an executable file inside the container."""
         with tempfile.TemporaryDirectory(prefix="relay-resolve-") as scratch:
             finished = self._launch(
                 ["sh", "-c", RESOLVE, "sh", program],
-                [_Mount(tree, "/work", True)],
-                _environment({}, {}, self._variables),
+                [Mount(tree, "/work", True)],
+                self._env({}, {}),
                 "none",
                 60,
                 Path(scratch, "log"),
@@ -383,7 +422,7 @@ class DockerSandbox:
         return finished.status == 0
 
     @contextlib.contextmanager
-    def _network(self, port: int | None) -> Iterator[Gateway | None]:
+    def network(self, port: int | None) -> Iterator[Gateway | None]:
         if port is None:
             yield None
         else:
@@ -400,7 +439,7 @@ class DockerSandbox:
     def _launch(
         self,
         argv: Sequence[str],
-        mounts: Sequence[_Mount],
+        mounts: Sequence[Mount],
         env: Mapping[str, str],
         network: str,
         timeout_seconds: float,
@@ -417,6 +456,11 @@ class DockerSandbox:
         ]
         creating = False
         failure: BaseException | None = None
+        preface = b""
+        if self._installed is not None:
+            eco = self._installed.ecosystem
+            mounts = [*mounts, Mount(self._installed.path, eco.mount, False)]
+            preface = f"{self._installed.line()}\n".encode()
 
         def asked() -> None:
             nonlocal creating
@@ -425,7 +469,8 @@ class DockerSandbox:
         try:
             self._create(name, argv, mounts, env, network, scrub, asked)
             creating = False
-            return start(name, timeout_seconds, log, self._max_log)
+            kept = {"preface": preface} if preface else {}
+            return start(name, timeout_seconds, log, self._max_log, **kept)
         except BaseException as error:
             failure = error
             raise
@@ -436,7 +481,7 @@ class DockerSandbox:
         self,
         name: str,
         argv: Sequence[str],
-        mounts: Sequence[_Mount],
+        mounts: Sequence[Mount],
         env: Mapping[str, str],
         network: str,
         scrub: Sequence[str],

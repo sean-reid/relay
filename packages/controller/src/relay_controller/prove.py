@@ -8,6 +8,7 @@ from pathlib import Path
 
 from relay_controller.check_result import Executed
 from relay_controller.checks import LOCAL, CheckRunner, is_regular
+from relay_controller.deps_types import DependencyError, Prepare
 from relay_controller.held_out import read_scanned
 from relay_controller.lean_checks import trusted_file, trusted_upstream
 from relay_controller.lean_scan import has_live_sorry
@@ -22,9 +23,10 @@ from relay_controller.prove_expected import Listing, expectations
 from relay_controller.prove_exposure import exposure
 from relay_controller.prove_handoff import Handoff
 from relay_controller.prove_report import CheckLine, Report, TaskLine
+from relay_controller.prove_runner import command_environments
 from relay_controller.prove_strength import Facts, judge_task
 from relay_controller.verify import checked
-from relay_controller.workspace import Workspace
+from relay_controller.workspace import Workspace, WorkspaceError
 from relay_domain.acceptance import LEAN_ADAPTERS, CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.lean_imports import LIBRARY_ROOTS, HeaderError, header_imports
 from relay_domain.manifest import Task
@@ -245,10 +247,36 @@ def _judged(
     return judged, TaskLine(strength, reason)
 
 
-def prove(handoff: Handoff, scratch: Path, runner: CheckRunner = LOCAL) -> Report:
-    """Run each check of each task on the pinned commit. Everything is built under `scratch`."""
+def prove(
+    handoff: Handoff,
+    scratch: Path,
+    runner: CheckRunner = LOCAL,
+    dependencies: Prepare | None = None,
+) -> Report:
+    """Run each check of each task on the pinned commit. Everything is built under `scratch`.
+
+    With `dependencies`, the lock the pinned commit holds is installed first, as a worker does
+    before a run; a lock that cannot be used raises DependencyError."""
     workspace = Workspace(scratch / "work", datetime.now(UTC))
     workspace.import_bundle(handoff.bundle, handoff.commit)
+    if dependencies is None:
+        return _prove(handoff, scratch, runner, workspace)
+    names = command_environments(handoff)
+    with dependencies(lambda path: _blob(workspace, handoff.commit, path), names) as installed:
+        bound = getattr(runner, "bound", None)
+        return _prove(
+            handoff, scratch, bound(installed) if installed and bound else runner, workspace
+        )
+
+
+def _blob(workspace: Workspace, commit: str, path: str) -> bytes | None:
+    try:
+        return workspace.blob(commit, path)
+    except WorkspaceError as error:
+        raise DependencyError(str(error)) from error
+
+
+def _prove(handoff: Handoff, scratch: Path, runner: CheckRunner, workspace: Workspace) -> Report:
     logs = scratch / "logs"
     report = Report(
         handoff.commit,

@@ -1,0 +1,194 @@
+"""A local HTTPS package index, wheels to put in it, and locks that name them."""
+
+import hashlib
+import http.server
+import ssl
+import subprocess
+import threading
+import time
+import zipfile
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from relay_controller.deps_proxy import Egress
+
+HOSTS = ("pypi.test", "files.test")
+
+
+def wheel(
+    name: str,
+    version: str = "1.0",
+    *,
+    files: Mapping[str, str] | None = None,
+    tag: str = "py3-none-any",
+) -> tuple[str, bytes]:
+    """The file name and bytes of a wheel that holds one module, plus `files`."""
+    dist = f"{name}-{version}.dist-info"
+    body = {
+        f"{name}/__init__.py": f"VALUE = {name!r}\n",
+        f"{dist}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+        f"{dist}/WHEEL": f"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: {tag}\n",
+        **(files or {}),
+    }
+    record = "".join(f"{path},,\n" for path in [*body, f"{dist}/RECORD"])
+    body[f"{dist}/RECORD"] = record
+    path = Path(f"/tmp/{name}-{version}-{tag}.whl")
+    del path
+    import io
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for entry, text in body.items():
+            archive.writestr(entry, text)
+    return f"{name}-{version}-{tag}.whl", buffer.getvalue()
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def requirement(name: str, version: str, data: bytes) -> str:
+    return f"{name}=={version} --hash=sha256:{sha(data)}\n"
+
+
+def lock(packages: Mapping[str, tuple[str, bytes]], *, requires: str = ">=3.12") -> bytes:
+    """A uv.lock for a project that depends on every package in `packages`: name to the file
+    name and bytes of its wheel, or an empty file name for one with only a source distribution."""
+    lines = [f'version = 1\nrequires-python = "{requires}"\n']
+    deps = ", ".join(f'{{ name = "{name}" }}' for name in packages)
+    lines.append(
+        '[[package]]\nname = "demo"\nversion = "0.1.0"\nsource = { virtual = "." }\n'
+        f"dependencies = [{deps}]\n"
+    )
+    for name, (file, data) in packages.items():
+        version = file.split("-")[1] if file else "1.0"
+        url = f"https://files.pythonhosted.org/packages/ab/cd/{file}"
+        wheels = (
+            f'wheels = [{{ url = "{url}", hash = "sha256:{sha(data)}", size = {len(data)} }}]\n'
+            if file
+            else ""
+        )
+        sdist = (
+            f'sdist = {{ url = "https://files.pythonhosted.org/packages/{name}-1.0.tar.gz", '
+            f'hash = "sha256:{sha(data)}", size = {len(data)} }}\n'
+            if not file
+            else ""
+        )
+        lines.append(
+            f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
+            f'source = {{ registry = "https://pypi.org/simple" }}\n{sdist}{wheels}'
+        )
+    return "\n".join(lines).encode()
+
+
+PYPROJECT = b'[project]\nname = "demo"\nversion = "0.1.0"\nrequires-python = ">=3.12"\n'
+
+
+@dataclass
+class Index:
+    port: int
+    cert: Path
+    served: list[str]
+    knobs: dict[str, float]
+
+    def egress(self, address: str = "127.0.0.1") -> Egress:
+        """An egress whose proxy sends both test names to this index, and a pip that trusts it."""
+        return Egress(
+            hosts=HOSTS,
+            port=self.port,
+            resolve=_resolver(address),
+            permit=lambda _: True,
+            extra_env={
+                "PIP_INDEX_URL": f"https://pypi.test:{self.port}/simple",
+                "PIP_CERT": "/relay/egress/ca.pem",
+            },
+            files={"ca.pem": self.cert},
+        )
+
+
+def _resolver(address: str):  # type: ignore[no-untyped-def]
+    async def resolve(host: str, port: int) -> list[str]:
+        return [address]
+
+    return resolve
+
+
+def _certificate(directory: Path) -> tuple[Path, Path]:
+    cert, key = directory / "cert.pem", directory / "key.pem"
+    subprocess.run(
+        [
+            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+            "-keyout", str(key), "-out", str(cert), "-subj", "/CN=pypi.test",
+            "-addext", "subjectAltName=DNS:pypi.test,DNS:files.test",
+            "-addext", "basicConstraints=critical,CA:TRUE",
+        ],
+        check=True,
+        capture_output=True,
+    )  # fmt: skip
+    return cert, key
+
+
+@contextmanager
+def index(
+    directory: Path,
+    wheels: Mapping[str, Mapping[str, bytes]],
+    *,
+    broken: bool = False,
+    delay: float = 0.0,
+    link_host: str = "files.test",
+) -> Iterator[Index]:
+    """Serve `wheels`, project name to file name to bytes, on a free port of this machine."""
+    cert, key = _certificate(directory)
+    served: list[str] = []
+    knobs = {"delay": delay}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args: object) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            served.append(self.path)
+            parts = [part for part in self.path.split("/") if part]
+            if broken:
+                self.send_response(503)
+                self.end_headers()
+                return
+            if len(parts) == 2 and parts[0] == "simple":
+                files = wheels.get(parts[1].replace("_", "-"))
+                if files is not None:
+                    links = "".join(
+                        f'<a href="https://{link_host}:{server.server_port}/packages/{n}'
+                        f'#sha256={sha(d)}">{n}</a>\n'
+                        for n, d in files.items()
+                    )
+                    self._send(f"<html><body>{links}</body></html>".encode(), "text/html")
+                    return
+            if len(parts) == 2 and parts[0] == "packages":
+                time.sleep(knobs["delay"])
+                for files in wheels.values():
+                    if parts[1] in files:
+                        self._send(files[parts[1]], "application/octet-stream")
+                        return
+            self.send_response(404)
+            self.end_headers()
+
+        def _send(self, data: bytes, kind: str) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield Index(server.server_port, cert, served, knobs)
+    finally:
+        server.shutdown()
+        server.server_close()
