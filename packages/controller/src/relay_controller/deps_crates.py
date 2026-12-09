@@ -3,7 +3,8 @@
 Run as `python -I deps_crates.py fetch LIST DIR` with a network, then as
 `python -I deps_crates.py unpack LIST DIR OUT` without one. LIST has one `name version
 sha256:hash` per line. The controller reads this file's text and sends it into the container, so
-it imports nothing from relay.
+it imports nothing from relay. A fetch exits 3 after a line `relay-fetch: refused ...` for a crate
+the author must change, and 4 after `relay-fetch: ...` for an outage.
 """
 
 import concurrent.futures
@@ -13,6 +14,7 @@ import io
 import json
 import os
 import re
+import ssl
 import sys
 import tarfile
 import time
@@ -20,7 +22,10 @@ import unicodedata
 import urllib.error
 import urllib.request
 
-HOST = "static.crates.io"
+BASE = "https://static.crates.io/crates"
+REFUSED = 3
+OUTAGE = 4
+MAX_WAIT = 30
 NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]{1,64})?(?:\+[0-9A-Za-z.-]{1,64})?")
 SHA = re.compile(r"sha256:([0-9a-f]{64})")
@@ -59,13 +64,24 @@ def crate_file(name: str, version: str) -> str:
     return f"{name}-{version}.crate"
 
 
+class OutageError(Exception):
+    """The registry or the network was away."""
+
+
+def _wait(error: urllib.error.HTTPError, attempt: int) -> float:
+    asked = error.headers.get("Retry-After", "") if error.headers else ""
+    return min(float(asked), MAX_WAIT) if asked.isdigit() else 3.0 * attempt
+
+
 def _download(name: str, version: str, digest: str, out: str) -> None:
-    url = f"https://{HOST}/crates/{name}/{crate_file(name, version)}"
-    opener = urllib.request.build_opener(_NoRedirect)
-    last = ""
+    base = os.environ.get("RELAY_CRATES_URL", BASE)
+    url = f"{base}/{name}/{crate_file(name, version)}"
+    cafile = os.environ.get("RELAY_CRATES_CA")
+    context = ssl.create_default_context(cafile=cafile)
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=context))
+    last, pause = "", 0.0
     for attempt in range(ATTEMPTS):
-        if attempt:
-            time.sleep(3 * attempt)
+        time.sleep(pause)
         request = urllib.request.Request(url, headers={"User-Agent": "relay-deps"})
         try:
             with opener.open(request, timeout=TIMEOUT) as reply:
@@ -88,24 +104,33 @@ def _download(name: str, version: str, digest: str, out: str) -> None:
         except urllib.error.HTTPError as error:
             if error.code == 404:
                 raise CrateError(f"{name} {version} is not on crates.io") from error
-            last = f"HTTP error {error.code} for {name} {version}"
+            if error.code < 500 and error.code not in (408, 429):
+                raise CrateError(f"{name} {version} was answered {error.code}") from error
+            last, pause = f"HTTP error {error.code} for {name} {version}", _wait(error, attempt + 1)
         except (urllib.error.URLError, OSError, TimeoutError) as error:
-            last = f"ConnectionError for {name} {version}: {error}"
-    raise OSError(last)
+            last, pause = f"{name} {version} could not be reached: {error}", 3.0 * (attempt + 1)
+    raise OutageError(last)
 
 
 def fetch(listing: str, out: str) -> int:
-    failures: list[str] = []
+    refused: list[str] = []
+    outages: list[str] = []
     with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
         jobs = [pool.submit(_download, n, v, d, out) for n, v, d in read_list(listing)]
         for job in jobs:
             try:
                 job.result()
-            except (CrateError, OSError) as error:
-                failures.append(str(error))
-    for line in failures:
-        print(line, file=sys.stderr)
-    return 1 if failures else 0
+            except CrateError as error:
+                refused.append(str(error))
+            except OutageError as error:
+                outages.append(str(error))
+    if refused:
+        print(f"relay-fetch: refused {refused[0]}", file=sys.stderr)
+        return REFUSED
+    if outages:
+        print(f"relay-fetch: {outages[0]}", file=sys.stderr)
+        return OUTAGE
+    return 0
 
 
 def _clean(path: str, root: str) -> str:

@@ -1,13 +1,31 @@
 import hashlib
+from collections.abc import Callable, Mapping
+from pathlib import Path
 
 import pytest
 
-from relay_controller.deps_rust import CRATES, RUST, SPARSE, _allows, choose, parse, resolve
-from relay_controller.deps_types import DependencyError
+from relay_controller import deps_rust
+from relay_controller.deps_rust import (
+    CRATES,
+    RUST,
+    SPARSE,
+    _allows,
+    more,
+    parse,
+    resolve,
+    verify,
+)
+from relay_controller.deps_types import Chosen, DependencyError, Resolved
 
 H = "a" * 64
 G = "b" * 64
 GIT = "git+https://github.com/example/thing?rev=abc#abc"
+
+
+def choose(
+    found: Mapping[str, bytes], committed: Callable[[str], bool] = lambda path: False
+) -> Chosen | None:
+    return deps_rust.choose(found, committed)
 
 
 def package(
@@ -279,7 +297,8 @@ def test_a_manifest_dependency_from_elsewhere_is_refused_by_name(spec: bytes, sa
 def test_a_committed_vendor_directory_wins_and_nothing_is_fetched() -> None:
     config = b'[source.crates-io]\nreplace-with = "v"\n[source.v]\ndirectory = "vendor"\n'
     git = package("thing", "0.3.0", source=GIT, checksum=None)
-    assert choose(files(lock(APP, SERDE, git), **{".cargo__config_toml": config})) is None
+    found = files(lock(APP, SERDE, git), **{".cargo__config_toml": config})
+    assert choose(found, lambda path: path == "vendor") is None
 
 
 def test_a_vendor_directory_with_git_sources_is_still_the_repositorys_own() -> None:
@@ -288,7 +307,19 @@ def test_a_vendor_directory_with_git_sources_is_still_the_repositorys_own() -> N
         b'[source."git+https://example.com/x"]\ngit = "https://example.com/x"\nreplace-with = "v"\n'
         b'[source.v]\ndirectory = "vendor"\n'
     )
-    assert choose(files(**{".cargo__config_toml": config})) is None
+    assert choose(files(**{".cargo__config_toml": config}), lambda path: path == "vendor") is None
+
+
+def test_a_vendor_directory_the_commit_does_not_hold_is_refused() -> None:
+    config = b'[source.crates-io]\nreplace-with = "v"\n[source.v]\ndirectory = "vendor"\n'
+    with pytest.raises(DependencyError, match=r"vendor.*which the commit does not hold"):
+        choose(files(**{".cargo__config_toml": config}))
+
+
+def test_a_vendor_directory_outside_the_repository_is_refused() -> None:
+    config = b'[source.crates-io]\nreplace-with = "v"\n[source.v]\ndirectory = "/opt/vendor"\n'
+    with pytest.raises(DependencyError, match=r"not inside the repository"):
+        choose(files(**{".cargo__config_toml": config}), lambda path: True)
 
 
 def test_a_source_replacement_that_is_not_a_directory_is_refused() -> None:
@@ -342,6 +373,7 @@ def test_the_steps_send_the_list_and_the_script_and_name_the_hosts() -> None:
     resolved = resolve(chosen, chosen.text or "")
     fetch, install = RUST.fetch(resolved), RUST.install(resolved)
     assert fetch.argv[:4] == ("python", "-I", "/relay/in/deps_crates.py", "fetch")
+    assert fetch.argv[-1] == install.argv[-2] == "/relay/fetched"
     assert install.argv[:4] == ("python", "-I", "/relay/in/deps_crates.py", "unpack")
     assert install.argv[-1] == RUST.mount == "/.cargo"
     for step in (fetch, install):
@@ -384,3 +416,107 @@ def test_a_requirement_is_read_the_way_cargo_reads_it(
     requirement: str, version: str, allowed: bool
 ) -> None:
     assert _allows(requirement, version) is allowed
+
+
+def test_the_ecosystem_reads_four_files_and_asks_for_more_by_tracked_path() -> None:
+    assert RUST.reads == ("Cargo.lock", "Cargo.toml", ".cargo/config.toml", ".cargo/config")
+    assert RUST.more is more
+
+
+TRACKED = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "crates/a/Cargo.toml",
+    "crates/b/Cargo.toml",
+    "crates/b/nested/Cargo.toml",
+    "tools/x/Cargo.toml",
+    "shared/Cargo.toml",
+    "vendor/serde/Cargo.toml",
+]
+
+
+def asked(manifest: bytes, **extra: bytes) -> tuple[str, ...]:
+    return more(files(manifest=manifest, **extra), lambda: TRACKED)
+
+
+def test_a_workspace_asks_for_its_members_by_glob_and_by_name() -> None:
+    root = b'[workspace]\nmembers = ["crates/*", "tools/x"]\nexclude = ["crates/b"]\n'
+    assert asked(root) == ("crates/a/Cargo.toml", "tools/x/Cargo.toml")
+
+
+def test_a_double_star_member_reaches_nested_manifests() -> None:
+    root = b'[workspace]\nmembers = ["crates/**"]\n'
+    assert "crates/b/nested/Cargo.toml" in asked(root)
+
+
+def test_path_dependencies_of_the_root_are_asked_for_too() -> None:
+    root = (
+        MANIFEST
+        + b'shared = { path = "shared" }\n[patch.crates-io]\nserde = { path = "vendor/serde" }\n'
+    )
+    assert asked(root) == ("shared/Cargo.toml", "vendor/serde/Cargo.toml")
+
+
+def test_nothing_is_asked_for_without_a_lock_or_with_a_committed_vendor() -> None:
+    root = b'[workspace]\nmembers = ["crates/*"]\n'
+    assert more({"Cargo.toml": root}, lambda: TRACKED) == ()
+    config = b'[source.crates-io]\nreplace-with = "v"\n[source.v]\ndirectory = "vendor"\n'
+    assert asked(root, **{".cargo__config_toml": config}) == ()
+
+
+def test_a_manifest_that_is_not_toml_asks_for_nothing_and_choose_says_why() -> None:
+    assert asked(b"[[[") == ()
+
+
+def crates(tmp_path: Path, **files_: bytes) -> tuple[Path, Resolved]:
+    names = {}
+    for name, body in files_.items():
+        (tmp_path / name).write_bytes(body)
+        names[name] = hashlib.sha256(body).hexdigest()
+    text = "".join(
+        f"{n.removesuffix('.crate').rsplit('-', 1)[0]} {n.removesuffix('.crate').rsplit('-', 1)[1]} sha256:{h}\n"
+        for n, h in names.items()
+    )
+    return tmp_path, parse(text)
+
+
+def test_verify_counts_the_crates_that_match(tmp_path: Path) -> None:
+    folder, resolved = crates(tmp_path, **{"a-1.0.0.crate": b"one", "b-2.0.0.crate": b"two"})
+    assert verify(resolved, folder) == 2
+
+
+def test_verify_refuses_a_crate_that_differs(tmp_path: Path) -> None:
+    folder, resolved = crates(tmp_path, **{"a-1.0.0.crate": b"one"})
+    (folder / "a-1.0.0.crate").write_bytes(b"other")
+    with pytest.raises(DependencyError, match=r"a-1\.0\.0\.crate does not match"):
+        verify(resolved, folder)
+
+
+def test_verify_refuses_a_file_the_lock_does_not_list(tmp_path: Path) -> None:
+    folder, resolved = crates(tmp_path, **{"a-1.0.0.crate": b"one"})
+    (folder / "extra-1.0.0.crate").write_bytes(b"x")
+    with pytest.raises(DependencyError, match="not a crate the lock lists"):
+        verify(resolved, folder)
+
+
+def test_verify_refuses_a_listed_crate_that_is_missing(tmp_path: Path) -> None:
+    folder, resolved = crates(tmp_path, **{"a-1.0.0.crate": b"one", "b-2.0.0.crate": b"two"})
+    (folder / "b-2.0.0.crate").unlink()
+    with pytest.raises(DependencyError, match=r"b-2\.0\.0\.crate was not downloaded"):
+        verify(resolved, folder)
+
+
+def test_verify_refuses_a_link_and_a_folder_and_a_nested_file(tmp_path: Path) -> None:
+    folder, resolved = crates(tmp_path, **{"a-1.0.0.crate": b"one"})
+    (folder / "b-2.0.0.crate").symlink_to(folder / "a-1.0.0.crate")
+    with pytest.raises(DependencyError, match="not a plain file"):
+        verify(resolved, folder)
+    (folder / "b-2.0.0.crate").unlink()
+    (folder / "d").mkdir()
+    with pytest.raises(DependencyError, match="not a plain file"):
+        verify(resolved, folder)
+    (folder / "d").rmdir()
+    (folder / "d").mkdir()
+    (folder / "d" / "a-1.0.0.crate").write_bytes(b"one")
+    with pytest.raises(DependencyError, match=r"not a plain file|not a crate"):
+        verify(resolved, folder)

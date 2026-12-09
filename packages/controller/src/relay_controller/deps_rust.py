@@ -5,11 +5,20 @@ import hashlib
 import posixpath
 import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
-from relay_controller.deps_types import Chosen, DependencyError, Ecosystem, Resolved, Step
+from relay_controller.deps_build import FETCHED
+from relay_controller.deps_types import (
+    Chosen,
+    DependencyError,
+    DependencyOutageError,
+    Ecosystem,
+    FetchContext,
+    Resolved,
+    Step,
+)
 
 CRATES = "registry+https://github.com/rust-lang/crates.io-index"
 SPARSE = "sparse+https://index.crates.io/"
@@ -35,7 +44,7 @@ FETCH = (
     "/relay/in/deps_crates.py",
     "fetch",
     "/relay/in/crates.txt",
-    "/relay/wheels",
+    FETCHED,
 )
 UNPACK = (
     "python",
@@ -43,7 +52,7 @@ UNPACK = (
     "/relay/in/deps_crates.py",
     "unpack",
     "/relay/in/crates.txt",
-    "/relay/wheels",
+    FETCHED,
     MOUNT,
 )
 
@@ -273,14 +282,30 @@ def _check_manifest(
         )
 
 
-def _own_sources(files: Mapping[str, bytes]) -> bool:
+def _own_sources(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> bool:
     """Whether the repository commits its own vendor directory, which its cargo configuration
     names as a source. Any other source replacement cannot work with no network."""
     for name in CONFIGS:
         sources = _toml(name, files[name]).get("source") if name in files else None
         if not isinstance(sources, dict):
             continue
-        if any(isinstance(table, dict) and "directory" in table for table in sources.values()):
+        found = False
+        for table in sources.values():
+            if not isinstance(table, dict) or "directory" not in table:
+                continue
+            where = table["directory"]
+            if not isinstance(where, str) or where.startswith("/"):
+                raise DependencyError(
+                    f"{name} names the vendor directory {_show(where)}, which is not inside "
+                    "the repository: commit it there and name it with a relative path"
+                )
+            if not committed(posixpath.normpath(where)):
+                raise DependencyError(
+                    f"{name} names the vendor directory {_show(where)}, which the commit does "
+                    "not hold: run cargo vendor and commit the directory"
+                )
+            found = True
+        if found:
             return True
         raise DependencyError(
             f"{name} replaces a source with something other than a vendor directory, which "
@@ -288,6 +313,46 @@ def _own_sources(files: Mapping[str, bytes]) -> bool:
             "the directory there, or remove the [source] tables"
         )
     return False
+
+
+def _glob(pattern: str) -> re.Pattern[str]:
+    body = re.escape(pattern.strip("/")).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
+    return re.compile(body.replace(r"\?", "[^/]"))
+
+
+def more(found: Mapping[str, bytes], tracked: Callable[[], Sequence[str]]) -> tuple[str, ...]:
+    """The member manifests of a workspace and the manifests of the root's path dependencies,
+    for those the commit tracks."""
+    if "Cargo.lock" not in found or "Cargo.toml" not in found:
+        return ()
+    try:
+        root = tomllib.loads(found["Cargo.toml"].decode("utf-8"))
+        if any(
+            name in found and "source" in tomllib.loads(found[name].decode()) for name in CONFIGS
+        ):
+            return ()
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return ()
+    workspace: dict[str, Any] = root["workspace"] if isinstance(root.get("workspace"), dict) else {}
+    patterns = [m for m in workspace.get("members", []) if isinstance(m, str)]
+    skipped = [_glob(x) for x in workspace.get("exclude", []) if isinstance(x, str)]
+    targets = [
+        p for _, spec, _ in _specs(root, "") if isinstance(spec, dict) for p in [spec.get("path")]
+    ]
+    for table in (workspace.get("dependencies"), *(root.get("patch") or {}).values()):
+        if isinstance(table, dict):
+            targets += [s.get("path") for s in table.values() if isinstance(s, dict)]
+    patterns += [t for t in targets if isinstance(t, str)]
+    wanted = [_glob(posixpath.normpath(x)) for x in patterns if not x.startswith("/")]
+    manifests = [p for p in tracked() if p.endswith("/Cargo.toml") and p not in found]
+    return tuple(
+        sorted(
+            path
+            for path in manifests
+            if any(w.fullmatch(path.removesuffix("/Cargo.toml")) for w in wanted)
+            and not any(x.fullmatch(path.removesuffix("/Cargo.toml")) for x in skipped)
+        )
+    )
 
 
 def listing(crates: list[tuple[str, str, str]]) -> str:
@@ -307,7 +372,7 @@ def parse(text: str) -> Resolved:
     return Resolved(body, names, hashlib.sha256(body.encode()).hexdigest())
 
 
-def choose(files: Mapping[str, bytes]) -> Chosen | None:
+def choose(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> Chosen | None:
     """The crates to download: those Cargo.lock lists, after the lock, the manifests and the
     repository's own configuration have been checked. Nothing when there is no Cargo.lock, or
     when the repository replaces its own sources, as a committed vendor directory does."""
@@ -317,7 +382,7 @@ def choose(files: Mapping[str, bytes]) -> Chosen | None:
         limit = MAX_LOCK_BYTES if name == "Cargo.lock" else MAX_MANIFEST_BYTES
         if len(raw) > limit:
             raise DependencyError(f"{name} is over {limit >> 20} MiB")
-    if _own_sources(files):
+    if _own_sources(files, committed):
         return None
     if "Cargo.toml" not in files:
         raise DependencyError("Cargo.lock is committed without Cargo.toml")
@@ -354,6 +419,61 @@ def install(resolved: Resolved) -> Step:
     return _step(resolved, UNPACK)
 
 
+def verify(resolved: Resolved, fetched: Path) -> int:
+    """Check every file of `fetched` against the lock's checksums, here on the host: each must be
+    the `.crate` of one listed crate, and every listed crate must be there. Returns the count."""
+    expected = {
+        f"{n}-{v}.crate": c
+        for n, v, c in (line.split(" ") for line in resolved.text.splitlines())
+        for c in [c.removeprefix("sha256:")]
+    }
+    seen: set[str] = set()
+    for path in sorted(fetched.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            raise DependencyError(f"{path.name} is not a plain file")
+        if path.parent != fetched or path.name not in expected:
+            raise DependencyError(f"{path.relative_to(fetched)} is not a crate the lock lists")
+        with path.open("rb") as handle:
+            if hashlib.file_digest(handle, "sha256").hexdigest() != expected[path.name]:
+                raise DependencyError(f"{path.name} does not match the checksum in Cargo.lock")
+        seen.add(path.name)
+    missing = sorted(set(expected) - seen)
+    if missing:
+        raise DependencyError(f"{missing[0]} was not downloaded")
+    return len(seen)
+
+
+OUTAGE = re.compile(
+    r"HTTP error 5\d\d|timed out|Connection|Temporary failure|Network is unreachable"
+)
+
+
+def _tail(text: str, lines: int = 4) -> str:
+    kept = [line.strip() for line in text.strip().splitlines() if line.strip()][-lines:]
+    return " | ".join(kept)
+
+
+def fetch_failed(text: str, context: FetchContext) -> NoReturn:
+    """Read the output of a fetch that ended with a status the program does not use."""
+    if context.refused:
+        raise DependencyError(
+            f"a download was refused: {context.refused[0]} is not one of {', '.join(context.hosts)}"
+        )
+    if OUTAGE.search(text):
+        raise DependencyOutageError(f"crates.io could not be reached: {_tail(text)}")
+    raise DependencyError(f"the fetch failed: {_tail(text)}")
+
+
+def install_failed(text: str) -> NoReturn:
+    raise DependencyError(f"the install failed: {_tail(text)}")
+
+
+def oversize(fetched: Path, total: int) -> str:
+    found = sorted(((p.stat().st_size, p.name) for p in fetched.glob("*.crate")), reverse=True)
+    largest = ", ".join(f"{name} ({size / 1e6:.0f} MB)" for size, name in found[:3])
+    return f"{total / 1e6:.0f} MB; the largest are {largest}"
+
+
 NOTE = (
     "The {count} crates the committed Cargo.lock lists, for every platform, are in a vendor "
     "directory that cargo already reads in place of crates.io, so cargo build and cargo test "
@@ -368,7 +488,7 @@ NOTE = (
 RUST = Ecosystem(
     name="rust",
     environments=frozenset({"rust@1.100"}),
-    reads=("Cargo.lock", "Cargo.toml", *CONFIGS, "**/Cargo.toml"),
+    reads=("Cargo.lock", "Cargo.toml", *CONFIGS),
     hosts=HOSTS,
     mount=MOUNT,
     path_dirs=(),
@@ -377,5 +497,10 @@ RUST = Ecosystem(
     resolve=resolve,
     fetch=fetch,
     install=install,
+    verify=verify,
+    fetch_failed=fetch_failed,
+    install_failed=install_failed,
+    oversize=oversize,
     note=NOTE,
+    more=more,
 )
