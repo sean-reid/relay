@@ -87,7 +87,25 @@ def test_an_entry_with_too_many_hashes_is_refused() -> None:
         b"[" * 60000,
         b"a = " + b"{b = " * 5000 + b"1" + b"}" * 5000,
     ],
-    ids=lambda text: text[:40].decode("latin-1"),
+    ids=[
+        "package-is-a-number",
+        "package-holds-a-number",
+        "package-is-a-table",
+        "package-is-empty",
+        "name-is-a-number",
+        "source-is-a-number",
+        "no-version",
+        "version-is-a-number",
+        "wheels-is-text",
+        "wheels-holds-a-number",
+        "wheel-url-is-a-number",
+        "requires-is-a-number",
+        "requires-is-huge",
+        "not-utf-8",
+        "deep-array",
+        "open-brackets",
+        "deep-inline-tables",
+    ],
 )
 def test_a_malformed_lock_is_a_dependency_error_and_nothing_else(text: bytes) -> None:
     with contextlib.suppress(DependencyError):
