@@ -14,8 +14,8 @@ from pathlib import Path
 from relay_controller.container import DockerSandbox
 from relay_controller.deps_build import Builder
 from relay_controller.deps_cache import FORMAT, TREE, Cache
-from relay_controller.deps_proxy import Egress
 from relay_controller.deps_go import GO
+from relay_controller.deps_proxy import Egress
 from relay_controller.deps_python import PYTHON
 from relay_controller.deps_types import (
     MAX_MORE,
