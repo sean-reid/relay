@@ -320,7 +320,7 @@ def test_every_environment_has_a_short_one_paragraph_note_without_control_charac
 ) -> None:
     note = environment(name).note
     assert note.strip() == note
-    assert 40 <= len(note.split()) <= 135
+    assert 40 <= len(note.split()) <= 140
     assert not CONTROL.search(note)
     assert note.isprintable()
 
@@ -343,6 +343,7 @@ def test_the_notes_say_where_the_tools_are_and_are_not() -> None:
     go = environment("go@1.27").note
     rust = environment("rust@1.100").note
     assert "cargo build" in rust
+    assert "Python 3.12" in rust
     assert "cargo test" in rust
     assert "dependencies must already be in the vendor directory" in rust
     assert "target goes in /tmp/target" in rust

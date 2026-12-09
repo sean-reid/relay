@@ -80,7 +80,7 @@ GO_NOTE = (
 )
 
 RUST_NOTE = (
-    "Rust 1.100.1 (cargo, clippy, rustfmt) and cc are on PATH; "
+    "Rust 1.100.1 (cargo, clippy, rustfmt), cc and Python 3.12 are on PATH; "
     "there is no make, git or pandoc. Use cargo build and cargo test. No "
     "network, and nothing can be installed or fetched: dependencies must already be in "
     "the vendor directory the repository's .cargo/config.toml names. A crate whose build "
