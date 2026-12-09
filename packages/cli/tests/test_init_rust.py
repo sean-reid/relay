@@ -335,15 +335,19 @@ def test_a_crate_with_a_lock_relay_can_install_gets_no_warning(rust: Repo, tmp_p
 @pytest.mark.parametrize(
     ("text", "says"),
     [
-        (lock_of(2, crate("serde")), "is lock format version 2"),
-        ("[[package]]\nname = 'a'\nversion = '1.0.0'\n", "is lock format version 1"),
-        (lock_of(4, crate("thing", "git+https://example.com/thing")), "lists thing 1.0.0 from git"),
+        (lock_of(5, crate("serde")), "Cargo.lock is format version 5"),
+        (lock_of(2, crate("serde")), "Cargo.lock is format version 1 or 2"),
+        (crate("serde"), "Cargo.lock is format version 1 or 2"),
         (
-            lock_of(4, crate("priv", "registry+https://example.com/index")),
-            "lists priv 1.0.0 from registry",
+            lock_of(4, crate("serde"), crate("thing", "git+https://example.com/thing")),
+            "thing 1.0.0 is a git dependency",
         ),
-        (lock_of(4, crate("serde", checksum=None)), "lists serde 1.0.0 without a sha256"),
-        ("not toml [[[", "cannot be read"),
+        (
+            lock_of(4, crate("serde"), crate("priv", "registry+https://example.com/index")),
+            "priv 1.0.0 is from another registry",
+        ),
+        (lock_of(4, crate("serde", checksum=None)), "serde 1.0.0 has no sha256 checksum"),
+        ("not toml [[[", "Cargo.lock cannot be read"),
     ],
 )
 def test_a_crate_with_a_lock_relay_cannot_install_is_warned_of_with_the_reason(
@@ -353,7 +357,25 @@ def test_a_crate_with_a_lock_relay_cannot_install_is_warned_of_with_the_reason(
     rust.write("Cargo.lock", text)
     rust.commit("lock the crates")
     [warning] = vendoring_warnings(rust, tmp_path)
-    assert f"the commit has a Cargo.lock that {says}" in warning
+    assert f"the commit has a Cargo.lock relay cannot install: {says}" in warning
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        lock_of(2, crate("thing", "git+https://example.com/thing")),
+        lock_of(4, crate("app", None, None)),
+        "[[package]]\nname = 'a'\nversion = '1.0.0'\n",
+    ],
+    ids=["git only, old format", "path only", "no version"],
+)
+def test_a_lock_without_a_crates_io_package_changes_nothing_whatever_its_format(
+    rust: Repo, tmp_path: Path, text: str
+) -> None:
+    rust.git("rm", "-q", ".cargo/config.toml")
+    rust.write("Cargo.lock", text)
+    rust.commit("lock nothing from crates.io")
+    assert vendoring_warnings(rust, tmp_path) == []
 
 
 def test_a_vendored_crate_with_a_lock_relay_cannot_install_is_not_warned_of(

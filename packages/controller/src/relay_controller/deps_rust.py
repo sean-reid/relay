@@ -19,21 +19,18 @@ from relay_controller.deps_types import (
     Resolved,
     Step,
 )
+from relay_domain import cargo_lock
+from relay_domain.cargo_lock import NAME, VERSION, LockError, show
 
-CRATES = "registry+https://github.com/rust-lang/crates.io-index"
-SPARSE = "sparse+https://index.crates.io/"
+CRATES, SPARSE = cargo_lock.CRATES_IO
 HOSTS = ("static.crates.io",)
 MOUNT = "/.cargo"
 MAX_LOCK_BYTES = 16 << 20
 MAX_MANIFEST_BYTES = 1 << 20
-MAX_PACKAGES = 4000
 MAX_MANIFESTS = 500
 SCRIPT = Path(__file__).with_name("deps_crates.py")
 CONFIGS = (".cargo/config.toml", ".cargo/config")
 TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
-NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
-VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]{1,64})?(?:\+[0-9A-Za-z.-]{1,64})?")
-CHECKSUM = re.compile(r"[0-9a-f]{64}")
 LINE = re.compile(r"(?P<name>\S+) (?P<version>\S+) sha256:(?P<sha>[0-9a-f]{64})")
 PART = re.compile(r"(\d+|[*xX])(?:\.(\d+|[*xX]))?(?:\.(\d+|[*xX]))?(?:-([0-9A-Za-z.-]+))?(?:\+.*)?")
 OPERATOR = re.compile(r"\s*(=|>=|<=|>|<|~|\^)?\s*(\S+)\s*")
@@ -57,73 +54,11 @@ UNPACK = (
 )
 
 
-def _show(text: object) -> str:
-    kept = "".join(c if c.isprintable() else "?" for c in str(text))
-    return kept if len(kept) <= 120 else kept[:117] + "..."
-
-
 def _toml(name: str, raw: bytes) -> dict[str, Any]:
     try:
-        return tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-        raise DependencyError(f"{name} cannot be read: {_show(error)}") from error
-
-
-def _source_problem(name: str, version: str, source: str) -> str:
-    if source.startswith("git+"):
-        what, fix = "a git dependency", "publish it to crates.io, or commit vendor/ with its config"
-    elif source.startswith(("registry+", "sparse+")):
-        what, fix = (
-            "from another registry",
-            "use a crates.io release, or commit vendor/ with its config",
-        )
-    else:
-        what, fix = "from a source relay does not know", "use a crates.io release"
-    return f"{name} {version} is {what} ({_show(source)}); only crates.io is allowed: {fix}"
-
-
-def _lock_packages(data: dict[str, Any]) -> list[dict[str, Any]]:
-    found = data.get("version")
-    if found not in (3, 4):
-        shown = "1 or 2" if found is None or found == 2 else _show(found)
-        raise DependencyError(
-            f"Cargo.lock is format version {shown}; relay reads versions 3 and 4, which cargo "
-            "1.78 and later write: commit one from a current cargo (cargo generate-lockfile)"
-        )
-    packages = data.get("package", [])
-    if not isinstance(packages, list) or len(packages) > MAX_PACKAGES:
-        raise DependencyError(f"Cargo.lock has more than {MAX_PACKAGES} packages")
-    return [item for item in packages if isinstance(item, dict)]
-
-
-def _locked(data: dict[str, Any]) -> tuple[dict[str, set[str]], list[tuple[str, str, str]]]:
-    """Every locked name with its versions, and the crates.io packages with their checksums."""
-    names: dict[str, set[str]] = {}
-    crates: dict[tuple[str, str], str] = {}
-    for item in _lock_packages(data):
-        name, version = item.get("name"), item.get("version")
-        if not (isinstance(name, str) and NAME.fullmatch(name)):
-            raise DependencyError(f"Cargo.lock has a package named {_show(name)}")
-        if not (isinstance(version, str) and VERSION.fullmatch(version)):
-            raise DependencyError(f"{name} has the version {_show(version)} in Cargo.lock")
-        names.setdefault(name, set()).add(version)
-        source = item.get("source")
-        if source is None:
-            continue
-        if source not in (CRATES, SPARSE):
-            raise DependencyError(_source_problem(name, version, str(source)))
-        checksum = item.get("checksum")
-        if not (isinstance(checksum, str) and CHECKSUM.fullmatch(checksum)):
-            raise DependencyError(f"{name} {version} has no sha256 checksum in Cargo.lock")
-        if (name, version) in crates:
-            raise DependencyError(f"{name} {version} is listed twice in Cargo.lock")
-        crates[(name, version)] = checksum
-    seen: set[tuple[str, str]] = set()
-    for name, version in sorted(crates):
-        if (name.lower(), version) in seen:
-            raise DependencyError(f"{name} {version} is listed twice with different case")
-        seen.add((name.lower(), version))
-    return names, [(n, v, c) for (n, v), c in sorted(crates.items())]
+        return cargo_lock.load(name, raw)
+    except LockError as error:
+        raise DependencyError(str(error)) from error
 
 
 Triple = tuple[int, int, int]
@@ -204,11 +139,11 @@ def _inside(manifest: str, path: object, who: str) -> None:
     """A path dependency of the manifest at `manifest` must stay in the repository."""
     if not isinstance(path, str) or not path or path.startswith("/") or "\\" in path:
         raise DependencyError(
-            f"{who} has the path {_show(path)}, which is not inside the repository"
+            f"{who} has the path {show(path)}, which is not inside the repository"
         )
     joined = posixpath.normpath(posixpath.join(posixpath.dirname(manifest), path))
     if joined == ".." or joined.startswith("../"):
-        raise DependencyError(f"{who} is at {_show(path)}, outside the repository: move it in")
+        raise DependencyError(f"{who} is at {show(path)}, outside the repository: move it in")
 
 
 def _specs(table: dict[str, Any], where: str) -> list[tuple[str, Any, str]]:
@@ -267,17 +202,17 @@ def _check_manifest(
         if isinstance(version, str) and not any(_allows(version, have) for have in names[wanted]):
             raise DependencyError(
                 f"Cargo.lock has {wanted} {', '.join(sorted(names[wanted]))}, and {where} "
-                f"asks for {_show(version)}: run cargo update -w and commit Cargo.lock"
+                f"asks for {show(version)}: run cargo update -w and commit Cargo.lock"
             )
     members = (data.get("workspace") or {}).get("members") or []
     for member in members if isinstance(members, list) else []:
         if isinstance(member, str) and not member.startswith("*"):
-            _inside(path, member, f"the workspace member {_show(member)} of {where}")
+            _inside(path, member, f"the workspace member {show(member)} of {where}")
     package = data.get("package")
     named = package.get("name") if isinstance(package, dict) else None
     if isinstance(named, str) and named not in names:
         raise DependencyError(
-            f"Cargo.lock has no package {_show(named)}, which {where} defines: "
+            f"Cargo.lock has no package {show(named)}, which {where} defines: "
             "run cargo update -w and commit Cargo.lock"
         )
 
@@ -296,12 +231,12 @@ def _own_sources(files: Mapping[str, bytes], committed: Callable[[str], bool]) -
             where = table["directory"]
             if not isinstance(where, str) or where.startswith("/"):
                 raise DependencyError(
-                    f"{name} names the vendor directory {_show(where)}, which is not inside "
+                    f"{name} names the vendor directory {show(where)}, which is not inside "
                     "the repository: commit it there and name it with a relative path"
                 )
             if not committed(posixpath.normpath(where)):
                 raise DependencyError(
-                    f"{name} names the vendor directory {_show(where)}, which the commit does "
+                    f"{name} names the vendor directory {show(where)}, which the commit does "
                     "not hold: run cargo vendor and commit the directory"
                 )
             found = True
@@ -372,21 +307,34 @@ def parse(text: str) -> Resolved:
     return Resolved(body, names, hashlib.sha256(body.encode()).hexdigest())
 
 
+def _read_lock(lock: cargo_lock.Opened) -> cargo_lock.CargoLock:
+    try:
+        return lock.read()
+    except LockError as error:
+        raise DependencyError(str(error)) from error
+
+
 def choose(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> Chosen | None:
     """The crates to download: those Cargo.lock lists, after the lock, the manifests and the
-    repository's own configuration have been checked. Nothing when there is no Cargo.lock, or
-    when the repository replaces its own sources, as a committed vendor directory does."""
+    repository's own configuration have been checked. Nothing when there is no Cargo.lock, when it
+    lists no crates.io package, or when the repository replaces its own sources, as a committed
+    vendor directory does."""
     if "Cargo.lock" not in files:
         return None
     for name, raw in files.items():
         limit = MAX_LOCK_BYTES if name == "Cargo.lock" else MAX_MANIFEST_BYTES
         if len(raw) > limit:
             raise DependencyError(f"{name} is over {limit >> 20} MiB")
-    if _own_sources(files, committed):
+    try:
+        opened = cargo_lock.opened(files["Cargo.lock"])
+    except LockError as error:
+        raise DependencyError(str(error)) from error
+    if opened is None or _own_sources(files, committed):
         return None
     if "Cargo.toml" not in files:
         raise DependencyError("Cargo.lock is committed without Cargo.toml")
-    names, crates = _locked(_toml("Cargo.lock", files["Cargo.lock"]))
+    locked = _read_lock(opened)
+    names = {name: set(versions) for name, versions in locked.names.items()}
     manifests = sorted(n for n in files if n == "Cargo.toml" or n.endswith("/Cargo.toml"))
     if len(manifests) > MAX_MANIFESTS:
         raise DependencyError(f"there are over {MAX_MANIFESTS} Cargo.toml files")
@@ -394,15 +342,18 @@ def choose(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> Chos
     shared = (parsed.get("Cargo.toml", {}).get("workspace") or {}).get("dependencies") or {}
     for name, data in parsed.items():
         _check_manifest(name, data, names, shared if isinstance(shared, dict) else {})
-    return Chosen("cargo", text=listing(crates), lock=files["Cargo.lock"])
+    return Chosen("cargo", text=listing(list(locked.crates)), lock=files["Cargo.lock"])
 
 
 def resolve(chosen: Chosen, text: str) -> Resolved:
     """The checked list, which must be the one the lock gives."""
     found = parse(text)
     if chosen.lock is not None:
-        _, crates = _locked(_toml("Cargo.lock", chosen.lock))
-        if found.text != listing(crates):
+        try:
+            lock = cargo_lock.read(chosen.lock)
+        except LockError as error:
+            raise DependencyError(str(error)) from error
+        if found.text != listing(list(lock.crates if lock else ())):
             raise DependencyError("the crate list does not match Cargo.lock")
     return found
 

@@ -280,7 +280,9 @@ def _vendoring(spec: HandoffSpec, repo: Path) -> list[str]:
     lock = rust_lock(repo)
     if lock == "":
         return []
-    where = "has no Cargo.lock" if lock is None else f"has a Cargo.lock that {lock}"
+    where = (
+        "has no Cargo.lock" if lock is None else f"has a Cargo.lock relay cannot install: {lock}"
+    )
     return [
         f"task {task.id} runs in rust@1.100, but .cargo/config.toml at the pinned commit does not "
         f"replace crates-io with a vendor directory and the commit {where}, so cargo cannot find a "

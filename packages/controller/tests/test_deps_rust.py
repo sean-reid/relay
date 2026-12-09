@@ -88,16 +88,22 @@ def test_another_lock_format_is_refused_with_what_to_do(version: int | None) -> 
         choose(files(lock(APP, SERDE, version=version)))
 
 
-def test_a_lock_that_only_lists_the_project_has_nothing_to_download() -> None:
-    chosen = choose(
-        files(
-            lock(package("app", "0.1.0", source=None, checksum=None)),
-            manifest=b'[package]\nname = "app"\n',
-        )
-    )
-    assert chosen is not None
-    assert chosen.text == ""
-    assert resolve(chosen, chosen.text).count == 0
+@pytest.mark.parametrize("version", [None, 1, 2, 3, 4, 5])
+def test_a_lock_without_a_crates_io_package_changes_nothing_in_any_format(
+    version: int | None,
+) -> None:
+    git = package("g", "0.3.0", source=GIT, checksum=None)
+    inner = package("app", "0.1.0", source=None, checksum=None)
+    assert choose(files(lock(inner, version=version), manifest=b"[package]\n")) is None
+    assert choose(files(lock(inner, git, version=version))) is None
+    assert choose(files(lock(version=version))) is None
+
+
+def test_a_vendored_lock_with_git_packages_beside_crates_io_ones_wins_over_the_refusal() -> None:
+    config = b'[source.crates-io]\nreplace-with = "v"\n[source.v]\ndirectory = "vendor"\n'
+    git = package("g", "0.3.0", source=GIT, checksum=None)
+    found = files(lock(APP, SERDE, git, version=2), **{".cargo__config_toml": config})
+    assert choose(found, lambda path: path == "vendor") is None
 
 
 def test_no_lock_behaves_as_today() -> None:
