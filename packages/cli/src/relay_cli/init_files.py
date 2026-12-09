@@ -209,6 +209,36 @@ def vendors_crates_io(repo: Path) -> bool:
     return False
 
 
+CRATES_IO = (
+    "registry+https://github.com/rust-lang/crates.io-index",
+    "sparse+https://index.crates.io/",
+)
+
+
+def rust_lock(repo: Path) -> str | None:
+    """None when the commit has no Cargo.lock, an empty string when relay can install the crates
+    it lists, else what stops it: the format, a source that is not crates.io, or a missing sha256."""
+    raw = tracked_file(repo, "Cargo.lock")
+    if raw is None:
+        return None
+    try:
+        data = tomllib.loads(raw.decode())
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return "cannot be read"
+    if data.get("version") not in (3, 4):
+        return f"is lock format version {data.get('version', 1)}, and relay reads 3 and 4"
+    for item in data.get("package", []):
+        name = f"{item.get('name')} {item.get('version')}"
+        source = item.get("source")
+        if source is not None and source not in CRATES_IO:
+            return (
+                f"lists {name} from {str(source).split('+')[0]}, and relay installs only crates.io"
+            )
+        if source is not None and not re.fullmatch(r"[0-9a-f]{64}", str(item.get("checksum"))):
+            return f"lists {name} without a sha256"
+    return ""
+
+
 def inside(spec_path: Path, name: str, what: str, kind: str) -> tuple[Path | None, str | None]:
     """A path inside the spec's directory, reached without a symlink."""
     base = spec_path.parent.resolve(strict=True)

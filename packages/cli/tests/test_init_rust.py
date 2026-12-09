@@ -271,8 +271,8 @@ def test_the_help_states_the_rust_defaults_and_the_limit_both_languages_share() 
 
 NOT_VENDORED = (
     "task toy runs in rust@1.100, but .cargo/config.toml at the pinned commit does not replace "
-    "crates-io with a vendor directory, so cargo cannot find a dependency offline and the worker "
-    "cannot add the file"
+    "crates-io with a vendor directory and the commit has no Cargo.lock, so cargo cannot find a "
+    "dependency offline and the worker cannot add either"
 )
 SOURCES = "[source.crates-io]\nreplace-with = 'mirror'\n"
 
@@ -307,8 +307,61 @@ def test_a_crate_whose_commit_gives_cargo_no_vendored_source_is_warned_of(
         rust.git("rm", "-q", ".cargo/config.toml")
     else:
         rust.write(".cargo/config.toml", config)
+    rust.git("rm", "-q", "-f", "--ignore-unmatch", "Cargo.lock")
     rust.commit("change how cargo finds crates")
     assert vendoring_warnings(rust, tmp_path) == [NOT_VENDORED]
+
+
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+
+
+def lock_of(version: object, *packages: str) -> str:
+    return f"version = {version}\n" + "".join(packages)
+
+
+def crate(name: str, source: str | None = CRATES_IO, checksum: str | None = "a" * 64) -> str:
+    text = f'[[package]]\nname = "{name}"\nversion = "1.0.0"\n'
+    text += f'source = "{source}"\n' if source else ""
+    return text + (f'checksum = "{checksum}"\n' if checksum else "")
+
+
+def test_a_crate_with_a_lock_relay_can_install_gets_no_warning(rust: Repo, tmp_path: Path) -> None:
+    rust.git("rm", "-q", ".cargo/config.toml")
+    rust.write("Cargo.lock", lock_of(4, crate("serde"), crate("app", None, None)))
+    rust.commit("lock the crates")
+    assert vendoring_warnings(rust, tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "says"),
+    [
+        (lock_of(2, crate("serde")), "is lock format version 2"),
+        ("[[package]]\nname = 'a'\nversion = '1.0.0'\n", "is lock format version 1"),
+        (lock_of(4, crate("thing", "git+https://example.com/thing")), "lists thing 1.0.0 from git"),
+        (
+            lock_of(4, crate("priv", "registry+https://example.com/index")),
+            "lists priv 1.0.0 from registry",
+        ),
+        (lock_of(4, crate("serde", checksum=None)), "lists serde 1.0.0 without a sha256"),
+        ("not toml [[[", "cannot be read"),
+    ],
+)
+def test_a_crate_with_a_lock_relay_cannot_install_is_warned_of_with_the_reason(
+    rust: Repo, tmp_path: Path, text: str, says: str
+) -> None:
+    rust.git("rm", "-q", ".cargo/config.toml")
+    rust.write("Cargo.lock", text)
+    rust.commit("lock the crates")
+    [warning] = vendoring_warnings(rust, tmp_path)
+    assert f"the commit has a Cargo.lock that {says}" in warning
+
+
+def test_a_vendored_crate_with_a_lock_relay_cannot_install_is_not_warned_of(
+    rust: Repo, tmp_path: Path
+) -> None:
+    rust.write("Cargo.lock", lock_of(4, crate("thing", "git+https://example.com/thing")))
+    rust.commit("lock a git crate beside the vendor directory")
+    assert vendoring_warnings(rust, tmp_path) == []
 
 
 def test_a_plain_spec_over_a_crate_without_vendoring_gets_no_such_warning(
