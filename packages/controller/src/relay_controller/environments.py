@@ -279,6 +279,12 @@ class BoundSandboxes(Sandboxes):
     """The sandboxes of `base`, each environment with the install `installed` names for it."""
 
     def __init__(self, base: Sandboxes, installed: Mapping[str, Installed]) -> None:
+        for name, found in installed.items():
+            if name not in found.ecosystem.environments:
+                raise ValueError(
+                    f"the {found.ecosystem.name} install is for "
+                    f"{', '.join(sorted(found.ecosystem.environments))}, not for {name}"
+                )
         self._base = base
         self._installed = dict(installed)
 

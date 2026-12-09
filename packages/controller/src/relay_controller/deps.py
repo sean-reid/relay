@@ -187,7 +187,7 @@ class Dependencies:
         what = ", ".join(files) or ecosystem.name
         chosen = guarded(what, lambda: ecosystem.choose(files, source.committed))
         if chosen is None:
-            if why := guarded(what, lambda: ecosystem.why_not(files)):
+            if why := guarded(what, lambda: ecosystem.why_not(files, source.committed)):
                 self.say(why)
             return {}
         found: dict[str, Installed] = {}

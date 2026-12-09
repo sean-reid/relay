@@ -115,7 +115,7 @@ def choose(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> Chos
     return Chosen("requirements", text=text)
 
 
-def why_not(files: Mapping[str, bytes]) -> str:
+def why_not(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> str:
     """One line on why a requirements.txt that has hashes is not installed, or nothing."""
     raw = files.get("requirements.txt", b"")
     if "uv.lock" in files or b"--hash=" not in raw[: MAX_FILE_BYTES + 1]:
@@ -302,7 +302,7 @@ def install_failed(text: str) -> NoReturn:
 def oversize(fetched: Path, total: int) -> str:
     found = sorted(((p.stat().st_size, p.name) for p in fetched.glob("*.whl")), reverse=True)
     largest = ", ".join(f"{name} ({size / 1e6:.0f} MB)" for size, name in found[:3])
-    return f"the largest are {largest}"
+    return f"{total / 1e6:.0f} MB; the largest are {largest}"
 
 
 def fetch(resolved: Resolved) -> Step:
@@ -314,21 +314,16 @@ def install(resolved: Resolved) -> Step:
 
 
 NOTE = (
-    "You have Python 3.12 and the {count} packages the committed lock lists, in a virtual "
-    "environment that comes first on PATH. From a uv.lock these are the project's dependencies "
-    "and its default dependency groups (dev, unless pyproject.toml says otherwise), and no extra "
-    "and no other group; from a requirements.txt, every entry. python, pytest and the "
-    "programs the packages install are the project's. When the lock has no pytest, relay's "
-    "pytest 9.2.0 is in it. They were installed before your attempt from the lock at the commit "
-    "this run started from, from wheels, with no package code run. You cannot add or change "
-    "packages: changing uv.lock, requirements.txt or pyproject.toml in the tree changes "
-    "nothing installed. The project itself is not installed, so run python -m pytest from the "
-    "tree root or set pythonpath in the pytest configuration. There is no compiler, make, git or "
-    "pandoc on PATH. There is no network, and nothing can be installed or fetched. The root "
-    "filesystem and the virtual environment are read-only. You can write in the tree, where "
-    "your task allows, and in /tmp (512 MB) and /home/sandbox (256 MB), which start empty and "
-    "are discarded when the attempt ends. Memory, counting what you put in /tmp and home, is "
-    "limited to 2 GB. The tree has no .git."
+    "You have Python 3.12 and the {count} packages of the committed lock, installed before your "
+    "attempt from the lock at the run's starting commit with no package code run. A uv.lock gives"
+    " the project's dependencies and default groups; a requirements.txt, every entry. A virtual "
+    "environment is first on PATH: python, pytest (relay's 9.2.0 when the lock has none) and the "
+    "packages' programs. You cannot add or change packages: changing uv.lock, requirements.txt or"
+    " pyproject.toml in the tree changes nothing installed. The project is not installed; run "
+    "python -m pytest from the tree root. There is no compiler, make, git, pandoc or network. The"
+    " root filesystem is read-only. Write in the tree where your task allows, and in /tmp (512 "
+    "MB) and /home/sandbox (256 MB), which are discarded with the attempt. Memory is limited to 2"
+    " GB. The tree has no .git."
 )
 
 PYTHON = Ecosystem(

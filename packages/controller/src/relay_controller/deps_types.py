@@ -155,7 +155,9 @@ class Ecosystem:
     setup: tuple[str, ...] | None = None
     optional: tuple[str, ...] = ()
     more_what: str = "more files"
-    why_not: Callable[[Mapping[str, bytes]], str] = lambda files: ""
+    why_not: Callable[[Mapping[str, bytes], Callable[[str], bool]], str] = lambda files, committed: (
+        ""
+    )
 
 
 @dataclass(frozen=True)

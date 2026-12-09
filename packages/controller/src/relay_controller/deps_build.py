@@ -153,7 +153,7 @@ class Builder:
                 said = line.removeprefix(PROGRAM).strip()
                 if finished.status == FETCH_REFUSED:
                     raise DependencyError(said.removeprefix("refused").strip() or said)
-                raise DependencyOutageError(said)
+                raise DependencyOutageError(said, network=True)
             if finished.status != 0:
                 context = FetchContext(
                     running.tally.refused,
@@ -175,8 +175,8 @@ class Builder:
             raise DependencyError(f"the download holds {count} files; the limit is {MAX_FILES}")
         if total > MAX_FETCH_BYTES:
             raise DependencyError(
-                f"the packages come to {total / 1e6:.0f} MB, over the "
-                f"{MAX_FETCH_BYTES >> 20} MiB limit; {self._eco.oversize(fetched, total)}"
+                f"the download is over the {MAX_FETCH_BYTES >> 20} MiB limit: "
+                f"{self._eco.oversize(fetched, total)}"
             )
 
     def _install(self, resolved: Resolved, fetched: Path, tree: Path) -> None:
@@ -208,8 +208,8 @@ class Builder:
         size = sum(item[1] for item in found.values() if item[0] == "f")
         if size > MAX_INSTALLED_BYTES or len(found) > MAX_FILES:
             raise DependencyError(
-                f"the install is {size / 1e6:.0f} MB in {len(found)} files, over the limit of "
-                f"{MAX_INSTALLED_BYTES >> 20} MiB; {self._eco.oversize(fetched, size)}"
+                f"the install is over the limit of {MAX_INSTALLED_BYTES >> 20} MiB or "
+                f"{MAX_FILES} files ({len(found)} files): {self._eco.oversize(fetched, size)}"
             )
         shutil.rmtree(fetched)
         return {
