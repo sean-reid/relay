@@ -16,6 +16,7 @@ from relay_controller.deps_build import Builder
 from relay_controller.deps_cache import FORMAT, TREE, Cache
 from relay_controller.deps_proxy import Egress
 from relay_controller.deps_python import PYTHON
+from relay_controller.deps_rust import RUST
 from relay_controller.deps_types import (
     MAX_MORE,
     Chosen,
@@ -90,7 +91,7 @@ class Dependencies:
     def __init__(
         self,
         root: Path,
-        ecosystems: Iterable[Ecosystem] = (PYTHON,),
+        ecosystems: Iterable[Ecosystem] = (PYTHON, RUST),
         egress: Mapping[str, Egress] | None = None,
         max_bytes: int = CACHE_BYTES,
     ) -> None:
