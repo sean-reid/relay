@@ -9,9 +9,10 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from relay_controller import sandbox_tree
-from relay_controller.container_start import IMAGE_ID, Finished, start
+from relay_controller.container_start import IMAGE_ID, Finished, Watch, start
 from relay_controller.container_variables import (
     check_names,
     check_variables,
@@ -354,12 +355,14 @@ class DockerSandbox:
         network: str,
         timeout_seconds: float,
         log: Path,
+        watch: Watch | None = None,
     ) -> Finished:
         """One container of this image on `network` with exactly `mounts` and `env`, hardened
-        like every sandbox: relay's own steps, which are not given the dependencies."""
+        like every sandbox: relay's own steps, which are not given the dependencies. A `watch`
+        is asked while it runs and may end it."""
         _user()
         return self._launch(
-            argv, mounts, {"HOME": HOME, "PATH": PATH, **env}, network, timeout_seconds, log
+            argv, mounts, {"HOME": HOME, "PATH": PATH, **env}, network, timeout_seconds, log, watch
         )
 
     def runnable(self, program: str, tree: Path) -> bool:
@@ -400,6 +403,7 @@ class DockerSandbox:
         network: str,
         timeout_seconds: float,
         log: Path,
+        watch: Watch | None = None,
     ) -> Finished:
         if not argv or "=" in argv[0]:
             raise ValueError(f"{list(argv[:1])} cannot start a command")
@@ -425,7 +429,9 @@ class DockerSandbox:
         try:
             self._create(name, argv, mounts, env, network, scrub, asked)
             creating = False
-            kept = {"preface": preface} if preface else {}
+            kept: dict[str, Any] = {"preface": preface} if preface else {}
+            if watch is not None:
+                kept["watch"] = watch
             return start(name, timeout_seconds, log, self._max_log, **kept)
         except BaseException as error:
             failure = error
