@@ -415,6 +415,16 @@ def choose(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> Chos
     return Chosen("npm", text=render(found).text, lock=lock)
 
 
+def why_not(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> str:
+    """One line on why a lock that is committed is not installed from, or nothing."""
+    if committed(COMMITTED) and _lock_in(files) is not None:
+        return (
+            f"package-lock.json is not used, so its packages are not installed: {COMMITTED} is "
+            "committed and is used as it is"
+        )
+    return ""
+
+
 def resolve(chosen: Chosen, text: str) -> Resolved:
     """The list as the containers will read it, checked again line by line."""
     if chosen.lock is None:
@@ -502,22 +512,16 @@ def oversize(fetched: Path, total: int) -> str:
 
 
 NOTE = (
-    "node_modules holds the {count} packages the committed lock lists, the dev dependencies "
-    "included. They were installed before your attempt from the lock at the commit this run "
-    "started from, from the registry's tarballs, each checked against the lock's integrity hash; "
-    "no install script and no other package code ran, so a package that needs its install script "
-    "to work does not. Only the packages for linux and this machine's cpu are there. You cannot "
-    "add or change packages: changing package-lock.json or package.json in the tree changes "
-    "nothing installed. Each folder under node_modules is a link into a read-only copy, so do "
-    "not write inside a package; node_modules itself is yours to write caches in, and is "
-    "discarded when the attempt ends. The commands of locked packages run through npx and npm scripts, as with npm, and are not on PATH. Node 26.14.0 (node, npm, npx) and Python 3.12 are on "
-    "PATH; there is no compiler, make, git or pandoc. There is no network. CI, NO_COLOR, "
-    "NODE_OPTIONS, NPM_CONFIG_CACHE, NPM_CONFIG_OFFLINE, NPM_CONFIG_IGNORE_SCRIPTS, "
-    "NPM_CONFIG_UPDATE_NOTIFIER, NPM_CONFIG_FUND and NPM_CONFIG_AUDIT are set; leave them alone. "
-    "The root filesystem is read-only. You can write in the tree, where your task allows, and in "
-    "/tmp (512 MB) and /home/sandbox (256 MB), which start empty and are discarded when the "
-    "attempt ends. Memory, counting what you put in /tmp and home, is limited to 2 GB. The tree "
-    "has no .git."
+    "node_modules holds the {count} packages of the committed lock, dev dependencies included, "
+    "installed before your attempt from the lock at the run's starting commit, from registry "
+    "tarballs checked against its integrity hashes. No install script or other package code ran. "
+    "You cannot add or change packages: changing package-lock.json or package.json in the tree "
+    "changes nothing installed. Each folder under node_modules links into a read-only copy; do "
+    "not write inside a package. Node 26.14.0 and Python 3.12 are on PATH; there is no compiler, "
+    "make, git, pandoc or network. The CI, NODE_OPTIONS and NPM_CONFIG_ variables are set; leave "
+    "them alone. The root filesystem is read-only. Write in the tree where your task allows, and "
+    "in /tmp (512 MB) and /home/sandbox (256 MB), which are discarded with the attempt. Memory is"
+    " limited to 2 GB. The tree has no .git."
 )
 
 
@@ -540,4 +544,7 @@ NODE = Ecosystem(
     note=NOTE,
     more=more,
     setup=("sh", "-c", SETUP),
+    optional=("package.json", *OTHER_LOCKS),
+    why_not=why_not,
+    more_what="workspace package.json files",
 )

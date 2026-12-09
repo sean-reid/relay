@@ -389,6 +389,16 @@ def choose(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> Chos
     return Chosen("cargo", text=listing(list(locked.crates)), lock=files["Cargo.lock"])
 
 
+def why_not(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> str:
+    """One line on why a Cargo.lock that is committed is not installed from, or nothing."""
+    if "Cargo.lock" in files and _own_sources(files, committed):
+        return (
+            "Cargo.lock is not used, so its crates are not installed: the repository's cargo "
+            "configuration replaces the crate sources with a committed vendor directory"
+        )
+    return ""
+
+
 def resolve(chosen: Chosen, text: str) -> Resolved:
     """The checked list, which must be the one the lock gives."""
     found = parse(text)
@@ -455,7 +465,7 @@ def fetch_failed(text: str, context: FetchContext) -> NoReturn:
             f"a download was refused: {context.refused[0]} is not one of {', '.join(context.hosts)}"
         )
     if OUTAGE.search(text):
-        raise DependencyOutageError(f"crates.io could not be reached: {_tail(text)}")
+        raise DependencyOutageError(f"crates.io could not be reached: {_tail(text)}", network=True)
     raise DependencyError(f"the fetch failed: {_tail(text)}")
 
 
@@ -470,21 +480,15 @@ def oversize(fetched: Path, total: int) -> str:
 
 
 NOTE = (
-    "Rust 1.100.1 (cargo, clippy, rustfmt), cc and Python 3.12 are on PATH; there is no make, git "
-    "or pandoc. Use cargo build and cargo test. The {count} crates the committed Cargo.lock "
-    "lists, for every platform, are in a read-only vendor directory that cargo reads in place of "
-    "crates.io, so they build with no network. They were downloaded before your attempt from the "
-    "lock at the commit this run started from, each checked against its sha256, with no crate "
-    "code run; build scripts and procedural macros run in your builds, as they always do. You "
-    "cannot add or change crates: changing Cargo.lock or a Cargo.toml in the tree changes "
-    "nothing that is installed. A crate whose build script needs a system library, pkg-config, cmake or a download "
-    "fails to build. There is no network, and nothing can be installed or fetched. CARGO_HOME, "
-    "CARGO_NET_OFFLINE, CARGO_TARGET_DIR, CARGO_INCREMENTAL and CARGO_BUILD_JOBS are set; leave "
-    "them alone. The root filesystem is read-only. You can write in the tree, where your task "
-    "allows, and in /tmp (1 GB) and /home/sandbox (256 MB), which start empty and are discarded "
-    "when the attempt ends; target goes in /tmp/target, and building into target/ in the tree "
-    "throws the whole attempt away. Memory, counting what you put in /tmp and home, is limited "
-    "to 3 GB. The tree has no .git."
+    "Rust 1.100.1 (cargo, clippy, rustfmt), cc and Python 3.12 are on PATH; there is no make, "
+    "git, pandoc or network. Use cargo build and cargo test. The {count} crates of the committed "
+    "Cargo.lock are in a read-only vendor directory cargo reads in place of crates.io, downloaded"
+    " before your attempt from the lock and checked against their sha256. A build script that "
+    "needs a system library, cmake or a download fails. You cannot add or change crates: changing"
+    " Cargo.lock or a Cargo.toml in the tree changes nothing installed. The CARGO_ variables are "
+    "set; leave them alone. The root filesystem is read-only. Write in the tree where your task "
+    "allows, and in /tmp (1 GB) and /home/sandbox (256 MB), which are discarded with the attempt;"
+    " target goes in /tmp/target, not target/. Memory is limited to 3 GB. The tree has no .git."
 )
 
 RUST = Ecosystem(
@@ -505,4 +509,7 @@ RUST = Ecosystem(
     oversize=oversize,
     note=NOTE,
     more=more,
+    optional=("Cargo.toml", *CONFIGS),
+    why_not=why_not,
+    more_what="workspace member Cargo.toml files",
 )

@@ -393,6 +393,16 @@ def choose(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> Chos
     return Chosen("go", text=_text(wanted))
 
 
+def why_not(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> str:
+    """One line on why a go.sum that is committed is not installed from, or nothing."""
+    if "go.sum" in files and committed("vendor"):
+        return (
+            "go.sum is not used, so its modules are not installed: vendor/ is committed and is "
+            "used as it is"
+        )
+    return ""
+
+
 def more(found: Mapping[str, bytes], tracked: Callable[[], Sequence[str]]) -> tuple[str, ...]:
     """The go.mod and go.sum files to read after the root's: a go.work's members, or else every
     other module the commit tracks, nearest the root first. Nothing when the commit has a vendor
@@ -568,19 +578,15 @@ def oversize(fetched: Path, total: int) -> str:
 
 
 NOTE = (
-    "The {count} Go modules the committed go.mod and go.sum name are in a read-only module cache "
-    f"at {MOUNT}: go build, go test, go vet and go list work on the packages of this repository "
-    "with GOFLAGS=-mod=readonly, GOPROXY=off and GOMODCACHE set; leave them alone. They were "
-    "fetched before your attempt from the lock at the commit this run started from, checked "
-    "against go.sum, with no package code run. You cannot add, upgrade or remove modules: "
-    "go get, go mod tidy, go mod download and go list -m all fail, and changing go.mod or "
-    "go.sum in the tree changes nothing installed, so a requirement that is not in the cache "
-    "fails the build. Go 1.27.4 is on PATH, cgo is off, and there is no C compiler, make, git or "
-    "pandoc. There is no network. The root filesystem and the module cache are read-only. You "
-    "can write in the tree, where your task allows, and in /tmp (1 GB) and /home/sandbox "
-    "(256 MB), which start empty and are discarded when the attempt ends; the build cache goes "
-    "in /tmp. Memory, counting what you put in /tmp and home, is limited to 3 GB. The tree has "
-    "no .git."
+    "The {count} Go modules of the committed go.mod and go.sum are in a read-only module cache at"
+    " /opt/relay-gomod, fetched before your attempt from the lock at the run's starting commit "
+    "and checked against go.sum, with no package code run. go build, go test and go list work "
+    "with GOFLAGS=-mod=readonly, GOPROXY=off and GOMODCACHE set; leave them alone. You cannot "
+    "add, upgrade or remove modules: go get, go mod tidy and go mod download fail, and changing "
+    "go.mod or go.sum in the tree changes nothing installed. Go 1.27.4 is on PATH, and there is "
+    "no compiler, make, git, pandoc or network. The root filesystem is read-only. Write in the "
+    "tree where your task allows, and in /tmp (1 GB) and /home/sandbox (256 MB), which are "
+    "discarded with the attempt. Memory is limited to 3 GB. The tree has no .git."
 )
 
 GO = Ecosystem(
@@ -601,4 +607,7 @@ GO = Ecosystem(
     oversize=oversize,
     note=NOTE,
     more=more,
+    optional=("go.mod", "go.work", "go.work.sum"),
+    why_not=why_not,
+    more_what="nested go.mod and go.sum files",
 )
