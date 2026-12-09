@@ -16,7 +16,7 @@ from sandbox_fixtures import leftovers, remove_leftovers
 from relay_controller.checks import run_check
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.deps_cache import TREE
-from relay_controller.deps_python import VENV
+from relay_controller.deps_python import PYTHON, VENV
 from relay_controller.environments import note_of
 from relay_domain.acceptance import CheckOutcome
 
@@ -371,3 +371,20 @@ def test_the_count_in_the_evidence_is_what_was_fetched_for_this_platform(
         assert [p for p in ready.index.served if p.startswith("/packages/")] == [
             "/packages/relaytest_pkg-1.0-py3-none-any.whl"
         ]
+
+
+def test_the_lock_of_a_uv_workspace_is_read_from_the_root_manifest_alone(
+    docker_image: str,
+) -> None:
+    from relay_controller.container import DockerSandbox
+    from relay_controller.deps_build import Builder
+    from relay_controller.deps_python import choose
+
+    root = Path(__file__).parents[3]
+    files = {name: (root / name).read_bytes() for name in ("uv.lock", "pyproject.toml")}
+    chosen = choose(files, lambda path: False)
+    assert chosen is not None
+    resolved = Builder(DockerSandbox(docker_image), PYTHON).resolved(chosen)
+    assert {"fastapi", "pytest", "pydantic"} <= resolved.names
+    assert not {name for name in resolved.names if name.startswith("relay-")}
+    assert resolved.count > 100

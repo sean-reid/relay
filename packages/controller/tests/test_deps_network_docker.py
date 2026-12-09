@@ -234,15 +234,19 @@ def test_a_wheel_for_another_platform_is_named(docker_image: str, tmp_path: Path
         "./pkg",
     ],
 )
-def test_a_line_that_changes_the_source_never_reaches_the_network(
+def test_a_requirements_file_with_a_line_that_changes_the_source_is_not_used_and_never_reaches_the_network(
     docker_image: str, tmp_path: Path, line: str
 ) -> None:
     good = wheel("relaytest_pkg")
     hashed = f"relaytest-pkg==1.0 --hash=sha256:{sha(good[1])}"
+    said: list[str] = []
     with box(docker_image, tmp_path, indexed(good)) as ready:
-        error = refused(ready, {"requirements.txt": f"{hashed}\n{line}\n".encode()})
+        ready.deps.say = said.append
+        with ready.prepare({"requirements.txt": f"{hashed}\n{line}\n".encode()}) as found:
+            assert found == {}
         assert ready.index.served == []
-    assert "line 2" in str(error)
+    assert len(said) == 1
+    assert "line 2" in said[0]
 
 
 @pytest.mark.parametrize("source", ["git", "url", "registry"])

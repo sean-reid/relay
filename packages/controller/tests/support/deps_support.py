@@ -10,9 +10,11 @@ import zipfile
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from relay_controller.deps_proxy import Egress
+from relay_controller.deps_source import CommitSource
 
 HOSTS = ("pypi.test", "files.test")
 
@@ -218,3 +220,53 @@ def index(
     finally:
         server.shutdown()
         server.server_close()
+
+
+GIT_ENV = {
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "PATH": "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
+}
+IDENTITY = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+
+
+def commit_source(
+    tmp_path: Path,
+    files: Mapping[str, bytes | str] | None = None,
+    *,
+    links: Mapping[str, str] | None = None,
+    directories: tuple[str, ...] = (),
+    gitlinks: tuple[str, ...] = (),
+) -> CommitSource:
+    """A real commit holding `files`, symlinks, directories with a file in them and submodule
+    entries, read the way a run reads its source commit."""
+    from relay_controller.workspace import Workspace
+
+    repo = tmp_path / "source-repo"
+    repo.mkdir()
+
+    def run(*args: str) -> str:
+        done = subprocess.run(
+            ["git", "-C", str(repo), *args], check=True, env=GIT_ENV, capture_output=True, text=True
+        )
+        return done.stdout.strip()
+
+    run("init", "-q")
+    for name, data in (files or {}).items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_bytes(data if isinstance(data, bytes) else data.encode())
+    for name, target in (links or {}).items():
+        (repo / name).symlink_to(target)
+    for name in directories:
+        (repo / name).mkdir(parents=True)
+        (repo / name / "inside.txt").write_text("x")
+    run("add", "-A")
+    for name in gitlinks:
+        run("update-index", "--add", "--cacheinfo", f"160000,{'a' * 40},{name}")
+    run(*IDENTITY, "commit", "-q", "--allow-empty", "-m", "x")
+    head = run("rev-parse", "HEAD")
+    bundle = tmp_path / "source.bundle"
+    run("bundle", "create", str(bundle), "--all")
+    workspace = Workspace(tmp_path / "source-work", datetime.now(UTC))
+    workspace.import_bundle(bundle, head)
+    return CommitSource(workspace, head)

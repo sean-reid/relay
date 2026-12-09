@@ -103,7 +103,7 @@ def test_nothing_is_chosen_without_a_lock(files: dict[str, bytes]) -> None:
 
 
 def test_a_uv_lock_without_its_pyproject_is_refused() -> None:
-    with pytest.raises(DependencyError, match=r"without pyproject\.toml"):
+    with pytest.raises(DependencyError, match=r"without a usable pyproject\.toml"):
         choose({"uv.lock": lock({})})
 
 
@@ -169,9 +169,15 @@ def test_a_lock_that_is_not_toml_is_refused() -> None:
         choose({"uv.lock": b"= not toml", "pyproject.toml": PYPROJECT})
 
 
-def test_a_file_over_the_limit_is_refused() -> None:
+def test_a_lock_file_over_the_limit_is_refused() -> None:
     with pytest.raises(DependencyError, match="over 5 MiB"):
-        choose({"requirements.txt": b"#" * (6 << 20)})
+        choose({"uv.lock": b"#" * (6 << 20), "pyproject.toml": PYPROJECT})
+    with pytest.raises(DependencyError, match="over 5 MiB"):
+        choose({"uv.lock": lock({}), "pyproject.toml": b"#" * (6 << 20)})
+
+
+def test_a_requirements_file_over_the_limit_counts_as_absent() -> None:
+    assert choose({"requirements.txt": b"--hash=" * (1 << 20)}) is None
 
 
 def test_pytest_is_added_when_the_lock_has_none_and_left_alone_when_it_has_one() -> None:
