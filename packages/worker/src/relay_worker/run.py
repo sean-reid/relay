@@ -349,7 +349,7 @@ def work_run(
                 record.run_id,
                 make_worker,
                 runner=ContainerRunner(sandboxes),
-                dependencies=prepare_for(scratch.root, sandboxes),
+                dependencies=prepare_for(scratch.root, sandboxes, warn),
                 identity=identity,
                 candidate_scan=candidate_scan,
                 evidence=evidence,

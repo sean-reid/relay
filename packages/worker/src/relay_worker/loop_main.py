@@ -392,7 +392,9 @@ def work_loop(
                     notifier=FileNotifier(scratch.root),
                     stop=stop,
                     runner=ContainerRunner(sandboxes) if runner is None else runner,
-                    dependencies=prepare_for(scratch.root, sandboxes) if runner is None else None,
+                    dependencies=prepare_for(scratch.root, sandboxes, warn)
+                    if runner is None
+                    else None,
                     candidate_scan=candidate_scan,
                     evidence=evidence,
                     identity=identity,

@@ -1,7 +1,7 @@
 """Run acceptance checks in a container with no network."""
 
 import contextlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from relay_controller.check_result import (
@@ -36,9 +36,9 @@ class ContainerRunner:
         """This runner with `installed` mounted in the environments they name."""
         return ContainerRunner(self._sandboxes.bound(installed))
 
-    def prepare(self, root: Path) -> Prepare:
+    def prepare(self, root: Path, say: Callable[[str], None] = lambda text: None) -> Prepare:
         """The installs of a source commit's lock, cached under `root`, in these sandboxes."""
-        return prepare_for(root, self._sandboxes)
+        return prepare_for(root, self._sandboxes, say)
 
     def lean(
         self,

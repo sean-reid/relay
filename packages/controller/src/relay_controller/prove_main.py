@@ -40,6 +40,10 @@ BAD_LOCK = 5
 STOPPERS = (signal.SIGTERM, signal.SIGHUP)
 
 
+def _say(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
 def _cache_root() -> Path:
     """Where this machine keeps what it has installed, apart from the scratch prove removes."""
     base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
@@ -90,7 +94,7 @@ def prove_command(args: argparse.Namespace) -> int:
                         handoff,
                         Path(scratch),
                         runner,
-                        None if prepare is None else prepare(_cache_root()),
+                        None if prepare is None else prepare(_cache_root(), _say),
                     ),
                     runner=recorded,
                 )
