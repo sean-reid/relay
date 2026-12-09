@@ -74,6 +74,22 @@ class Project:
     def entries(self) -> list[Path]:
         return sorted((self.cache / "entries").iterdir())
 
+    def why(self) -> str:
+        """What the run says about itself: its last events, each task's state and blocker, each
+        attempt's detail, the notices, and what the index was asked for."""
+        lines = [f"event: {e.rationale}" for e in self.store.events(self.run_id)[-6:]]
+        for task in self.store.tasks(self.run_id):
+            lines.append(f"task {task.task_id}: {task.state.value} {task.blocker!r}")
+            for attempt in self.store.attempts(self.run_id, task.task_id):
+                lines.append(
+                    f"  attempt {attempt.number}: {attempt.state.value} {attempt.detail!r}"
+                )
+        notices = self.store.root / "loop" / "notices.jsonl"
+        if notices.exists():
+            lines.append(f"notices: {notices.read_text()[-600:]}")
+        lines.append(f"index: {self.served.served}")
+        return "\n".join(lines)
+
 
 @pytest.fixture
 def project(tmp_path: Path, docker_image: str) -> Iterator[Project]:
@@ -84,9 +100,7 @@ def project(tmp_path: Path, docker_image: str) -> Iterator[Project]:
 
 def test_every_check_of_a_run_runs_with_the_install(project: Project) -> None:
     record = project.carry()
-    assert record.state is RunState.PUBLISHING, [
-        e.rationale for e in project.store.events(project.run_id)
-    ][-4:]
+    assert record.state is RunState.PUBLISHING, project.why()
     logs = project.logs()
     assert len(logs) >= 4
     (entry,) = project.entries()
@@ -102,7 +116,7 @@ def test_a_resumed_run_whose_install_was_lost_builds_it_again_and_finishes(
     project: Project, how: str
 ) -> None:
     record = project.carry(pace=lambda _: True)
-    assert record.state is RunState.RUNNING
+    assert record.state is RunState.RUNNING, project.why()
     (entry,) = project.entries()
     served = len(project.served.served)
     if how == "pruned":
@@ -116,9 +130,7 @@ def test_a_resumed_run_whose_install_was_lost_builds_it_again_and_finishes(
         record = project.carry(pace=lambda _: True)
         if record.state is not RunState.RUNNING:
             break
-    assert record.state is RunState.PUBLISHING, [
-        e.rationale for e in project.store.events(project.run_id)
-    ][-4:]
+    assert record.state is RunState.PUBLISHING, project.why()
     assert len(project.served.served) > served
     (fresh,) = project.entries()
     assert (
