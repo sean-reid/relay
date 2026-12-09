@@ -26,6 +26,7 @@ from relay_controller.deps_types import (
     Resolved,
     Step,
 )
+from relay_controller.deps_watch import FolderWatch, measure
 from relay_controller.environments import Sandboxes
 
 pytestmark = pytest.mark.docker
@@ -75,15 +76,55 @@ def refused(case: Case, tmp_path: Path, **hooks: Any) -> tuple[Exception, float]
     return caught.value, time.monotonic() - started
 
 
+def timed(monkeypatch: pytest.MonkeyPatch) -> dict[str, float]:
+    """Marks of the watched container's life: when its step began, when the watch first saw
+    bytes, when it ended the container, and when the step returned."""
+    marks: dict[str, float] = {}
+    check = FolderWatch.check
+    step = DockerSandbox.run_step
+
+    def watched(self: FolderWatch) -> str:
+        now = time.monotonic()
+        if measure(self.target, 1 << 62, 1 << 62)[0] and "first" not in marks:
+            marks["first"] = now
+        reason = check(self)
+        if reason:
+            marks.setdefault("stopped", time.monotonic())
+        return reason
+
+    def stepped(self: DockerSandbox, *args: Any, **kwargs: Any) -> Any:
+        marks["step"] = time.monotonic()
+        try:
+            return step(self, *args, **kwargs)
+        finally:
+            marks["returned"] = time.monotonic()
+
+    monkeypatch.setattr(FolderWatch, "check", watched)
+    monkeypatch.setattr(DockerSandbox, "run_step", stepped)
+    return marks
+
+
 def test_a_fetch_that_writes_too_much_is_killed_in_every_language(
     case: Case, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(deps_build, "MAX_FETCH_BYTES", 30 << 20)
     monkeypatch.setattr(deps_build, "POLL_SECONDS", 0.2)
+    marks = timed(monkeypatch)
     script = f"dd if=/dev/zero of=/relay/fetched/big bs=1M count=200 2>/dev/null; {SLEEP}"
+    began = time.monotonic()
     error, seconds = refused(case, tmp_path, fetch=lambda r: Step(("sh", "-c", script)))
+    ended = began + seconds
+    phases = {
+        "before the step (image, proxy, network)": marks["step"] - began,
+        "step start to the first bytes seen": marks["first"] - marks["step"],
+        "first bytes to the watch stopping it": marks["stopped"] - marks["first"],
+        "stopped to the step returning": marks["returned"] - marks["stopped"],
+        "after the step (removal, network)": ended - marks["returned"],
+    }
+    print(f"{case.ecosystem.name}: " + ", ".join(f"{k} {v:.1f}s" for k, v in phases.items()))
     assert "the fetch was stopped: it wrote over 30 MiB" in str(error)
-    assert seconds < 90
+    assert phases["first bytes to the watch stopping it"] < 30
+    assert phases["stopped to the step returning"] < 60
 
 
 def test_an_install_that_writes_too_much_is_killed_in_every_language(
