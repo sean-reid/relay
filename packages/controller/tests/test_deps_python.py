@@ -194,3 +194,16 @@ def test_a_package_the_lock_has_is_not_added_twice() -> None:
     text = fallback_text(mine)
     assert text.count("pluggy==") == 1
     assert "pluggy==0.13.1" in text
+
+
+def test_the_same_wheel_made_twice_is_the_same_bytes_whatever_the_clock_says(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    real = time.localtime
+    made = []
+    for epoch in (1_700_000_000, 1_700_000_007, 1_800_000_001):
+        monkeypatch.setattr(time, "localtime", lambda *a, epoch=epoch: real(epoch))
+        made.append(wheel("relaytest_pkg"))
+    assert made[0] == made[1] == made[2]

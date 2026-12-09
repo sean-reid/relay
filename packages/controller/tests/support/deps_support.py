@@ -2,6 +2,7 @@
 
 import hashlib
 import http.server
+import io
 import ssl
 import subprocess
 import threading
@@ -12,10 +13,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from relay_controller.deps_proxy import Egress
 from relay_controller.deps_source import CommitSource
 
+STAMP = (2020, 1, 1, 0, 0, 0)
 HOSTS = ("pypi.test", "files.test")
 
 
@@ -36,14 +39,10 @@ def wheel(
     }
     record = "".join(f"{path},,\n" for path in [*body, f"{dist}/RECORD"])
     body[f"{dist}/RECORD"] = record
-    path = Path(f"/tmp/{name}-{version}-{tag}.whl")
-    del path
-    import io
-
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         for entry, text in body.items():
-            archive.writestr(entry, text)
+            archive.writestr(zipfile.ZipInfo(entry, date_time=STAMP), text)
     return f"{name}-{version}-{tag}.whl", buffer.getvalue()
 
 
@@ -166,11 +165,13 @@ def index(
     broken: bool = False,
     delay: float = 0.0,
     link_host: str = "files.test",
+    drop: int = 0,
+    garbage: bool = False,
 ) -> Iterator[Index]:
     """Serve `wheels`, project name to file name to bytes, on a free port of this machine."""
     cert, key = _certificate(directory)
     served: list[str] = []
-    knobs = {"delay": delay}
+    knobs = {"delay": delay, "drop": drop, "garbage": garbage}
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args: object) -> None:
@@ -209,10 +210,32 @@ def index(
             self.end_headers()
             self.wfile.write(data)
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
-    server.socket = context.wrap_socket(server.socket, server_side=True)
+
+    class Server(http.server.ThreadingHTTPServer):
+        """Takes a connection, drops the first `knobs["drop"]` of them before any TLS, and does the
+        handshake of the rest in the thread that serves them, so a slow one holds up nobody."""
+
+        def get_request(self) -> tuple[Any, Any]:
+            raw, address = self.socket.accept()
+            if knobs["drop"] > 0:
+                knobs["drop"] -= 1
+                if knobs["garbage"]:
+                    raw.sendall(b"HTTP/1.1 400 not tls\r\n\r\n")
+                raw.close()
+                raise OSError("dropped")
+            return raw, address
+
+        def process_request_thread(self, request: Any, client_address: Any) -> None:
+            try:
+                request = context.wrap_socket(request, server_side=True)
+            except (ssl.SSLError, OSError):
+                request.close()
+                return
+            super().process_request_thread(request, client_address)
+
+    server = Server(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

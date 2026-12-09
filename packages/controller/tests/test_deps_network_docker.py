@@ -345,3 +345,41 @@ def test_a_fetch_program_of_relays_own_says_which_kind_of_failure_it_met(
             deps.prepare(ready.sandboxes, MapSource(files), [ENV]),
         ):
             pass
+
+
+def test_a_registry_that_drops_connections_is_an_outage_and_not_a_package_with_no_wheel(
+    docker_image: str, tmp_path: Path
+) -> None:
+    built, files = simple()
+    with (
+        box(docker_image, tmp_path, indexed(built), drop=1000) as ready,
+        pytest.raises(DependencyOutageError) as caught,
+        ready.prepare(files),
+    ):
+        pass
+    assert caught.value.network
+    assert not list((tmp_path / "cache" / "entries").iterdir())
+
+
+def test_a_registry_that_drops_a_few_connections_is_retried_by_the_fetch(
+    docker_image: str, tmp_path: Path
+) -> None:
+    built, files = simple()
+    with (
+        box(docker_image, tmp_path, indexed(built), drop=2) as ready,
+        ready.prepare(files) as found,
+    ):
+        assert found[ENV].count == 1
+
+
+def test_a_registry_that_answers_a_tls_hello_with_text_is_an_outage_too(
+    docker_image: str, tmp_path: Path
+) -> None:
+    built, files = simple()
+    with (
+        box(docker_image, tmp_path, indexed(built), drop=1000, garbage=True) as ready,
+        pytest.raises(DependencyOutageError) as caught,
+        ready.prepare(files),
+    ):
+        pass
+    assert caught.value.network
