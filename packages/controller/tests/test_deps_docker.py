@@ -2,17 +2,23 @@
 proxy: what is mounted, what runs, and what the cache does."""
 
 import contextlib
+import hashlib
 import threading
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from check_support import definition
 from deps_box import ENV, Box, box, indexed, project, simple
 from deps_support import wheel
 from sandbox_fixtures import leftovers, remove_leftovers
 
+from relay_controller.checks import run_check
+from relay_controller.container_checks import ContainerRunner
 from relay_controller.deps_cache import TREE
 from relay_controller.deps_python import VENV
+from relay_controller.environments import note_of
+from relay_domain.acceptance import CheckOutcome
 
 pytestmark = pytest.mark.docker
 
@@ -260,3 +266,52 @@ def test_a_lock_that_lists_nothing_installs_nothing(docker_image: str, tmp_path:
         assert ready.index.served == []
         with contextlib.suppress(FileNotFoundError):
             assert not any((tmp_path / "cache" / "entries").glob(f"*/{TREE}"))
+
+
+def test_a_check_and_its_record_say_which_install_it_ran_with(
+    one: tuple[Box, dict[str, bytes]], tmp_path: Path
+) -> None:
+    ready, files = one
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    tree = tmp_path / "check-tree"
+    tree.mkdir()
+    check = definition("python", "-c", "import relaytest_pkg")
+    with ready.prepare(files) as found:
+        installed = found[ENV]
+        bound = ContainerRunner(ready.sandboxes).bound(found)
+        record = run_check(check, tree, "b" * 40, run_dir, "evidence", bound)
+        plain = run_check(check, tree, "b" * 40, run_dir, "plain", ContainerRunner(ready.sandboxes))
+    log = (run_dir / "evidence" / "unit.log").read_bytes()
+    assert record.outcome is CheckOutcome.PASSED
+    assert log.startswith(installed.line().encode() + b"\n")
+    assert record.output_sha256 == hashlib.sha256(log).hexdigest()
+    assert installed.key in log.decode()
+    assert installed.digest in log.decode()
+    assert plain.outcome is CheckOutcome.FAILED
+    assert b"relay: dependencies" not in (run_dir / "plain" / "unit.log").read_bytes()
+
+
+def test_the_settings_of_a_sandbox_change_only_when_an_install_is_mounted(
+    one: tuple[Box, dict[str, bytes]],
+) -> None:
+    ready, files = one
+    plain = ready.sandboxes.get(ENV).settings()
+    assert "dependencies" not in plain
+    with ready.prepare(files) as found:
+        mounted = ready.sandboxes.get(ENV).with_dependencies(found[ENV]).settings()
+    assert mounted == {**plain, "dependencies": {"key": found[ENV].key, "list": found[ENV].digest}}
+
+
+def test_the_note_of_an_environment_with_an_install_says_what_is_there(
+    one: tuple[Box, dict[str, bytes]],
+) -> None:
+    ready, files = one
+    with ready.prepare(files) as found:
+        note = note_of(ENV, found[ENV])
+    assert "the 1 packages" in note
+    assert (
+        "changing uv.lock, requirements.txt or pyproject.toml in the tree changes nothing" in note
+    )
+    assert note != note_of(ENV)
+    assert "nothing can be installed or fetched" in note_of(ENV)
