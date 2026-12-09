@@ -33,6 +33,7 @@ pytestmark = pytest.mark.docker
 
 NAMES = [eco.name for eco in ECOSYSTEMS]
 SLEEP = "sleep 300"
+MARKS = ("marker ", "present ", "absent ")
 
 
 @pytest.fixture(autouse=True)
@@ -236,8 +237,13 @@ def test_a_repository_with_every_lock_gives_each_language_only_its_own_install(
             out.mkdir()
             work.mkdir()
             others = " ".join(o.mount for o in ECOSYSTEMS if o.mount != eco.mount)
+            script = (
+                f'echo "marker $(cat {eco.mount}/marker)"; '
+                f"for m in {others}; do "
+                'if [ -e "$m" ]; then echo "present $m"; else echo "absent $m"; fi; done'
+            )
             sandbox.run(
-                ["sh", "-c", f"cat {eco.mount}/marker; echo; for m in {others}; do ls -d $m; done"],
+                ["sh", "-c", script],
                 work,
                 env={},
                 files={},
@@ -246,10 +252,8 @@ def test_a_repository_with_every_lock_gives_each_language_only_its_own_install(
                 timeout_seconds=60,
                 log=log,
             )
-            text = log.read_text()
-            assert text.splitlines()[1] == eco.name
-            assert "No such file" in text
-            assert text.count("No such file") == len(others.split())
+            lines = [line for line in log.read_text().splitlines() if line.startswith(MARKS)]
+            assert lines == [f"marker {eco.name}", *(f"absent {m}" for m in others.split())]
 
 
 def test_only_the_environments_a_run_names_are_installed(
