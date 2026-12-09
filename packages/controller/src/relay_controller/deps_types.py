@@ -130,7 +130,8 @@ class Ecosystem:
     same name while an install is mounted. `fetch_failed` and
     `install_failed` raise DependencyError or DependencyOutageError from a container's output, and
     `oversize` words the size message. `setup` replaces the environment's setup while an install is
-    mounted; None keeps it. A file in `optional` that is a link, a directory or too large to read
+    mounted; None keeps it. A file of the second round that cannot be read counts as absent when `more_optional`.
+    A file in `optional` that is a link, a directory or too large to read
     counts as absent, and `why_not` says in one line why a lock that was found is not used."""
 
     name: str
@@ -155,6 +156,7 @@ class Ecosystem:
     setup: tuple[str, ...] | None = None
     optional: tuple[str, ...] = ()
     more_what: str = "more files"
+    more_optional: bool = False
     why_not: Callable[[Mapping[str, bytes], Callable[[str], bool]], str] = lambda files, committed: (
         ""
     )

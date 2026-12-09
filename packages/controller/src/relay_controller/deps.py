@@ -81,7 +81,13 @@ def read_files(ecosystem: Ecosystem, source: Source) -> dict[str, bytes]:
     for path in wanted:
         if not safe_path(path):
             raise DependencyError(f"{path!r} is not a path inside the source commit")
-        if (data := source.read(path)) is not None:
+        try:
+            data = source.read(path)
+        except DependencyError:
+            if ecosystem.more_optional:
+                continue
+            raise
+        if data is not None:
             found[path] = data
             total += len(data)
             if total > MAX_READ_BYTES:

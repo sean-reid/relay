@@ -14,7 +14,7 @@ from deps_all import Case, cases
 from deps_support import MapSource, commit_source
 
 import relay_controller.deps as deps_module
-from relay_controller.deps import ECOSYSTEMS, Dependencies, cache_key, how_made
+from relay_controller.deps import ECOSYSTEMS, Dependencies, cache_key, how_made, read_files
 from relay_controller.deps_build import Builder
 from relay_controller.deps_types import (
     Chosen,
@@ -406,3 +406,28 @@ def test_another_package_managers_lock_alone_is_left_alone_and_said_once(
     assert got["found"] == {}
     assert len(got["said"]) == 1
     assert "installs only from package-lock.json or npm-shrinkwrap.json" in got["said"][0]
+
+
+@pytest.mark.parametrize("how", ["link", "oversized", "submodule"])
+def test_a_nested_file_that_cannot_be_read_refuses_the_install_only_where_the_language_says_so(
+    tmp_path: Path, how: str
+) -> None:
+    case = cases()["go"]
+    nested = "a/go.mod"
+    extra: dict[str, dict[str, Any]] = {
+        "link": {"links": {nested: "go.sum"}},
+        "oversized": {},
+        "submodule": {"gitlinks": (nested,)},
+    }
+    files: dict[str, bytes | str] = dict(case.files)
+    if how == "oversized":
+        files[nested] = b"#" * (9 << 20)
+    source = commit_source(tmp_path, files, **extra[how])
+    found = read_files(case.ecosystem, source)
+    assert nested not in found
+    assert set(case.files) <= set(found)
+    assert case.ecosystem.more_optional
+    strict = replace(case.ecosystem, more_optional=False)
+    with pytest.raises(DependencyError, match=r"not a regular file|over 8 MiB"):
+        read_files(strict, source)
+    assert [eco.name for eco in ECOSYSTEMS if eco.more_optional] == ["go"]
