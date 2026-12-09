@@ -55,6 +55,34 @@ describe("memo", () => {
       expect(memo<number>("budget", check).recall("a@example.com", "2026-11")).toBe(7);
     });
 
+    it("is neither saved nor recalled without an owner", () => {
+      const saved = memo<number>("budget", check);
+      saved.remember("", 7, "2026-11");
+      expect(shelf.size).toBe(0);
+      shelf.set("relay.memo.budget\n\n2026-11", "7");
+      forgetAll();
+      expect(saved.recall("", "2026-11")).toBeUndefined();
+    });
+
+    it("gives the check the key", () => {
+      const seen: (string | undefined)[] = [];
+      const saved = memo<number>("budget", (value, key) => {
+        seen.push(key);
+        return check(value);
+      });
+      saved.remember("a@example.com", 7, "api\n2026-11");
+      forgetAll();
+      saved.recall("a@example.com", "api\n2026-11");
+      expect(seen).toEqual(["api\n2026-11"]);
+    });
+
+    it("keeps one API's figures from another's", () => {
+      const saved = memo<number>("budget", check);
+      saved.remember("a@example.com", 7, "https://a.example\n2026-11");
+      forgetAll();
+      expect(saved.recall("a@example.com", "https://b.example\n2026-11")).toBeUndefined();
+    });
+
     it("is not kept by a memo that was not given a check", () => {
       memo<number>("runs").remember("a@example.com", 7);
       forgetAll();

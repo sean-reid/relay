@@ -24,20 +24,24 @@ export interface Memo<T> {
 }
 
 /**
- * A memo of `name`. With `check` the value is also saved on this device, and a saved one is
- * recalled in a later page load if `check` accepts it, so the screen draws before the API answers.
+ * A memo of `name`. With `check` the value is also saved on this device, for a signed-in owner
+ * only, and a saved one is recalled in a later page load if `check` accepts it (it is given the
+ * key too), so the screen draws before the API answers.
  */
-export function memo<T>(name: string, check?: (saved: unknown) => T): Memo<T> {
+export function memo<T>(
+  name: string,
+  check?: (saved: unknown, key: string | undefined) => T,
+): Memo<T> {
   const at = (owner: string, key: string | undefined): string => `${name}\n${owner}\n${key ?? ""}`;
   return {
     recall: (owner, key) => {
       const id = at(owner, key);
       if (held.has(id)) return held.get(id) as T;
-      if (check === undefined || disk === null) return undefined;
+      if (check === undefined || disk === null || owner === "") return undefined;
       try {
         const text = disk.getItem(SAVED + id);
         if (text === null) return undefined;
-        const value = check(JSON.parse(text));
+        const value = check(JSON.parse(text), key);
         held.set(id, value);
         return value;
       } catch {
@@ -48,7 +52,7 @@ export function memo<T>(name: string, check?: (saved: unknown) => T): Memo<T> {
     remember: (owner, value, key) => {
       const id = at(owner, key);
       held.set(id, value);
-      if (check === undefined || disk === null) return;
+      if (check === undefined || disk === null || owner === "") return;
       try {
         disk.setItem(SAVED + id, JSON.stringify(value));
       } catch {

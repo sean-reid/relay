@@ -222,6 +222,7 @@ export class App {
       timers,
       now,
       email: state.kind === "signedIn" ? state.email : "",
+      apiUrl: config.apiUrl,
       reportWaiting: (count) => {
         this.reportWaiting(count);
       },
