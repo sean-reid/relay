@@ -94,10 +94,12 @@ RUST_NOTE = (
 
 NODE_NOTE = (
     "Node 26.14.0 (node, npm, npx) and Python 3.12 are on PATH; there is no compiler, make, git "
-    "or pandoc. With a package-lock.json or npm-shrinkwrap.json, npm ci --offline --ignore-scripts installs node_modules "
-    "from the committed .npm-cache before your attempt and before each check, so no install "
-    "script has run; node_modules is discarded when the attempt ends, and committing it is "
-    "refused. There is no network. CI, NO_COLOR, NODE_OPTIONS, NPM_CONFIG_CACHE, "
+    "or pandoc. With a package-lock.json or npm-shrinkwrap.json and a committed .npm-cache, "
+    "npm ci --offline --ignore-scripts installs node_modules from the cache before your attempt "
+    "and before each check, so no install script has run. Without a committed .npm-cache the "
+    "lock's packages are installed once before the run and the note says so; with no lockfile "
+    "nothing is installed. node_modules is discarded when the attempt ends, and committing it "
+    "is refused. There is no network. CI, NO_COLOR, NODE_OPTIONS, NPM_CONFIG_CACHE, "
     "NPM_CONFIG_OFFLINE, NPM_CONFIG_IGNORE_SCRIPTS, NPM_CONFIG_UPDATE_NOTIFIER, NPM_CONFIG_FUND "
     "and NPM_CONFIG_AUDIT are set; leave them alone. The root filesystem is read-only. You can "
     "write in the tree, where your task allows, and in /tmp (512 MB) and /home/sandbox (256 MB), "
