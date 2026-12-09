@@ -3,7 +3,7 @@ readers it stands in for."""
 
 import json
 import random
-import time
+import threading
 from collections.abc import Mapping
 from typing import Any
 
@@ -226,47 +226,91 @@ def test_only_a_run_with_no_objects_left_is_dropped(unreadable: str, dropped: se
     assert saves.runs == {run: [] for run in dropped}
 
 
-class Slow:
-    """A table client whose every read takes `seconds`, counting the reads."""
+class Clock:
+    """A monotonic clock that only moves when a read of the fake client advances it."""
 
-    def __init__(self, seconds: float) -> None:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+class Slow:
+    """A table client whose every read takes `seconds` of `clock`, counting the reads."""
+
+    def __init__(self, clock: Clock, seconds: float) -> None:
+        self.clock = clock
         self.seconds = seconds
         self.reads = 0
 
     def query(self, **_: Any) -> dict[str, Any]:
         self.reads += 1
-        time.sleep(self.seconds)
+        self.clock.now += self.seconds
         return {"Items": []}
 
 
-def test_a_flagging_job_that_runs_out_of_time_ends_at_its_next_step() -> None:
-    client = Slow(0.1)
+class Watched(DynamoDigests):
+    """Digests that record how a flagging job ended."""
+
+    def __init__(self, client: Slow) -> None:
+        super().__init__("table", client)  # type: ignore[arg-type]
+        self.ended = threading.Event()
+        self.error: BaseException | None = None
+
+    def flag(self, flags: Mapping[str, Mapping[tuple[str, str], bool]], until: float) -> None:
+        try:
+            super().flag(flags, until)
+        except BaseException as error:
+            self.error = error
+            raise
+        finally:
+            self.ended.set()
+
+
+def slow_client(monkeypatch: pytest.MonkeyPatch, seconds: float) -> Slow:
+    clock = Clock()
+    monkeypatch.setattr(evidence_digest, "time", clock)
+    return Slow(clock, seconds)
+
+
+def test_a_flagging_job_that_runs_out_of_time_ends_at_its_next_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = slow_client(monkeypatch, 0.1)
     digests = DynamoDigests("table", client)  # type: ignore[arg-type]
     flags = {f"run-{number}": {("t", "a"): True} for number in range(20)}
     with pytest.raises(TimeoutError):
-        digests.flag(flags, time.monotonic() + 0.25)
-    assert 2 <= client.reads <= 4
+        digests.flag(flags, client.clock.now + 0.25)
+    assert client.reads == 3
 
 
 def test_flagging_does_not_start_when_the_time_is_already_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = Slow(0.0)
+    client = slow_client(monkeypatch, 0.0)
+    submitted: list[Any] = []
+
+    class Spy:
+        def submit(self, *args: Any) -> None:
+            submitted.append(args)
+
     evidence = DigestedEvidence(None, DynamoDigests("table", client))  # type: ignore[arg-type]
     monkeypatch.setattr(evidence_digest, "WRITE_SECONDS", 0.0)
+    monkeypatch.setattr(evidence_digest, "_WRITERS", Spy())
     evidence.file_flags({"run-a": {("t", "a"): True}})
-    time.sleep(0.2)
+    assert submitted == []
     assert client.reads == 0
 
 
 def test_a_timed_out_flagging_job_stops_reading_in_its_thread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = Slow(0.1)
-    evidence = DigestedEvidence(None, DynamoDigests("table", client))  # type: ignore[arg-type]
+    client = slow_client(monkeypatch, 0.1)
+    digests = Watched(client)
+    evidence = DigestedEvidence(None, digests)  # type: ignore[arg-type]
     monkeypatch.setattr(evidence_digest, "WRITE_SECONDS", 0.25)
     evidence.file_flags({f"run-{number}": {("t", "a"): True} for number in range(20)})
-    seen = client.reads
-    time.sleep(0.6)
-    assert client.reads <= seen + 1
-    assert client.reads < 20
+    assert digests.ended.wait(5)
+    assert isinstance(digests.error, TimeoutError)
+    assert client.reads == 3
