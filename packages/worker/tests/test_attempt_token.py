@@ -3,12 +3,14 @@ gateway token by any route, and so cannot send a request the gateway records as 
 last. The real CLI runs the real agent_main against the real gateway and a scripted provider."""
 
 import json
+import os
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from container_gateway import gateway as gateway
 from sandbox_fixtures import net_mode as net_mode
 from scripted import agent_answers
 
@@ -109,6 +111,7 @@ def what_happened(
     return "\n".join(
         [
             f"{type(error).__name__}: {error}",
+            f"gateway at {gateway.base_url}, sandbox network {os.environ.get('RELAY_SANDBOX_NET')}",
             f"gateway audit for the attempt: {audit}",
             f"gateway counts: {dict(gateway.gateway.tally[spy.scope])}",
             f"last outcome: {gateway.gateway.last_outcomes.get(spy.scope)}",

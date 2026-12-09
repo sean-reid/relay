@@ -1,6 +1,8 @@
 """The launcher agent_main hands the SDK in place of the CLI: what it refuses and what it passes on."""
 
+import importlib
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -10,6 +12,11 @@ from typing import Any
 import pytest
 
 from relay_worker.sdk_worker import AGENT_MAIN
+
+if os.environ.get("RELAY_REQUIRE_AGENT") == "1":
+    importlib.import_module("claude_agent_sdk")
+else:
+    pytest.importorskip("claude_agent_sdk")
 
 KEY = "relay-" + "k" * 43
 ENV = shutil.which("env") or "/usr/bin/env"

@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import replace
 
 import pytest
+from container_gateway import gateway as gateway
 from sandbox_fixtures import net_mode as net_mode
 from scripted import agent_answers
 
@@ -57,7 +58,7 @@ def test_the_cli_runs_an_attempt_from_an_unreadable_file(
     fake.requests.clear()
     fake.responder = agent_answers("true", REPORT)
     image = built(name)
-    assignment = replace(assignment, attempt_id=f"api-cli-{name.split('@')[0]}")
+    assignment = replace(assignment, attempt_id=f"api-cli-{name.split('@')[0]}-{net_mode}")
     try:
         result = make_worker(DockerSandbox(image)).work(assignment)
     finally:
