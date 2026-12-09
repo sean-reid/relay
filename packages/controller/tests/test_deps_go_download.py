@@ -142,9 +142,9 @@ def test_a_workspace_member_outside_the_commit_is_not_asked_for() -> None:
 def test_the_optional_nested_modules_are_cut_at_the_limit_and_the_required_ones_are_refused() -> (
     None
 ):
-    tracked = [f"m{i:03}/go.mod" for i in range(100)]
+    tracked = [f"m{i:03}/go.mod" for i in range(200)]
     assert len(more({"go.mod": b""}, lambda: tracked)) == MAX_MORE
-    with pytest.raises(DependencyError, match=r"100 modules and no root go\.mod or go\.work"):
+    with pytest.raises(DependencyError, match=r"200 modules and no root go\.mod or go\.work"):
         more({}, lambda: tracked)
 
 

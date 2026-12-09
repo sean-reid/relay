@@ -256,6 +256,7 @@ def commit_source(
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_bytes(data if isinstance(data, bytes) else data.encode())
     for name, target in (links or {}).items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).symlink_to(target)
     for name in directories:
         (repo / name).mkdir(parents=True)
