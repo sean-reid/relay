@@ -344,7 +344,7 @@ def test_the_notes_say_where_the_tools_are_and_are_not() -> None:
     rust = environment("rust@1.100").note
     assert "cargo build" in rust
     assert "cargo test" in rust
-    assert "dependencies must already be in vendor/" in rust
+    assert "dependencies must already be in the vendor directory" in rust
     assert "target goes in /tmp/target" in rust
     assert "building into target/ in the tree throws the whole attempt away" in rust
     assert "pytest" not in rust

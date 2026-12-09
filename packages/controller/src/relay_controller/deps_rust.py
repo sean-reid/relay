@@ -475,14 +475,21 @@ def oversize(fetched: Path, total: int) -> str:
 
 
 NOTE = (
-    "The {count} crates the committed Cargo.lock lists, for every platform, are in a vendor "
-    "directory that cargo already reads in place of crates.io, so cargo build and cargo test "
-    "find them with no network. They were downloaded before your attempt from the lock at the "
-    "commit this run started from, each checked against its sha256, with no crate code run; "
-    "build scripts and procedural macros run in your builds, as they always do. You cannot add "
-    "or change crates: changing Cargo.lock or a Cargo.toml in the tree changes nothing "
-    "installed. A crate whose build script needs a library, pkg-config, cmake or a download "
-    "fails to build."
+    "Rust 1.100.1 (cargo, clippy, rustfmt), cc and Python 3.12 are on PATH; there is no make, git "
+    "or pandoc. Use cargo build and cargo test. The {count} crates the committed Cargo.lock "
+    "lists, for every platform, are in a read-only vendor directory that cargo reads in place of "
+    "crates.io, so they build with no network. They were downloaded before your attempt from the "
+    "lock at the commit this run started from, each checked against its sha256, with no crate "
+    "code run; build scripts and procedural macros run in your builds, as they always do. You "
+    "cannot add or change crates: changing Cargo.lock or a Cargo.toml in the tree changes "
+    "nothing that is installed. A crate whose build script needs a system library, pkg-config, cmake or a download "
+    "fails to build. There is no network, and nothing can be installed or fetched. CARGO_HOME, "
+    "CARGO_NET_OFFLINE, CARGO_TARGET_DIR, CARGO_INCREMENTAL and CARGO_BUILD_JOBS are set; leave "
+    "them alone. The root filesystem is read-only. You can write in the tree, where your task "
+    "allows, and in /tmp (1 GB) and /home/sandbox (256 MB), which start empty and are discarded "
+    "when the attempt ends; target goes in /tmp/target, and building into target/ in the tree "
+    "throws the whole attempt away. Memory, counting what you put in /tmp and home, is limited "
+    "to 3 GB. The tree has no .git."
 )
 
 RUST = Ecosystem(
