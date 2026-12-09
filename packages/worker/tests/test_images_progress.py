@@ -114,3 +114,18 @@ def test_ctrl_c_stops_the_build_with_no_traceback_and_no_thread_left(run: Run) -
     assert run.err == ["interrupted"]
     assert threading.active_count() == before
     assert not any(" built in " in line for line in run.out)
+
+
+def test_a_closed_stdout_does_not_stop_the_builds(run: Run) -> None:
+    def closed(line: str) -> None:
+        if line.startswith(("Building", "Still")):
+            raise BrokenPipeError
+        run.out.append(line)
+
+    def slow(dockerfile: Path, name: str, seconds: float) -> str:
+        threading.Event().wait(0.03)
+        return run.build(dockerfile, name, seconds)
+
+    assert build_images(closed, run.err.append, slow, True, 0.01) == 0
+    assert run.err == []
+    assert len(run.out) == 6

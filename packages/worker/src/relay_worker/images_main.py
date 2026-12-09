@@ -1,5 +1,6 @@
 """`relay-worker images build`: build every sandbox image the environments name, if it is missing."""
 
+import contextlib
 import sys
 import threading
 import time
@@ -47,7 +48,8 @@ def _with_ticks(build: Build, label: str, out: Callable[[str], None], interval: 
         def tick() -> None:
             while not done.wait(interval):
                 elapsed = _duration(time.monotonic() - started)
-                out(f"Still building the {label} image, {elapsed} so far.")
+                with contextlib.suppress(OSError):
+                    out(f"Still building the {label} image, {elapsed} so far.")
 
         ticker = threading.Thread(target=tick, daemon=True)
         ticker.start()
@@ -102,12 +104,9 @@ def _build_all(
             present = image_exists(tag)
             started = time.monotonic()
             if not present:
-                if name.startswith("lean@"):
-                    out(
-                        f"Building the {label} image. It includes all of Mathlib, so it can take 20 minutes or more."
-                    )
-                else:
-                    out(f"Building the {label} image.")
+                slow = " It includes all of Mathlib, so it can take 20 minutes or more."
+                with contextlib.suppress(OSError):
+                    out(f"Building the {label} image.{slow if name.startswith('lean@') else ''}")
                 step = _with_ticks(build, label, out, interval) if interactive else build
                 Sandboxes(build=step).get(name)
         except Exception as error:
