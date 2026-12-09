@@ -113,6 +113,7 @@ def test_ctrl_c_while_waiting_is_safe_and_says_how_to_look_again(parked: Parked)
     assert "Stopped waiting. The machine keeps starting up. Run me again to look at it again" in (
         done.output
     )
+    assert "uv run agentctl login" in done.output.split("Stopped waiting.")[1]
     assert instance_of(parked.moto)["State"]["Name"] == "running"
 
 

@@ -68,6 +68,16 @@ def test_it_shows_one_screen_then_does_what_up_does_after_its_apply(applied: App
     assert [p.name for p in env_files(applied)] == ["env"]
     assert "Sign in as" in done.output
     assert "Worker: the first beat came at" in done.output or "Worker: it last beat" in done.output
+    assert (
+        done.output.replace("\r\n", "\n")
+        .rstrip()
+        .endswith(
+            "First, sign in at the dashboard and set your password.\n"
+            "Then run `uv run agentctl login` in this folder so this computer can submit work. "
+            "It opens your browser.\n"
+            "Then run /handoff in a project."
+        )
+    )
     assert plan_code(applied.stack, applied.moto, applied.sandbox, applied.data) == (
         applied.plan_code
     )
@@ -87,6 +97,10 @@ def test_a_second_run_with_nothing_to_do_says_so_asks_nothing_and_asks_the_api_s
     assert done.code == 0, done.output[-2000:]
     assert "Nothing to change: relay is already finished at" in done.output
     assert "Type yes" not in done.output
+    assert done.output.rstrip().endswith(
+        "Run `uv run agentctl login` in this folder so this computer can submit work. "
+        "It opens your browser."
+    )
 
 
 STEPS = ["published", "login", "dashboard", "env"]
