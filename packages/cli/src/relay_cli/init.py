@@ -31,7 +31,6 @@ from relay_cli.init_files import (
     typescript_protected,
     vendors_crates_io,
 )
-from relay_cli.init_rust import manifest_protected
 from relay_cli.init_lean import (
     held_dir,
     proof_checks,
@@ -40,6 +39,7 @@ from relay_cli.init_lean import (
     trusted_target,
     upstream_files,
 )
+from relay_cli.init_rust import manifest_protected
 from relay_cli.init_spec import (
     CODE_ROUTES,
     ESCALATION_MAX_ATTEMPTS,
