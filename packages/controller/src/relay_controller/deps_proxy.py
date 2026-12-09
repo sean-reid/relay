@@ -54,6 +54,10 @@ async def system_resolve(host: str, port: int) -> list[str]:
     return list(dict.fromkeys(str(item[4][0]).split("%")[0] for item in found))
 
 
+class NotPublicError(OSError):
+    """A name resolved to an address a tunnel may not reach."""
+
+
 @dataclass(frozen=True)
 class Egress:
     """Where a tunnel may go. `resolve` and `permit` are the test seam: a stand-in index on this
@@ -72,10 +76,12 @@ class Egress:
 
 @dataclass
 class Tally:
-    """What the proxy did: the hosts it tunnelled to, the requests it refused, the bytes moved."""
+    """What the proxy did: the hosts it tunnelled to, the requests it refused, the connections that
+    failed, the bytes moved."""
 
     tunnelled: list[str] = field(default_factory=list)
     refused: list[str] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)
     bytes: int = 0
     stopped: list[str] = field(default_factory=list)
 
@@ -117,8 +123,12 @@ class _Tunnel:
             return await self._refuse(writer, f"{host}:{port}", b"403 Forbidden")
         try:
             upstream = await self._connect(host)
-        except OSError as error:
+        except NotPublicError as error:
             return await self._refuse(writer, f"{host}: {error}", b"502 Bad Gateway")
+        except OSError as error:
+            self.tally.failed.append(f"{host}: {error}")
+            writer.write(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+            return None
         self.tally.tunnelled.append(host)
         try:
             writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -141,7 +151,7 @@ class _Tunnel:
         parsed = [ipaddress.ip_address(item) for item in answers]
         bad = [str(a) for a in parsed if not self.egress.permit(a)]
         if bad:
-            raise OSError(f"resolves to an address that is not public: {bad[0]}")
+            raise NotPublicError(f"resolves to an address that is not public: {bad[0]}")
         last: OSError = OSError("no address answered")
         for address in parsed:
             try:

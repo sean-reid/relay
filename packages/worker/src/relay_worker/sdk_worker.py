@@ -113,6 +113,14 @@ def _subject(task: Task, report: Report) -> tuple[str, bool]:
     return chosen.subject, chosen.replaced
 
 
+def _runner(assignment: Assignment) -> list[str]:
+    """The interpreter that starts the agent: the image's own, in isolated mode, when the task's
+    environment has an install, whose python is first on PATH and may run code at start."""
+    if assignment.task.environment in assignment.dependencies:
+        return ["/usr/local/bin/python", "-I"]
+    return ["python"]
+
+
 class SdkWorker:
     def __init__(
         self,
@@ -349,9 +357,12 @@ class SdkWorker:
                 result_schema=ShownReport.model_json_schema(),
             )
             (inbox / "assignment.json").write_text(description.model_dump_json(), encoding="utf-8")
-            sandbox = sandbox_of(self._sandbox, task.environment)
+            sandboxes = self._sandbox
+            if assignment.dependencies and isinstance(sandboxes, Sandboxes):
+                sandboxes = sandboxes.bound(assignment.dependencies)
+            sandbox = sandbox_of(sandboxes, task.environment)
             status = sandbox.run(
-                ["python", f"{IN_DIR}/agent_main.py"],
+                [*_runner(assignment), f"{IN_DIR}/agent_main.py"],
                 assignment.tree,
                 env={"RELAY_ATTEMPT_TOKEN": token},
                 files={"agent_main.py": AGENT_MAIN, "assignment.json": inbox / "assignment.json"},

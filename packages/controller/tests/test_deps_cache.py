@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,7 @@ OTHER = "b" * 64
 THIRD = "c" * 64
 
 
-def builder(text: str = "x", size: int = 10) -> Any:
+def builder(text: str = "x", size: int = 10) -> Callable[[Path], dict[str, Any]]:
     def build(work: Path) -> dict[str, Any]:
         tree = work / TREE
         (tree / "lib").mkdir(parents=True)

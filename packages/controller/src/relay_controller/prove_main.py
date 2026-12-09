@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import os
 import signal
 import sys
 import tempfile
@@ -10,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import FrameType
 
+from relay_controller.deps_types import DependencyError, DependencyOutageError, refused
 from relay_controller.dockerio import SandboxError
 from relay_controller.environments import UnknownEnvironmentError
 from relay_controller.prove import prove
@@ -34,7 +36,14 @@ from relay_store.gitio import GitError
 NOT_READY = 2
 BROKE = 3
 NO_DOCKER = 4
+BAD_LOCK = 5
 STOPPERS = (signal.SIGTERM, signal.SIGHUP)
+
+
+def _cache_root() -> Path:
+    """Where this machine keeps what it has installed, apart from the scratch prove removes."""
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(base, "relay")
 
 
 def add_prove_options(parser: argparse.ArgumentParser) -> None:
@@ -75,7 +84,22 @@ def prove_command(args: argparse.Namespace) -> int:
         try:
             with tempfile.TemporaryDirectory(prefix="relay-prove-") as scratch:
                 runner, recorded = runner_for(args.runner, handoff, Path(scratch))
-                report = replace(prove(handoff, Path(scratch), runner), runner=recorded)
+                prepare = getattr(runner, "prepare", None)
+                report = replace(
+                    prove(
+                        handoff,
+                        Path(scratch),
+                        runner,
+                        None if prepare is None else prepare(_cache_root()),
+                    ),
+                    runner=recorded,
+                )
+        except DependencyError as error:
+            print(refused(error), file=sys.stderr)
+            return BAD_LOCK
+        except DependencyOutageError as error:
+            print(f"dependencies could not be fetched: {error}", file=sys.stderr)
+            return BROKE
         except DockerUnavailableError as error:
             print(error, file=sys.stderr)
             return NO_DOCKER
