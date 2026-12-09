@@ -7,6 +7,7 @@ from types import MappingProxyType
 from typing import Any
 
 from relay_controller.container import DockerSandbox, build_image, check_variables
+from relay_controller.deps_types import Installed
 from relay_controller.dockerio import IMAGES
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.manifest import RunManifest
@@ -216,8 +217,11 @@ def environment(name: str) -> Environment:
         raise UnknownEnvironmentError(f"there is no environment named {name}") from None
 
 
-def note_of(name: str) -> str:
-    """What the worker is told about environment `name`, or nothing for a name not in the table."""
+def note_of(name: str, installed: Installed | None = None) -> str:
+    """What the worker is told about environment `name`, or nothing for a name not in the table.
+    With dependencies installed, the note of their ecosystem, which says what is there."""
+    if installed is not None:
+        return installed.ecosystem.note.format(count=installed.count)
     spec = ENVIRONMENTS.get(name)
     return spec.note if spec else ""
 
@@ -258,10 +262,30 @@ class Sandboxes:
             )
         return self._built[name]  # type: ignore[no-any-return]
 
+    def bound(self, installed: Mapping[str, Installed]) -> "Sandboxes":
+        """These sandboxes with `installed` mounted where it names an environment."""
+        return BoundSandboxes(self, installed) if installed else self
+
     def ready(self, names: Iterable[str]) -> None:
         """Build the image of each environment now, so a run does not stop to build one."""
         for name in sorted(set(names)):
             self.get(name)
+
+
+class BoundSandboxes(Sandboxes):
+    """The sandboxes of `base`, each environment with the install `installed` names for it."""
+
+    def __init__(self, base: Sandboxes, installed: Mapping[str, Installed]) -> None:
+        self._base = base
+        self._installed = dict(installed)
+
+    def get(self, name: str) -> DockerSandbox:
+        sandbox = self._base.get(name)
+        found = self._installed.get(name)
+        return sandbox if found is None else sandbox.with_dependencies(found)
+
+    def bound(self, installed: Mapping[str, Installed]) -> "BoundSandboxes":
+        return BoundSandboxes(self._base, installed)
 
 
 def container_sandboxes(

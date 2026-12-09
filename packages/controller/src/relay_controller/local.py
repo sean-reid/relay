@@ -13,6 +13,7 @@ from relay_controller.closing import VERIFIER
 from relay_controller.combine import Combining
 from relay_controller.control import CANCEL_ATTEMPT, Wishes
 from relay_controller.crashes import crash_detail
+from relay_controller.deps_types import DependencyError, DependencyOutageError, Prepare, refused
 from relay_controller.enduring import Enduring
 from relay_controller.environments import note_of
 from relay_controller.held import read_store
@@ -71,6 +72,7 @@ def carry(
     notifier: Notifier | None = None,
     pace: Callable[[RunRecord], bool] | None = None,
     control: ControlRecords | None = None,
+    dependencies: Prepare | None = None,
 ) -> RunRecord:
     """Work a run until it needs publishing, needs its owner, or cannot go on.
 
@@ -136,6 +138,7 @@ def carry(
             pace,
             control,
             wishes,
+            dependencies,
         ).carry()
         return carried if control is None else wishes.settle(run_id)
 
@@ -176,6 +179,16 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             return self._move_run(
                 RunState.FAILED, f"held-out files would reach the worker: {'; '.join(conflicts)}"
             )
+        try:
+            with self.installs() as installed:
+                self.bind(installed)
+                return self._carry_tasks()
+        except DependencyError as error:
+            return self._move_run(RunState.FAILED, refused(error))
+        except DependencyOutageError as error:
+            raise ControllerError(f"dependencies could not be fetched: {error}") from error
+
+    def _carry_tasks(self) -> RunRecord:
         self._warn_if_identity_changed()
         self._prepare()
         self._reconcile()
@@ -377,7 +390,8 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             feedback=feedback.history(attempts),
             notes=feedback.notes(attempts),
             answers=self._answers(task.id),
-            environment_note=note_of(task.environment),
+            environment_note=note_of(task.environment, self.installed.get(task.environment)),
+            dependencies=self.installed,
         )
         try:
             result = self.worker.work(assignment)

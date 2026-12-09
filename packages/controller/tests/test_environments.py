@@ -44,9 +44,12 @@ def test_every_environment_names_a_directory_with_a_dockerfile() -> None:
     assert all((item.image_dir / "Dockerfile").is_file() for item in ENVIRONMENTS.values())
 
 
-def test_the_python_tag_is_still_the_hash_of_its_dockerfile() -> None:
-    digest = hashlib.sha256(DOCKERFILE.read_bytes()).hexdigest()[:16]
-    assert image_tag() == f"relay-python:{digest}"
+def test_the_python_tag_is_still_the_hash_of_its_dockerfile_and_the_files_it_copies() -> None:
+    digest = hashlib.sha256(DOCKERFILE.read_bytes())
+    for name in ("pytest-requirements.txt", "uv-requirements.txt"):
+        digest.update(name.encode())
+        digest.update((DOCKERFILE.parent / name).read_bytes())
+    assert image_tag() == f"relay-python:{digest.hexdigest()[:16]}"
 
 
 def test_a_stray_file_beside_the_dockerfile_leaves_the_tag_alone(tmp_path: Path) -> None:

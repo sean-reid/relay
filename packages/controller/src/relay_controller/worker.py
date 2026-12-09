@@ -1,11 +1,13 @@
 """What the controller hands a worker for one attempt, and what a worker is."""
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
 from pydantic import Field
 
+from relay_controller.deps_types import Installed
 from relay_domain.base import Contract
 from relay_domain.manifest import Task
 from relay_domain.results import TaskResult
@@ -41,6 +43,7 @@ class Assignment:
     notes: tuple[str, ...] = ()
     answers: tuple[Answered, ...] = ()
     environment_note: str = ""
+    dependencies: Mapping[str, Installed] = field(default_factory=dict)
 
 
 class AttemptHeldError(Exception):
