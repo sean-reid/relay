@@ -692,17 +692,24 @@ def test_verify_refuses_a_listed_crate_that_is_missing(tmp_path: Path) -> None:
         verify(resolved, folder)
 
 
-def test_verify_refuses_a_link_and_a_folder_and_a_nested_file(tmp_path: Path) -> None:
+def test_verify_refuses_a_link_that_stands_in_for_a_crate(tmp_path: Path) -> None:
     folder, resolved = crates(tmp_path, **{"a-1.0.0.crate": b"one"})
     (folder / "b-2.0.0.crate").symlink_to(folder / "a-1.0.0.crate")
-    with pytest.raises(DependencyError, match="not a plain file"):
+    with pytest.raises(DependencyError, match=r"b-2\.0\.0\.crate is not a plain file"):
         verify(resolved, folder)
-    (folder / "b-2.0.0.crate").unlink()
+
+
+def test_verify_refuses_a_folder_in_the_download(tmp_path: Path) -> None:
+    folder, resolved = crates(tmp_path, **{"a-1.0.0.crate": b"one"})
     (folder / "d").mkdir()
-    with pytest.raises(DependencyError, match="not a plain file"):
+    with pytest.raises(DependencyError, match=r"d is not a plain file"):
         verify(resolved, folder)
-    (folder / "d").rmdir()
-    (folder / "d").mkdir()
-    (folder / "d" / "a-1.0.0.crate").write_bytes(b"one")
-    with pytest.raises(DependencyError, match=r"not a plain file|not a crate"):
+
+
+def test_verify_refuses_a_crate_in_a_subfolder_even_with_the_right_bytes(tmp_path: Path) -> None:
+    folder, resolved = crates(tmp_path, **{"a-1.0.0.crate": b"one"})
+    (folder / "a-1.0.0.crate").unlink()
+    (folder / "sub").mkdir()
+    (folder / "sub" / "a-1.0.0.crate").write_bytes(b"one")
+    with pytest.raises(DependencyError, match=r"sub is not a plain file"):
         verify(resolved, folder)

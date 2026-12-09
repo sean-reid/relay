@@ -14,7 +14,7 @@ from relay_controller import deps_crates
 from relay_controller.checks import run_check
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.deps_build import Builder
-from relay_controller.deps_types import DependencyError, DependencyOutageError
+from relay_controller.deps_types import DependencyError, DependencyOutageError, Step
 from relay_domain.acceptance import CheckOutcome
 
 pytestmark = pytest.mark.docker
@@ -278,7 +278,7 @@ def test_a_workspace_with_a_path_dependency_inside_the_repository_builds_and_tes
     ]
 
 
-def test_a_repo_rustc_wrapper_never_runs_during_the_fetch_and_runs_in_the_attempt(
+def test_a_repo_cargo_config_never_reaches_the_fetch_or_install_and_its_wrapper_runs_in_the_attempt(
     one: tuple[Box, dict[str, bytes]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ready, files = one
@@ -287,11 +287,11 @@ def test_a_repo_rustc_wrapper_never_runs_during_the_fetch_and_runs_in_the_attemp
         b'[target.aarch64-unknown-linux-gnu]\nlinker = "cc"\n'
     )
     files["tools/wrap.sh"] = b'#!/bin/sh\necho ran >> /tmp/wrapper.log\nexec "$@"\n'
-    seen: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
+    seen: list[tuple[str, Step, tuple[str, ...]]] = []
     original = Builder._run
 
     def watch(self: Builder, phase: str, step, mounts, *rest, **more):  # type: ignore[no-untyped-def]
-        seen.append((phase, tuple(sorted(step.files)), tuple(m.target for m in mounts)))
+        seen.append((phase, step, tuple(m.target for m in mounts)))
         return original(self, phase, step, mounts, *rest, **more)
 
     monkeypatch.setattr(Builder, "_run", watch)
@@ -304,9 +304,13 @@ def test_a_repo_rustc_wrapper_never_runs_during_the_fetch_and_runs_in_the_attemp
         )
     phases = {phase for phase, _, _ in seen}
     assert {"the fetch", "the install"} <= phases
-    for _phase, names, destinations in seen:
-        assert names == ("crates.txt", "deps_crates.py")
+    for _phase, step, destinations in seen:
+        assert sorted(step.files) == ["crates.txt", "deps_crates.py"]
+        assert step.argv[:2] == ("python", "-I")
         assert not any(d.startswith("/work") for d in destinations)
+        every = b"".join(step.files.values()) + repr((step.argv, dict(step.env))).encode()
+        assert b"wrap.sh" not in every
+        assert b"rustc-wrapper" not in every
     assert "test result: ok" in log
     assert int(log.split("wrapper=")[1]) > 0
 
