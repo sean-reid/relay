@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx2
 import pytest
-from digest_support import both, stored
+from digest_support import both, s3_of, stored
 from idp_fixture import FakeIdp
 from perf_seed import DAMAGED_RUNS, last_month, seed
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -473,3 +473,27 @@ def test_an_unreadable_digest_costs_no_more_calls_than_reading_every_attempt(
         before = timed(lines, old, idp)
     print(f"\nunreadable digest: {digested['ddb_calls']} calls; before: {before['ddb_calls']}")
     assert digested["ddb_calls"] <= before["ddb_calls"]
+
+
+def test_two_requests_file_every_run_however_long_the_read_takes(
+    cloud: Backend, idp: FakeIdp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watch(cloud.records.client, "dynamodb")  # type: ignore[attr-defined]
+    runs = seed(cloud, 40)
+    monkeypatch.setattr(evidence_digest, "WRITE_SECONDS", 0.3)
+    client = s3_of(cloud).client
+
+    def slow(**_: Any) -> None:
+        time.sleep(0.02)
+
+    client.meta.events.register("before-call.s3.GetObject", slow)
+    lines: list[str] = []
+    try:
+        with serve(make_app(cloud, idp, request_seconds=600, log_line=lines.append)) as url:
+            timed(lines, url, idp)
+            filed = {key.split("#")[0] for key in stored(cloud)}
+            assert filed >= {run for at, run in enumerate(runs) if at not in DAMAGED_RUNS}
+            timed(lines, url, idp)
+            assert timed(lines, url, idp)["ddb_calls"] <= 4
+    finally:
+        client.meta.events.unregister("before-call.s3.GetObject", slow)

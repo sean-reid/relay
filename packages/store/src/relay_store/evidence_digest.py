@@ -11,9 +11,9 @@ version and the run's entries in key order, split so an item stays near CHUNK_BY
 """
 
 import contextvars
-import hashlib
 import json
 import logging
+import threading
 import time
 from collections.abc import Generator, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -22,13 +22,12 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from relay_domain.evidence import Evidence
 from relay_store.budget import clip
 from relay_store.dynamo_io import read
 from relay_store.dynamo_items import Item, require_fits, s
 from relay_store.evidence import FAILED, UNAVAILABLE, Found
 from relay_store.evidence_s3 import S3Evidence
-from relay_store.metering import Meter, Shown, meter_of
+from relay_store.metering import Meter, meter_of
 
 if TYPE_CHECKING:
     from mypy_boto3_dynamodb import DynamoDBClient
@@ -42,7 +41,8 @@ LOAD_SECONDS = 1.5
 WRITE_SECONDS = 1.0
 _WRITERS = ThreadPoolExecutor(4, thread_name_prefix="digest")
 _LOADERS = ThreadPoolExecutor(4, thread_name_prefix="digest-load")
-FORMAT = 1
+_FLAGGERS = ThreadPoolExecutor(8, thread_name_prefix="digest-flag")
+FORMAT = 2
 
 Key = tuple[str, str, str]
 
@@ -62,17 +62,10 @@ class Stamped(BaseModel):
     x: bool | None = None
 
 
-def _version() -> str:
-    schemas = [model.model_json_schema() for model in (Evidence, Meter, Shown, Stamped)]
-    schemas[3]["properties"].pop("x")
-    digest = hashlib.sha256(json.dumps(schemas, sort_keys=True).encode()).hexdigest()
-    return f"{FORMAT}.{digest[:10]}"
-
-
-# Raise FORMAT, and record the results in tests/support/meter_results.json again, when a change
-# alters what `meter_of` returns for an object; a change to a schema alone changes the hash.
-# `x` is left out of the hash: this release reads digests filed without it, and an older one reads a document with it as unreadable. Raise FORMAT when what it means changes.
-VERSION = _version()
+# Raise FORMAT when a change alters what `meter_of` returns for an object or what a digest holds;
+# record the results in tests/support/meter_results.json again and pin the new schemas in
+# tests/test_evidence_digest.py. Nothing else changes the version, so a deploy keeps the digests.
+VERSION = str(FORMAT)
 
 
 class Document(BaseModel):
@@ -207,27 +200,35 @@ class DynamoDigests:
             self.client.delete_item(TableName=self.table, Key=key)
 
     def flag(self, flags: Mapping[str, Mapping[tuple[str, str], bool]], until: float) -> None:
-        for run in sorted(flags):
+        context = contextvars.copy_context()
+        jobs = [
+            _FLAGGERS.submit(context.copy().run, self._flag_run, run, flags[run], until)
+            for run in sorted(flags)
+        ]
+        for job in jobs:
+            job.result()
+
+    def _flag_run(self, run: str, flags: Mapping[tuple[str, str], bool], until: float) -> None:
+        if time.monotonic() >= until:
+            raise TimeoutError
+        for item in self._items(run):
+            text = _flagged(item, flags)
+            if text is None:
+                continue
             if time.monotonic() >= until:
                 raise TimeoutError
-            for item in self._items(run):
-                text = _flagged(item, flags[run])
-                if text is None:
-                    continue
-                if time.monotonic() >= until:
-                    raise TimeoutError
-                put: Item = {"pk": item["pk"], "sk": item["sk"], "digest": s(text)}
-                require_fits(put)
-                try:
-                    self.client.put_item(
-                        TableName=self.table,
-                        Item=put,
-                        ConditionExpression="#d = :old",
-                        ExpressionAttributeNames={"#d": "digest"},
-                        ExpressionAttributeValues={":old": item["digest"]},
-                    )
-                except self.client.exceptions.ConditionalCheckFailedException:
-                    continue
+            put: Item = {"pk": item["pk"], "sk": item["sk"], "digest": s(text)}
+            require_fits(put)
+            try:
+                self.client.put_item(
+                    TableName=self.table,
+                    Item=put,
+                    ConditionExpression="#d = :old",
+                    ExpressionAttributeNames={"#d": "digest"},
+                    ExpressionAttributeValues={":old": item["digest"]},
+                )
+            except self.client.exceptions.ConditionalCheckFailedException:
+                continue
 
 
 def _flagged(item: Item, flags: Mapping[tuple[str, str], bool]) -> str | None:
@@ -285,7 +286,7 @@ class DigestedEvidence:
         a meter, otherwise its `Found`, as the plain read would give it. A run's digests are filed
         as soon as its last object has been given out, so a read that stops partway leaves its
         finished runs behind. Nothing is filed for a run that has an object that could not be read,
-        and all the filing of one read shares WRITE_SECONDS."""
+        and the filing of one read waits at most WRITE_SECONDS once the read is done."""
         loaded = self.digests.load(run_id)
 
         def hit(run: str, task: str, attempt: str, etag: str) -> Seen | None:
@@ -335,7 +336,7 @@ class _Filing:
         self.seen: set[str] = set()
         self.unplaced = False
         self.jobs: list[Future[None]] = []
-        self.until: float | None = None
+        self.closed = threading.Event()
 
     def _enter(self, run: str) -> None:
         if run != self.run:
@@ -377,24 +378,24 @@ class _Filing:
         same = held == {key: (entry.e, entry.x) for key, entry in self.entries.items()}
         if same and old == set(range(len(documents))):
             return
-        if self.until is None:
-            self.until = clip(time.monotonic() + WRITE_SECONDS)
         extra = old - set(range(len(documents)))
         self.jobs.append(
             _WRITERS.submit(contextvars.copy_context().run, self._save, run, documents, extra)
         )
 
     def _save(self, run: str, documents: list[str], extra: set[int]) -> None:
-        if self.until is not None and time.monotonic() >= self.until:
+        if self.closed.is_set():
             raise TimeoutError
         self.digests.save(run, documents, extra)
 
     def settle(self) -> None:
-        """Wait for the writes started, until the bound, and log one line for those that failed."""
+        """Wait for the writes started, at most WRITE_SECONDS from now, and log one line for those
+        that failed. The writes run while the objects are read, so most are done by then."""
         if not self.jobs:
             return
-        end = self.until if self.until is not None else time.monotonic()
+        end = clip(time.monotonic() + WRITE_SECONDS)
         done, late = wait(self.jobs, timeout=max(0.0, end - time.monotonic()))
+        self.closed.set()
         for job in late:
             job.cancel()
         failed = [job.exception() for job in done if job.exception()]
