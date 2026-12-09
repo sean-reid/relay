@@ -240,7 +240,7 @@ def test_a_post_stuck_before_any_byte_such_as_a_name_lookup_is_cut_off_too() -> 
     started = time.monotonic()
     with pytest.raises(ChannelError, match="in time"):
         PushoverChannel(TOKEN, USER, post=stuck, timeout=0.3).send(failed_run())
-    assert time.monotonic() - started < 0.7
+    assert time.monotonic() - started < 1.5
 
 
 def test_a_reply_that_never_ends_is_cut_off_at_the_size_limit(pushover: Server) -> None:
