@@ -309,6 +309,7 @@ def test_packages_over_the_size_limit_are_named_by_size(
 ) -> None:
     big = wheel("relaytest_pkg", files={"blob.bin": "x" * (3 << 20)})
     monkeypatch.setattr(deps_build, "MAX_FETCH_BYTES", 1 << 20)
+    monkeypatch.setattr(deps_build, "POLL_SECONDS", 3600)
     with box(docker_image, tmp_path, indexed(big)) as ready:
         error = refused(ready, project(**{"relaytest-pkg": big}))
     assert "over the 1 MiB limit" in str(error)
