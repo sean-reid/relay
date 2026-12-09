@@ -281,7 +281,9 @@ def run_check(
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
     outcome, status, detail, fault = executed[:4]
     if outcome is CheckOutcome.PASSED:
-        _note_evidence(definition, tree, log, runner, held_out)
+        refused = _note_evidence(definition, tree, log, runner, held_out)
+        if refused is not None:
+            return record(CheckOutcome.FAILED, refused, status, relative, _sha256(log))
     blame = blamed(
         definition.id,
         definition.timeout_seconds,
@@ -335,12 +337,14 @@ def _note_evidence(
     log: Path,
     runner: CheckRunner,
     held_out: HeldOutFiles | None,
-) -> None:
-    """Note an incomplete test report in the stored log. A pass is never lost to this step:
-    any error drops the note and says so on stderr."""
+) -> str | None:
+    """Note an incomplete test report in the stored log. Where no honest run ends without a
+    report the check fails, and the line to record as its detail is returned; elsewhere the note
+    is a warning. A pass is never lost to an error here: it drops the note and says so on stderr."""
     try:
-        if mode() is Mode.OFF:
-            return
+        wanted = mode()
+        if wanted is Mode.OFF:
+            return None
         why: list[str] = []
         note = incomplete(
             definition,
@@ -353,7 +357,10 @@ def _note_evidence(
         if note is None:
             if why:
                 append_note(log, "; ".join(why), UNJUDGED_PREFIX)
-            return
+            return None
+        if note.fatal and wanted is Mode.ENFORCE:
+            append_note(log, f"failed: {note}")
+            return _refusal(definition, note)
         append_note(log, note)
         found = getattr(runner, "found_incomplete", None)
         if callable(found):
@@ -363,6 +370,21 @@ def _note_evidence(
             f"relay: evidence: check {definition.id} was not read: {type(error).__name__}",
             file=sys.stderr,
         )
+    return None
+
+
+def _refusal(definition: CheckDefinition, note: str) -> str:
+    """What the next attempt is told when a check passed without a complete test report. A
+    held-out check names nothing of its tests."""
+    if definition.held_out is not None:
+        return (
+            f"held-out check {definition.id} failed: "
+            "the test process exited 0 without a complete test report"
+        )
+    return (
+        f"check {definition.id} failed: its test report is incomplete, {note[:MAX_ERROR_CHARS]}; "
+        "code it runs may have exited 0 before the tests did"
+    )
 
 
 def _passing_log(

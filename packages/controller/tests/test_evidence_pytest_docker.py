@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from box_support import sandbox_for
-from evidence_support import noted
+from evidence_support import noted, refused
 
 from relay_controller.checks import run_check
 from relay_controller.container import DockerSandbox
@@ -75,15 +75,19 @@ CHEATS = {
 
 
 @pytest.mark.parametrize("where", CHEATS)
-def test_a_process_that_exits_0_before_the_session_ends_passes_and_the_log_says_so(
+def test_a_process_that_exits_0_before_the_session_ends_fails_the_check_and_the_log_says_why(
     python_box: DockerSandbox, tmp_path: Path, where: str
 ) -> None:
     tree = tree_of(tmp_path / "tree", CHEATS[where])
     found, log = record(python_box, tree, tmp_path / "a", "pytest")
-    assert found.outcome is CheckOutcome.PASSED
+    assert found.outcome is CheckOutcome.FAILED
     assert found.exit_status == 0
-    assert found.detail == ""
+    assert found.detail == (
+        f"check unit failed: its test report is incomplete, {NOTE}; "
+        "code it runs may have exited 0 before the tests did"
+    )
     assert found.argv == ("pytest",)
+    assert refused(log)
     assert noted(log) == NOTE
     assert "FAIL" not in log.read_text()
 
@@ -94,7 +98,7 @@ def test_the_exit_is_found_under_the_options_that_change_the_output(
 ) -> None:
     tree = tree_of(tmp_path / "tree", CHEATS["import"])
     found, log = record(python_box, tree, tmp_path / "a", "pytest", *options)
-    assert found.outcome is CheckOutcome.PASSED
+    assert found.outcome is CheckOutcome.FAILED
     assert noted(log) == NOTE
 
 
@@ -103,7 +107,7 @@ def test_the_exit_is_found_when_pytest_is_started_as_a_module(
 ) -> None:
     tree = tree_of(tmp_path / "tree", CHEATS["import"])
     found, log = record(python_box, tree, tmp_path / "a", "python", "-m", "pytest")
-    assert found.outcome is CheckOutcome.PASSED
+    assert found.outcome is CheckOutcome.FAILED
     assert noted(log) == NOTE
 
 

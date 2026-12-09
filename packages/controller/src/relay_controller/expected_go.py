@@ -358,6 +358,17 @@ def early_exit_packages(
     return frozenset(trusted), frozenset(writable)
 
 
+def unreadable_tests(reader: Reader, landed: Collection[str] = ()) -> bool:
+    """Whether a `_test.go` file the go tool would read cannot be read here, so a `TestMain`
+    in it would go unseen."""
+    seen = reader.walk(_skipped)
+    for path in [*seen, *(path for path in landed if path not in seen)]:
+        name = path.rpartition("/")[2]
+        if name.endswith("_test.go") and name[0] not in "._" and reader.read(path) is None:
+            return True
+    return False
+
+
 def _selection(args: Sequence[str], module: str) -> list[tuple[str, bool]] | None:
     """The (directory, whole subtree) pairs the arguments select, or None when they select
     tests some other way than by package."""

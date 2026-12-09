@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from check_support import definition
-from evidence_support import noted
+from evidence_support import noted, refused
 
 from relay_controller.checks import run_check
 from relay_controller.evidence import UNJUDGED_PREFIX, incomplete
@@ -136,16 +136,17 @@ def run(
     *args: str,
     environ: dict[str, str] | None = None,
 ) -> tuple[Path, str | None, list[str]]:
-    """The stored log, the note and the reasons the check was left unjudged. It must pass."""
+    """The stored log, the note and the reasons the check was left unjudged. It passes unless the
+    note says it failed."""
     tree = tmp_path / "tree"
     for name, text in files.items():
         (tree / name).parent.mkdir(parents=True, exist_ok=True)
         (tree / name).write_text(text)
     found = check(*args)
     record = run_check(found, tree, "c" * 40, tmp_path / "run", "evidence", Runner(target, environ))
-    assert record.outcome is CheckOutcome.PASSED
     assert record.output is not None
     stored = tmp_path / "run" / record.output
+    assert (record.outcome is CheckOutcome.FAILED) == refused(stored)
     why: list[str] = []
     incomplete(found, tree, stored, lambda _: None, None, why)
     return stored, noted(stored), why

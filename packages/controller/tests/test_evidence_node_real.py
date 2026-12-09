@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from check_support import definition
-from evidence_support import noted
+from evidence_support import noted, refused
 from node_cases import HEAD, HONEST, OTHER
 
 from relay_controller.checks import run_check
@@ -73,13 +73,13 @@ def run(
     tmp_path: Path, files: dict[str, str], *args: str, environ: dict[str, str] | None = None
 ) -> tuple[Path, Path, str | None, list[str]]:
     """The tree, the stored log, the note, and the reasons the check was left unjudged. The
-    check must pass, as every case here does."""
+    check passes unless the note says it failed."""
     tree = lay(tmp_path, files)
     found = check(*args)
     record = run_check(found, tree, "c" * 40, tmp_path / "run", "evidence", Runner(environ))
-    assert record.outcome is CheckOutcome.PASSED
     assert record.output is not None
     stored = tmp_path / "run" / record.output
+    assert (record.outcome is CheckOutcome.FAILED) == refused(stored)
     why: list[str] = []
     incomplete(found, tree, stored, lambda _: None, None, why)
     return tree, stored, noted(stored), why

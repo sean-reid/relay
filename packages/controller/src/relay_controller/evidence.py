@@ -5,6 +5,10 @@ test` with no report, and a pytest process that exits 0 on import passes with no
 is made only where the report can be read with certainty: an unknown runner, an option that
 changes the output, or a log that was cut give none. `node --test` reports a file that exits 0 at
 load exactly as an empty one, so it is judged only against the tests its trusted files declare.
+
+A missing report fails the check where no honest run ends without one, and only warns where one
+can: a `TestMain` the task may write can skip its package, and `node --test` without named files
+searches for its files by rules this code only approximates.
 """
 
 import contextlib
@@ -17,7 +21,7 @@ from pathlib import Path
 from relay_controller import evidence_cargo, evidence_go, evidence_node, evidence_pytest
 from relay_controller.cargo_harness import harness_off
 from relay_controller.expected_files import Overlay, Reader, Trust
-from relay_controller.expected_go import early_exit_packages, module_path
+from relay_controller.expected_go import early_exit_packages, module_path, unreadable_tests
 from relay_controller.ran_tests import read_log
 from relay_controller.runners import Runner, invocation
 from relay_domain.acceptance import CheckDefinition
@@ -27,9 +31,9 @@ NOTE_PREFIX = "relay: evidence: "
 UNJUDGED_PREFIX = "relay: evidence not judged: "
 NOTE_CHARS = 500
 HELP = (
-    "RELAY_EVIDENCE=off|warn (default warn) notes in a passed go test, cargo test, pytest or "
-    "node --test check's stored log that its test report is incomplete, or that it could not be "
-    "judged"
+    "RELAY_EVIDENCE=off|warn|enforce (default enforce) a passed go test, cargo test, pytest or "
+    "node --test check whose test report is incomplete fails where no honest run ends without "
+    "one, and is noted in its stored log where one can; warn only notes, off reads nothing"
 )
 CUT = re.compile(r"\[relay: log cut after \d+ bytes\]\s*\Z")
 
@@ -37,13 +41,26 @@ CUT = re.compile(r"\[relay: log cut after \d+ bytes\]\s*\Z")
 class Mode(StrEnum):
     OFF = "off"
     WARN = "warn"
+    ENFORCE = "enforce"
 
 
-DEFAULT = Mode.WARN
+DEFAULT = Mode.ENFORCE
+
+
+class Finding(str):
+    """The note on an incomplete report. `fatal` says no honest run ends this way, so the check
+    fails; otherwise the note is only a warning."""
+
+    fatal: bool
+
+    def __new__(cls, note: str, fatal: bool = False) -> "Finding":
+        found = super().__new__(cls, note)
+        found.fatal = fatal
+        return found
 
 
 def mode(environ: Mapping[str, str] | None = None) -> Mode:
-    """The mode `RELAY_EVIDENCE` names, `warn` when it is unset or empty."""
+    """The mode `RELAY_EVIDENCE` names, `enforce` when it is unset or empty."""
     wanted = (os.environ if environ is None else environ).get(MODE_ENV, "")
     if not wanted:
         return DEFAULT
@@ -61,6 +78,18 @@ def _text(data: bytes | None) -> str | None:
     return data.decode(errors="replace")
 
 
+def _go_tests_protected(
+    definition: CheckDefinition, tree: Path, files: Mapping[str, Path] | None
+) -> bool:
+    """Whether every Go test file the task could add or change is protected, so no `TestMain`
+    it writes can skip a package, and every test file there is can be read."""
+    if not evidence_go.tests_protected(definition.protected_paths):
+        return False
+    landed = tuple(files or ())
+    reader = Overlay(tree, files) if files else Reader(tree)
+    return not unreadable_tests(reader, landed)
+
+
 def _unjudged(why: list[str] | None, reason: str) -> None:
     """Record why a report that was looked at could not be judged; the verdict is None."""
     if why is not None:
@@ -74,9 +103,9 @@ def incomplete(
     again: Callable[[CheckDefinition], bytes | None],
     files: Mapping[str, Path] | None = None,
     why: list[str] | None = None,
-) -> str | None:
+) -> Finding | None:
     """Why the report of a check that passed is incomplete, or None when it is complete or
-    cannot be judged. `again` runs a definition once more and returns the log of the run if it
+    cannot be judged. The finding is fatal where no honest run ends without a report. `again` runs a definition once more and returns the log of the run if it
     passed; `go test` prints PASS for a package only under -v, so a run without it is repeated
     with it, and a pytest log with no closing line is settled by a second run that writes a junit
     file. A `node --test` log is read against the tests of the check's protected and held-out
@@ -107,7 +136,10 @@ def incomplete(
             trust = Trust(definition.protected_paths, landed)
             return early_exit_packages(overlay, trust, module, landed)
 
-        return evidence_go.incomplete(text, module, skipping)
+        note = evidence_go.incomplete(text, module, skipping)
+        if note is None:
+            return None
+        return Finding(note, module is not None and _go_tests_protected(definition, tree, files))
     if found.runner is Runner.CARGO:
         exempt = harness_off(tree, definition.protected_paths)
         if not evidence_cargo.known(found.args):
@@ -120,7 +152,8 @@ def incomplete(
         if text is None:
             _unjudged(why, "the log is missing or was cut")
             return None
-        return evidence_cargo.incomplete(text, exempt, why)
+        note = evidence_cargo.incomplete(text, exempt, why)
+        return None if note is None else Finding(note, True)
     if found.runner is Runner.PYTEST:
         args = evidence_pytest.arguments(definition.argv)
         if args is None or not evidence_pytest.known(args):
@@ -137,7 +170,8 @@ def incomplete(
         if repeated is None:
             _unjudged(why, "the run that writes a junit file did not pass or was cut")
             return None
-        return evidence_pytest.incomplete(repeated)
+        note = evidence_pytest.incomplete(repeated)
+        return None if note is None else Finding(note, True)
     if found.runner is Runner.NODE_TEST:
         if not evidence_node.known(found.args):
             _unjudged(why, "an option changes what node --test prints")
@@ -153,7 +187,10 @@ def incomplete(
         if not expected:
             _unjudged(why, "no test of a trusted file is listed for these arguments")
             return None
-        return evidence_node.incomplete(text, expected, why)
+        note = evidence_node.incomplete(text, expected, why)
+        return (
+            None if note is None else Finding(note, any(not a.startswith("-") for a in found.args))
+        )
     return None
 
 

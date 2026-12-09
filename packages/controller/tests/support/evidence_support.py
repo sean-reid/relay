@@ -4,11 +4,19 @@ import re
 from pathlib import Path
 
 PREFIX = "relay: evidence: "
+FAILED = "failed: "
 
 
 def noted(log: Path) -> str | None:
+    """The note the log ends with, whether it only warns or says the check failed."""
     last = log.read_text(errors="replace").rstrip("\n").rpartition("\n")[2]
-    return last.removeprefix(PREFIX) if last.startswith(PREFIX) else None
+    return last.removeprefix(PREFIX).removeprefix(FAILED) if last.startswith(PREFIX) else None
+
+
+def refused(log: Path) -> bool:
+    """Whether the note the log ends with says the check failed."""
+    last = log.read_text(errors="replace").rstrip("\n").rpartition("\n")[2]
+    return last.startswith(PREFIX + FAILED)
 
 
 def node_log(name: str) -> bytes:

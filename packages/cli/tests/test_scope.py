@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 from relay_cli.main import app
 from relay_controller.main import main as controller
 from relay_domain.bundle import INDEX_FILE
-from relay_domain.proof import SCOPING_FILE, SCOPING_MAX_BYTES, ScopingRecord
+from relay_domain.proof import SCOPING_FILE, SCOPING_MAX_BYTES, ScopedCheck, ScopingRecord
 from repo_fixture import Repo
 
 runner = CliRunner()
@@ -414,3 +414,44 @@ def test_prepare_refuses_a_record_that_is_not_one(
     code, output = agentctl("prepare", str(out), "--repo", str(repo.root))
     assert code == 1
     assert "attachments/scoping.json:" in output
+
+
+def test_a_caution_on_a_passing_guard_reaches_the_record_and_the_review_screen(
+    repo: Repo, made: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    out, proof = made
+    document = json.loads(prove(out, capsys)[1])
+    said = "its test report is incomplete, go test reported ok for 3 packages and shows PASS 2"
+    guard = next(
+        item
+        for task in document["tasks"]
+        for item in task["checks"]
+        if item["id"] == "still-builds"
+    )
+    guard["caution"] = said
+    proof.write_text(json.dumps(document))
+    assert scope(out, proof)[0] == 0
+    record = json.loads((out / SCOPING_FILE).read_text())
+    kept = next(c for t in record["tasks"] for c in t["checks"] if c["id"] == "still-builds")
+    assert kept["caution"] == said
+    assert agentctl("prepare", str(out), "--repo", str(repo.root))[0] == 0
+    code, screen = agentctl("review", str(out), "--repo", str(repo.root))
+    assert code == 0, screen
+    assert f"caution: {said}" in " ".join(screen.split())
+
+
+def test_a_check_that_did_not_fail_as_a_check_may_carry_a_caution() -> None:
+    fields: dict[str, Any] = {
+        "id": "unit",
+        "kind": "command",
+        "classification": "wrong_reason",
+        "strength": "unproven",
+        "guard": False,
+        "exit_status": 0,
+        "caution": "its test report is incomplete",
+    }
+    assert ScopedCheck.model_validate(fields).caution == fields["caution"]
+    with pytest.raises(ValueError, match="strong"):
+        ScopedCheck.model_validate(
+            fields | {"classification": "fails", "strength": "strong", "exit_status": 1}
+        )

@@ -62,8 +62,8 @@ def _contradiction(
         return "a check that was not executed is not a guard"
     if strength not in _allowed(classification, guard):
         return f"a {classification} check that is{'' if guard else ' not'} a guard is not {strength.value}"
-    if caution is not None and (classification != "fails" or strength is Strength.STRONG):
-        return "a caution belongs to a failing check that is not strong"
+    if caution is not None and classification == "fails" and strength is Strength.STRONG:
+        return "a strong check that fails has no caution"
     if (
         ok is not None
         and classification != "not_executed"

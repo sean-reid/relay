@@ -61,12 +61,13 @@ def test_a_check_with_a_complete_report_reads_as_before() -> None:
     assert "evidence:" not in table
 
 
-def test_the_json_document_is_the_same_with_the_note_and_without_it() -> None:
-    before = as_json(report(GUARD))
+def test_the_json_document_carries_the_note_as_a_caution_and_validates() -> None:
     after = as_json(report(replace(GUARD, evidence=NOTE)))
-    assert before == after
-    assert NOTE not in after
-    ProofDocument.model_validate_json(after)
+    assert as_json(report(GUARD)) != after
+    found = ProofDocument.model_validate_json(after)
+    cautions = {check.id: check.caution for task in found.tasks for check in task.checks}
+    assert cautions["guard"] == f"its test report is incomplete, {NOTE}"
+    assert cautions["unit"] is None
 
 
 LOGS = Path(__file__).parent / "evidence_logs"
@@ -97,14 +98,37 @@ def proved(repo: Repo, tmp_path: Path, runner: Scripted) -> dict[str, CheckLine]
     return {line.check: line for line in prove(handoff, tmp_path / "scratch", runner).lines}
 
 
-def test_prove_carries_the_note_of_a_check_run_by_the_real_run_check(
-    repo: Repo, tmp_path: Path
+def test_prove_carries_the_note_of_a_check_that_only_warns(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("RELAY_EVIDENCE", "warn")
     lines = proved(repo, tmp_path, Scripted("go_without_v", "go_init_exit_in_the_middle"))
     assert lines["unit"].evidence == (
         "go test reported ok for 3 packages and its output shows PASS 2 times"
     )
+    assert lines["unit"].classification is Kind.PASSES
     assert lines["held"].evidence is None
+
+
+def test_prove_says_a_check_fails_when_its_report_is_incomplete_and_no_honest_run_ends_so(
+    repo: Repo, tmp_path: Path
+) -> None:
+    _, handoff = go_handoff(tmp_path / "h", go_repo(repo, ASSERTION_STUB))
+    report = prove(
+        handoff, tmp_path / "scratch", Scripted("go_without_v", "go_init_exit_in_the_middle")
+    )
+    line = {line.check: line for line in report.lines}["unit"]
+    assert line.classification is Kind.WRONG_REASON
+    assert line.exit_status == 0
+    assert "its test report is incomplete, so it fails" in line.reason
+    assert line.caution is not None
+    assert "its test report is incomplete" in line.caution
+    assert "PASS 2 times" in line.caution
+    assert "wrong_reason" in as_table(report)
+    shown = ProofDocument.model_validate_json(as_json(report))
+    cautions = {c.id: c.caution for task in shown.tasks for c in task.checks}
+    assert cautions["unit"] == line.caution
+    assert not report.proven
 
 
 def test_a_check_that_prints_a_note_of_its_own_gets_none_in_prove(

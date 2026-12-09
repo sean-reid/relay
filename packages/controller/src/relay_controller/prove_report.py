@@ -3,7 +3,7 @@
 import json
 from dataclasses import dataclass, field
 
-from relay_controller.prove_classify import Kind
+from relay_controller.prove_classify import Kind, clipped
 from relay_controller.prove_expected import Expectation
 from relay_domain.proof import (
     PROOF_SCHEMA_VERSION,
@@ -69,6 +69,13 @@ class Report:
         return all(line.ok for line in self.lines)
 
 
+def _caution(line: CheckLine) -> str | None:
+    """The line's own caution, or the warning that its test report is incomplete."""
+    if line.caution is not None or line.evidence is None:
+        return line.caution
+    return clipped(f"its test report is incomplete, {line.evidence}")
+
+
 def document(report: Report) -> ProofDocument:
     return ProofDocument(
         schema_version=PROOF_SCHEMA_VERSION,
@@ -94,7 +101,7 @@ def document(report: Report) -> ProofDocument:
                         exit_status=line.exit_status,
                         reason=line.reason,
                         seconds=line.seconds,
-                        caution=line.caution,
+                        caution=_caution(line),
                         advice=line.advice,
                         structure=line.structure,
                     )

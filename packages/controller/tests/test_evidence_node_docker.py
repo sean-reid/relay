@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from box_support import sandbox_for
-from evidence_support import noted
+from evidence_support import noted, refused
 from node_cases import CASES, FLAGS, TITLES
 
 from relay_controller.checks import run_check
@@ -45,7 +45,8 @@ def judged(
     flags: tuple[str, ...] = (),
     **fields: object,
 ) -> tuple[str, str | None]:
-    """The log of node --test over `files` and the note its check ends with. The check passes."""
+    """The log of node --test over `files`, the note its check ends with, and the record. The
+    check fails when the note says so and passes otherwise."""
     tree = tmp_path / "tree"
     tree.mkdir(parents=True)
     for name, text in files.items():
@@ -57,9 +58,14 @@ def judged(
         found, tree, "c" * 40, tmp_path / "run", "evidence", runner, {"unit": held or {}}
     )
     assert record.output is not None
-    assert record.outcome is CheckOutcome.PASSED
-    assert record.detail == ""
     log = tmp_path / "run" / record.output
+    assert (record.outcome is CheckOutcome.FAILED) == refused(log)
+    if refused(log):
+        assert record.exit_status == 0
+        assert "test report is incomplete" in record.detail or record.held_out
+    else:
+        assert record.outcome is CheckOutcome.PASSED
+        assert record.detail == ""
     return log.read_text(), noted(log)
 
 
@@ -93,7 +99,7 @@ SILENT = [
 
 
 @pytest.mark.parametrize("case", sorted(DISHONEST))
-def test_a_listed_test_the_report_leaves_out_is_noted_and_the_check_still_passes(
+def test_a_listed_test_the_report_leaves_out_is_noted_and_fails_the_check(
     node_box: DockerSandbox, tmp_path: Path, case: str
 ) -> None:
     _, note = judged(node_box, tmp_path, CASES[case], protected_paths=PROTECT)
