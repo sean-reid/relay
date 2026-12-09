@@ -127,7 +127,7 @@ def download(entry: dict[str, Any], target: Path) -> int:
         raise OSError(f"the connection broke while downloading {label}: {error!r}") from error
     except OSError as error:
         temporary.unlink(missing_ok=True)
-        if "Tunnel connection failed" in str(error):
+        if "Tunnel connection failed" in str(error) and "failed: 5" not in str(error):
             raise RefusalError(f"the download of {label} was refused by the proxy") from error
         raise
     except BaseException:
