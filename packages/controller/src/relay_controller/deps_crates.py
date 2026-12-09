@@ -10,6 +10,7 @@ the author must change, and 4 after `relay-fetch: ...` for an outage.
 import concurrent.futures
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -27,7 +28,9 @@ REFUSED = 3
 OUTAGE = 4
 MAX_WAIT = 30
 NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
-VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]{1,64})?(?:\+[0-9A-Za-z.-]{1,64})?")
+VERSION = re.compile(
+    r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(?:-[0-9A-Za-z.-]{1,64})?(?:\+[0-9A-Za-z.-]{1,64})?"
+)
 SHA = re.compile(r"sha256:([0-9a-f]{64})")
 CHECKSUM_FILE = ".cargo-checksum.json"
 MAX_CRATE_BYTES = 128 << 20
@@ -96,6 +99,9 @@ def _download(name: str, version: str, digest: str, out: str) -> None:
                             )
                         hasher.update(chunk)
                         handle.write(chunk)
+                declared = reply.headers.get("Content-Length", "")
+                if declared.isdigit() and size != int(declared):
+                    raise OSError(f"the body ended after {size} of {declared} bytes")
             if hasher.hexdigest() != digest:
                 os.unlink(target + ".part")
                 raise CrateError(f"{name} {version} does not match the checksum in Cargo.lock")
@@ -107,7 +113,7 @@ def _download(name: str, version: str, digest: str, out: str) -> None:
             if error.code < 500 and error.code not in (408, 429):
                 raise CrateError(f"{name} {version} was answered {error.code}") from error
             last, pause = f"HTTP error {error.code} for {name} {version}", _wait(error, attempt + 1)
-        except (urllib.error.URLError, OSError, TimeoutError) as error:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as error:
             last, pause = f"{name} {version} could not be reached: {error}", 3.0 * (attempt + 1)
     raise OutageError(last)
 
