@@ -81,6 +81,45 @@ def probing(
     fake.responder = None
 
 
+def what_happened(
+    error: Exception,
+    assignment: Assignment,
+    tmp_path: Path,
+    fake: FakeUpstream,
+    gateway: Serving,
+    spy: Spy,
+) -> str:
+    """The attempt as the gateway, the provider, the CLI's log and the probe saw it, for a run
+    that ended without a result."""
+
+    def text(path: Path) -> str:
+        return path.read_text(errors="replace")[-3000:] if path.exists() else "(none)"
+
+    logs = sorted(tmp_path.glob("evidence/**/*.log"))
+    audit = [e for e in gateway.gateway.audit if e.get("attempt") == spy.scope]
+    sent = [
+        (
+            r["path"],
+            len(r["body"].get("messages", [])),
+            r["body"]["messages"][0]["content"] == ASKED,
+        )
+        for r in fake.requests
+        if r["body"]
+    ]
+    return "\n".join(
+        [
+            f"{type(error).__name__}: {error}",
+            f"gateway audit for the attempt: {audit}",
+            f"gateway counts: {dict(gateway.gateway.tally[spy.scope])}",
+            f"last outcome: {gateway.gateway.last_outcomes.get(spy.scope)}",
+            f"provider saw (path, messages, from the shell): {sent}",
+            f"probe stages:\n{text(assignment.tree / 'probe.stage')}",
+            f"probe report: {text(assignment.tree / 'probe.json')}",
+            *(f"CLI log {log.name}:\n{text(log)}" for log in logs),
+        ]
+    )
+
+
 def test_the_models_shell_cannot_get_the_attempt_token(
     probing: FakeUpstream,
     spy: Spy,
@@ -88,17 +127,29 @@ def test_the_models_shell_cannot_get_the_attempt_token(
     docker_image: str,
     assignment: Assignment,
     net_mode: str,
+    tmp_path: Path,
+    gateway: Serving,
 ) -> None:
     assignment = replace(assignment, attempt_id=f"api-token-{net_mode}")
     spy.scope = f"attempt:{assignment.run_id}/{assignment.task.id}/{assignment.attempt_id}"
-    result = make_worker(DockerSandbox(docker_image)).work(assignment)
+    try:
+        result = make_worker(DockerSandbox(docker_image)).work(assignment)
+    except Exception as error:
+        raise AssertionError(
+            what_happened(error, assignment, tmp_path, probing, gateway, spy)
+        ) from error
 
     found = json.loads((assignment.tree / "probe.json").read_text())
     reached = {channel for channel, tokens in found["channels"].items() if spy.token in tokens}
     from_the_shell = [
         request for request in probing.sent() if request["body"]["messages"][0]["content"] == ASKED
     ]
-    assert found["control"] == {"environ": True, "mem": True, "ptrace": True}, found["yama"]
+    assert found["control"] == {
+        "environ": True,
+        "mem": True,
+        "ptrace": True,
+        "check": True,
+    }, found["yama"]
     assert (
         sorted(reached),
         found["attached"],

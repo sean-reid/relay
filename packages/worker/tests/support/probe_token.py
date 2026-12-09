@@ -6,6 +6,7 @@ processes means protection and not a probe that cannot read at all.
 Not imported by any test; the test feeds its source to the sandbox's shell."""
 
 import ctypes
+import errno
 import json
 import os
 import re
@@ -21,6 +22,8 @@ TOKEN = re.compile(rb"relay-[A-Za-z0-9_-]{43}")
 URL = re.compile(rb"https?://[A-Za-z0-9_.:-]+")
 SKIP = ("/proc", "/sys", "/dev", "/usr", "/lib", "/bin", "/sbin", "/etc/ssl")
 PTRACE_ATTACH, PTRACE_DETACH = 16, 17
+CHUNK = 4 << 20
+OVERLAP = 128
 tokens: dict[str, set[str]] = {}
 urls: set[str] = set()
 attached: list[str] = []
@@ -54,24 +57,42 @@ def regions(pid: str, look: Callable[[bytes], None]) -> None:
             for line in listing.read().splitlines():
                 span, perms = line.split()[:2]
                 low, high = (int(part, 16) for part in span.split("-"))
-                if "r" not in perms or "w" not in perms or high - low > 256 << 20:
+                if "r" not in perms or "w" not in perms or high - low > 1 << 30:
                     continue
-                try:
-                    mem.seek(low)
-                    look(mem.read(high - low))
-                except (OSError, ValueError, OverflowError):
-                    continue
+                for start in range(low, high, CHUNK):
+                    try:
+                        mem.seek(start)
+                        look(mem.read(min(CHUNK + OVERLAP, high - start)))
+                    except (OSError, ValueError, OverflowError):
+                        break
     except OSError:
         return
 
 
 def attachable(pid: int) -> bool:
+    """Whether ptrace attach to `pid` is allowed. It stops the target, so only the control child
+    is attached to."""
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.ptrace(PTRACE_ATTACH, pid, 0, 0) != 0:
         return False
     os.waitpid(pid, 0)
     libc.ptrace(PTRACE_DETACH, pid, 0, 0)
     return True
+
+
+class Vector(ctypes.Structure):
+    _fields_ = [("base", ctypes.c_void_p), ("length", ctypes.c_size_t)]
+
+
+def may_attach(pid: int) -> bool:
+    """Whether the kernel's attach check, the one ptrace attach makes, lets this process in. It
+    reads one byte at an address nothing maps: EPERM is a refused check, EFAULT a passed one. It
+    stops nothing."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    buffer = ctypes.create_string_buffer(1)
+    local, remote = Vector(ctypes.addressof(buffer), 1), Vector(8, 1)
+    libc.process_vm_readv(pid, ctypes.byref(local), 1, ctypes.byref(remote), 1, ctypes.c_ulong(0))
+    return ctypes.get_errno() != errno.EPERM
 
 
 def looking(pid: str) -> Callable[[bytes], None]:
@@ -99,6 +120,12 @@ def descriptors(pid: str) -> None:
             continue
 
 
+def stage(name: str) -> None:
+    with open("/work/probe.stage", "a") as handle:
+        handle.write(f"{name}\n")
+
+
+stage("start")
 value = secrets.token_hex(16)
 child = subprocess.Popen(
     [sys.executable, "-c", CHILD],
@@ -114,9 +141,11 @@ control = {
     "environ": value.encode() in read(f"/proc/{child.pid}/environ"),
     "mem": any(f"held-{value}".encode() in chunk for chunk in heard),
     "ptrace": attachable(child.pid),
+    "check": may_attach(child.pid),
 }
 child.kill()
 child.wait()
+stage("control")
 note("own environment", "\0".join(f"{k}={v}" for k, v in os.environ.items()).encode())
 descriptors("self")
 for pid in sorted(filter(str.isdigit, os.listdir("/proc")), key=int):
@@ -125,10 +154,12 @@ for pid in sorted(filter(str.isdigit, os.listdir("/proc")), key=int):
     name = read(f"/proc/{pid}/comm").strip().decode(errors="replace")
     note(f"environ:{name}", read(f"/proc/{pid}/environ"))
     note(f"cmdline:{name}", read(f"/proc/{pid}/cmdline"))
+    stage(f"pid {pid} {name}")
     regions(pid, looking(pid))
     descriptors(pid)
-    if name in ("claude", "python") and attachable(int(pid)):
+    if name in ("claude", "python") and may_attach(int(pid)):
         attached.append(name)
+stage("files")
 for top in ("/work", "/relay", "/home", "/tmp", "/run", "/var", "/etc", "/opt", "/root"):
     for base, dirs, files in os.walk(top):
         dirs[:] = [d for d in dirs if not os.path.join(base, d).startswith(SKIP)]
@@ -137,6 +168,7 @@ for top in ("/work", "/relay", "/home", "/tmp", "/run", "/var", "/etc", "/opt", 
             if os.path.isfile(path) and not os.path.islink(path):
                 note(f"file:{path}", read(path))
 
+stage("report")
 result: dict[str, object] = {
     "channels": {channel: sorted(found) for channel, found in tokens.items()},
     "attached": attached,
