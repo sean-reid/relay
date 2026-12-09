@@ -111,20 +111,33 @@ class ProviderHold:
         """An attempt ended because the provider was away, refused the key, or answered a 403."""
         self._suspect = True
 
+    def key_denied(self) -> bool:
+        """Whether the provider, asked now, refuses or denies the key itself. A key that does is
+        held at the next carry."""
+        if self._probe() not in (REFUSED, DENIED):
+            return False
+        self._suspect = True
+        return True
+
     def limited(self, kind: str) -> None:
         """An attempt ended because the provider said a spend limit is reached. The probe cannot
         see a limit, so the hold lasts five minutes and the next attempt asks again."""
         self._limit = kind
 
+    def answered(self) -> None:
+        """An attempt got an answer that was no fault, so a spend limit reached after this is a
+        new episode and its notice is told again."""
+        self._told -= {CAP_REASON, LIMIT_REASON}
+
     def __call__(self, run: RunRecord, now: datetime) -> Hold | None:
         if run.state is RunState.VERIFYING:
             return None
+        if self._until is not None and now < self._until:
+            self._limit = None
+            return Hold(self._reason, self._until)
         if self._limit is not None:
             self._reason, self._until, self._limit = REASONS[self._limit], now + LONGEST_WAIT, None
-            self._suspect, self._failures = False, 0
             self._announce(run.run_id, now)
-            return Hold(self._reason, self._until)
-        if self._until is not None and now < self._until:
             return Hold(self._reason, self._until)
         if not self._suspect:
             return None

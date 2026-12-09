@@ -502,6 +502,33 @@ def test_a_spend_limit_is_told_from_a_rate_limit_and_from_a_bad_request(
         assert proxy.gateway.limits[scope][1] == failing[2]
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        (403, "text/html", "<html><body>403 Forbidden</body></html>"),
+        (403, "application/json", '{"error": "blocked in your region"}'),
+        (403, "application/json", '{"type":"error","error":{"type":"api_error","message":"no"}}'),
+    ],
+)
+def test_a_403_that_is_not_the_providers_permission_error_stays_a_refused_key(
+    proxy: Harness, raw: tuple[int, str, str]
+) -> None:
+    binding, token = proxy.attempt()
+    scope = binding.attempt_scope
+    proxy.upstream.raw = raw
+    try:
+        proxy.post(token)
+        deadline = time.time() + 5
+        while scope not in proxy.gateway.last_outcomes and time.time() < deadline:
+            time.sleep(0.05)
+    finally:
+        proxy.upstream.raw = None
+    assert proxy.gateway.last_outcomes[scope] == "refused"
+    assert proxy.gateway.provider_faults[scope] == "refused"
+    assert scope not in proxy.gateway.denials
+    time.sleep(5.5)  # the router keeps the deployment out for five seconds after a 401
+
+
 def test_a_connection_failure_is_away_and_a_refused_key_outranks_it() -> None:
     import litellm
 
@@ -522,7 +549,7 @@ def test_a_connection_failure_is_away_and_a_refused_key_outranks_it() -> None:
                 httpx.Response(403, request=httpx.Request("POST", "http://x")),
             )
         )
-        is None
+        == "refused"
     )
     gateway = Gateway(catalog=load_catalog(), ledger=MemoryLedger({}), count_tokens=None)  # type: ignore[arg-type]
     gateway.fault("a", "away")

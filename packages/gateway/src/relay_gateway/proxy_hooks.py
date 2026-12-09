@@ -269,10 +269,10 @@ class RelayHooks(CustomLogger):
         model = self._models.get(request_id, "")
         if (limit := _spend_limit(error)) is not None:
             current().limited(binding.attempt_scope, *limit)
-        elif (fault := _provider_fault(error)) is not None:
-            current().fault(binding.attempt_scope, fault)
         elif (denial := _denial(error, model)) is not None:
             current().denied(binding.attempt_scope, denial)
+        elif (fault := _provider_fault(error)) is not None:
+            current().fault(binding.attempt_scope, fault)
         elif _balance_too_low(error):
             current().billing(binding.attempt_scope)
         else:
@@ -338,11 +338,11 @@ def _raw_message(kwargs: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _provider_fault(error: object) -> str | None:
-    """`refused` for a 401 from the provider, `away` for a connection failure, a timeout,
+    """`refused` for a 401 or a 403 that is not a `permission_error` envelope, `away` for a connection failure, a timeout,
     a 429 or a 5xx, and None for any other failure. A request is admitted and sent before it can
     fail here, so a 429 is the provider's; the gateway's own 429 is answered before admission."""
     status = getattr(error, "status_code", None)
-    if status == 401:
+    if status in (401, 403):
         return REFUSED
     if isinstance(status, int) and (status == 429 or status >= 500):
         return AWAY
@@ -382,10 +382,10 @@ def _denial(error: object, model: str) -> str | None:
     if getattr(error, "status_code", None) != 403:
         return None
     envelope = _provider_envelope(error)
-    said = "" if envelope is None else str(envelope["error"].get("message", ""))
-    return f"the provider denied the key access to {model or 'the requested model'}: {said or 'no reason given'}"[
-        :500
-    ]
+    if envelope is None or envelope["error"].get("type") != "permission_error":
+        return None
+    said = str(envelope["error"].get("message", "")) or "no reason given"
+    return f"the provider denied the key access to {model or 'the requested model'}: {said}"[:500]
 
 
 def _provider_envelope(error: object) -> dict[str, Any] | None:

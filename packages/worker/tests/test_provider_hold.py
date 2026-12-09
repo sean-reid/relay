@@ -363,7 +363,7 @@ def test_a_healthy_provider_is_never_probed(machine: Machine, three: tuple[str, 
     assert len(machine.clock.slept) == 20
 
 
-def _ending_badly_after(machine: Machine, *failing: Any) -> ScriptedSandbox:
+def _ending_badly_after(machine: Machine, *failing: Any, keep: bool = False) -> ScriptedSandbox:
     """A sandbox that asks the gateway once per entry, the provider failing as the entry says
     (None for answering), and then ends with an error and no result."""
 
@@ -374,7 +374,8 @@ def _ending_badly_after(machine: Machine, *failing: Any) -> ScriptedSandbox:
         for step in failing:
             machine.fake.failing = step() if callable(step) else step
             ask(base, call["env"]["RELAY_ATTEMPT_TOKEN"], 1000, assigned["model"])
-        machine.fake.failing = None
+        if not keep:
+            machine.fake.failing = None
         session = {"turns": 1, "subtype": "success", "is_error": True, "errors": ["failed"]}
         (out / "session.json").write_text(json.dumps(session))
         return 1
@@ -476,6 +477,7 @@ def test_a_hold_that_clears_and_a_denial_that_probes_clean_never_loop_over_sever
     assert said.count("loop: the provider answers again") == 5
 
 
+SPEND_CAP_KIND = "spend_cap"
 SPEND_CAP = (
     429,
     "rate_limit_error",
@@ -507,7 +509,7 @@ def test_a_spend_limit_holds_the_runs_with_its_own_notice_asks_again_and_lifts_w
 
     cycles(machine, 40, each, month_limit_usd=LIMIT)
     assert seen["heard"] == [reason]
-    assert 2 <= seen["worked"] <= 4
+    assert seen["worked"] == 3
     assert machine.fake.sent("/v1/models") == []
     assert len(machine.worked()) > seen["worked"]
     assert heard(machine) == [reason]
@@ -530,3 +532,73 @@ def test_an_attempt_that_met_the_spend_cap_is_cut_off_and_not_counted(
     tasks = [t for run in three for t in machine.store.tasks(run) if t.task_id == "api"]
     assert tasks
     assert TaskState.FAILED not in {t.state for t in tasks}
+
+
+def test_a_key_the_provider_denies_everywhere_ends_no_task_however_long_it_lasts(
+    machine: Machine, three: tuple[str, str, str]
+) -> None:
+    key_wide = (403, "permission_error", NO_PERMISSION)
+    machine.sandbox = _ending_badly_after(machine, key_wide, keep=True)
+    for _ in range(8):
+        machine.clock.jump(timedelta(hours=2))
+        machine.run(month_limit_usd=LIMIT)
+    tasks = [t for run in three for t in machine.store.tasks(run) if t.task_id == "api"]
+    assert tasks
+    assert TaskState.FAILED not in {t.state for t in tasks}
+    attempts = [a for run in three for a in machine.store.attempts(run, "api")]
+    assert len(attempts) >= 4
+    assert all(a.detail.startswith("the worker was cut off by an outage") for a in attempts)
+    assert all(NO_PERMISSION in a.detail for a in attempts)
+
+
+def test_a_spend_limit_reached_again_after_work_went_through_is_told_again(
+    machine: Machine, three: tuple[str, str, str]
+) -> None:
+    limit: list[Any] = [SPEND_CAP]
+    machine.sandbox = _ending_badly_after(machine, lambda: limit[0])
+    seen: dict[str, Any] = {}
+
+    def each(number: int) -> None:
+        if number == 14:
+            seen["first"] = heard(machine)
+            limit[0] = None
+            machine.clock.jump(timedelta(hours=2))
+        if number == 16:
+            seen["between"] = heard(machine)
+            seen["worked"] = len(machine.worked())
+            limit[0] = SPEND_CAP
+            machine.clock.jump(timedelta(hours=2))
+
+    cycles(machine, 50, each, month_limit_usd=LIMIT)
+    assert seen["first"] == [CAP_REASON]
+    assert seen["between"] == [CAP_REASON]
+    assert len(machine.worked()) > seen["worked"]
+    assert heard(machine) == [CAP_REASON, CAP_REASON]
+
+
+def test_a_limit_told_during_a_hold_neither_restarts_it_nor_drops_the_pending_probe(
+    run: RunRecord,
+) -> None:
+    provider, heard = Provider(), Heard()
+    hold = ProviderHold(heard, provider, lambda line: None)
+    hold.failed()
+    first = hold(run, T0)
+    assert first == Hold(AWAY_REASON, T0 + FIRST_WAIT)
+    hold.limited(SPEND_CAP_KIND)
+    assert hold(run, T0 + timedelta(seconds=5)) == first
+    provider.fault = None
+    asked = provider.asked
+    assert hold(run, first.until) is None
+    assert provider.asked == asked + 1
+
+
+def test_a_limit_does_not_drop_a_probe_that_is_waiting(run: RunRecord) -> None:
+    provider, heard = Provider(), Heard()
+    hold = ProviderHold(heard, provider, lambda line: None)
+    hold.failed()
+    hold.limited(SPEND_CAP_KIND)
+    limited = hold(run, T0)
+    assert limited == Hold(CAP_REASON, T0 + LONGEST_WAIT)
+    assert provider.asked == 0
+    assert hold(run, limited.until) == Hold(AWAY_REASON, limited.until + FIRST_WAIT)
+    assert provider.asked == 1

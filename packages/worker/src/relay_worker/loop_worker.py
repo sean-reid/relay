@@ -8,10 +8,11 @@ from pathlib import Path
 from relay_controller.crashes import is_network_outage
 from relay_controller.dockerio import SandboxError
 from relay_controller.environments import Sandboxes
+from relay_controller.scripted import ModelDeniedError, OutageError
 from relay_controller.worker import Assignment, AttemptHeldError
 from relay_domain.results import TaskResult
 from relay_gateway.admission import attempt_scope
-from relay_gateway.runtime import AWAY, DENIED, LIMITED, REFUSED
+from relay_gateway.runtime import ANSWERED, AWAY, DENIED, LIMITED, REFUSED
 from relay_gateway.serve import Serving
 from relay_store.evidence import EVIDENCE_DIRECTORY, EvidenceStore
 from relay_store.inputs import Inputs
@@ -30,7 +31,7 @@ class LoopWorker:
     when the month's limit refused a request of an attempt, whether the attempt then ends or
     returns the candidate it had handed in, and `provider_failed` when an
     attempt that produced no candidate met a provider that was away or refused the key, or the
-    network was. `provider_limited` is told the kind of spend limit an attempt reached. `docker_failed` is told when an attempt ends in a Docker error.
+    network was. `provider_limited` is told the kind of spend limit an attempt reached. `key_denied` says whether the provider now denies the key itself, which turns a model denial into an outage. `docker_failed` is told when an attempt ends in a Docker error.
     """
 
     isolated = True
@@ -51,6 +52,8 @@ class LoopWorker:
         month_closed: Callable[[str], None] = lambda month: None,
         provider_failed: Callable[[], None] = lambda: None,
         provider_limited: Callable[[str], None] = lambda kind: None,
+        key_denied: Callable[[], bool] = lambda: False,
+        provider_answered: Callable[[], None] = lambda: None,
         docker_failed: Callable[[], None] = lambda: None,
     ) -> None:
         self._records = records
@@ -66,6 +69,8 @@ class LoopWorker:
         self._month_closed = month_closed
         self._provider_failed = provider_failed
         self._provider_limited = provider_limited
+        self._key_denied = key_denied
+        self._provider_answered = provider_answered
         self._docker_failed = docker_failed
 
     def work(self, assignment: Assignment) -> TaskResult:
@@ -100,9 +105,15 @@ class LoopWorker:
             if is_network_outage(error):
                 self._provider_failed()
             self._note_provider(gateway, scope)
+            if isinstance(error, ModelDeniedError) and self._key_denied():
+                raise OutageError(
+                    f"the provider denies the key access to its API: {error}"
+                ) from error
             raise
         if result.candidate_commit is None:
             self._note_provider(gateway, scope)
+        elif gateway.provider_outcome(scope) == ANSWERED:
+            self._provider_answered()
         return result
 
     def _note_provider(self, gateway: Serving, scope: str) -> None:
@@ -112,3 +123,5 @@ class LoopWorker:
             limit := gateway.provider_limit(scope)
         ):
             self._provider_limited(limit[0])
+        elif gateway.provider_outcome(scope) == ANSWERED:
+            self._provider_answered()

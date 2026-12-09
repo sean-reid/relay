@@ -41,6 +41,7 @@ class FakeUpstream:
         self.responder: Responder | None = None
         self.failing: tuple[Any, ...] | None = None
         self.denied: dict[str, str] = {}
+        self.raw: tuple[int, str, str] | None = None
         self._serial = 0
         self.app = Starlette(
             routes=[
@@ -68,6 +69,9 @@ class FakeUpstream:
     def _failure(self, model: str = "") -> Response | None:
         """The error answer every route gives while `failing` holds a status and error type, and
         the 403 a request for a model in `denied` gets, with the message kept for that model."""
+        if self.raw is not None:
+            status, media_type, content = self.raw
+            return Response(content=content, status_code=status, media_type=media_type)
         if self.failing is None and model not in self.denied:
             return None
         if self.failing is None:
