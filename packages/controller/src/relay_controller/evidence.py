@@ -171,9 +171,7 @@ def incomplete(
             _unjudged(why, "the run that writes a junit file did not pass or was cut")
             return None
         note = evidence_pytest.incomplete(repeated, token)
-        if note is None or evidence_pytest.exited(text):
-            return None
-        return Finding(note, True)
+        return None if note is None else Finding(note, True)
     if found.runner is Runner.NODE_TEST:
         if not evidence_node.known(found.args):
             _unjudged(why, "an option changes what node --test prints")

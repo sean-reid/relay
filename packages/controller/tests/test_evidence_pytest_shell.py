@@ -1,6 +1,7 @@
 """The command with_junit builds, through the real sh with a small program standing in for pytest,
 and through the pytest of the dev environment."""
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -135,3 +136,45 @@ def test_pytest_is_the_program_only_when_it_is_certain(
 ) -> None:
     assert arguments(argv) == found
     assert (runs(definition(*argv)) == 2) is (found is not None)
+
+
+def test_the_tag_is_read_by_the_shell_alone_when_the_image_has_no_grep_or_head(
+    fake: str, tmp_path: Path
+) -> None:
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("sh", "mktemp", "rm", "cat"):
+        found = shutil.which(name, path=ENV["PATH"])
+        assert found is not None
+        (tools / name).symlink_to(found)
+    assert shutil.which("grep", path=str(tools)) is None
+    assert shutil.which("head", path=str(tools)) is None
+    for mode in ("write", "bare"):
+        done = subprocess.run(
+            ["/bin/sh", "-c", with_junit((fake,), TOKEN)[2], "sh", TOKEN, fake],
+            capture_output=True,
+            text=True,
+            env={"PATH": str(tools), "MODE": mode},
+        )
+        assert done.returncode == 0
+        assert done.stdout.splitlines()[-1] == f"{MARKER} {TOKEN} {TAG}"
+
+
+def test_a_file_with_no_trailing_newline_and_the_testsuite_after_other_tags_is_read(
+    tmp_path: Path,
+) -> None:
+    program = tmp_path / "pytest"
+    program.write_text(
+        '#!/bin/sh\nfor w in "$@"; do case $w in --junitxml=*) f=${w#--junitxml=};; esac; done\n'
+        'printf \'<?xml version="1.0"?><testsuites name="a"><testsuite name="x" errors="0" '
+        'failures="0" skipped="0" tests="3"><testcase/></testsuite></testsuites>\' > "$f"\n'
+    )
+    program.chmod(0o755)
+    done = subprocess.run(
+        with_junit((str(program),), TOKEN), capture_output=True, text=True, env=ENV
+    )
+    last = done.stdout.splitlines()[-1]
+    assert (
+        last
+        == f'{MARKER} {TOKEN} <testsuite name="x" errors="0" failures="0" skipped="0" tests="3">'
+    )

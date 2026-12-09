@@ -13,8 +13,10 @@ from collections.abc import Sequence
 
 MARKER = "relay-junit"
 SCRIPT = (
-    'n=$1; shift; f=$(mktemp) || exit $?; "$@" --junitxml="$f"; code=$?; '
-    'tag=$(grep -o "<testsuite [^>]*>" "$f" 2>/dev/null | head -n 1); echo; '
+    'n=$1; shift; f=$(mktemp) || exit $?; "$@" --junitxml="$f"; code=$?; tag=; '
+    'if [ -s "$f" ]; then while IFS= read -r line || [ -n "$line" ]; do '
+    'case $line in *"<testsuite "*) rest=${line#*"<testsuite "}; '
+    'tag="<testsuite ${rest%%>*}>"; break ;; esac; done < "$f"; fi; echo; '
     f'[ -n "$tag" ] && echo "{MARKER} $n $tag"; rm -f "$f"; exit $code'
 )
 PROGRAMS = ("pytest", "py.test")
@@ -24,7 +26,6 @@ UV_FLAGS = frozenset(
 )
 UV_VALUED = frozenset({"--with", "--extra", "--group", "--package", "--python", "-p"})
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-EXIT_BANNER = re.compile(r"^!+ _pytest\.outcomes\.Exit: .* !+$", re.MULTILINE)
 NO_SESSION = ("--version", "--help", "--markers")
 
 
@@ -75,12 +76,6 @@ def known(args: Sequence[str]) -> bool:
         elif "h" in word or "V" in word:
             return False
     return True
-
-
-def exited(text: str) -> bool:
-    """Whether the log shows the line pytest prints when `pytest.exit` ends the session, which
-    can come before any junit file is written."""
-    return EXIT_BANNER.search(ANSI.sub("", text).replace("\r", "")) is not None
 
 
 def nonce() -> str:

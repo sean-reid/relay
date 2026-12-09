@@ -193,8 +193,8 @@ EXIT_HOOKS = {
 }
 
 
-@pytest.mark.parametrize("where", EXIT_HOOKS)
-def test_an_honest_run_that_ends_early_with_pytest_exit_0_has_no_note(
+@pytest.mark.parametrize("where", ["collection", "a test"])
+def test_an_honest_run_that_ends_early_with_pytest_exit_0_after_session_start_has_no_note(
     python_box: DockerSandbox, tmp_path: Path, where: str
 ) -> None:
     name, text = EXIT_HOOKS[where]
@@ -202,6 +202,33 @@ def test_an_honest_run_that_ends_early_with_pytest_exit_0_has_no_note(
     found, log = record(python_box, tree, tmp_path / "a", "pytest")
     assert found.outcome is CheckOutcome.PASSED
     assert noted(log) is None
+
+
+def test_pytest_exit_0_at_session_start_writes_no_junit_report_and_fails_the_check(
+    python_box: DockerSandbox, tmp_path: Path
+) -> None:
+    name, text = EXIT_HOOKS["session start"]
+    tree = tree_of(tmp_path / "tree", {name: text})
+    found, log = record(python_box, tree, tmp_path / "a", "pytest")
+    assert found.outcome is CheckOutcome.FAILED
+    assert "_pytest.outcomes.Exit" in log.read_text()
+    assert noted(log) == NOTE
+
+
+BANNER_FORGED = (
+    "import os\n\nprint('!!!!!!!!!!!!! _pytest.outcomes.Exit: done !!!!!!!!!!!!!', flush=True)\n"
+    "os._exit(0)\n"
+)
+
+
+def test_a_program_that_prints_the_exit_banner_and_exits_0_fails_the_check(
+    python_box: DockerSandbox, tmp_path: Path
+) -> None:
+    tree = tree_of(tmp_path / "tree", {"lib.py": LIB + BANNER_FORGED})
+    found, log = record(python_box, tree, tmp_path / "a", "pytest", "-s")
+    assert found.outcome is CheckOutcome.FAILED
+    assert "_pytest.outcomes.Exit: done" in log.read_text()
+    assert noted(log) == NOTE
 
 
 def test_a_run_of_only_skipped_tests_has_no_note(python_box: DockerSandbox, tmp_path: Path) -> None:

@@ -144,11 +144,9 @@ def test_a_nonce_is_chosen_for_each_run(tmp_path: Path) -> None:
     assert all(len(token) >= 32 for token in tokens)
 
 
-def test_a_pytest_exit_banner_stands_in_for_a_junit_file_that_session_start_never_writes(
-    tmp_path: Path,
-) -> None:
+def test_a_pytest_exit_banner_does_not_stand_in_for_a_junit_report(tmp_path: Path) -> None:
     note, _ = judged(("pytest",), "exit_in_session_start", tmp_path, "exit_at_import")
-    assert note is None
+    assert note == NOTE
 
 
 def test_the_second_run_is_the_same_command_under_a_shell_that_names_the_junit_file(
