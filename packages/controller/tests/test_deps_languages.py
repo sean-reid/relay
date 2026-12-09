@@ -431,3 +431,40 @@ def test_a_nested_file_that_cannot_be_read_refuses_the_install_only_where_the_la
     with pytest.raises(DependencyError, match=r"not a regular file|over 8 MiB"):
         read_files(strict, source)
     assert [eco.name for eco in ECOSYSTEMS if eco.more_optional] == ["go"]
+
+
+VENDORED = b'[source.crates-io]\nreplace-with = "v"\n[source.v]\ndirectory = "vendor"\n'
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        b"[source",
+        b'[source.crates-io]\nreplace-with = "v"\n[source.v]\ndirectory = "/abs"\n',
+        b'[source.crates-io]\nreplace-with = "v"\n[source.v]\ndirectory = 3\n',
+        b"source = 1\n",
+        b"\xff\xfe",
+    ],
+    ids=["broken", "outside", "not text", "not a table", "not utf-8"],
+)
+def test_rust_says_nothing_about_a_configuration_it_cannot_read_and_does_not_raise(
+    config: bytes,
+) -> None:
+    rust = cases()["rust"]
+    files = {**rust.files, ".cargo/config.toml": config}
+    assert rust.ecosystem.why_not(files, lambda path: path == "vendor") == ""
+
+
+def test_rust_only_says_a_lock_was_set_aside_when_the_lock_was_the_reason() -> None:
+    rust = cases()["rust"]
+    committed = lambda path: path == "vendor"  # noqa: E731
+    files = {**rust.files, ".cargo/config.toml": VENDORED}
+    assert rust.ecosystem.choose(files, committed) is None
+    assert "replaces the crate sources" in rust.ecosystem.why_not(files, committed)
+    plain = {
+        **files,
+        "Cargo.lock": b'version = 4\n\n[[package]]\nname = "app"\nversion = "0.1.0"\n',
+    }
+    assert rust.ecosystem.choose(plain, committed) is None
+    assert rust.ecosystem.why_not(plain, committed) == ""
+    assert rust.ecosystem.why_not(rust.files, committed) == ""

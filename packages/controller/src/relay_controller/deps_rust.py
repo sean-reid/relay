@@ -391,12 +391,19 @@ def choose(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> Chos
 
 def why_not(files: Mapping[str, bytes], committed: Callable[[str], bool]) -> str:
     """One line on why a Cargo.lock that is committed is not installed from, or nothing."""
-    if "Cargo.lock" in files and _own_sources(files, committed):
-        return (
-            "Cargo.lock is not used, so its crates are not installed: the repository's cargo "
-            "configuration replaces the crate sources with a committed vendor directory"
-        )
-    return ""
+    if "Cargo.lock" not in files:
+        return ""
+    try:
+        opened = cargo_lock.opened(files["Cargo.lock"])
+        own = _own_sources(files, committed)
+    except (LockError, DependencyError):
+        return ""
+    if opened is None or not own:
+        return ""
+    return (
+        "Cargo.lock is not used, so its crates are not installed: the repository's cargo "
+        "configuration replaces the crate sources with a committed vendor directory"
+    )
 
 
 def resolve(chosen: Chosen, text: str) -> Resolved:
