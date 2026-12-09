@@ -507,14 +507,14 @@ def oversize(fetched: Path, total: int) -> str:
 NOTE = (
     "node_modules holds the {count} packages of the committed lock, dev dependencies included, "
     "installed before your attempt from the lock at the run's starting commit, from registry "
-    "tarballs checked against its integrity hashes. No install script or other package code ran. "
-    "You cannot add or change packages: changing package-lock.json or package.json in the tree "
-    "changes nothing installed. Each folder under node_modules links into a read-only copy; do "
-    "not write inside a package. Node 26.14.0 and Python 3.12 are on PATH; there is no compiler, "
-    "make, git, pandoc or network. The CI, NODE_OPTIONS and NPM_CONFIG_ variables are set; leave "
-    "them alone. The root filesystem is read-only. Write in the tree where your task allows, and "
-    "in /tmp (512 MB) and /home/sandbox (256 MB), which are discarded with the attempt. Memory is"
-    " limited to 2 GB. The tree has no .git."
+    "tarballs checked against its integrity hashes. No package code ran. You cannot add or change"
+    " packages: changing package-lock.json or package.json in the tree changes nothing installed."
+    " Packages are read-only links; do not write inside one. Locked commands run through npx and "
+    "npm scripts, not PATH. Node 26.14.0 and Python 3.12 are on PATH; there is no compiler, make,"
+    " git, pandoc or network. The CI and NPM_CONFIG_ variables are set; leave them alone. The "
+    "root filesystem is read-only. Write in the tree where your task allows, and in /tmp (512 MB)"
+    " and /home/sandbox (256 MB), which are discarded with the attempt. Memory is limited to 2 "
+    "GB. The tree has no .git."
 )
 
 

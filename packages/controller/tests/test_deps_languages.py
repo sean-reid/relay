@@ -468,3 +468,20 @@ def test_rust_only_says_a_lock_was_set_aside_when_the_lock_was_the_reason() -> N
     assert rust.ecosystem.choose(plain, committed) is None
     assert rust.ecosystem.why_not(plain, committed) == ""
     assert rust.ecosystem.why_not(rust.files, committed) == ""
+
+
+def test_each_note_keeps_the_fact_a_worker_needs_that_the_code_makes_true() -> None:
+    by_name = {eco.name: eco for eco in ECOSYSTEMS}
+    assert "default groups, no extras" in by_name["python"].note
+    chosen = by_name["python"].choose(cases()["python"].files, lambda path: False)
+    assert chosen is not None
+    assert chosen.export is not None
+    export = " ".join(chosen.export.argv)
+    assert "--all-extras" not in export
+    assert "--no-dev" not in export
+    assert "Locked commands run through npx and npm scripts, not PATH" in by_name["node"].note
+    assert by_name["node"].path_dirs == ()
+    assert "cgo is off" in by_name["go"].note
+    assert {**ENVIRONMENTS["go@1.27"].env, **by_name["go"].variables}["CGO_ENABLED"] == "0"
+    assert "Build scripts run in your builds" in by_name["rust"].note
+    assert by_name["rust"].path_dirs == ()

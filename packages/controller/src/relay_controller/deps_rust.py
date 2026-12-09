@@ -488,11 +488,11 @@ def oversize(fetched: Path, total: int) -> str:
 
 NOTE = (
     "Rust 1.100.1 (cargo, clippy, rustfmt), cc and Python 3.12 are on PATH; there is no make, "
-    "git, pandoc or network. Use cargo build and cargo test. The {count} crates of the committed "
-    "Cargo.lock are in a read-only vendor directory cargo reads in place of crates.io, downloaded"
-    " before your attempt from the lock and checked against their sha256. A build script that "
-    "needs a system library, cmake or a download fails. You cannot add or change crates: changing"
-    " Cargo.lock or a Cargo.toml in the tree changes nothing installed. The CARGO_ variables are "
+    "git, pandoc or network. The {count} crates of the committed Cargo.lock are in a read-only "
+    "vendor directory cargo reads in place of crates.io, downloaded before your attempt from the "
+    "lock and checked against their sha256. Build scripts run in your builds; one that needs a "
+    "system library, cmake or a download fails. You cannot add or change crates: changing "
+    "Cargo.lock or a Cargo.toml in the tree changes nothing installed. The CARGO_ variables are "
     "set; leave them alone. The root filesystem is read-only. Write in the tree where your task "
     "allows, and in /tmp (1 GB) and /home/sandbox (256 MB), which are discarded with the attempt;"
     " target goes in /tmp/target, not target/. Memory is limited to 3 GB. The tree has no .git."

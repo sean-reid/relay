@@ -583,10 +583,10 @@ NOTE = (
     "and checked against go.sum, with no package code run. go build, go test and go list work "
     "with GOFLAGS=-mod=readonly, GOPROXY=off and GOMODCACHE set; leave them alone. You cannot "
     "add, upgrade or remove modules: go get, go mod tidy and go mod download fail, and changing "
-    "go.mod or go.sum in the tree changes nothing installed. Go 1.27.4 is on PATH, and there is "
-    "no compiler, make, git, pandoc or network. The root filesystem is read-only. Write in the "
-    "tree where your task allows, and in /tmp (1 GB) and /home/sandbox (256 MB), which are "
-    "discarded with the attempt. Memory is limited to 3 GB. The tree has no .git."
+    "go.mod or go.sum in the tree changes nothing installed. Go 1.27.4 is on PATH, cgo is off; "
+    "there is no compiler, make, git, pandoc or network. The root filesystem is read-only. Write "
+    "in the tree where your task allows, and in /tmp (1 GB) and /home/sandbox (256 MB), which are"
+    " discarded with the attempt. Memory is limited to 3 GB. The tree has no .git."
 )
 
 GO = Ecosystem(
