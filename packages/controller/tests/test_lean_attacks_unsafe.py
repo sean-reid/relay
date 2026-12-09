@@ -36,17 +36,19 @@ def test_an_unsafe_constant_in_the_proof_is_refused(judge: Judge, tmp_path: Path
 
 
 SHARED_UNSAFE = "unsafe opaque helperX : True\n\ntheorem t : True := by\n  sorry\n"
+SHARED_PROOF = "unsafe opaque helperX : True\n\ntheorem t : True := trivial\n"
 
 
-def test_an_unsafe_opaque_the_trusted_file_also_has_is_refused_when_a_target_uses_it(
-    judge: Judge, tmp_path: Path
+def test_an_unsafe_opaque_both_files_state_is_in_neither_export_and_changes_nothing(
+    exports: Build, judge: Judge
 ) -> None:
-    """The trusted side states helperX as unsafe too, and the candidate's export has it with the
-    same name and a target's proof uses it."""
-    refused = judge(SHARED_UNSAFE, helper_export(tmp_path, unsafe=True))
-    assert refused is not None
-    assert refused["declarations"] == "changed"
-    assert refused["kernel"] == "rejected"
+    """The exporter leaves an unsafe constant out, so the trusted side never holds one for a
+    target to share; the rule that refuses a shared one is covered on exports built by hand."""
+    export = exports(SHARED_UNSAFE, SHARED_PROOF)
+    assert "helperX" not in export.read_text(encoding="utf-8")
+    found = judge(SHARED_UNSAFE, export)
+    assert found is not None
+    assert found["declarations"] == "ok"
 
 
 def test_the_same_constant_without_the_unsafe_flag_passes(judge: Judge, tmp_path: Path) -> None:
