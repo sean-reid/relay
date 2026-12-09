@@ -185,6 +185,14 @@ def unpack(archive: str, name: str, version: str, digest: str, out: str) -> None
                 count += 1
                 if count > MAX_MEMBERS:
                     raise CrateError(f"{name} {version} has over {MAX_MEMBERS} entries")
+                if member.issparse():
+                    raise CrateError(f"{name} {version} has the sparse entry {member.name!r}")
+                try:
+                    member.name.encode("utf-8")
+                except UnicodeEncodeError:
+                    raise CrateError(
+                        f"{name} {version} has an entry whose name is not valid UTF-8"
+                    ) from None
                 if member.isdir():
                     rel = _clean(member.name, root)
                     kind = "d"

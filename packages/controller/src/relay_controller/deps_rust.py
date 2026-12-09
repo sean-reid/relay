@@ -322,7 +322,7 @@ def more(found: Mapping[str, bytes], tracked: Callable[[], Sequence[str]]) -> tu
         if is_literal(pattern):
             if pattern in directories:
                 chosen.add(pattern)
-            elif pattern in named and not any(matches(x, pattern) for x in left_out):
+            elif pattern in named:
                 raise DependencyError(
                     f"the workspace member {show(pattern)} has no Cargo.toml in the commit: "
                     "commit it, or take it out of the members"

@@ -621,9 +621,14 @@ def test_a_pattern_over_the_length_limit_is_refused_plainly() -> None:
         more(files(manifest=root), lambda: TRACKED)
 
 
-def test_literal_members_are_found_by_lookup_and_an_excluded_one_may_be_missing() -> None:
+def test_literal_members_are_found_by_lookup() -> None:
+    assert asked(b'[workspace]\nmembers = ["crates/a"]\n') == ("crates/a/Cargo.toml",)
+
+
+def test_a_missing_literal_member_is_refused_even_when_it_is_excluded_as_cargo_does() -> None:
     root = b'[workspace]\nmembers = ["crates/a", "gone"]\nexclude = ["gone"]\n'
-    assert asked(root) == ("crates/a/Cargo.toml",)
+    with pytest.raises(DependencyError, match=r"member gone has no Cargo\.toml"):
+        asked(root)
 
 
 def test_a_member_the_commit_does_not_track_is_refused_by_name() -> None:

@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import io
 import json
@@ -257,3 +258,38 @@ def test_a_malformed_list_line_is_refused(tmp_path: Path, line: str) -> None:
     listing.write_text(line + "\n")
     with pytest.raises((CrateError, ValueError)):
         deps_crates.read_list(str(listing))
+
+
+def test_an_entry_whose_name_is_not_valid_utf8_is_refused_with_the_crate_named(
+    tmp_path: Path,
+) -> None:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz", format=tarfile.GNU_FORMAT) as tar:
+        info = tarfile.TarInfo(f"{ROOT}/caf")
+        info.name = f"{ROOT}/caf\udce9"
+        info.size = 1
+        tar.addfile(info, io.BytesIO(b"x"))
+    with pytest.raises(
+        CrateError, match=r"demo 1\.0\.0 has an entry whose name is not valid UTF-8"
+    ):
+        attempt(tmp_path, buffer.getvalue())
+    assert not list((tmp_path / "vendor" / ROOT).rglob(".cargo-checksum.json"))
+
+
+def sparse_header(name: str, size: int) -> bytes:
+    """A GNU header of type S with an empty sparse map, as a hole-filled file is stored."""
+    info = tarfile.TarInfo(name)
+    info.size = size
+    raw = bytearray(info.tobuf(tarfile.GNU_FORMAT))
+    raw[156] = ord("S")
+    raw[148:156] = b" " * 8
+    raw[148:156] = f"{sum(raw):06o}\0 ".encode()
+    return bytes(raw)
+
+
+def test_a_sparse_entry_is_refused_with_the_crate_named(tmp_path: Path) -> None:
+    plain = tarfile.TarInfo(f"{ROOT}/Cargo.toml").tobuf(tarfile.GNU_FORMAT)
+    body = plain + sparse_header(f"{ROOT}/hole", 512) + bytes(512) + bytes(1024)
+    with pytest.raises(CrateError, match=r"demo 1\.0\.0 has the sparse entry"):
+        attempt(tmp_path, gzip.compress(body))
+    assert not (tmp_path / "vendor" / ROOT / "hole").exists()
