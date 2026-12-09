@@ -35,6 +35,20 @@ def test_an_unsafe_constant_in_the_proof_is_refused(judge: Judge, tmp_path: Path
     assert refused["kernel"] == "rejected"
 
 
+SHARED_UNSAFE = "unsafe opaque helperX : True\n\ntheorem t : True := by\n  sorry\n"
+
+
+def test_an_unsafe_opaque_the_trusted_file_also_has_is_refused_when_a_target_uses_it(
+    judge: Judge, tmp_path: Path
+) -> None:
+    """The trusted side states helperX as unsafe too, and the candidate's export has it with the
+    same name and a target's proof uses it."""
+    refused = judge(SHARED_UNSAFE, helper_export(tmp_path, unsafe=True))
+    assert refused is not None
+    assert refused["declarations"] == "changed"
+    assert refused["kernel"] == "rejected"
+
+
 def test_the_same_constant_without_the_unsafe_flag_passes(judge: Judge, tmp_path: Path) -> None:
     assert judge(TRIVIAL, helper_export(tmp_path, unsafe=False)) == OK
 
