@@ -96,8 +96,12 @@ class DigestStore(Protocol):
         """The valid entries of one run or of every run, and the chunk numbers held for each.
         Never raises: what cannot be read is reported as `failed`."""
 
-    def save(self, run_id: str, documents: list[str], extra: set[int]) -> None:
-        """Hold `documents` as the run's chunks 0, 1, ... and drop the chunk numbers in `extra`."""
+    def save(
+        self, run_id: str, documents: list[str], extra: set[int], stop: threading.Event
+    ) -> None:
+        """Hold `documents` as the run's chunks 0, 1, ... and drop the chunk numbers in `extra`.
+        `stop` is checked before every write; once it is set the save raises TimeoutError and
+        writes nothing more."""
 
     def flag(self, flags: Mapping[str, Mapping[tuple[str, str], bool]], until: float) -> None:
         """Set `x` on the entries that have none, from `flags` by run, then task and attempt id,
@@ -190,12 +194,18 @@ class DynamoDigests:
             if not start:
                 return
 
-    def save(self, run_id: str, documents: list[str], extra: set[int]) -> None:
+    def save(
+        self, run_id: str, documents: list[str], extra: set[int], stop: threading.Event
+    ) -> None:
         for number, text in enumerate(documents):
+            if stop.is_set():
+                raise TimeoutError
             item: Item = {"pk": s(PARTITION), "sk": s(sort_key(run_id, number)), "digest": s(text)}
             require_fits(item)
             self.client.put_item(TableName=self.table, Item=item)
         for number in sorted(extra):
+            if stop.is_set():
+                raise TimeoutError
             key = {"pk": s(PARTITION), "sk": s(sort_key(run_id, number))}
             self.client.delete_item(TableName=self.table, Key=key)
 
@@ -205,8 +215,15 @@ class DynamoDigests:
             _FLAGGERS.submit(context.copy().run, self._flag_run, run, flags[run], until)
             for run in sorted(flags)
         ]
+        errors: list[Exception] = []
         for job in jobs:
-            job.result()
+            try:
+                job.result()
+            except Exception as error:
+                LOG.warning("attempt flags were not filed for a run (%s)", type(error).__name__)
+                errors.append(error)
+        if errors:
+            raise errors[0]
 
     def _flag_run(self, run: str, flags: Mapping[tuple[str, str], bool], until: float) -> None:
         if time.monotonic() >= until:
@@ -386,7 +403,7 @@ class _Filing:
     def _save(self, run: str, documents: list[str], extra: set[int]) -> None:
         if self.closed.is_set():
             raise TimeoutError
-        self.digests.save(run, documents, extra)
+        self.digests.save(run, documents, extra, self.closed)
 
     def settle(self) -> None:
         """Wait for the writes started, at most WRITE_SECONDS from now, and log one line for those
