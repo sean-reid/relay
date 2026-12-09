@@ -7,6 +7,7 @@ from types import MappingProxyType
 from typing import Any
 
 from relay_controller.container import DockerSandbox, build_image, check_variables
+from relay_controller.deps_types import Installed
 from relay_controller.dockerio import IMAGES
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.manifest import RunManifest
@@ -73,35 +74,38 @@ GO_NOTE = (
     "missing one fails the build. GOFLAGS=-mod=vendor, GOPROXY=off, GOTOOLCHAIN=local, "
     "CGO_ENABLED=0, GOCACHE, GOPATH, GOTMPDIR and XDG_CONFIG_HOME are set; leave them alone. The "
     "root filesystem is read-only. You can write in the tree, where your task allows, and in "
-    "/tmp (512 MB) and /home/sandbox (256 MB), which start empty and are discarded when the "
+    "/tmp (1 GB) and /home/sandbox (256 MB), which start empty and are discarded when the "
     "attempt ends; the build cache goes in /tmp. Memory, counting what you put in /tmp and "
-    "home, is limited to 2 GB. The tree has no .git."
+    "home, is limited to 3 GB. The tree has no .git."
 )
 
 RUST_NOTE = (
     "Rust 1.100.1 (cargo, clippy, rustfmt), cc and Python 3.12 are on PATH; "
-    "there is no make, git or pandoc. Use cargo build and cargo test. There is "
-    "no network, and nothing can be installed or fetched: dependencies must already be in "
-    "vendor/, and a missing one fails the build. CARGO_HOME, CARGO_NET_OFFLINE, "
+    "there is no make, git or pandoc. Use cargo build and cargo test. No "
+    "network, and nothing can be installed or fetched: dependencies must already be in "
+    "the vendor directory the repository's .cargo/config.toml names. A crate whose build "
+    "script needs a system library, pkg-config, cmake or a download fails. CARGO_HOME, "
+    "CARGO_NET_OFFLINE, "
     "CARGO_TARGET_DIR, CARGO_INCREMENTAL and CARGO_BUILD_JOBS are set; leave them alone. The "
     "root filesystem is read-only. You can write in the tree, where your task allows, and in "
     "/tmp (1 GB) and /home/sandbox (256 MB), which start empty and are discarded when the "
     "attempt ends; target goes in /tmp/target, and building into target/ in the tree throws the "
-    "whole attempt away. Memory, counting what you put in /tmp and home, is limited to 3 GB. "
+    "whole attempt away. Memory, counting /tmp and home, is limited to 3 GB. "
     "The tree has no .git."
 )
 
 NODE_NOTE = (
     "Node 26.14.0 (node, npm, npx) and Python 3.12 are on PATH; there is no compiler, make, git "
-    "or pandoc. With a package-lock.json or npm-shrinkwrap.json, npm ci --offline --ignore-scripts installs node_modules "
-    "from the committed .npm-cache before your attempt and before each check, so no install "
-    "script has run; node_modules is discarded when the attempt ends, and committing it is "
-    "refused. There is no network. CI, NO_COLOR, NODE_OPTIONS, NPM_CONFIG_CACHE, "
-    "NPM_CONFIG_OFFLINE, NPM_CONFIG_IGNORE_SCRIPTS, NPM_CONFIG_UPDATE_NOTIFIER, NPM_CONFIG_FUND "
-    "and NPM_CONFIG_AUDIT are set; leave them alone. The root filesystem is read-only. You can "
-    "write in the tree, where your task allows, and in /tmp (512 MB) and /home/sandbox (256 MB), "
-    "which start empty and are discarded when the attempt ends. Memory, counting what you put in "
-    "/tmp and home, is limited to 2 GB. The tree has no .git."
+    "or pandoc. With a package-lock.json and a committed .npm-cache, npm ci --offline "
+    "--ignore-scripts installs node_modules from it before your attempt and before each check, "
+    "so no install script has run; without a cache the lock's packages are installed beforehand. "
+    "node_modules is discarded when the attempt ends, and committing it is refused. There is no "
+    "network. CI, NO_COLOR, NODE_OPTIONS, NPM_CONFIG_CACHE, NPM_CONFIG_OFFLINE, "
+    "NPM_CONFIG_IGNORE_SCRIPTS, NPM_CONFIG_UPDATE_NOTIFIER, NPM_CONFIG_FUND and NPM_CONFIG_AUDIT "
+    "are set; leave them alone. The root filesystem is read-only. You can write in the tree, "
+    "where your task allows, and in /tmp (512 MB) and /home/sandbox (256 MB), which start empty "
+    "and are discarded when the attempt ends. Memory, counting what you put in /tmp and home, is "
+    "limited to 2 GB. The tree has no .git."
 )
 
 NODE_SETUP = (
@@ -135,8 +139,8 @@ ENVIRONMENTS: dict[str, Environment] = {
         "go@1.27",
         IMAGES / "go",
         "relay-go",
-        "2g",
-        "512m",
+        "3g",
+        "1g",
         "256m",
         env={
             "GOFLAGS": "-mod=vendor",
@@ -216,8 +220,11 @@ def environment(name: str) -> Environment:
         raise UnknownEnvironmentError(f"there is no environment named {name}") from None
 
 
-def note_of(name: str) -> str:
-    """What the worker is told about environment `name`, or nothing for a name not in the table."""
+def note_of(name: str, installed: Installed | None = None) -> str:
+    """What the worker is told about environment `name`, or nothing for a name not in the table.
+    With dependencies installed, the note of their ecosystem, which says what is there."""
+    if installed is not None:
+        return installed.ecosystem.note.format(count=installed.count)
     spec = ENVIRONMENTS.get(name)
     return spec.note if spec else ""
 
@@ -258,10 +265,36 @@ class Sandboxes:
             )
         return self._built[name]  # type: ignore[no-any-return]
 
+    def bound(self, installed: Mapping[str, Installed]) -> "Sandboxes":
+        """These sandboxes with `installed` mounted where it names an environment."""
+        return BoundSandboxes(self, installed) if installed else self
+
     def ready(self, names: Iterable[str]) -> None:
         """Build the image of each environment now, so a run does not stop to build one."""
         for name in sorted(set(names)):
             self.get(name)
+
+
+class BoundSandboxes(Sandboxes):
+    """The sandboxes of `base`, each environment with the install `installed` names for it."""
+
+    def __init__(self, base: Sandboxes, installed: Mapping[str, Installed]) -> None:
+        for name, found in installed.items():
+            if name not in found.ecosystem.environments:
+                raise ValueError(
+                    f"the {found.ecosystem.name} install is for "
+                    f"{', '.join(sorted(found.ecosystem.environments))}, not for {name}"
+                )
+        self._base = base
+        self._installed = dict(installed)
+
+    def get(self, name: str) -> DockerSandbox:
+        sandbox = self._base.get(name)
+        found = self._installed.get(name)
+        return sandbox if found is None else sandbox.with_dependencies(found)
+
+    def bound(self, installed: Mapping[str, Installed]) -> "BoundSandboxes":
+        return BoundSandboxes(self._base, installed)
 
 
 def container_sandboxes(

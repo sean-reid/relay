@@ -5,5 +5,11 @@ RUN pip install --no-cache-dir pytest==9.2.0 claude-agent-sdk==0.2.189 \
     && mkdir /work \
     && chown sandbox:sandbox /work
 
+COPY pytest-requirements.txt uv-requirements.txt /opt/relay/
+
+RUN pip --no-cache-dir download --only-binary :all: --no-deps --require-hashes \
+        -r /opt/relay/pytest-requirements.txt -d /opt/relay/wheels \
+    && pip --no-cache-dir install --require-hashes -r /opt/relay/uv-requirements.txt
+
 USER sandbox
 WORKDIR /work

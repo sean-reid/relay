@@ -44,9 +44,12 @@ def test_every_environment_names_a_directory_with_a_dockerfile() -> None:
     assert all((item.image_dir / "Dockerfile").is_file() for item in ENVIRONMENTS.values())
 
 
-def test_the_python_tag_is_still_the_hash_of_its_dockerfile() -> None:
-    digest = hashlib.sha256(DOCKERFILE.read_bytes()).hexdigest()[:16]
-    assert image_tag() == f"relay-python:{digest}"
+def test_the_python_tag_is_still_the_hash_of_its_dockerfile_and_the_files_it_copies() -> None:
+    digest = hashlib.sha256(DOCKERFILE.read_bytes())
+    for name in ("pytest-requirements.txt", "uv-requirements.txt"):
+        digest.update(name.encode())
+        digest.update((DOCKERFILE.parent / name).read_bytes())
+    assert image_tag() == f"relay-python:{digest.hexdigest()[:16]}"
 
 
 def test_a_stray_file_beside_the_dockerfile_leaves_the_tag_alone(tmp_path: Path) -> None:
@@ -159,7 +162,7 @@ def test_the_generic_image_installs_its_tools_in_one_layer_and_drops_the_lists()
 def test_the_go_environment_has_its_own_image_and_makes_go_offline_and_confined() -> None:
     go = environment("go@1.27")
     assert go.image_dir == IMAGES / "go"
-    assert (go.memory, go.tmp_size, go.home_size) == ("2g", "512m", "256m")
+    assert (go.memory, go.tmp_size, go.home_size) == ("3g", "1g", "256m")
     assert dict(go.env) == {
         "GOFLAGS": "-mod=vendor",
         "GOPROXY": "off",
@@ -317,7 +320,7 @@ def test_every_environment_has_a_short_one_paragraph_note_without_control_charac
 ) -> None:
     note = environment(name).note
     assert note.strip() == note
-    assert 40 <= len(note.split()) <= 135
+    assert 40 <= len(note.split()) <= 140
     assert not CONTROL.search(note)
     assert note.isprintable()
 
@@ -340,8 +343,9 @@ def test_the_notes_say_where_the_tools_are_and_are_not() -> None:
     go = environment("go@1.27").note
     rust = environment("rust@1.100").note
     assert "cargo build" in rust
+    assert "Python 3.12" in rust
     assert "cargo test" in rust
-    assert "dependencies must already be in vendor/" in rust
+    assert "dependencies must already be in the vendor directory" in rust
     assert "target goes in /tmp/target" in rust
     assert "building into target/ in the tree throws the whole attempt away" in rust
     assert "pytest" not in rust

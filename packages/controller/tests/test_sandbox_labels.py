@@ -97,7 +97,7 @@ def test_the_sandbox_gives_its_gateway_the_labels(monkeypatch: pytest.MonkeyPatc
         raise StopError
 
     monkeypatch.setattr(container, "gateway", spy)
-    with pytest.raises(StopError), DockerSandbox("image", labels=LABELS)._network(5):
+    with pytest.raises(StopError), DockerSandbox("image", labels=LABELS).network(5):
         pass
     assert seen == [("image", LABELS)]
 

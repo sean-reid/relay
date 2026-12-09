@@ -1,7 +1,7 @@
 """Run acceptance checks in a container with no network."""
 
 import contextlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from relay_controller.check_result import (
@@ -14,6 +14,8 @@ from relay_controller.check_result import (
 )
 from relay_controller.checks import is_regular
 from relay_controller.container import DockerSandbox, SandboxError, SetupError, SetupOutageError
+from relay_controller.deps import prepare_for
+from relay_controller.deps_types import Installed, Prepare
 from relay_controller.environments import Sandboxes
 from relay_controller.lean_container import Decide, LeanContainers
 from relay_controller.lean_steps import Plan
@@ -29,6 +31,14 @@ class ContainerRunner:
         self._sandboxes = sandboxes if isinstance(sandboxes, Sandboxes) else Sandboxes(sandboxes)
 
     isolated = True
+
+    def bound(self, installed: Mapping[str, Installed]) -> "ContainerRunner":
+        """This runner with `installed` mounted in the environments they name."""
+        return ContainerRunner(self._sandboxes.bound(installed))
+
+    def prepare(self, root: Path, say: Callable[[str], None] = lambda text: None) -> Prepare:
+        """The installs of a source commit's lock, cached under `root`, in these sandboxes."""
+        return prepare_for(root, self._sandboxes, say)
 
     def lean(
         self,

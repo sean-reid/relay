@@ -13,6 +13,7 @@ from relay_controller.candidate_scan import CandidateScan
 from relay_controller.channels import Channel
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.damage import Damage, Kind, cancellable, damage_kind, reason_of
+from relay_controller.deps_types import Prepare
 from relay_controller.enduring import MAX_BACKOFF, backoff, notice_due, wake
 from relay_controller.heartbeat import Beacon, Heartbeat, boot_id
 from relay_controller.heartbeat_limits import CarryLimits
@@ -31,7 +32,7 @@ from relay_controller.loop_view import Viewer, reached_publishing
 from relay_controller.notices import Notice, Notifier
 from relay_controller.notifying import Telling
 from relay_controller.publisher import Done, Late, Outcome, Publisher, Retry, RetryAfter, Stuck
-from relay_controller.session import ControllerError
+from relay_controller.session import ControllerError, RetryError
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
 from relay_domain.control import Wanted
@@ -84,6 +85,7 @@ def run_loop(
     monotonic: Callable[[], float] = time.monotonic,
     on_beat: Callable[[Heartbeat], None] | None = None,
     release: str = "",
+    dependencies: Prepare | None = None,
 ) -> int:
     """Work the store's live runs until `stop()` is true, or for one cycle with `once`.
 
@@ -125,6 +127,7 @@ def run_loop(
             channel,
             on_beat,
             release,
+            dependencies,
         )
         idling = None if idle is None or once else Idling(idle, monotonic, say)
         while True:
@@ -186,7 +189,9 @@ class _Loop:
         channel: Channel | None = None,
         on_beat: Callable[[Heartbeat], None] | None = None,
         release: str = "",
+        dependencies: Prepare | None = None,
     ) -> None:
+        self.dependencies = dependencies
         self.backend = backend
         self.state = state
         self.make_worker = make_worker
@@ -493,6 +498,7 @@ class _Loop:
             notifier=self.notifier,
             pace=lambda _: True,
             control=self.backend.control,
+            dependencies=self.dependencies,
         )
         self.state.step_ok(run.run_id)
         moved = self._mark(run.run_id) != before
@@ -566,7 +572,12 @@ class _Loop:
             failures = self.state.step_failed(
                 control_key(run.run_id) if controlling else run.run_id, now
             )
-            what = CONTROL_REASON if controlling else f"{STEP_REASON} ({type(error).__name__})"
+            noticed = error.notice if isinstance(error, RetryError) else ""
+            what = (
+                CONTROL_REASON
+                if controlling
+                else noticed or f"{STEP_REASON} ({type(error).__name__})"
+            )
             text = f": {error}" if isinstance(error, ControllerError) else ""
             self.say(f"loop: run {run.run_id} failed {failures.count} times; {what}{text}")
             if notice_due(failures.count, 0):
