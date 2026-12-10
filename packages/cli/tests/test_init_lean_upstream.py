@@ -210,6 +210,40 @@ def test_a_file_under_a_root_only_the_toolchain_has_is_refused_as_a_shadow_too(
     ]
 
 
+def test_an_import_written_in_guillemets_is_the_module_it_names(
+    origin: Repo, tmp_path: Path
+) -> None:
+    repo = project(
+        origin,
+        {
+            "Lib/Defs.lean": DEFS,
+            "Lib/One.lean": ONE.replace("import Lib.Defs", "import «Lib».«Defs»"),
+        },
+    )
+    items = [proof_task("one", proof_file="Lib/One.lean", theorem="one")]
+    out, result = run_init(tmp_path, repo, tasks=items, checks=[CHECK_ANY])
+    assert result.problems == []
+    assert acceptance_of(out)["one-statement"]["upstream"] == [
+        {"module": "Lib.Defs", "path": "Lib/Defs.lean", "sha256": sha(DEFS)}
+    ]
+
+
+def test_a_module_name_with_a_letter_the_build_cannot_lay_out_is_refused_where_it_is_read(
+    origin: Repo, tmp_path: Path
+) -> None:
+    repo = project(
+        origin,
+        {
+            "Lib/Ä.lean": DEFS,
+            "Lib/One.lean": ONE.replace("Lib.Defs", "Lib.Ä"),
+        },
+    )
+    items = [proof_task("one", proof_file="Lib/One.lean", theorem="one")]
+    assert refused(tmp_path, repo, items) == [
+        "task one: Lib/One.lean line 1: an import names a module that is not a plain name"
+    ]
+
+
 def test_a_module_in_a_directory_the_build_keeps_is_refused(origin: Repo, tmp_path: Path) -> None:
     repo = project(
         origin,
@@ -243,8 +277,10 @@ def test_a_proof_file_that_imports_itself_is_refused(origin: Repo, tmp_path: Pat
     ]
 
 
-def test_a_quoted_module_name_is_refused_not_skipped(origin: Repo, tmp_path: Path) -> None:
-    repo = project(origin, {"Lib/One.lean": "import «Lib».Defs\n" + ONE.split("\n", 1)[1]})
+def test_a_quoted_module_name_that_is_not_plain_is_refused_not_skipped(
+    origin: Repo, tmp_path: Path
+) -> None:
+    repo = project(origin, {"Lib/One.lean": "import «Lib.x».Defs\n" + ONE.split("\n", 1)[1]})
     items = [proof_task("one", proof_file="Lib/One.lean", theorem="one")]
     assert refused(tmp_path, repo, items) == [
         "task one: Lib/One.lean line 1: an import names a module that is not a plain name"
@@ -309,15 +345,19 @@ def test_more_upstream_files_than_the_cap_are_refused(origin: Repo, tmp_path: Pa
         ("/- a /- nested -/ comment -/\nimport Lib.A\n", ["Lib.A"]),
         ("theorem x : True := trivial\nimport Lib.Late\n", []),
         ("", []),
+        ("import «Lib».A\nimport «Lib».«B»\nimport Lib.«C»\n", ["Lib.A", "Lib.B", "Lib.C"]),
     ],
 )
 def test_the_header_reader(source: str, expected: list[str]) -> None:
     assert header_imports(source) == expected
 
 
-def test_the_reader_stops_at_an_import_it_cannot_read() -> None:
+@pytest.mark.parametrize(
+    "name", ["«Lib A».B", "«Lib.A»", "«»", "«Lib", "Lib».A", "Lib.Ä", "Ä", "Libé.A", "Lib'.A", "Λ"]
+)
+def test_the_reader_stops_at_an_import_it_cannot_read(name: str) -> None:
     with pytest.raises(HeaderError, match="line 2: an import names a module that is not a plain"):
-        header_imports("import Lib.A\nimport «Lib».B\n")
+        header_imports(f"import Lib.A\nimport {name}\n")
 
 
 @pytest.mark.parametrize(

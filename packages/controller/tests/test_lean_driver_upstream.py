@@ -9,6 +9,7 @@ from lean_driver_support import driver as driver
 from lean_driver_support import give_targets
 
 from relay_controller import lean_steps
+from relay_domain.lean_imports import MODULE_PATTERN
 
 
 def write_list(driver: Any, modules: Any) -> None:
@@ -60,6 +61,10 @@ def test_a_list_of_distinct_module_names_is_read_in_order(driver: Any) -> None:
 def test_a_list_that_is_not_distinct_plain_module_names_is_refused(driver: Any, bad: Any) -> None:
     write_list(driver, bad)
     assert driver._modules() is None
+
+
+def test_the_driver_reads_a_module_name_by_the_rule_init_reads_it(driver: Any) -> None:
+    assert driver.MODULE.pattern == MODULE_PATTERN
 
 
 def test_a_list_that_is_not_json_is_refused(driver: Any) -> None:

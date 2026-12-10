@@ -248,6 +248,9 @@ def test_the_driver_refuses_a_project_module_named_under_a_library_root_instead_
     assert driver_status(sandbox, tmp_path, "Lib.Extra", "control") == 0
     assert driver_status(sandbox, tmp_path, "Mathlib.Extra", "mathlib") == 3
     assert driver_status(sandbox, tmp_path, "Init.Extra", "init") == 3
+    assert driver_status(sandbox, tmp_path, "LeanExport.Extra", "export") == 3
+    assert driver_status(sandbox, tmp_path, "Lib.Ä", "letter") == 3
+    assert driver_status(sandbox, tmp_path, "Lib.«Extra»", "guillemets") == 3
 
 
 @pytest.mark.lean_mathlib
