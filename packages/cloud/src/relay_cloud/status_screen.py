@@ -125,8 +125,8 @@ def _machine_says(found: Machine | Unread | None, now: datetime) -> tuple[str, b
     size = _size(found)
     if found.unread:
         return (
-            f"The machine is {found.state}.{size} Couldn't read when it was last heard from "
-            f"({found.unread}).",
+            f"The machine is {found.state}. Couldn't read when it was last heard from "
+            f"({found.unread}).{size}",
             True,
         )
     heard = (
@@ -134,7 +134,7 @@ def _machine_says(found: Machine | Unread | None, now: datetime) -> tuple[str, b
         if found.last
         else "It has not been heard from since it last started."
     )
-    return f"The machine is {found.state}.{size} {heard}", found.state == "terminated"
+    return f"The machine is {found.state}. {heard}{size}", found.state == "terminated"
 
 
 SAYS = {
