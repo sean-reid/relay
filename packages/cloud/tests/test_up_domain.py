@@ -110,7 +110,7 @@ def test_a_host_name_is_served_after_the_certificate_is_issued_and_the_second_ap
     assert aliases(moto) == [HOST]
 
     shown = run_without_terminal(asking, READ, command="status")
-    assert f"Needs a DNS record: CNAME {HOST} -> {target}" in shown.output
+    assert f"It should be CNAME {HOST} -> {target}" in shown.output
 
     moto.client("ec2").stop_instances(InstanceIds=[machine_id(moto)])
     drift(moto)

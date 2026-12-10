@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from relay_cloud import checkout, supervise
-from relay_cloud.errors import CloudError, Terminated
+from relay_cloud.errors import AliasInUseError, CloudError, Terminated
 from relay_cloud.standin import StandIn
 from relay_cloud.supervise import HALF_MADE
 
@@ -209,6 +209,12 @@ class Tofu:
             )
         tail = text.strip().splitlines()
         reasons = "; ".join(_errors(text)) or (tail[-1] if tail else "it printed nothing")
+        if mode == "make" and "CNAMEAlreadyExists" in text:
+            return AliasInUseError(
+                f"OpenTofu failed while {what}: {reasons}. Whatever it already created stays. "
+                f"{HALF_MADE} Point the CNAME for the host name at the dashboard's CloudFront "
+                "address, then run me again."
+            )
         if COLLISION.search(reasons):
             return CloudError(
                 f"OpenTofu stopped because something it was creating already exists: {reasons}. "

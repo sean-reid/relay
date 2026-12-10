@@ -11,11 +11,12 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_cloud import beat, plans, preview, prompts, settings
 from relay_cloud.aws import CERTIFICATE_REGION, Connection
-from relay_cloud.errors import CloudError
+from relay_cloud.errors import AliasInUseError, CloudError
 from relay_cloud.inventory import parse
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
 from relay_cloud.settings import Settings
+from relay_cloud.supervise import HALF_MADE
 
 FLAG = "--dashboard-domain"
 WAIT_SECONDS = 30 * 60
@@ -296,9 +297,35 @@ def _apply(
     plans.refuse_removals(found, replaceable(run))
     plans.refuse_unpublished(found)
     say(f"Applying the plan that {what}.")
-    runner.apply(out, what="applying the plan")
+    apply_naming_the_host(run, runner, out)
     run.layout.harden()
     return runner.outputs()
+
+
+def apply_naming_the_host(
+    run: Run, runner: Any, plan: Path, rerun: str = "uv run relay-cloud up"
+) -> None:
+    """Applies the plan. When CloudFront refuses the host name because its DNS record points at
+    another distribution, says which record to change."""
+    try:
+        runner.apply(plan, what="applying the plan")
+    except AliasInUseError as error:
+        domain = run.dashboard_domain
+        if not domain:
+            raise
+        try:
+            target = _output(runner.outputs(), "dashboard_cname_target")
+        except CloudError:
+            target = None
+        where = (
+            f"the dashboard's CloudFront address, {target}" if target else "the dashboard's address"
+        )
+        raise AliasInUseError(
+            f"CloudFront won't serve the dashboard on {domain} yet, because the DNS record for it "
+            f"still points at another CloudFront distribution. That is expected when {domain} "
+            f"served an earlier install. Change the CNAME for {domain} to {where}, then run `{rerun}` "
+            f"again. Whatever it already created stays. {HALF_MADE}"
+        ) from error
 
 
 def prepare_certificate(

@@ -8,3 +8,7 @@ class Terminated(BaseException):
 
 class CloudError(Exception):
     """A failure the owner can act on: the message says what happened and what to do next."""
+
+
+class AliasInUseError(CloudError):
+    """CloudFront refused a host name because a DNS record for it points at another distribution."""
