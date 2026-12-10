@@ -34,7 +34,7 @@ dev = [
   "boto3-stubs[dynamodb,s3]==1.44.15",
   "moto[server]==5.2.6",
 ]
-agent = ["claude-agent-sdk==0.2.189"]
+agent = ["claude-agent-sdk==0.2.190"]
 
 [tool.hatch.version]
 source = "regex"
