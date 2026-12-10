@@ -11,6 +11,7 @@ from relay_controller.container_checks import ContainerRunner
 from relay_controller.container_start import Finished
 from relay_controller.environments import Sandboxes
 from relay_controller.lean_checks import run_all_checks
+from relay_controller.lean_digest import THEOREM
 from relay_controller.lean_steps import Plan, shared_steps
 from relay_controller.sandbox_memory import MemoryLimit
 from relay_domain.acceptance import CheckDefinition
@@ -65,7 +66,9 @@ class FakeSandbox:
         if script.raises is not None:
             raise script.raises
         for name, data in script.writes.items():
-            (out / name).write_bytes(data)
+            asked = step == "verify" and THEOREM in files and data == GOOD.encode()
+            said = b"theorem=" + files[THEOREM].read_bytes() + b"\n" if asked else b""
+            (out / name).write_bytes(data + said)
         marker = "relay-phase candidate\n" if script.phase else ""
         log.write_bytes(f"{marker}relay-time {step} 1.0s\nsome {step} output\n".encode())
         return Finished(script.status, script.oom, script.image, limit=script.limit)

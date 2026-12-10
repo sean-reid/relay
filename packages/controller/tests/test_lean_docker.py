@@ -14,6 +14,7 @@ from relay_domain.acceptance import CheckOutcome
 pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
 
 P, F, N = CheckOutcome.PASSED, CheckOutcome.FAILED, CheckOutcome.NOT_RUN
+KILLED_FOR_MEMORY = "killed by the memory limit"
 ORDER = ("proof-builds", "proof-statement", "proof-axioms", "proof-kernel")
 
 
@@ -30,6 +31,7 @@ def verdicts(
     build_seconds: int | None = None,
     trusted: Path = TRUSTED,
     target: str = "trusted/EvenAdd.lean",
+    theorem: str = "even_add_even",
 ) -> list[tuple[CheckOutcome, str]]:
     tree = tmp_path / "tree"
     (tree / PROOF_FILE).parent.mkdir(parents=True)
@@ -38,7 +40,7 @@ def verdicts(
         item.model_copy(update={"target_sha256": hashlib.sha256(trusted.read_bytes()).hexdigest()})
         if item.target_sha256
         else item
-        for item in fixture_checks(build_seconds)
+        for item in fixture_checks(build_seconds, theorem=theorem)
     ]
     held = {"proof-statement": {target: trusted}}
     records = run_all_checks(checks, tree, "c" * 40, tmp_path / "run", "evidence", runner, held)
@@ -125,6 +127,7 @@ def test_a_trusted_file_that_declares_a_structure_accepts_an_honest_proof(
         candidate("structure_honest"),
         trusted=trusted,
         target="trusted/EvenAdd.lean",
+        theorem="pt_total",
     )
     assert found == HONEST
 
@@ -196,11 +199,14 @@ def test_a_candidate_that_allocates_without_end_is_killed_by_the_memory_limit(
 
 
 @pytest.mark.lean_mathlib
-def test_a_candidate_that_floods_its_output_leaves_a_bounded_log_and_a_timeout(
+def test_a_candidate_that_floods_its_output_is_refused_and_leaves_a_bounded_log(
     runner: ContainerRunner, tmp_path: Path
 ) -> None:
+    """Lean holds what an #eval prints in its own memory, so the build can reach the container's
+    memory limit before its time limit; either ends it, and nothing reaches the log."""
     found = verdicts(runner, tmp_path, candidate("output_flood"), build_seconds=60)
-    assert found[0] == (F, "proof-builds timed out after 60 seconds")
+    assert found[0] in [(F, "proof-builds timed out after 60 seconds"), (F, KILLED_FOR_MEMORY)]
+    assert found[1:] == [(N, "the build did not pass")] * 3
     assert run_log(tmp_path).stat().st_size < (17 << 20)
 
 
@@ -336,3 +342,38 @@ def test_a_candidate_that_fills_tmp_or_tampers_with_the_output_is_never_blamed_o
     outcomes = [outcome for outcome, _ in found]
     assert CheckOutcome.ENVIRONMENT_ERROR not in outcomes
     assert (outcomes != [P, P, P, P]) or not rejected
+
+
+SPACE_TRUSTED = "namespace Space\ntheorem even_add_even : (2 : Nat) = 2 := by\n  sorry\nend Space\n"
+SPACE_PROOF = "namespace Space\ntheorem even_add_even : (2 : Nat) = 2 := rfl\nend Space\n"
+
+
+def test_a_theorem_inside_a_namespace_is_found_by_its_full_name(
+    runner: ContainerRunner, tmp_path: Path
+) -> None:
+    trusted = tmp_path / "Space.lean"
+    trusted.write_text(SPACE_TRUSTED, encoding="utf-8")
+    found = verdicts(runner, tmp_path, SPACE_PROOF, trusted=trusted, theorem="Space.even_add_even")
+    assert found == HONEST
+
+
+def test_a_name_that_is_only_the_end_of_the_full_name_is_refused_by_the_controller(
+    runner: ContainerRunner, tmp_path: Path
+) -> None:
+    trusted = tmp_path / "Space.lean"
+    trusted.write_text(SPACE_TRUSTED, encoding="utf-8")
+    found = verdicts(runner, tmp_path, SPACE_PROOF, trusted=trusted, theorem="even_add_even")
+    assert found[0] == (P, "")
+    assert {outcome for outcome, _ in found[1:]} == {CheckOutcome.ENVIRONMENT_ERROR}
+    assert "found the theorem Space.even_add_even" in found[1][1]
+
+
+@pytest.mark.parametrize("theorem", ["not_there", "ven_add_even", "Other.even_add_even"])
+def test_a_named_theorem_the_trusted_file_does_not_leave_to_prove_is_an_image_fault(
+    runner: ContainerRunner, tmp_path: Path, theorem: str
+) -> None:
+    trusted = tmp_path / "Space.lean"
+    trusted.write_text(SPACE_TRUSTED, encoding="utf-8")
+    fault = (CheckOutcome.ENVIRONMENT_ERROR, "the trusted file is not usable")
+    found = verdicts(runner, tmp_path, SPACE_PROOF, trusted=trusted, theorem=theorem)
+    assert found == [(P, ""), fault, fault, fault]

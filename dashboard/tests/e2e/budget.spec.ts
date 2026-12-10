@@ -226,3 +226,24 @@ test("coming back to the budget shows the last figures while the refresh is in f
   release();
   await expect(hero).toContainText("$0.7118");
 });
+
+test("a reload draws the last figures before the API answers", async ({ page }, info) => {
+  await seedSpend();
+  await signIn(page, "/budget");
+  const hero = page.getByRole("region", { name: "Spent or held this month" });
+  await expect(hero).toContainText("$0.7118");
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(BUDGET, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.reload();
+  await expect(hero).toContainText("$0.7118");
+  await expect(page.getByText("Loading the budget")).toHaveCount(0);
+  await shot(page, info, "budget-reload-while-refreshing");
+  release();
+  await expect(hero).toContainText("$0.7118");
+});

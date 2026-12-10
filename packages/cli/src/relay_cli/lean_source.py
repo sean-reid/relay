@@ -91,11 +91,48 @@ def _internal(name: str) -> bool:
     return any(part.startswith("_") for part in name.split("."))
 
 
-def sorry_theorems(source: str) -> list[str]:
-    """The names of the public theorems of `source` that use `sorry`."""
-    found = []
+SCOPE = re.compile(
+    r"\A[ \t]*(?:(?:public|private|noncomputable|protected|meta)[ \t]+)*"
+    r"(namespace|section|end|mutual)\b[ \t]*(\S*)"
+)
+
+
+def _headers(source: str) -> list[tuple[str, str]]:
+    """Each public theorem of `source` that uses `sorry`, as the name its header writes and the
+    full name it has, which adds the namespaces it stands in."""
+    found: list[tuple[str, str]] = []
+    scopes: list[list[str]] = []
     for chunk in BOUNDARY.split(strip_comments(source)):
+        scope = SCOPE.match(chunk)
+        if scope is not None:
+            kind, name = scope.groups()
+            if kind == "end":
+                if scopes:
+                    scopes.pop()
+            else:
+                scopes.append(name.split(".") if kind == "namespace" and name else [])
+            continue
         header = HEADER.match(chunk)
         if header and SORRY.search(chunk) and not _internal(header.group(1)):
-            found.append(header.group(1))
+            written = header.group(1)
+            enclosing = [part for names in scopes for part in names]
+            found.append((written, ".".join([*enclosing, written])))
     return found
+
+
+def sorry_theorems(source: str) -> list[str]:
+    """The names of the public theorems of `source` that use `sorry`, as their headers write
+    them."""
+    return [written for written, _ in _headers(source)]
+
+
+def qualified_sorry_theorems(source: str) -> list[str]:
+    """The full names, namespaces included, of the public theorems of `source` that use `sorry`."""
+    return [full for _, full in _headers(source)]
+
+
+def theorem_matches(theorem: str, names: list[str]) -> list[str]:
+    """The full names among `names` that `theorem` names, by the driver's rule: its parts are the
+    last parts of the name."""
+    wanted = theorem.split(".")
+    return [name for name in names if name.split(".")[-len(wanted) :] == wanted]

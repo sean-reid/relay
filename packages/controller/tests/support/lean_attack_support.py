@@ -45,7 +45,7 @@ def attack_sandbox(lean_sandboxes: Sandboxes) -> DockerSandbox:
 
 @pytest.fixture(scope="module")
 def attack_plan() -> Plan:
-    found = shared_steps(fixture_checks())
+    found = shared_steps(fixture_checks(theorem=None))
     assert found is not None
     return replace(found, allowed_axioms=ALLOWED, build_seconds=300, verify_seconds=300)
 

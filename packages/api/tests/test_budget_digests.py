@@ -3,6 +3,7 @@
 import json
 import logging
 import random
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -226,7 +227,9 @@ class Throttled(DynamoDigests):
     def _items(self, run_id: str | None) -> Iterator[Any]:
         raise ClientError({"Error": {"Code": "ThrottlingException"}}, "Query")
 
-    def save(self, run_id: str, documents: list[str], extra: set[int]) -> None:
+    def save(
+        self, run_id: str, documents: list[str], extra: set[int], stop: threading.Event
+    ) -> None:
         raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException"}}, "PutItem")
 
 
@@ -259,7 +262,9 @@ def test_a_write_that_fails_is_logged_without_ids(
     runs = seed(cloud, 2)
 
     class FailingWrites(DynamoDigests):
-        def save(self, run_id: str, documents: list[str], extra: set[int]) -> None:
+        def save(
+            self, run_id: str, documents: list[str], extra: set[int], stop: threading.Event
+        ) -> None:
             raise ClientError({"Error": {"Code": "ThrottlingException"}}, "PutItem")
 
     broken = replace(

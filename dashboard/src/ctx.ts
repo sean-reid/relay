@@ -10,6 +10,8 @@ export interface Ctx {
   timers: Timers;
   now: () => number;
   email: string;
+  /** The API this dashboard talks to, which keeps what it saves apart from another API's. */
+  apiUrl: string;
   /** Tells the tab bar how many questions wait, or null when that is not known. */
   reportWaiting: (count: number | null) => void;
 }

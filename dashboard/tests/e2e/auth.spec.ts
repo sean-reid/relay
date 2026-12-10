@@ -151,3 +151,45 @@ test("the access token is refreshed before it expires", async ({ page }) => {
   await expect.poll(refreshes).toBeGreaterThan(before);
   await expect(page.getByRole("heading", { name: "Runs", level: 1 })).toBeVisible();
 });
+
+async function savedBudget(page: Parameters<typeof signIn>[0]): Promise<string[]> {
+  return page.evaluate(() =>
+    Object.keys(localStorage).filter((key) => key.startsWith("relay.memo.")),
+  );
+}
+
+async function openBudget(page: Parameters<typeof signIn>[0]): Promise<void> {
+  await signIn(page, "/budget");
+  await expect(page.getByRole("region", { name: "Spent or held this month" })).toBeVisible();
+  await expect.poll(() => savedBudget(page)).not.toEqual([]);
+}
+
+test("the budget saved on the device goes when the owner signs out", async ({ page }) => {
+  await openBudget(page);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByRole("heading", { name: "Sign in to relay" })).toBeVisible();
+  expect(await savedBudget(page)).toEqual([]);
+});
+
+test("the budget saved on the device goes when the session expires", async ({ page }) => {
+  await openBudget(page);
+  await page.evaluate(() => {
+    localStorage.setItem("relay.refresh", "revoked-or-unknown");
+  });
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Session ended" })).toBeVisible();
+  expect(await savedBudget(page)).toEqual([]);
+});
+
+test("the budget saved on the device goes when another tab signs out", async ({
+  page,
+  context,
+}) => {
+  await openBudget(page);
+  const other = await context.newPage();
+  await other.goto("/budget");
+  await expect(other.getByRole("region", { name: "Spent or held this month" })).toBeVisible();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(other.getByRole("heading", { name: "Signed out" })).toBeVisible();
+  expect(await savedBudget(other)).toEqual([]);
+});

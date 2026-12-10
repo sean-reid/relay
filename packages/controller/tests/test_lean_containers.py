@@ -199,6 +199,7 @@ def verify_with(script: Script, plan: Plan, trusted: Path, tmp_path: Path) -> An
         (Script(status=None), Ended.TIMED_OUT, None),
         (Script(status=4), Ended.TIMED_OUT, 4),
         (Script(status=3), Ended.BROKEN, 3),
+        (Script(status=7), Ended.BROKEN, 7),
         (Script(status=2), Ended.BROKEN, 2),
         (Script(status=126), Ended.BROKEN, 126),
         (Script(status=127), Ended.BROKEN, 127),
@@ -249,6 +250,22 @@ def test_a_verify_the_lowered_limit_killed_is_an_environment_error(
     assert {(v.outcome, v.detail) for v in found.values()} == {
         (CheckOutcome.ENVIRONMENT_ERROR, LOWERED.killed())
     }
+
+
+def test_a_checker_the_machine_killed_is_an_environment_fault_and_never_a_pass(
+    plan: Plan, trusted: Path, tmp_path: Path
+) -> None:
+    (step, verdict), _ = verify_with(Script(status=7), plan, trusted, tmp_path)
+    assert step.detail == "the proof checker was killed by the machine"
+    found = results(
+        [lean("lean_challenge", 700), lean("lean_recheck", 900)],
+        Step(Ended.PASSED, 0),
+        b"",
+        True,
+        step,
+        verdict,
+    )
+    assert {item.outcome for item in found.values()} == {CheckOutcome.ENVIRONMENT_ERROR}
 
 
 def test_a_verify_timeout_carries_its_limit_in_the_shared_wording(

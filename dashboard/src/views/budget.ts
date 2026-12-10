@@ -18,6 +18,7 @@ import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
 import { formatCount, formatSpend, relativeTime } from "../format.ts";
 import { memo } from "../memo.ts";
+import { checkKept, type Kept } from "../budget/kept.ts";
 import { Poller } from "../poll.ts";
 import { runPath } from "../router.ts";
 import { pageHeader } from "./chrome.ts";
@@ -156,16 +157,14 @@ function runTable(budget: Budget): HTMLElement {
   );
 }
 
-interface Kept {
-  budget: Budget;
-  at: number;
-}
-
-const lastBudget = memo<Kept>("budget");
+const lastBudget = memo<Kept>("budget", (saved, key) =>
+  checkKept(saved, key?.slice(key.lastIndexOf("\n") + 1) ?? "", Date.now()),
+);
 
 export function budgetScreen(ctx: Ctx): Screen {
+  const keyOf = (month: string): string => `${ctx.apiUrl}\n${month}`;
   const kept = (target: string | null): Kept | undefined =>
-    lastBudget.recall(ctx.email, target ?? currentMonth(ctx.now()));
+    lastBudget.recall(ctx.email, keyOf(target ?? currentMonth(ctx.now())));
   const first = kept(null);
   let budget: Budget | null = first?.budget ?? null;
   let month: string | null = null;
@@ -321,7 +320,7 @@ export function budgetScreen(ctx: Ctx): Screen {
         budget = fresh;
         error = null;
         updatedAt = ctx.now();
-        lastBudget.remember(ctx.email, { budget: fresh, at: updatedAt }, fresh.month);
+        lastBudget.remember(ctx.email, { budget: fresh, at: updatedAt }, keyOf(fresh.month));
       } catch (failure) {
         if (disposed) return;
         if (mine !== generation) continue;
