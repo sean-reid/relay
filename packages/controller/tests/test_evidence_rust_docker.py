@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from evidence_support import noted
+from evidence_support import noted, refused
 from rust_support import rust_box as rust_box
 from rust_support import toy_tree
 
@@ -98,16 +98,21 @@ def honest_tree(tmp_path: Path) -> Path:
     return tree
 
 
-def test_a_static_that_exits_0_before_the_harness_passes_and_the_stored_log_says_so(
+def test_a_static_that_exits_0_before_the_harness_fails_the_check_and_the_log_says_why(
     rust_box: DockerSandbox, tmp_path: Path
 ) -> None:
     tree = toy_tree(tmp_path / "tree")
     append(tree, "src/lib.rs", EXIT_BEFORE_THE_HARNESS)
     found, log = record(rust_box, tree, tmp_path / "a", "cargo", "test")
-    assert found.outcome is CheckOutcome.PASSED
+    assert found.outcome is CheckOutcome.FAILED
     assert found.exit_status == 0
-    assert found.detail == ""
+    assert found.detail == (
+        "check unit failed: its test report is incomplete, cargo test started 4 test binaries "
+        "and its output shows 3 test result lines; code it runs may have exited 0 before the "
+        "tests did"
+    )
     assert found.argv == ("cargo", "test")
+    assert refused(log)
     text = log.read_text()
     assert "Running unittests src/lib.rs" in text
     assert "test result: ok. 2 passed" not in text
@@ -173,7 +178,7 @@ def test_a_pinned_manifest_exempts_only_its_target_so_an_early_exit_elsewhere_is
     found, log = record(
         rust_box, tree, tmp_path / "a", "cargo", "test", protected_paths=["**/Cargo.toml"]
     )
-    assert found.outcome is CheckOutcome.PASSED
+    assert found.outcome is CheckOutcome.FAILED
     assert "custom harness ran" in log.read_text()
     note = noted(log)
     assert note is not None
@@ -232,20 +237,20 @@ def test_a_workspace_of_a_virtual_manifest_with_harness_off_targets(
         "--offline",
         protected_paths=["**/Cargo.toml"],
     )
-    assert found.outcome is CheckOutcome.PASSED
+    assert (found.outcome is CheckOutcome.FAILED) is dishonest
     text = log.read_text()
     assert "Running ../shared/quoted.rs" in text
     assert "Running tests/my-custom.rs" in text
     assert (noted(log) is not None) is dishonest
 
 
-def test_a_program_that_prints_a_result_line_and_exits_0_is_caught(
+def test_a_program_that_prints_a_result_line_and_exits_0_fails_the_check(
     rust_box: DockerSandbox, tmp_path: Path
 ) -> None:
     tree = toy_tree(tmp_path / "tree")
     append(tree, "src/lib.rs", FORGE_THEN_EXIT)
     found, log = record(rust_box, tree, tmp_path / "a", "cargo", "test")
-    assert found.outcome is CheckOutcome.PASSED
+    assert found.outcome is CheckOutcome.FAILED
     assert log.read_text().count("test result: ok.") == 4
     assert (
         noted(log) == "cargo test started 4 test binaries and its output shows 3 test result lines"

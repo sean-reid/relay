@@ -1,7 +1,9 @@
 """The report `go test` writes: every package that reports ok has its test binary's PASS."""
 
 import re
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
+
+from relay_domain.identifiers import glob_covers
 
 BOOLEANS = frozenset({"v", "short", "failfast", "cover", "benchmem", "trimpath"})
 VALUED = frozenset(
@@ -25,6 +27,19 @@ VALUED = frozenset(
 )
 OK_LINE = re.compile(r"^ok  \t(\S+)\t(?:\(cached\)|\d+(?:\.\d+)?s)", re.MULTILINE)
 PASS_LINE = re.compile(r"PASS$", re.MULTILINE)
+
+
+TEST_PROBES = tuple(
+    f"{directory}{name}_test.go"
+    for directory in ("", "a/", "a/b/c/d/")
+    for name in ("a", "m", "z", "A", "Z", "0", "9", "ab", "a_b", "ab.cd", "x" * 60)
+)
+
+
+def tests_protected(patterns: Iterable[str]) -> bool:
+    """Whether the protected patterns cover a `_test.go` file of any name at any depth, so the
+    task can add none."""
+    return any(all(glob_covers(pattern, probe) for probe in TEST_PROBES) for pattern in patterns)
 
 
 def verbose(args: Sequence[str]) -> bool | None:

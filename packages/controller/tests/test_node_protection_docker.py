@@ -427,14 +427,15 @@ def test_an_override_the_lockfile_does_not_follow_fails_the_setup_and_the_candid
 IN_PROCESS = "process.exit(0);\n"
 
 
-def test_code_under_src_that_ends_a_node_test_process_with_a_pass_is_the_limit_no_path_covers(
+def test_code_under_src_that_ends_a_node_test_process_fails_the_check_for_want_of_a_result(
     node_box: DockerSandbox, repo: Repo, tmp_path: Path
 ) -> None:
     def exit_first(tree: Path, box: DockerSandbox, scratch: Path) -> None:
         append(tree, "src/lib.ts", IN_PROCESS)
 
     ran = candidate(node_box, repo, tmp_path, Case(NODE_TEST, plain(COLOCATED), exit_first, ()))
-    assert ran.outcome is CheckOutcome.PASSED
+    assert ran.outcome is CheckOutcome.FAILED
+    assert "printed no result" in ran.detail
     assert ran.changed == ["src/lib.ts"]
     assert ran.problems == []
 

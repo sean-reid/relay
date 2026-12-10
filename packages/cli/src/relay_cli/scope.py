@@ -16,6 +16,7 @@ from relay_domain.hashing import manifest_hash
 from relay_domain.loading import explain, load_json, load_yaml
 from relay_domain.manifest import RunManifest, Task
 from relay_domain.proof import (
+    SCOPING_CAUTION_VERSION,
     SCOPING_FILE,
     SCOPING_MAX_BYTES,
     SCOPING_SCHEMA_VERSION,
@@ -25,6 +26,7 @@ from relay_domain.proof import (
     ScopedCheck,
     ScopedTask,
     ScopingRecord,
+    cautioned,
     coverage,
     held_out_digests,
 )
@@ -212,13 +214,17 @@ def scope(
             result.notice = f"recording a handoff that is not proven; unproven tasks: {listing}"
     if result.problems:
         return result
+    tasks = tuple(_task(task, proof, per_task.get(task.id, chosen)) for task in manifest.tasks)
+    newer = any(
+        cautioned(check.classification, check.caution) for task in tasks for check in task.checks
+    )
     record = ScopingRecord(
-        schema_version=SCOPING_SCHEMA_VERSION,
+        schema_version=SCOPING_CAUTION_VERSION if newer else SCOPING_SCHEMA_VERSION,
         commit=proof.commit,
         acceptance_sha256=proof.acceptance_sha256,
         manifest_sha256=proof.manifest_sha256,
         proven=proof.proven,
-        tasks=tuple(_task(task, proof, per_task.get(task.id, chosen)) for task in manifest.tasks),
+        tasks=tasks,
     )
     data = (record.model_dump_json(indent=2) + "\n").encode()
     if len(data) > SCOPING_MAX_BYTES:

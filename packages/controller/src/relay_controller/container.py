@@ -2,6 +2,7 @@
 
 import contextlib
 import copy
+import dataclasses
 import os
 import re
 import tempfile
@@ -27,6 +28,7 @@ from relay_controller.dockerio import (
     remove,
 )
 from relay_controller.sandbox_labels import label_options
+from relay_controller.sandbox_memory import MEMORY_KILLED, MemoryLimit, limit_now, shown
 from relay_controller.sandbox_net import Gateway, bind_address, gateway
 from relay_controller.sandbox_tree import Limits, RefusedError
 from relay_domain.acceptance import UNMOUNTABLE
@@ -34,10 +36,12 @@ from relay_domain.acceptance import UNMOUNTABLE
 __all__ = [
     "DockerSandbox",
     "Finished",
+    "MemoryKilledError",
     "Mount",
     "RefusedError",
     "SandboxError",
     "SetupError",
+    "SetupLimitError",
     "SetupOutageError",
     "available",
     "bind_address",
@@ -67,6 +71,26 @@ NO_SPACE = re.compile(r"No space left on device|ENOSPC|nospc")
 
 class SetupError(SandboxError):
     """The environment's setup did not finish in a tree: what it reads is wrong, or the image is."""
+
+
+class MemoryKilledError(Exception):
+    """The container of an attempt was killed by the memory limit; `status` is its exit status,
+    and the text says which limit, and whether this machine lowered it."""
+
+    def __init__(self, status: int | None, finished: Finished) -> None:
+        limit = finished.limit
+        said = (
+            finished.killed()
+            if finished.lowered_kill or limit is None
+            else f"{MEMORY_KILLED} ({shown(limit.applied)})"
+        )
+        super().__init__(f"the agent was {said}")
+        self.status = status
+        self.lowered = finished.lowered_kill
+
+
+class SetupLimitError(SetupError):
+    """The setup was killed by a memory limit this machine had lowered: no fault of the tree."""
 
 
 class SetupOutageError(SetupError):
@@ -183,11 +207,16 @@ class DockerSandbox:
             return None
         return found if IMAGE_ID.fullmatch(found) else None
 
+    def _limit(self) -> MemoryLimit:
+        """The memory a container started now gets: the environment's figure, or what the machine
+        can give when that is less."""
+        return limit_now(self._memory, docker)
+
     def settings(self) -> dict[str, object]:
         """Every setting of this sandbox that changes what a container does or what is taken
         back from it. The image is named by the content id each container reports."""
         found: dict[str, object] = {
-            "memory": self._memory,
+            "memory": self._limit().option,
             "tmp_size": self._tmp_size,
             "home_size": self._home_size,
             "pids_limit": self._pids,
@@ -219,10 +248,10 @@ class DockerSandbox:
 
         Returns the exit status, or None when the timeout killed the container. Raises
         SandboxError when docker fails and RefusedError, with `tree` as it was, when the
-        container left something a tree may not hold. The tree is discardable after any
-        exception.
+        container left something a tree may not hold, and MemoryKilledError when the memory
+        limit killed the container. The tree is discardable after any exception.
         """
-        return self.run_finished(
+        finished = self.run_finished(
             argv,
             tree,
             env=env,
@@ -231,7 +260,10 @@ class DockerSandbox:
             gateway_port=gateway_port,
             timeout_seconds=timeout_seconds,
             log=log,
-        ).status
+        )
+        if finished.memory_killed:
+            raise MemoryKilledError(finished.status, finished)
+        return finished.status
 
     def run_finished(
         self,
@@ -307,8 +339,10 @@ class DockerSandbox:
             outage = True
             if finished.status is None:
                 why = f"timed out after {self._setup_seconds:g} seconds"
-            elif finished.oom_killed:
-                why = "killed by the memory limit"
+            elif finished.lowered_kill:
+                raise SetupLimitError(f"setup {finished.killed()}")
+            elif finished.memory_killed:
+                why = finished.killed()
             elif finished.status == KILLED:
                 why = "killed by signal 9"
             elif NO_SPACE.search(tail):
@@ -437,13 +471,19 @@ class DockerSandbox:
             nonlocal creating
             creating = True
 
+        limit = self._limit()
         try:
-            self._create(name, argv, mounts, env, network, scrub, asked)
+            self._create(name, argv, mounts, env, network, scrub, asked, limit)
             creating = False
             kept: dict[str, Any] = {"preface": preface} if preface else {}
             if watch is not None:
                 kept["watch"] = watch
-            return start(name, timeout_seconds, log, self._max_log, **kept)
+            finished = start(name, timeout_seconds, log, self._max_log, **kept)
+            return (
+                dataclasses.replace(finished, limit=limit)
+                if isinstance(finished, Finished)
+                else finished
+            )
         except BaseException as error:
             failure = error
             raise
@@ -459,7 +499,9 @@ class DockerSandbox:
         network: str,
         scrub: Sequence[str],
         asked: Callable[[], None] | None = None,
+        limit: MemoryLimit | None = None,
     ) -> None:
+        memory = (limit or self._limit()).option
         options = [
             *("--name", name),
             *label_options(self._labels),
@@ -467,7 +509,7 @@ class DockerSandbox:
             *("--network", network),
             *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
             *("--pids-limit", str(self._pids)),
-            *("--memory", self._memory, "--memory-swap", self._memory),
+            *("--memory", memory, "--memory-swap", memory),
             *("--read-only", "--init"),
             *("--tmpfs", f"/tmp:rw,nosuid,nodev,exec,mode=1777,size={self._tmp_size}"),
             *("--tmpfs", f"{HOME}:rw,nosuid,nodev,exec,mode=1777,size={self._home_size}"),

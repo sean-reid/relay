@@ -6,6 +6,7 @@ import pytest
 from check_support import definition
 
 from relay_controller.evidence import incomplete
+from relay_controller.evidence_go import tests_protected as protects_every_test_file
 from relay_controller.expected_go import test_main_can_leave_early as can_leave
 from relay_domain.environments import GO
 
@@ -152,3 +153,84 @@ def test_the_go_files_are_not_read_when_every_package_shows_a_pass(
 
     monkeypatch.setattr("relay_controller.evidence.early_exit_packages", boom)
     assert judge(tmp_path, tree, report(("a", True), ("c", True)), PROTECTED) is None
+
+
+def fatal(tmp_path: Path, tree: Path, text: str, protected: tuple[str, ...]) -> bool | None:
+    found = judge(tmp_path, tree, text, protected)
+    return None if found is None else getattr(found, "fatal", None)
+
+
+DEAD = report(("a", True), ("b", False))
+
+
+@pytest.mark.parametrize(
+    ("patterns", "protects"),
+    [
+        (("**/*_test.go",), True),
+        (("**/*.go",), True),
+        (("**",), True),
+        (("go.mod", "**/*_test.go"), True),
+        (("*_test.go",), False),
+        (("**/?_test.go",), False),
+        (("**/??_test.go",), False),
+        (("**/[a-z]*_test.go",), False),
+        (("pkg/**",), False),
+        (("**/api_test.go",), False),
+        (("**/[a-m]*_test.go",), False),
+        ((), False),
+    ],
+)
+def test_the_test_files_are_protected_only_when_a_pattern_covers_one_of_any_name_anywhere(
+    patterns: tuple[str, ...], protects: bool
+) -> None:
+    assert protects_every_test_file(patterns) is protects
+
+
+def test_a_dead_package_is_fatal_when_every_test_file_is_protected(tmp_path: Path) -> None:
+    tree = tree_with(tmp_path, RUNNING)
+    assert fatal(tmp_path, tree, DEAD, PROTECTED) is True
+
+
+def test_a_dead_package_is_fatal_beside_a_trusted_package_that_may_skip(tmp_path: Path) -> None:
+    tree = tree_with(tmp_path, SKIPPING)
+    text = report(("a", False), ("b", False), ("c", True))
+    assert fatal(tmp_path, tree, text, PROTECTED) is True
+
+
+def test_a_dead_package_only_warns_when_the_task_may_write_test_files(tmp_path: Path) -> None:
+    tree = tree_with(tmp_path, RUNNING)
+    assert fatal(tmp_path, tree, DEAD, ()) is False
+    assert fatal(tmp_path, tree, DEAD, ("a/**",)) is False
+
+
+def test_a_test_main_the_task_may_write_only_warns(tmp_path: Path) -> None:
+    tree = tree_with(tmp_path, SKIPPING)
+    assert fatal(tmp_path, tree, report(("a", False), ("c", True)), ()) is False
+
+
+def test_a_report_only_warns_when_the_module_is_unknown(tmp_path: Path) -> None:
+    tree = tree_with(tmp_path, RUNNING)
+    (tree / "go.work").write_text("go 1.22\n")
+    assert fatal(tmp_path, tree, DEAD, PROTECTED) is False
+
+
+def test_a_report_only_warns_when_a_test_file_cannot_be_read(tmp_path: Path) -> None:
+    tree = tree_with(tmp_path, RUNNING)
+    (tree / "a" / "odd_test.go").write_bytes(b"\xff\xfe package a\n")
+    assert fatal(tmp_path, tree, DEAD, PROTECTED) is False
+
+
+def test_a_report_only_warns_when_a_test_file_is_a_link(tmp_path: Path) -> None:
+    tree = tree_with(tmp_path, RUNNING)
+    (tree / "elsewhere.go").write_text("package a\n")
+    (tree / "a" / "linked_test.go").symlink_to(tree / "elsewhere.go")
+    assert fatal(tmp_path, tree, DEAD, PROTECTED) is False
+
+
+def test_a_report_only_warns_when_the_walk_passes_its_caps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = tree_with(tmp_path, RUNNING)
+    assert fatal(tmp_path, tree, DEAD, PROTECTED) is True
+    monkeypatch.setattr("relay_controller.expected_go.MAX_ENTRIES", 1)
+    assert fatal(tmp_path, tree, DEAD, PROTECTED) is False

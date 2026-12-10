@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from lean_support import lean
 
-from relay_controller import container
+from relay_controller import container, sandbox_memory
 from relay_controller.container_start import Finished
 from relay_controller.environments import Sandboxes
 from relay_controller.lean_container import LeanContainers
@@ -22,6 +22,8 @@ def created(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str]]:
     calls: list[list[str]] = []
 
     def docker(*args: str, check: bool = True, timeout: float | None = 120) -> str:
+        if args[0] == "info":
+            return str(64 << 30)
         if args[0] == "create":
             calls.append(list(args))
         return '["PATH=/usr/bin"]'
@@ -40,6 +42,7 @@ def created(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str]]:
         log.write_bytes(b"")
         return Finished(0)
 
+    monkeypatch.setattr(sandbox_memory, "MEMINFO", tmp_path / "no-meminfo")
     monkeypatch.setattr(container, "docker", docker)
     monkeypatch.setattr(container, "start", start)
     boxes = Sandboxes(build=lambda dockerfile, name, seconds: f"{name}:test")

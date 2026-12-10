@@ -39,6 +39,7 @@ from relay_cli.init_lean import (
     trusted_target,
     upstream_files,
 )
+from relay_cli.init_rust import manifest_protected
 from relay_cli.init_spec import (
     CODE_ROUTES,
     ESCALATION_MAX_ATTEMPTS,
@@ -253,15 +254,20 @@ def _protection(
             continue
         language = check_environment(spec, check.id)
         left_out: list[str] = []
+        notes: list[str] = []
+        derived: tuple[str, ...] = ()
         if language == GO:
             found[check.id] = go_protected(paths)
         elif language == RUST:
-            found[check.id] = rust_protected(paths, left_out)
+            defaults = rust_protected(paths, left_out)
+            derived = manifest_protected(repo, paths, left_out, notes, defaults)
+            found[check.id] = (*defaults, *derived)
         elif language == NODE:
             found[check.id] = typescript_protected(paths)
         elif check.held_out is not None or looks_python(paths):
             found[check.id] = default_protected(paths, left_out)
         if found.get(check.id):
+            warnings += _left_unprotected(spec, check.id, found, derived)
             used = ", ".join(found[check.id])
             warnings.append(f"check {check.id} gave no protected_paths, so init used {used}")
             warnings += [
@@ -269,6 +275,7 @@ def _protection(
                 "its name cannot stand as a pattern; list it in protected_paths to protect it"
                 for path in left_out
             ]
+            warnings += [f"check {check.id}: {note}" for note in notes]
             warnings += _blocked(spec, check.id, found[check.id])
             problems += _unwritable(spec, check.id, found[check.id])
     return found
@@ -395,6 +402,37 @@ def _blocked(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> li
 
 def _every_path_covered(writable: tuple[str, ...], protected: tuple[str, ...]) -> bool:
     return all(any(_covered(pin, pattern) for pin in protected) for pattern in writable)
+
+
+def _left_unprotected(
+    spec: HandoffSpec, check_id: str, found: dict[str, tuple[str, ...]], derived: tuple[str, ...]
+) -> list[str]:
+    """Drop from the check's defaults the paths init read from a manifest or cargo config that
+    cover every writable path of a task, since that task could write nothing, and say so. The task
+    may be changing that code on purpose; a protected_paths list in the spec replaces all the
+    defaults, the manifest ones included."""
+    if not derived:
+        return []
+    said: list[str] = []
+    for task in spec.tasks:
+        pinned = found[check_id]
+        if check_id not in task.check_ids or not task.writable:
+            continue
+        if not _every_path_covered(task.writable, pinned) or _every_path_covered(
+            task.writable, tuple(p for p in pinned if p not in derived)
+        ):
+            continue
+        dropped = [p for p in derived if any(_covered(p, path) for path in task.writable)]
+        found[check_id] = tuple(p for p in pinned if p not in dropped)
+        shared = [t.id for t in spec.tasks if check_id in t.check_ids and t.id != task.id]
+        also = f", and so for the tasks that share it ({', '.join(shared)})" if shared else ""
+        said.append(
+            f"task {task.id} may write only {', '.join(task.writable)}, inside "
+            f"{', '.join(dropped)} of check {check_id}, which init read from a manifest or a "
+            f"cargo config, so init left it unprotected for this check{also}; setting "
+            "protected_paths on the check replaces all the defaults, the manifest ones included"
+        )
+    return said
 
 
 def _unwritable(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> list[str]:

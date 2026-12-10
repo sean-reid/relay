@@ -3,6 +3,7 @@
 from enum import StrEnum
 from typing import NamedTuple
 
+from relay_controller.sandbox_memory import MEMORY_KILLED as MEMORY_KILLED
 from relay_domain.acceptance import CheckOutcome
 
 
@@ -44,7 +45,6 @@ def signalled_line(check_id: str, number: int) -> str:
     return f"{check_id} was stopped by signal {number}"
 
 
-MEMORY_KILLED = "killed by the memory limit"
 SANDBOX_FAILED = "the sandbox failed"
 
 

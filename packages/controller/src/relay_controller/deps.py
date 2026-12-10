@@ -36,6 +36,7 @@ from relay_controller.deps_types import (
 )
 from relay_controller.dockerio import SandboxError, docker
 from relay_controller.environments import Sandboxes
+from relay_controller.sandbox_memory import MEMORY_KILLED
 
 __all__ = ["Dependencies", "DependencyError", "DependencyOutageError", "Installed"]
 
@@ -214,8 +215,9 @@ class Dependencies:
 
     @staticmethod
     def _given_up(last: str, count: int) -> str:
+        verb = "hit the memory limit" if MEMORY_KILLED in last else "timed out"
         return (
-            f"{last}; the same install has timed out {count} times in a row, so it will not be "
+            f"{last}; the same install has {verb} {count} times in a row, so it will not be "
             "tried again until the lock changes"
         )
 

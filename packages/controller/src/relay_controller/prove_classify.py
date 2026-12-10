@@ -123,13 +123,21 @@ def classify(
         return _verdict(Kind.WRONG_REASON, definition, None, detail)
     status = executed.status
     if executed.outcome is CheckOutcome.PASSED:
+        if recorded is CheckOutcome.FAILED:
+            return _verdict(
+                Kind.WRONG_REASON,
+                definition,
+                status,
+                "it passed on its exit status, but its test report is incomplete, so it fails",
+                caution=clipped(detail),
+            )
         return _verdict(Kind.PASSES, definition, status, "passed on the pinned commit")
     if executed.fault is not None or executed.outcome is not CheckOutcome.FAILED:
         return _verdict(Kind.WRONG_REASON, definition, status, executed.detail)
     if recorded is CheckOutcome.ENVIRONMENT_ERROR:
         return _verdict(Kind.WRONG_REASON, definition, status, "the run could not be completed")
-    if executed.detail == MEMORY_KILLED:
-        return _verdict(Kind.WRONG_REASON, definition, status, MEMORY_KILLED)
+    if executed.detail.startswith(MEMORY_KILLED):
+        return _verdict(Kind.WRONG_REASON, definition, status, executed.detail)
     if (problem := _wrong_status(status)) is not None:
         return _verdict(Kind.WRONG_REASON, definition, status, problem)
     cargo = is_cargo(definition)

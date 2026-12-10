@@ -4,7 +4,7 @@ from collections.abc import Callable, Hashable, Sequence
 from datetime import datetime
 
 from relay_controller.check_result import is_sandbox_failure
-from relay_controller.crashes import crash_key, crash_rung, passed_over, quoted
+from relay_controller.crashes import LIMITED, crash_key, crash_rung, passed_over, quoted
 from relay_controller.kept import kept
 from relay_controller.notices import Notice
 from relay_controller.session import Session
@@ -14,7 +14,7 @@ from relay_domain.backoff import MAX_BACKOFF as MAX_BACKOFF
 from relay_domain.backoff import backoff as backoff
 from relay_domain.questions import Question
 from relay_domain.quoted import QUOTE_INTRO
-from relay_domain.states import FailureCategory, TaskState
+from relay_domain.states import AttemptState, FailureCategory, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.records import Records
 
@@ -38,10 +38,13 @@ def failed_for_infrastructure(record: TaskRecord, attempts: Sequence[AttemptReco
 
 def environment_error(attempt: AttemptRecord) -> bool:
     """Whether the attempt ended because a check could not run in its environment: an image or
-    driver fault, or a program the candidate does not own that is missing.
+    driver fault, or a program the candidate does not own that is missing, or the attempt's own
+    container was killed by a memory limit this machine had lowered.
 
     A check that the sandbox itself failed to run is the infrastructure's, so it does not count.
     """
+    if attempt.state is AttemptState.CRASHED and attempt.detail.startswith(LIMITED):
+        return True
     return attempt.failure_category is FailureCategory.INFRASTRUCTURE and any(
         check.outcome is CheckOutcome.ENVIRONMENT_ERROR and not is_sandbox_failure(check.detail)
         for check in attempt.checks
@@ -161,6 +164,9 @@ class Enduring(Session):
         """Retry the task after its worker crashed, or fail it when its latest attempts, as many
         as `max_infrastructure_retries` plus one, all ended in the same crash that no outage
         explains, or twice as many ended in any such crash."""
+        if rationale.startswith(LIMITED):
+            self._unfit(record, rationale)
+            return
         if self.enduring:
             attempts = self.records.attempts(self.run_id, record.task_id)
             if attempts and not passed_over(attempts[-1]) and self._bound_crashes(record, attempts):

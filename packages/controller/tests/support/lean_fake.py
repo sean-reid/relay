@@ -13,6 +13,7 @@ from relay_controller.environments import Sandboxes
 from relay_controller.lean_checks import run_all_checks
 from relay_controller.lean_digest import THEOREM
 from relay_controller.lean_steps import Plan, shared_steps
+from relay_controller.sandbox_memory import MemoryLimit
 from relay_domain.acceptance import CheckDefinition
 
 GOOD = "export=ok\nkind=ok\nstatement=ok\ndeclarations=ok\naxioms=ok\nkernel=ok\n"
@@ -28,6 +29,7 @@ class Script:
     raises: Exception | None = None
     phase: bool = False
     image: str | None = None
+    limit: MemoryLimit | None = None
 
 
 class FakeSandbox:
@@ -74,7 +76,7 @@ class FakeSandbox:
             (out / name).write_bytes(data + said)
         marker = "relay-phase candidate\n" if script.phase else ""
         log.write_bytes(f"{marker}relay-time {step} 1.0s\nsome {step} output\n".encode())
-        return Finished(script.status, script.oom, script.image)
+        return Finished(script.status, script.oom, script.image, limit=script.limit)
 
 
 EXPORT = {"proof.export": b'{"meta":{}}\n'}

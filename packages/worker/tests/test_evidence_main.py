@@ -17,21 +17,21 @@ COMMANDS = [
 
 
 @pytest.mark.parametrize(("program", "argv"), COMMANDS, ids=lambda item: str(item))
-def test_a_value_other_than_off_or_warn_exits_2_naming_the_variable(
+def test_a_value_other_than_off_warn_or_enforce_exits_2_naming_the_variable(
     program: str,
     argv: list[str],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("RELAY_EVIDENCE", "enforce")
+    monkeypatch.setenv("RELAY_EVIDENCE", "fail")
     monkeypatch.chdir(tmp_path)
     main = controller.main if program == "controller" else worker.main
     assert main(argv) == 2
-    assert "RELAY_EVIDENCE='enforce' is not one of off, warn" in capsys.readouterr().err
+    assert "RELAY_EVIDENCE='fail' is not one of off, warn, enforce" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("value", ["off", "warn", ""])
+@pytest.mark.parametrize("value", ["off", "warn", "enforce", ""])
 def test_a_valid_value_is_not_refused(
     value: str,
     monkeypatch: pytest.MonkeyPatch,

@@ -19,6 +19,7 @@ from relay_controller.prove import prove
 from relay_controller.prove_handoff import load_handoff
 from relay_controller.prove_report import LOCAL_NOTE
 from relay_controller.sandbox_labels import STORE, sandbox_labels
+from relay_controller.sandbox_memory import GIB, limit_for
 from repo_fixture import Repo
 
 
@@ -76,7 +77,7 @@ OUTCOMES = [
     pytest.param(Box(FAILS), "fails", id="a check that fails"),
     pytest.param(Box(Finished(0)), "passes", id="a check that passes"),
     pytest.param(Box(Finished(2)), "fails", id="a check that exits 2"),
-    pytest.param(Box(Finished(1, oom_killed=True)), "wrong_reason", id="a memory kill"),
+    pytest.param(Box(Finished(137, oom_killed=True)), "wrong_reason", id="a memory kill"),
     pytest.param(Box(Finished(137)), "wrong_reason", id="a kill by signal"),
     pytest.param(Box(Finished(127)), "wrong_reason", id="a program the shell cannot find"),
     pytest.param(Box(Finished(None)), "wrong_reason", id="a timeout"),
@@ -99,8 +100,15 @@ def test_only_a_check_that_fails_as_a_check_counts_as_failing(
 
 
 def test_a_memory_kill_says_so(repo: Repo, tmp_path: Path) -> None:
-    found = lines_of(repo, Box(Finished(1, oom_killed=True)), tmp_path)
+    found = lines_of(repo, Box(Finished(137, oom_killed=True)), tmp_path)
     assert {line["reason"] for line in found} == {MEMORY_KILLED}
+
+
+def test_a_memory_kill_by_a_lowered_limit_keeps_what_it_says(repo: Repo, tmp_path: Path) -> None:
+    limit = limit_for("10g", 8 * GIB)
+    found = lines_of(repo, Box(Finished(137, oom_killed=True, limit=limit)), tmp_path)
+    assert {line["kind"] for line in found} == {"wrong_reason"}
+    assert {line["reason"] for line in found} == {f"{MEMORY_KILLED}: {limit.line()}"}
 
 
 def test_a_build_that_fails_stops_prove_before_any_check(
