@@ -218,9 +218,9 @@ def _modules() -> list[str] | None:
     for module in found:
         if not isinstance(module, str) or not MODULE.fullmatch(module):
             return None
-        if module.split(".")[0] in RESERVED_ROOTS:
+        if module.split(".")[0].casefold() in {root.casefold() for root in RESERVED_ROOTS}:
             return None
-    if len(set(found)) != len(found):
+    if len({module.casefold() for module in found}) != len(found):
         return None
     libraries = _library_roots()
     return None if any(module.split(".")[0] in libraries for module in found) else found

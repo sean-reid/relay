@@ -361,6 +361,27 @@ def test_a_library_module_may_use_any_identifier_the_library_does(name: str) -> 
 def test_modules_that_differ_only_in_case_collide() -> None:
     assert case_collisions(["Lib.A", "Lib.B", "Lib.a"]) == [("Lib.A", "Lib.a")]
     assert case_collisions(["Lib.A", "Lib.A", "Lib.B"]) == []
+    assert case_collisions(["trusted.Target", "CAND.X", "Cand", "Trusted.Y"]) == [
+        ("Trusted", "trusted.Target"),
+        ("Cand", "CAND.X"),
+    ]
+
+
+@pytest.mark.parametrize(("root", "reserved"), [("trusted", "Trusted"), ("CAND", "Cand")])
+def test_a_module_under_a_reserved_root_in_other_letters_is_refused_by_init(
+    origin: Repo, tmp_path: Path, root: str, reserved: str
+) -> None:
+    repo = project(
+        origin,
+        {
+            f"{root}/X.lean": DEFS,
+            "Lib/One.lean": f"import {root}.X\n" + ONE.split("\n", 1)[1],
+        },
+    )
+    items = [proof_task("one", proof_file="Lib/One.lean", theorem="one")]
+    assert refused(tmp_path, repo, items) == [
+        f"task one: its upstream modules {reserved} and {root}.X differ only in case"
+    ]
 
 
 @pytest.mark.parametrize(
