@@ -142,6 +142,20 @@ def up_command(
             "flag I ask on a first install. Until it is live you can change or remove it; after that you can't yet."
         ),
     ] = None,
+    worker_instance_type: Annotated[
+        str | None,
+        typer.Option(
+            help="The worker's EC2 type, an arm64 Graviton type such as r7g.large. Without it a "
+            "first install uses t4g.large. To resize a worker that is there, use `update`."
+        ),
+    ] = None,
+    worker_volume_gb: Annotated[
+        str | None,
+        typer.Option(
+            help="The worker's data volume in GB, from 64 to 500. Without it a first install "
+            "uses 64. A volume can only grow, and `update` grows one that is there."
+        ),
+    ] = None,
 ) -> None:
     code = run_command(
         Options(
@@ -163,6 +177,8 @@ def up_command(
                 replace_github_app,
             ),
             dashboard_domain,
+            worker_instance_type,
+            worker_volume_gb,
         )
     )
     raise typer.Exit(code)

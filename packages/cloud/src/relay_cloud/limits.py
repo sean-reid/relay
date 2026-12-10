@@ -49,13 +49,20 @@ def _zones(ec2: Any, instance_type: str) -> list[str]:
     return sorted(z["ZoneName"] for z in open_zones if z["ZoneName"] in offered)
 
 
-def _vcpus(ec2: Any, types: list[str]) -> dict[str, int]:
-    found: dict[str, int] = {}
+def _described(ec2: Any, types: list[str]) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
     for start in range(0, len(types), 100):
-        reply = ec2.describe_instance_types(InstanceTypes=types[start : start + 100])
-        for item in reply["InstanceTypes"]:
-            found[item["InstanceType"]] = int(item["VCpuInfo"]["DefaultVCpus"])
+        found += ec2.describe_instance_types(InstanceTypes=types[start : start + 100])[
+            "InstanceTypes"
+        ]
     return found
+
+
+def _vcpus(ec2: Any, types: list[str]) -> dict[str, int]:
+    return {
+        item["InstanceType"]: int(item["VCpuInfo"]["DefaultVCpus"])
+        for item in _described(ec2, types)
+    }
 
 
 def _running(ec2: Any, sizes: dict[str, int]) -> int:
@@ -92,10 +99,23 @@ def check(connection: Connection, instance_type: str, kept_zone: str | None = No
     ec2 = connection.client("ec2")
     try:
         zones = _zones(ec2, instance_type)
-        sizes = _vcpus(ec2, [instance_type])
+        [described] = _described(ec2, [instance_type])
+        sizes = {instance_type: int(described["VCpuInfo"]["DefaultVCpus"])}
         used = _running(ec2, sizes)
-    except (ClientError, BotoCoreError) as error:
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == "InvalidInstanceType":
+            raise CloudError(
+                f"{instance_type} is not an instance type in {connection.region}. I changed "
+                "nothing. Pick one that is, such as t4g.large or r7g.large."
+            ) from None
         raise _denied("which zones offer the machine", error) from None
+    except BotoCoreError as error:
+        raise _denied("which zones offer the machine", error) from None
+    if described["ProcessorInfo"]["SupportedArchitectures"] != ["arm64"]:
+        raise CloudError(
+            f"{instance_type} does not run arm64, which the worker needs. I changed nothing. "
+            "Pick a Graviton type, such as t4g.large or r7g.large."
+        )
     where = kept_zone or (zones[0] if zones else None)
     if kept_zone and kept_zone not in zones:
         raise CloudError(

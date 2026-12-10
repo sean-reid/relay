@@ -101,6 +101,8 @@ def main(argv: list[str]) -> int:
         github_allow: str | None = None,
         replace_github_app: bool = False,
         dashboard_domain: str | None = None,
+        worker_instance_type: str | None = None,
+        worker_volume_gb: str | None = None,
     ) -> None:
         # Without the flag, the host name is empty unless RELAY_TEST_DASHBOARD_DOMAIN is "ask".
         asked = os.environ.get("RELAY_TEST_DASHBOARD_DOMAIN", "")
@@ -123,6 +125,8 @@ def main(argv: list[str]) -> int:
                 replace_github_app,
             ),
             dashboard_domain if dashboard_domain is not None else None if asked == "ask" else asked,
+            worker_instance_type,
+            worker_volume_gb,
         )
         stopped(lambda: run_command(options, stand_in()))
 

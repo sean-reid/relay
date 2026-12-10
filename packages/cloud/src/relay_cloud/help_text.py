@@ -21,6 +21,9 @@ _DETAILS = {
         "With --dashboard-domain it serves the dashboard on your own host name. It prints a DNS "
         "record for you to add, waits up to 30 minutes for AWS to issue the certificate, then "
         "prints a second record that points the host name at CloudFront.",
+        "A first install makes the worker a t4g.large with a 64 GB data volume. "
+        "--worker-instance-type and --worker-volume-gb choose another, and an install that "
+        "is there keeps its worker's size, which `update` changes.",
     ),
     "status": (
         "It changes nothing. Sign in with `agentctl login` first to see the worker and this "

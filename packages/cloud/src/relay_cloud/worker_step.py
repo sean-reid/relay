@@ -6,7 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from relay_cloud import beat, limits, provider_key, release, republish
+from relay_cloud import beat, limits, provider_key, release, republish, worker_size
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.prices import DATA_VOLUME_GB, INSTANCE_TYPE, Worker
@@ -24,6 +24,7 @@ class Chosen:
     head: str
     quota: Decimal | None = None
     in_use: int = 0
+    vcpus: int = 2
 
 
 def choose(
@@ -33,13 +34,17 @@ def choose(
     stored: Settings | None,
     platform_state: str | None,
     stand_in: StandIn | None,
+    given: worker_size.Given | None = None,
 ) -> Chosen:
-    """A worker the state already holds keeps its zone and release. For a new one, the commit
-    must be on the public repository's main and the account must have room, which is read here,
-    before anything is shown."""
+    """A worker the state already holds keeps its zone, release and size. For a new one, the
+    commit must be on the public repository's main and the account must have room for the
+    machine the flags or the stored answers ask for, which is read here, before anything is
+    shown."""
     head = release.head(root, environ)
     held = worker_of(platform_state) if platform_state is not None else {"zone": None}
     zone = held["zone"]
+    given = given or worker_size.Given()
+    kind, size = worker_size.settle(given, stored, held)
     if held.get("machine"):
         installed = stored.worker_release if stored else ""
         made = Worker(
@@ -48,6 +53,7 @@ def choose(
             held["instance_type"] or INSTANCE_TYPE,
             int(held["volume_gb"] or DATA_VOLUME_GB),
         )
+        _refuse_resize(made, given, kind, size)
         return Chosen(made, True, head)
     api = release.API
     if stand_in is not None:
@@ -55,15 +61,31 @@ def choose(
             raise CloudError("A stand-in needs a GitHub of its own.")
         api = stand_in.github
     release.require_on_main(head, api)
-    placement = limits.check(connection, INSTANCE_TYPE, kept_zone=zone)
-    size = int(held.get("volume_gb") or DATA_VOLUME_GB)
+    placement = limits.check(connection, kind, kept_zone=zone)
     return Chosen(
-        Worker(head, placement.zone, data_volume_gb=size),
+        Worker(head, placement.zone, kind, size),
         False,
         head,
         placement.quota,
         placement.in_use,
+        placement.vcpus,
     )
+
+
+def _refuse_resize(made: Worker, given: worker_size.Given, kind: str, size: int) -> None:
+    """`up` leaves a machine that is there alone, so a flag that asks for another size is
+    pointed at `update`, which resizes it while it is stopped."""
+    asked = []
+    if given.instance_type is not None and kind != made.instance_type:
+        asked.append(f"{worker_size.TYPE_FLAG} {kind}")
+    if given.volume_gb is not None and size != made.data_volume_gb:
+        asked.append(f"{worker_size.VOLUME_FLAG} {size}")
+    if asked:
+        raise CloudError(
+            f"The worker is already a {made.instance_type} with a {made.data_volume_gb} GB data "
+            f"volume, and `up` leaves its machine alone. I changed nothing. To resize it, run "
+            f"`uv run relay-cloud update {' '.join(asked)}`."
+        )
 
 
 def say_kept(chosen: Chosen) -> None:

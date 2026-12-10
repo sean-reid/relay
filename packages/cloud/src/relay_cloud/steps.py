@@ -30,6 +30,7 @@ from relay_cloud import (
     signals,
     stack_owner,
     tools,
+    worker_size,
     worker_step,
 )
 from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
@@ -55,6 +56,12 @@ class Options:
     replace_provider_key: bool = False
     app: github_step.AppOptions = field(default_factory=github_step.AppOptions)
     dashboard_domain: str | None = None
+    worker_instance_type: str | None = None
+    worker_volume_gb: str | None = None
+
+    @property
+    def size_given(self) -> worker_size.Given:
+        return worker_size.Given(self.worker_instance_type, self.worker_volume_gb)
 
 
 def _region(options: Options, environ: Mapping[str, str]) -> str:
@@ -135,6 +142,8 @@ def _apply_platform(
             and before.dashboard_domain == run.dashboard_domain
             and before.dashboard_domain_live
         ),
+        worker_instance_type=worker.instance_type if worker else "",
+        worker_data_volume_gb=worker.data_volume_gb if worker else 0,
     )
     if before != stored:
         settings.write(s3, run.bucket, stored)
@@ -388,6 +397,7 @@ def without_variable(environ: Mapping[str, str], name: str | None) -> dict[str, 
 
 def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], base: Path) -> int:
     refuse_endpoint_variables(given)
+    worker_size.validate(options.size_given)
     environ = without_variable(given, options.provider_key_env)
     plain = without_aws(environ)
     tools.require(plain)
@@ -416,7 +426,9 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     existing.refuse_if_not_ours(found, stored, platform_state, target)
     email, limit = _answers(options, stored)
     domain, live = domain_step.settle(options.dashboard_domain, stored, platform_state)
-    chosen = worker_step.choose(connection, root, plain, stored, platform_state, stand_in)
+    chosen = worker_step.choose(
+        connection, root, plain, stored, platform_state, stand_in, options.size_given
+    )
     secret, there = provider_key.obtain(
         connection.client("ssm"),
         variable=options.provider_key_env,
@@ -574,7 +586,13 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
                 env_line=_env_line(run, extra),
                 finish=unfinished,
                 worker=WorkerFacts(
-                    chosen.worker, chosen.kept, chosen.head, mode, chosen.quota, chosen.in_use
+                    chosen.worker,
+                    chosen.kept,
+                    chosen.head,
+                    mode,
+                    chosen.quota,
+                    chosen.in_use,
+                    chosen.vcpus,
                 ),
                 republish=api_stale,
                 dashboard_domain=domain,
