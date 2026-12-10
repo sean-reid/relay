@@ -773,7 +773,7 @@ PINNED_FUNCTIONS = (docker, module_path, held_landing)
 SOURCES_PINNED = {
     1: "97f934674ad61d0ce49306b84d11214cb78aee535739d8609984ffc14e2d0c79",
     2: "ebae8661427e951fba19e0a5e5e6942ff9bc57e358a69a4302e3cc40ebea7119",
-    3: "cbb5277f7fcd8a99b55b3b4b3b89647b9b4b438cc02018803efee8336c87c9f9",
+    3: "52a1b8f8ac031233fc9102b85d53ffde332f003ef806a20d9f6a1a88b7e7388d",
 }
 
 
@@ -806,3 +806,25 @@ def test_a_change_to_what_decides_a_verdict_comes_with_a_new_digest_format() -> 
         f"{found}. Only a change that cannot touch a verdict may keep the number, and then the "
         "existing hash is replaced; say why in the commit."
     )
+
+
+@pytest.mark.parametrize(
+    ("step", "name"),
+    [("trust", "Targets.json"), ("trust", "trusted-oleans"), ("build", "trusted-oleans")],
+)
+def test_a_file_a_step_was_given_that_is_derived_only_for_a_later_step_is_unaccounted(
+    step: str, name: str
+) -> None:
+    observed = Observed()
+    observed.mounted(step, [step], {}, 1, {name: Path(name)}, derived=lean_container.DERIVED[step])
+    assert observed.unaccounted
+
+
+@pytest.mark.parametrize(
+    ("step", "name"),
+    [("build", "Targets.json"), ("verify", "trusted-oleans"), ("verify", "proof.export")],
+)
+def test_a_file_derived_for_the_step_that_mounts_it_is_accounted(step: str, name: str) -> None:
+    observed = Observed()
+    observed.mounted(step, [step], {}, 1, {name: Path(name)}, derived=lean_container.DERIVED[step])
+    assert not observed.unaccounted

@@ -54,7 +54,7 @@ OLEANS = "trusted-oleans"
 TRUSTED_TARGETS = "targets.json"
 TRUSTED_OLEANS = "oleans"
 MAX_TARGETS_BYTES = 1 << 20
-DERIVED = (EXPORT, TARGETS, OLEANS)
+DERIVED = {"trust": (), "build": (TARGETS,), "verify": (EXPORT, TARGETS, OLEANS)}
 MAX_PROOF_BYTES = 1 << 20
 _OTHER_THEOREM = (
     "the verifier found the theorem {theorem}, which is not the one the challenge names"
@@ -401,7 +401,7 @@ class LeanContainers:
             ENVIRONMENT,
             plan.build_seconds,
             _build_files(prepared, ahead),
-            derived=DERIVED,
+            derived=DERIVED["build"],
         )
         ahead.ran("build", image)
         ahead.mounted(
@@ -410,7 +410,7 @@ class LeanContainers:
             ENVIRONMENT,
             plan.verify_seconds,
             _verify_files(prepared, prepared.root / EXPORT, ahead),
-            derived=DERIVED,
+            derived=DERIVED["verify"],
         )
         ahead.ran("verify", image)
         return self._digest(ahead, plan, definitions)
@@ -443,7 +443,7 @@ class LeanContainers:
         work.mkdir()
         out.mkdir()
         if observed is not None:
-            observed.mounted(name, argv, ENVIRONMENT, seconds, files, derived=DERIVED)
+            observed.mounted(name, argv, ENVIRONMENT, seconds, files, derived=DERIVED.get(name, ()))
         finished = self._sandbox.run_finished(
             argv,
             work,
@@ -486,22 +486,37 @@ class LeanContainers:
         step = _ended(finished, plan.verify_seconds, "trusted build")
         if step.ended is Ended.OUT_OF_MEMORY:
             step = _by_phase(step, False)
+        if step.ended is Ended.TIMED_OUT:
+            seconds = plan.verify_seconds
+            detail = f"the trusted build {limit_line(seconds)}"
+            step = Step(Ended.TIMED_OUT, step.status, detail, seconds=seconds)
+        if step.ended is Ended.PASSED:
+            try:
+                step = self._keep(prepared, out, step)
+            except OSError:
+                step = Step(Ended.BROKEN, step.status, "the trusted build's result was not kept")
+        if step.ended is not Ended.PASSED:
+            shutil.copyfile(trust_log, log)
+            return step
+        prepared.compiled = True
+        return None
+
+    def _keep(self, prepared: Prepared, out: Path, step: Step) -> Step:
+        """Move what the trust container left to where the other containers mount it, or say it
+        left no usable result."""
+        root = prepared.root
         targets, oleans = _regular(out, TRUSTED_TARGETS), out / TRUSTED_OLEANS
-        if step.ended is Ended.PASSED and (
+        if (
             targets is None
             or targets.stat().st_size > MAX_TARGETS_BYTES
             or oleans.is_symlink()
             or not oleans.is_dir()
         ):
-            step = Step(Ended.BROKEN, step.status, "the trusted build left no usable result")
-        if step.ended is not Ended.PASSED or targets is None:
-            shutil.copyfile(trust_log, log)
-            return step
+            return Step(Ended.BROKEN, step.status, "the trusted build left no usable result")
         shutil.copyfile(targets, root / TARGETS)
         shutil.rmtree(root / OLEANS, ignore_errors=True)
         oleans.replace(root / OLEANS)
-        prepared.compiled = True
-        return None
+        return step
 
     def build(
         self,
