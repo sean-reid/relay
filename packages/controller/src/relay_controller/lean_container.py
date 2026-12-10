@@ -41,6 +41,7 @@ from relay_controller.lean_steps import (
     parse_verdict,
     results,
 )
+from relay_controller.sandbox_memory import MEMORY_KILLED
 from relay_domain.acceptance import CheckAdapter, CheckDefinition
 from relay_domain.lean_imports import MAX_UPSTREAM_FILE_BYTES, MAX_UPSTREAM_TOTAL_BYTES
 
@@ -165,8 +166,10 @@ def _ended(finished: Finished, seconds: int, what: str) -> Step:
     status = finished.status
     if status is None or status == EXIT_BUDGET_SPENT:
         return Step(Ended.TIMED_OUT, status, limit_line(seconds), seconds=seconds)
-    if finished.oom_killed:
-        return Step(Ended.OUT_OF_MEMORY, status, "killed by the memory limit")
+    if finished.lowered_kill:
+        return Step(Ended.BROKEN, status, finished.killed())
+    if finished.memory_killed:
+        return Step(Ended.OUT_OF_MEMORY, status, finished.killed())
     if status == 0:
         return Step(Ended.PASSED, 0)
     if status == EXIT_TRUSTED_UNUSABLE:
@@ -189,9 +192,12 @@ def _candidate_phase(log: Path) -> bool:
 def _by_phase(step: Step, candidate_ran: bool) -> Step:
     """A build that ended abnormally: the candidate's end once its code ran, else the image's."""
     status = step.status
+    if step.ended is Ended.BROKEN and step.detail.startswith(MEMORY_KILLED):
+        return step
     if not candidate_ran:
         if step.ended is Ended.OUT_OF_MEMORY:
-            detail = "the build was killed by the memory limit before the proof compiled"
+            head, sep, tail = step.detail.partition(" (")
+            detail = f"the build was {head} before the proof compiled{sep}{tail}"
             return Step(Ended.BROKEN, status, detail)
         return step
     if step.ended is Ended.OUT_OF_MEMORY:

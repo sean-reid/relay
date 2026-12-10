@@ -1,5 +1,6 @@
 """The environments a task or check names: each selects a sandbox image and its limits."""
 
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -8,7 +9,8 @@ from typing import Any
 
 from relay_controller.container import DockerSandbox, build_image, check_variables
 from relay_controller.deps_types import Installed
-from relay_controller.dockerio import IMAGES
+from relay_controller.dockerio import IMAGES, docker
+from relay_controller.sandbox_memory import MemoryUnreadableError, limit_now, shown
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.manifest import RunManifest
 
@@ -220,13 +222,29 @@ def environment(name: str) -> Environment:
         raise UnknownEnvironmentError(f"there is no environment named {name}") from None
 
 
+FIGURE = re.compile(r"limited to \d+ GB")
+
+
 def note_of(name: str, installed: Installed | None = None) -> str:
     """What the worker is told about environment `name`, or nothing for a name not in the table.
-    With dependencies installed, the note of their ecosystem, which says what is there."""
-    if installed is not None:
-        return installed.ecosystem.note.format(count=installed.count)
+    With dependencies installed, the note of their ecosystem, which says what is there. The
+    memory it names is what a container gets on this machine."""
     spec = ENVIRONMENTS.get(name)
-    return spec.note if spec else ""
+    note = installed.ecosystem.note.format(count=installed.count) if installed is not None else ""
+    if installed is None:
+        note = spec.note if spec else ""
+    if spec is None:
+        return note
+    try:
+        limit = limit_now(spec.memory, docker)
+    except MemoryUnreadableError:
+        return note
+    if not limit.lowered:
+        return note
+    given, found = FIGURE.subn(f"limited to {shown(limit.applied)} here", note, count=1)
+    if not found:
+        raise ValueError(f"the note of environment {name} has no memory figure to replace")
+    return given
 
 
 _UNSET: Any = object()

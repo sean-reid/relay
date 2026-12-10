@@ -38,6 +38,11 @@ class WorkerCrashError(RuntimeError):
     pass
 
 
+class LimitLoweredError(WorkerCrashError):
+    """A worker's attempt was killed by a memory limit this machine had lowered: no fault of the
+    task, so it is counted with the environment errors and not with the crashes."""
+
+
 class OutageError(WorkerCrashError):
     """A worker's attempt ended because something it depends on was away or too slow, such as the
     model provider, and the same request goes through once it is back."""

@@ -37,6 +37,14 @@ class DependencyTimeoutError(DependencyOutageError):
     """A step of the install ran out of time."""
 
 
+class DependencyLimitError(DependencyTimeoutError):
+    """A step of the install was killed by a memory limit this machine had lowered. It is counted
+    with the timeouts, so the same install is given up after the same number of tries."""
+
+    def notice(self) -> str:
+        return f"the packages could not be installed: {self}; relay tries again"
+
+
 def guarded[T](what: str, call: Callable[[], T]) -> T:
     """`call()`, with any exception an ecosystem's code was not written to raise turned into a
     DependencyError that names `what`; the exception's type and text go to the log."""

@@ -12,9 +12,10 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from relay_controller.container import DockerSandbox
+from relay_controller.container import DockerSandbox, MemoryKilledError
 from relay_controller.environments import Sandboxes, sandbox_of
 from relay_controller.scripted import (
+    LimitLoweredError,
     ModelDeniedError,
     OutageError,
     ProviderRefusedError,
@@ -73,6 +74,10 @@ class RouteError(Exception):
 class AgentRunError(WorkerCrashError):
     """The agent's session ended in a way no result came out of. The result it wrote, and the
     commit made from it, raise their own errors."""
+
+
+class AgentLimitError(AgentRunError, LimitLoweredError):
+    """The agent's container was killed by a memory limit this machine had lowered."""
 
 
 class TimedOutError(AgentRunError):
@@ -373,16 +378,25 @@ class SdkWorker:
             if assignment.dependencies and isinstance(sandboxes, Sandboxes):
                 sandboxes = sandboxes.bound(assignment.dependencies)
             sandbox = sandbox_of(sandboxes, task.environment)
-            status = sandbox.run(
-                [*_runner(assignment), f"{IN_DIR}/agent_main.py"],
-                assignment.tree,
-                env={"RELAY_ATTEMPT_TOKEN": token},
-                files={"agent_main.py": AGENT_MAIN, "assignment.json": inbox / "assignment.json"},
-                out=out,
-                gateway_port=self._gateway.port,
-                timeout_seconds=self._timeout,
-                log=Path(facts["log"]),
-            )
+            try:
+                status = sandbox.run(
+                    [*_runner(assignment), f"{IN_DIR}/agent_main.py"],
+                    assignment.tree,
+                    env={"RELAY_ATTEMPT_TOKEN": token},
+                    files={
+                        "agent_main.py": AGENT_MAIN,
+                        "assignment.json": inbox / "assignment.json",
+                    },
+                    out=out,
+                    gateway_port=self._gateway.port,
+                    timeout_seconds=self._timeout,
+                    log=Path(facts["log"]),
+                )
+            except MemoryKilledError as killed:
+                facts |= {"exit_status": killed.status, "timed_out": False}
+                if killed.lowered:
+                    raise AgentLimitError(str(killed)) from killed
+                raise AgentRunError(str(killed)) from killed
             facts["exit_status"] = status
             facts["timed_out"] = status is None
             session = _session(out)
