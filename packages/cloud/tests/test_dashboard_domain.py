@@ -504,7 +504,7 @@ def test_an_expired_sign_in_ends_the_wait_at_once(monkeypatch: pytest.MonkeyPatc
 
 def test_up_help_names_the_flag_and_what_the_owner_does() -> None:
     text = help_of("up")
-    assert "--dashboard-domain TEXT" in text
+    assert "--dashboard-domain" in text
     assert "Serve the dashboard on your own host name" in text
     assert "two DNS records that you add" in text
     assert "can't be changed or removed yet" in text

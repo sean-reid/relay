@@ -124,6 +124,13 @@ class Moto:
                     lifecycle.beat(Beat(at=at, host=instance["InstanceId"], started_at=at, cycle=0))
                     self._beaten.add(mark)
 
+    def keep_certificates_pending(self) -> None:
+        """No certificate is issued until `issue_certificates`, as before the owner's DNS record."""
+        (self.control / "unissued").write_text("")
+
+    def issue_certificates(self) -> None:
+        (self.control / "unissued").unlink(missing_ok=True)
+
     def hold(self, action: str, spare_key: str = "") -> None:
         """Hold every call of service:Action until release, except the calls that carry the
         access key `spare_key`, which is how a second profile's calls go through."""

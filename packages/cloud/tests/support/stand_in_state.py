@@ -25,6 +25,7 @@ CONTROL_FILES = (
     "answer-",
     "unreadable",
     "dropparts",
+    "unissued",
 )
 STANDARD = "installed"
 _beaten: dict[str, set[tuple[str, str]]] = {}
