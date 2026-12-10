@@ -376,6 +376,20 @@ def test_a_directory_and_an_oversized_file_are_not_keys(tmp_path: Path, config: 
         read_key(config.key_file)
 
 
+def record_closes(monkeypatch: pytest.MonkeyPatch, opened: list[int]) -> list[int]:
+    """The descriptors in `opened` that os.close is called on, in order."""
+    closed: list[int] = []
+    real_close = os.close
+
+    def closing(descriptor: int) -> None:
+        if descriptor in opened:
+            closed.append(descriptor)
+        real_close(descriptor)
+
+    monkeypatch.setattr(os, "close", closing)
+    return closed
+
+
 def test_the_checks_read_the_descriptor_not_the_path(
     config: AppConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -399,12 +413,12 @@ def test_the_checks_read_the_descriptor_not_the_path(
         inspected.append(descriptor)
         return real_fstat(descriptor)
 
+    closed = record_closes(monkeypatch, opened)
     monkeypatch.setattr(os, "open", swapping)
     monkeypatch.setattr(os, "fstat", recording)
     assert read_key(config.key_file) == original
     assert inspected == opened
-    with pytest.raises(OSError, match="Bad file descriptor"):
-        real_fstat(opened[0])
+    assert closed == opened
 
 
 def test_the_descriptor_is_closed_when_a_check_refuses(
@@ -418,11 +432,12 @@ def test_the_descriptor_is_closed_when_a_check_refuses(
         opened.append(real_open(path, flags, *args))
         return opened[-1]
 
+    closed = record_closes(monkeypatch, opened)
     monkeypatch.setattr(os, "open", recording)
     with pytest.raises(PublishError, match="chmod 600"):
         read_key(config.key_file)
-    with pytest.raises(OSError, match="Bad file descriptor"):
-        os.fstat(opened[0])
+    assert len(opened) == 1
+    assert closed == opened
 
 
 def test_a_password_protected_key_is_refused_without_the_password(
