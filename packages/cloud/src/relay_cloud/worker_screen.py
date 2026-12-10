@@ -23,13 +23,13 @@ class WorkerFacts:
     key: str
     vcpu_quota: Decimal | None = None
     vcpus_in_use: int = 0
+    vcpus_needed: int = 2
 
 
 def _machine(facts: WorkerFacts) -> list[str]:
     worker = facts.worker
-    size = worker.instance_type + (
-        f" ({prices.SIZE})" if worker.instance_type == prices.INSTANCE_TYPE else ""
-    )
+    shape = prices.size(worker.instance_type)
+    size = worker.instance_type + (f" ({shape})" if shape else "")
     where = f"in {worker.zone}, with a {worker.data_volume_gb} GB data volume"
     if facts.kept:
         return [
@@ -44,7 +44,7 @@ def _machine(facts: WorkerFacts) -> list[str]:
     if facts.vcpu_quota is not None:
         lines.append(
             f"    Quota: this account allows {facts.vcpu_quota.normalize():f} vCPUs of standard instances here, "
-            f"{facts.vcpus_in_use} in use, and the machine needs 2."
+            f"{facts.vcpus_in_use} in use, and the machine needs {facts.vcpus_needed}."
         )
     return lines
 
@@ -94,23 +94,22 @@ def lines(facts: WorkerFacts, *, by_up: bool = True) -> list[str]:
 def cost(facts: WorkerFacts, plan: Plan, region: str) -> list[str]:
     alarms = sum(1 for t in plan.types.values() if t == ALARM)
     worker = facts.worker
-    awake = prices.awake_per_hour()
-    machine = prices.money(prices.INSTANCE_HOURLY)
-    known = worker.instance_type == prices.INSTANCE_TYPE
+    awake = prices.awake_per_hour(worker.instance_type)
+    machine = prices.hourly(worker.instance_type)
     out = [
         (
-            f"Worker, while awake: {prices.money(awake)} an hour ({machine} for the "
+            f"Worker, while awake: {prices.money(awake)} an hour ({prices.money(machine)} for the "
             f"{worker.instance_type}, {prices.money(prices.PUBLIC_IPV4_HOURLY)} for its public "
             f"IPv4 address), or {prices.money(awake * prices.HOURS_PER_MONTH)} for a month it "
             "never slept."
-            if known
-            else f"Worker, while awake: I do not know the price of a {worker.instance_type}."
+            if awake is not None and machine is not None
+            else f"Worker, while awake: price not known for {worker.instance_type}."
         ),
         f"Worker, while stopped: {prices.money(prices.stopped_per_month(worker.data_volume_gb))} a month for the "
         f"disks ({worker.data_volume_gb} GB data and {prices.ROOT_VOLUME_GB} GB root, gp3 at "
         f"{prices.money(prices.GP3_GB_MONTH)} a GB-month). They bill every day, awake or not.",
     ]
-    if known:
+    if worker.instance_type.startswith("t4g."):
         out.append(
             "CPU credits: a t4g runs in unlimited mode, so use above its baseline for long "
             f"enough is billed at {prices.money(prices.CPU_CREDIT_VCPU_HOUR)} per vCPU-hour "
