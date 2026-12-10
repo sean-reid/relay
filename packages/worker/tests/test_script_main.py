@@ -146,7 +146,7 @@ def test_a_script_is_refused_with_each_model_option(
     command: str,
     option: list[str],
 ) -> None:
-    run_id = submit("one", at=datetime.now(UTC))
+    run_id = submit("one")
     target = run_id if command == "run" else None
     assert main(argv(machine, command, "--script", SCRIPT, *option, target=target)) == 2
     said = capsys.readouterr().err.strip()

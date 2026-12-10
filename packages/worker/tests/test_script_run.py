@@ -48,7 +48,7 @@ def test_run_refuses_a_run_with_a_task_the_script_lacks(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    run_id = submit_foreign(tmp_path, machine.store)
+    run_id = submit_foreign(tmp_path, machine.store, datetime.now(UTC))
     before = machine.store.run(run_id)
     assert main(argv(machine, "run", "--script", SCRIPT, target=run_id)) == 2
     assert capsys.readouterr().err.strip() == f"run {run_id}: {NOT_COVERED}"
@@ -62,7 +62,7 @@ def test_run_refuses_a_run_a_model_already_worked(
     submit: Callable[..., str],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    run_id = submit("half-done", at=datetime.now(UTC))
+    run_id = submit("half-done")
     leave(machine.store, run_id, "api", 1, settled=0, month="2026-11")
     assert main(argv(machine, "run", "--script", SCRIPT, target=run_id)) == 2
     assert capsys.readouterr().err.strip() == f"run {run_id}: {WORKED_BY_MODEL}"
@@ -119,7 +119,7 @@ def test_a_script_path_outside_the_tree_is_refused_when_the_script_is_read(
     capsys: pytest.CaptureFixture[str],
     name: str,
 ) -> None:
-    run_id = submit("one", at=datetime.now(UTC))
+    run_id = submit("one")
     path = tmp_path / "escape.json"
     path.write_text(json.dumps({"tasks": {"api": [{"write": {name: "x\n"}}]}}))
     assert main(argv(machine, "run", "--script", str(path), target=run_id)) == 2

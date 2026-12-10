@@ -2,7 +2,7 @@
 process, and a run no script of ours was written for."""
 
 import contextlib
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +43,7 @@ def one_shot(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return seen
 
 
-def submit_foreign(tmp_path: Path, store: LocalStore) -> str:
+def submit_foreign(tmp_path: Path, store: LocalStore, at: datetime) -> str:
     """A queued run whose only task is named `foreign-task`, which the slice script lacks."""
 
     def renamed(run: dict[str, Any]) -> None:
@@ -55,4 +55,4 @@ def submit_foreign(tmp_path: Path, store: LocalStore) -> str:
         checks["checks"] = checks["checks"][:1]
 
     repo = init_repo(tmp_path / "foreign-project")
-    return submit_local_slice(repo, store, renamed, only_its_check, datetime.now(UTC))
+    return submit_local_slice(repo, store, renamed, only_its_check, at)
