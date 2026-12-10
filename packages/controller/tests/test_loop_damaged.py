@@ -12,6 +12,7 @@ from slice_support import OWNER
 
 from records_fixture import make_task
 from relay_controller.damage import (
+    CONTROL_REASON,
     DAMAGED,
     KEPT_REASON,
     NEWER_REASON,
@@ -52,6 +53,10 @@ def manifest_file(shop: Shop, run_id: str) -> Path:
     path = shop.backend.scratch.root / "inputs" / revision / "manifest.json"
     path.chmod(0o644)
     return path
+
+
+def control_file(shop: Shop, run_id: str) -> Path:
+    return shop.backend.scratch.run_directory(run_id) / "control.json"
 
 
 def newer(shop: Shop, run_id: str) -> str:
@@ -130,6 +135,36 @@ def test_a_repaired_record_ends_the_park_and_the_run_is_worked(shop: Shop, exit_
     path.write_text(good)
     assert unparked_work(shop.backend, left.parked, left.cutover_at, shop.wall())
     shop.until(lambda: shop.state(run_id) is not RunState.QUEUED)
+
+
+def test_a_request_that_cannot_be_read_parks_the_run_and_tells_the_owner(
+    shop: Shop, exit_: Exit
+) -> None:
+    run_id = shop.submit("one")
+    control_file(shop, run_id).write_text("{")
+    version = shop.records.run(run_id).version
+    channel = RecordingChannel()
+    assert exit_.loop(stop=lambda: elapsed(shop) >= 29 * MINUTE, channel=channel) == 0
+    assert exit_.left == []
+    assert told(shop, CONTROL_REASON) == []
+    assert exit_.loop(channel=channel) == IDLE
+    (left,) = exit_.left
+    assert left.parked == (Parked(run_id=run_id, version=version, why=Why.DAMAGED),)
+    assert told(shop, CONTROL_REASON) == [run_id]
+    assert parked_keys(channel, "control") == [f"control/{run_id}/{version}"]
+    assert shop.state(run_id) is RunState.QUEUED
+    assert not unparked_work(shop.backend, left.parked, left.cutover_at, shop.wall())
+
+
+def test_a_repaired_request_ends_the_park_and_the_run_is_worked(shop: Shop, exit_: Exit) -> None:
+    run_id = shop.submit("one")
+    path = control_file(shop, run_id)
+    path.write_text("{")
+    assert exit_.loop() == IDLE
+    assert shop.state(run_id) is RunState.QUEUED
+    path.unlink()
+    shop.until(lambda: shop.state(run_id) is not RunState.QUEUED)
+    assert not (shop.root / DAMAGED).read_text().count(run_id)
 
 
 def test_a_manifest_with_a_field_this_release_lacks_takes_the_same_path(

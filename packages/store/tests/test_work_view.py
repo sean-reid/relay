@@ -220,11 +220,16 @@ def test_a_verifying_run_owes_no_stop_in_a_month_hold(
     assert not view.stop_due
 
 
-def test_a_run_control_that_does_not_load_is_damaged(one: Rig, records: Records) -> None:
+def test_a_run_control_that_does_not_load_names_the_run_as_damaged(
+    one: Rig, records: Records
+) -> None:
     one.control.request(one.run_id, PAUSED, OWNER, minutes(1))
     damage_run_control(records, one.run_id)
-    (view,) = one.views()
-    assert (view.control_damaged, view.wanted, view.control_pending) == (True, None, False)
+    found = store_views(one.records, one.inputs, one.control, NOW)
+    assert found.runs() == []
+    assert found.damaged == (one.run_id,)
+    assert found.damaged_versions == {one.run_id: records.run(one.run_id).version}
+    assert found.due(T0, NOW) == Due(True, None, Why.WORK)
 
 
 def test_a_store_control_that_does_not_load_holds_every_run(one: Rig, records: Records) -> None:
