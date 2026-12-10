@@ -53,8 +53,8 @@ KEPT_REASON = (
 )
 CONTROL_REASON = (
     "the request you made for this run cannot be read, so the controller holds the run and "
-    "stopped retrying it; it is tried again when the request is rewritten, when the machine is "
-    "released to a newer version, or after a day"
+    "stopped retrying it; it is taken back when the loop next runs after the request reads "
+    "again, when the machine is released to a newer version, or after a day"
 )
 NEWER_REASON = (
     "this run's manifest names something this machine's release does not know, and the release "

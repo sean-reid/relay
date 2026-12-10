@@ -250,8 +250,8 @@ FORMS = (
         "control",
         "The loop stopped retrying a run",
         "The request you made for run {run} cannot be read, so the machine holds the run and "
-        "stopped retrying it. It returns when the request is rewritten, the machine is "
-        "released to a newer version, or after a day.",
+        "stopped retrying it. It returns when the loop next runs after the request reads "
+        "again, the machine is released to a newer version, or after a day.",
         False,
     ),
     Form(
