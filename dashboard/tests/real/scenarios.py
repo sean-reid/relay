@@ -18,8 +18,11 @@ def build(seeder: Seeder, name: str) -> dict[str, Any]:
         "publish",
         "control",
         "escalation",
+        "damaged-run",
     ):
         ids = seeder.default()
+    if name == "damaged-run":
+        seeder.damage_record(ids["failed"])
     if name == "escalation":
         ids |= escalation.seed(seeder)
     if name == "control":

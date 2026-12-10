@@ -7,6 +7,7 @@ import type {
   RunDetail,
   RunEvent,
   RunItem,
+  RunPage,
   RunRecord,
   RunSummary,
   StoreControl,
@@ -86,9 +87,20 @@ function runItem(value: unknown): RunItem {
   return { run: record, summary: summary(item["summary"], record.run_id) };
 }
 
-export function runPage(value: unknown): Page<RunItem> {
+/** The ids of runs the API could not load, or an empty list when the key is missing or not a list of ids. */
+function damagedRuns(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((id) => typeof id === "string")) {
+    console.warn("ignoring a damaged-run list in an unknown shape");
+    return [];
+  }
+  return value;
+}
+
+export function runPage(value: unknown): RunPage {
   const { items, next } = page(value, "the run list");
-  return { items: items.map(runItem), next };
+  const damaged = damagedRuns(obj(value, "the run list")["damaged"]);
+  return { items: items.map(runItem), next, damaged };
 }
 
 export function eventPage(value: unknown): Page<RunEvent> {

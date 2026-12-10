@@ -50,6 +50,10 @@ export interface Page<T> {
   next: string | null;
 }
 
+export interface RunPage extends Page<RunItem> {
+  damaged: string[];
+}
+
 export interface CheckRecord {
   check_id: string;
   outcome: string;

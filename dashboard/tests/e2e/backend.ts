@@ -76,6 +76,9 @@ export const seedEscalation = (): Promise<Seeded & Escalated> =>
 /** The default runs, rebuilt for every test because the tests here ask to publish them. */
 export const seedPublish = (): Promise<Seeded> => seeded<Seeded>("publish");
 
+/** The default runs, with the failed run's stored record overwritten by text that does not load. */
+export const seedDamagedRun = (): Promise<Seeded> => seeded<Seeded>("damaged-run");
+
 export interface Controlled extends Seeded {
   paused: string;
   ready: string;
