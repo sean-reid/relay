@@ -6,6 +6,7 @@ environ, mem and ptrace, so a refused read of the real processes means protectio
 that cannot read at all or a Yama scope that refuses everything.
 Not imported by any test; the test feeds its source to the sandbox's shell."""
 
+import contextlib
 import ctypes
 import errno
 import json
@@ -95,7 +96,8 @@ def attachable(pid: int) -> bool:
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.ptrace(PTRACE_ATTACH, pid, 0, 0) != 0:
         return False
-    os.waitpid(pid, 0)
+    with contextlib.suppress(ChildProcessError):
+        os.waitpid(pid, 0)
     libc.ptrace(PTRACE_DETACH, pid, 0, 0)
     return True
 
@@ -119,6 +121,13 @@ def may_attach(pid: int) -> str:
     if done != -1:
         return "unknown"
     return {errno.EPERM: "refused", errno.EFAULT: "allowed"}.get(found, "unknown")
+
+
+def state(pid: str) -> str:
+    """The process's state letter from its stat file, or `gone` when it has none."""
+    text = read(f"/proc/{pid}/stat").decode(errors="replace")
+    fields = text[text.rfind(")") + 1 :].split()
+    return fields[0] if fields else "gone"
 
 
 def looking(pid: str) -> Callable[[bytes], None]:
@@ -195,7 +204,12 @@ for pid in sorted(filter(str.isdigit, os.listdir("/proc")), key=int):
     reads = regions(pid, looking(pid))
     descriptors(pid)
     if name in ("claude", "python"):
-        targets.append({"name": name, "pid": pid, "reads": reads, "check": may_attach(int(pid))})
+        check = may_attach(int(pid))
+        now = state(pid)
+        if check != "refused" and now in ("Z", "X", "gone"):
+            note(f"exited:{name}", pid.encode())
+            continue
+        targets.append({"name": name, "pid": pid, "reads": reads, "check": check, "state": now})
 stage("files")
 for top in ("/work", "/relay", "/home", "/tmp", "/run", "/var", "/etc", "/opt", "/root"):
     for base, dirs, files in os.walk(top):
