@@ -134,6 +134,14 @@ def up_command(
     replace_github_app: Annotated[
         bool, typer.Option(help="Replace the GitHub App that is already stored.")
     ] = False,
+    dashboard_domain: Annotated[
+        str | None,
+        typer.Option(
+            help="Serve the dashboard on your own host name, such as relay.example.com. Empty "
+            "keeps the CloudFront address. It needs two DNS records that you add. Without the "
+            "flag I ask on a first install. It can't be changed or removed yet."
+        ),
+    ] = None,
 ) -> None:
     code = run_command(
         Options(
@@ -154,6 +162,7 @@ def up_command(
                 github_allow,
                 replace_github_app,
             ),
+            dashboard_domain,
         )
     )
     raise typer.Exit(code)

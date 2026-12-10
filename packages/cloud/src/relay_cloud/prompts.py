@@ -12,6 +12,8 @@ EMAIL = re.compile("^[^@\\s\ud800-\udfff]+@[^@\\s\ud800-\udfff]+\\.[^@\\s\ud800-
 MONEY = re.compile(r"^[0-9]{1,9}([.][0-9]{1,9})?\Z")
 REGION = re.compile(r"^[a-z]{2}(-[a-z]+)+-[0-9]\Z")
 PREFIX = re.compile(r"^(?!.*(?:aws|amazon|cognito))[a-z][a-z0-9-]{1,10}[a-z0-9]\Z")
+LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+DOMAIN = re.compile(rf"^(?=.{{0,64}}\Z)(?![0-9.]+\Z)(?:|(?:{LABEL}[.])+{LABEL})\Z")
 DEFAULT_MONTH_LIMIT = "5"
 
 

@@ -71,6 +71,8 @@ def main(argv: list[str]) -> int:
             api_url=os.environ.get("RELAY_TEST_API"),
             beat_wait_seconds=float(os.environ.get("RELAY_TEST_BEAT_WAIT", "0")) or None,
             beat_poll_seconds=float(os.environ.get("RELAY_TEST_BEAT_POLL", "0")) or None,
+            certificate_wait_seconds=float(os.environ.get("RELAY_TEST_CERT_WAIT", "0")) or None,
+            certificate_poll_seconds=float(os.environ.get("RELAY_TEST_CERT_POLL", "0")) or None,
         )
 
     def stopped(call: Callable[[], int]) -> None:
@@ -98,7 +100,10 @@ def main(argv: list[str]) -> int:
         github_app_key_file: str | None = None,
         github_allow: str | None = None,
         replace_github_app: bool = False,
+        dashboard_domain: str | None = None,
     ) -> None:
+        # Without the flag, the host name is empty unless RELAY_TEST_DASHBOARD_DOMAIN is "ask".
+        asked = os.environ.get("RELAY_TEST_DASHBOARD_DOMAIN", "")
         options = Options(
             profile,
             region,
@@ -117,6 +122,7 @@ def main(argv: list[str]) -> int:
                 github_allow,
                 replace_github_app,
             ),
+            dashboard_domain if dashboard_domain is not None else None if asked == "ask" else asked,
         )
         stopped(lambda: run_command(options, stand_in()))
 

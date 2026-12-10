@@ -89,7 +89,19 @@ class Facts:
     finish: list[str] = field(default_factory=list)
     worker: WorkerFacts | None = None
     republish: bool = False
+    dashboard_domain: str = ""
+    dashboard_domain_live: bool = False
     app_lines: list[str] = field(default_factory=list)
+
+
+def _domain_line(domain: str) -> str:
+    return (
+        f"  Dashboard host name: {domain}, with a free certificate for it in us-east-1. The "
+        f"dashboard is served on {domain} only after you add two DNS records at your DNS host: "
+        "one that lets AWS issue the certificate, which I print and then wait for, and one that "
+        f"points {domain} at CloudFront, which I print at the end, after a second apply that "
+        "switches the dashboard over. Until then it stays on its CloudFront address."
+    )
 
 
 def _count(number: int, noun: str) -> str:
@@ -227,6 +239,8 @@ def render(facts: Facts) -> str:
         lines.append("  Settings: store your answers, with no secret, in the state bucket.")
     if facts.dashboard_files:
         lines.append(f"  Dashboard: upload {_count(facts.dashboard_files, 'file')}.")
+    if facts.dashboard_domain and not facts.dashboard_domain_live:
+        lines.append(_domain_line(facts.dashboard_domain))
     if facts.invalidate:
         lines.append("  Dashboard cache: clear it, since the last upload was not followed by one.")
     if facts.republish:

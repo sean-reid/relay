@@ -25,6 +25,8 @@ class Settings:
     worker_enabled: bool = False
     worker_release: str = ""
     worker_zone: str = ""
+    dashboard_domain: str = ""
+    dashboard_domain_live: bool = False
     created_by: str = MARKER
     format: int = 1
 

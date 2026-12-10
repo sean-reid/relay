@@ -27,6 +27,8 @@ class StandIn:
     api_url: str | None = None
     beat_wait_seconds: float | None = None
     beat_poll_seconds: float | None = None
+    certificate_wait_seconds: float | None = None
+    certificate_poll_seconds: float | None = None
 
     def __post_init__(self) -> None:
         for name, address in (

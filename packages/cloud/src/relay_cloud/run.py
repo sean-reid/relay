@@ -28,6 +28,8 @@ def platform_values(
     broker: dict[str, str] | None,
     budget_usd: int = BUDGET_USD,
     lifecycle_schedule_enabled: bool = True,
+    dashboard_domain: str = "",
+    dashboard_domain_live: bool = False,
 ) -> dict[str, Any]:
     """The inputs of the platform, which `up` hands to infra/platform and `module` prints."""
     values: dict[str, Any] = {
@@ -42,6 +44,11 @@ def platform_values(
     }
     if broker is not None:
         values["broker_artifact"] = broker
+    if dashboard_domain:
+        values |= {
+            "dashboard_domain": dashboard_domain,
+            "dashboard_domain_live": dashboard_domain_live,
+        }
     if worker is not None:
         values |= {
             "worker_release": worker.release,
@@ -67,6 +74,8 @@ class Run:
     month_limit: str
     bucket: str
     worker: Worker | None = None
+    dashboard_domain: str = ""
+    dashboard_domain_live: bool = False
 
     @property
     def env_tag(self) -> str:
@@ -106,6 +115,8 @@ class Run:
             worker=self.worker,
             artifact=artifact,
             broker=broker,
+            dashboard_domain=self.dashboard_domain,
+            dashboard_domain_live=self.dashboard_domain_live,
         )
 
     def bootstrap_variables(self) -> dict[str, Any]:
