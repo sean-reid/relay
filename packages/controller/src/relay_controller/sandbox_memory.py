@@ -17,7 +17,7 @@ The reserve covers what runs at the same time as one sandbox container, in MiB:
        written on, not of the Linux worker;
   128  the gateway's holder container, which Docker limits to exactly that.
 On Docker Desktop the daemon and the containers share a virtual machine and the loop runs
-outside it, so when only Docker's daemon gave the machine's memory the loop's 600 is left out.
+outside it, so on those platforms (macOS, Windows) the loop's 600 is left out.
 """
 
 import re
@@ -41,6 +41,8 @@ SIZE = re.compile(r"(\d+)([bkmg]?)", re.IGNORECASE)
 UNITS = {"": 1, "b": 1, "k": 1 << 10, "m": MIB, "g": GIB}
 MEMINFO = Path("/proc/meminfo")
 MEMORY_KILLED = "killed by the memory limit"
+PLATFORM = sys.platform
+DESKTOP = ("darwin", "win32")
 
 
 def size_of(text: str) -> int:
@@ -58,11 +60,11 @@ def shown(size: int) -> str:
 @dataclass(frozen=True)
 class MemoryLimit:
     """The limit a container got: `wanted` is its environment's figure, `applied` what it was
-    given, `machine` the machine's total memory, None when it could not be read."""
+    given, `machine` the machine's total memory."""
 
     wanted: int
     applied: int
-    machine: int | None
+    machine: int
     spelled: str = ""
 
     @property
@@ -76,11 +78,6 @@ class MemoryLimit:
 
     def line(self) -> str:
         """Why the limit is what it is, for a limit that was lowered."""
-        if self.machine is None:
-            return (
-                f"limit lowered from {shown(self.wanted)} to {shown(self.applied)} because the "
-                "machine's memory could not be read"
-            )
         if self.applied == FLOOR:
             return (
                 f"limit lowered from {shown(self.wanted)} to the least a container is given, "
@@ -98,63 +95,64 @@ class MemoryLimit:
 
 
 _machine: int | None = None
-_beside = True
-_warned = False
+
+
+class MemoryUnreadableError(SandboxError):
+    """Neither the kernel nor Docker's daemon said how much memory the machine has, so no
+    container can be given a limit."""
 
 
 def forget() -> None:
     """Drop what was read of the machine, so the next limit reads it again."""
-    global _machine, _beside, _warned
-    _machine, _beside, _warned = None, True, False
+    global _machine
+    _machine = None
 
 
-def _read(ask: Callable[..., str] | None) -> tuple[int | None, bool]:
-    """The machine's memory, and whether the worker loop runs on the same memory as the
-    containers: it does when the kernel says so, and does not when only Docker's daemon does,
-    because then the daemon is in a virtual machine of its own and the loop is outside it."""
+def _read(ask: Callable[..., str] | None) -> int | None:
     try:
         for line in MEMINFO.read_text(encoding="ascii").splitlines():
             if line.startswith("MemTotal:"):
-                return int(line.split()[1]) << 10, True
+                return int(line.split()[1]) << 10
     except (OSError, ValueError, IndexError):
         pass
     if ask is None:
-        return None, True
+        return None
     try:
-        return int(ask("info", "--format", "{{.MemTotal}}", timeout=10).strip()), False
+        return int(ask("info", "--format", "{{.MemTotal}}", timeout=10).strip())
     except (SandboxError, ValueError):
-        return None, True
+        return None
 
 
 def machine_memory(ask: Callable[..., str] | None = None) -> int | None:
     """The machine's total memory in bytes: the kernel's figure on Linux, else what Docker's
     daemon says it has, which is the machine or its virtual machine. It is read once per
-    process; None, with one warning, when neither says, and then it is read again next time."""
-    global _machine, _beside, _warned
+    process; None when neither says, and then it is read again next time."""
+    global _machine
     if _machine is None:
-        _machine, _beside = _read(ask)
-        if _machine is None and ask is not None and not _warned:
-            _warned = True
-            print(
-                "relay: the machine's memory could not be read, so containers get the least "
-                f"memory ({shown(FLOOR)}) until it can",
-                file=sys.stderr,
-            )
+        _machine = _read(ask)
     return _machine
 
 
-def limit_for(wanted: str, machine: int | None, beside: bool = True) -> MemoryLimit:
+def loop_shares_memory() -> bool:
+    """Whether the worker loop shares memory with the containers: not on Docker Desktop, where
+    the containers are in a virtual machine and the loop is outside it."""
+    return PLATFORM not in DESKTOP
+
+
+def limit_for(wanted: str, machine: int, together: bool = True) -> MemoryLimit:
     """The limit for a container whose environment asks for `wanted`, on a machine with `machine`
     bytes: the lower of the two, with what the machine can spare cut down to a whole STEP and
-    never under FLOOR. A machine that is not known gives FLOOR. `beside` says the worker loop
-    and its gateway share the memory, which a virtual machine of Docker's own leaves out."""
+    never under FLOOR. `together` says the worker loop and its gateway share the memory."""
     asked = size_of(wanted)
-    if machine is None:
-        return MemoryLimit(asked, min(asked, FLOOR), None, wanted)
-    spare = max((machine - (RESERVE if beside else RESERVE - LOOP_MIB * MIB)) // STEP * STEP, FLOOR)
+    reserve = RESERVE if together else RESERVE - LOOP_MIB * MIB
+    spare = max((machine - reserve) // STEP * STEP, FLOOR)
     return MemoryLimit(asked, min(asked, spare), machine, wanted)
 
 
 def limit_now(wanted: str, ask: Callable[..., str] | None = None) -> MemoryLimit:
+    """The limit for a container started now. Raises MemoryUnreadableError when the machine's
+    memory cannot be read."""
     machine = machine_memory(ask)
-    return limit_for(wanted, machine, _beside)
+    if machine is None:
+        raise MemoryUnreadableError("the machine's memory could not be read")
+    return limit_for(wanted, machine, loop_shares_memory())

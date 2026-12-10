@@ -10,7 +10,7 @@ from typing import Any
 from relay_controller.container import DockerSandbox, build_image, check_variables
 from relay_controller.deps_types import Installed
 from relay_controller.dockerio import IMAGES, docker
-from relay_controller.sandbox_memory import limit_now, shown
+from relay_controller.sandbox_memory import MemoryUnreadableError, limit_now, shown
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.manifest import RunManifest
 
@@ -235,7 +235,10 @@ def note_of(name: str, installed: Installed | None = None) -> str:
         note = spec.note if spec else ""
     if spec is None:
         return note
-    limit = limit_now(spec.memory, docker)
+    try:
+        limit = limit_now(spec.memory, docker)
+    except MemoryUnreadableError:
+        return note
     if not limit.lowered:
         return note
     given, found = FIGURE.subn(f"limited to {shown(limit.applied)} here", note, count=1)

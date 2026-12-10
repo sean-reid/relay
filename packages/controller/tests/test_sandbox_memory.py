@@ -89,15 +89,6 @@ def test_a_machine_too_small_for_the_reserve_still_gives_the_floor() -> None:
     assert limit_for("256m", 1 * GIB).applied == 256 * MIB
 
 
-def test_a_machine_whose_memory_is_unknown_gives_the_floor_and_says_why() -> None:
-    found = limit_for("10g", None)
-    assert (found.applied, found.lowered) == (FLOOR, True)
-    assert found.line() == (
-        "limit lowered from 10.0 GB to 0.5 GB because the machine's memory could not be read"
-    )
-    assert limit_for("256m", None).applied == 256 * MIB
-
-
 def test_a_lowered_limit_says_what_it_was_lowered_to_and_why_and_no_more() -> None:
     said = limit_for("10g", T4G_LARGE).killed()
     assert said == (
@@ -213,24 +204,6 @@ def test_the_machine_is_read_once_per_process(tmp_path: Path, monkeypatch: Any) 
     assert machine_memory() == 33_554_432 * 1024
 
 
-def test_a_machine_nobody_could_read_warns_once_and_is_asked_again(
-    tmp_path: Path, monkeypatch: Any, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setattr(sandbox_memory, "MEMINFO", tmp_path / "none")
-
-    def broken(*args: str, **options: Any) -> str:
-        raise SandboxError("no docker")
-
-    assert machine_memory(broken) is None
-    assert machine_memory(broken) is None
-    warned = capsys.readouterr().err.splitlines()
-    assert warned == [
-        "relay: the machine's memory could not be read, so containers get the least memory "
-        "(0.5 GB) until it can"
-    ]
-    assert machine_memory(lambda *a, **o: "8589934592") == 8 * GIB
-
-
 def test_the_settings_the_container_and_the_note_all_use_the_one_value(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
@@ -321,16 +294,56 @@ def test_a_lean_build_killed_by_a_limit_that_stands_is_out_of_memory() -> None:
 
 
 def test_a_virtual_machine_of_dockers_own_leaves_the_loop_out_of_the_reserve() -> None:
-    assert limit_for("10g", 8 * GIB, beside=False).applied == 7 * GIB
-    assert limit_for("10g", 8 * GIB, beside=True).applied == 6 * GIB + 384 * MIB
+    assert limit_for("10g", 8 * GIB, together=False).applied == 7 * GIB
+    assert limit_for("10g", 8 * GIB, together=True).applied == 6 * GIB + 384 * MIB
 
 
-def test_a_machine_only_dockers_daemon_could_name_is_a_machine_without_the_loop(
+@pytest.mark.parametrize(
+    ("platform", "shares"), [("linux", True), ("darwin", False), ("win32", False)]
+)
+def test_the_loop_shares_the_containers_memory_except_on_docker_desktop(
+    monkeypatch: Any, platform: str, shares: bool
+) -> None:
+    monkeypatch.setattr(sandbox_memory, "PLATFORM", platform)
+    assert sandbox_memory.loop_shares_memory() is shares
+
+
+@pytest.mark.parametrize(("platform", "applied"), [("linux", 6528 * MIB), ("darwin", 7 * GIB)])
+def test_the_limit_now_follows_the_platform_whatever_answered_for_the_machine(
+    tmp_path: Path, monkeypatch: Any, platform: str, applied: int
+) -> None:
+    monkeypatch.setattr(sandbox_memory, "PLATFORM", platform)
+    monkeypatch.setattr(sandbox_memory, "MEMINFO", tmp_path / "none")
+    assert sandbox_memory.limit_now("10g", lambda *a, **o: str(8 * GIB)).applied == applied
+
+
+def test_a_machine_nobody_can_read_gives_no_limit_and_the_sandbox_cannot_run(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     monkeypatch.setattr(sandbox_memory, "MEMINFO", tmp_path / "none")
-    asked = sandbox_memory.limit_now("10g", lambda *a, **o: str(8 * GIB))
-    assert asked == limit_for("10g", 8 * GIB, beside=False)
-    sandbox_memory.forget()
-    monkeypatch.setattr(sandbox_memory, "MEMINFO", meminfo(tmp_path / "meminfo", 8 * 1024 * 1024))
-    assert sandbox_memory.limit_now("10g") == limit_for("10g", 8 * GIB, beside=True)
+
+    def broken(*args: str, **options: Any) -> str:
+        if args[0] == "info":
+            raise SandboxError("no docker")
+        return "[]"
+
+    monkeypatch.setattr(container, "docker", broken)
+    with pytest.raises(sandbox_memory.MemoryUnreadableError, match="memory could not be read"):
+        sandbox_memory.limit_now("10g", broken)
+    sandbox = DockerSandbox("relay-lean-sandbox:x", memory="10g")
+    for start in (
+        lambda: sandbox.settings(),
+        lambda: sandbox._create("relay-run-x", ["true"], [], {}, "none", []),
+        lambda: sandbox._launch(["true"], [], {}, "none", 5, tmp_path / "log"),
+    ):
+        with pytest.raises(SandboxError, match="memory could not be read"):
+            start()
+
+
+def test_an_unreadable_machine_leaves_the_environment_note_as_it_is(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(sandbox_memory, "MEMINFO", tmp_path / "none")
+    monkeypatch.setattr(environments, "docker", lambda *a, **o: "")
+    note = environments.note_of("lean@4.36.0")
+    assert note == environments.ENVIRONMENTS["lean@4.36.0"].note

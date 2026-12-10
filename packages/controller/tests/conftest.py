@@ -36,7 +36,8 @@ T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 
 
 @pytest.fixture(autouse=True)
-def machine_unread() -> Iterator[None]:
+def machine_unread(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setattr(sandbox_memory, "PLATFORM", "linux")
     sandbox_memory.forget()
     yield
     sandbox_memory.forget()

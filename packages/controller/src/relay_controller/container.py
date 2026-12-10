@@ -28,7 +28,7 @@ from relay_controller.dockerio import (
     remove,
 )
 from relay_controller.sandbox_labels import label_options
-from relay_controller.sandbox_memory import MemoryLimit, limit_now
+from relay_controller.sandbox_memory import MEMORY_KILLED, MemoryLimit, limit_now, shown
 from relay_controller.sandbox_net import Gateway, bind_address, gateway
 from relay_controller.sandbox_tree import Limits, RefusedError
 from relay_domain.acceptance import UNMOUNTABLE
@@ -36,6 +36,7 @@ from relay_domain.acceptance import UNMOUNTABLE
 __all__ = [
     "DockerSandbox",
     "Finished",
+    "MemoryKilledError",
     "Mount",
     "RefusedError",
     "SandboxError",
@@ -70,6 +71,22 @@ NO_SPACE = re.compile(r"No space left on device|ENOSPC|nospc")
 
 class SetupError(SandboxError):
     """The environment's setup did not finish in a tree: what it reads is wrong, or the image is."""
+
+
+class MemoryKilledError(Exception):
+    """The container of an attempt was killed by the memory limit; `status` is its exit status,
+    and the text says which limit, and whether this machine lowered it."""
+
+    def __init__(self, status: int | None, finished: Finished) -> None:
+        limit = finished.limit
+        said = (
+            finished.killed()
+            if finished.lowered_kill or limit is None
+            else f"{MEMORY_KILLED} ({shown(limit.applied)})"
+        )
+        super().__init__(f"the agent was {said}")
+        self.status = status
+        self.lowered = finished.lowered_kill
 
 
 class SetupLimitError(SetupError):
@@ -231,10 +248,10 @@ class DockerSandbox:
 
         Returns the exit status, or None when the timeout killed the container. Raises
         SandboxError when docker fails and RefusedError, with `tree` as it was, when the
-        container left something a tree may not hold. The tree is discardable after any
-        exception.
+        container left something a tree may not hold, and MemoryKilledError when the memory
+        limit killed the container. The tree is discardable after any exception.
         """
-        return self.run_finished(
+        finished = self.run_finished(
             argv,
             tree,
             env=env,
@@ -243,7 +260,10 @@ class DockerSandbox:
             gateway_port=gateway_port,
             timeout_seconds=timeout_seconds,
             log=log,
-        ).status
+        )
+        if finished.oom_killed:
+            raise MemoryKilledError(finished.status, finished)
+        return finished.status
 
     def run_finished(
         self,
