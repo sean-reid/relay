@@ -22,6 +22,15 @@ def trust(handoff: Path, text: str) -> None:
     path.write_text(json.dumps(data))
 
 
+def name_theorem(handoff: Path, theorem: str) -> None:
+    path = handoff / "acceptance.json"
+    data = json.loads(path.read_text())
+    for check in data["checks"]:
+        if check["id"] == "lean-challenge":
+            check["theorem"] = theorem
+    path.write_text(json.dumps(data))
+
+
 def refused(repo: Repo, handoff: Path) -> list[str]:
     result = prepare(handoff, repo.root)
     assert not result.ready
@@ -81,6 +90,90 @@ def test_a_trusted_theorem_with_a_quoted_name_is_refused(repo: Repo, handoff: Pa
         f"the trusted file {TRUSTED} of check lean-challenge names a theorem with a quoted name, "
         "which cannot be told from a dotted one"
     ]
+
+
+NAMESPACED = HEAD + "namespace Space\ntheorem t : 1 = 1 := by\n  sorry\nend Space\n"
+NESTED = (
+    HEAD
+    + "namespace A.B\nnamespace C\ntheorem t : 1 = 1 := by\n  sorry\nend C\n"
+    + "theorem u : 1 = 1 := by\n  sorry\nend A.B\ntheorem v : 1 = 1 := by\n  sorry\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "theorem"),
+    [
+        (NAMESPACED, "Space.t"),
+        ("theorem t : 1 = 1 := by\n  sorry\n", "t"),
+        (NESTED, "A.B.C.t"),
+        (NESTED, "A.B.u"),
+        (NESTED, "v"),
+    ],
+)
+def test_a_challenge_may_name_a_theorem_by_its_full_name(
+    repo: Repo, handoff: Path, text: str, theorem: str
+) -> None:
+    trust(handoff, text if text.startswith("import") else HEAD + text)
+    name_theorem(handoff, theorem)
+    assert prepare(handoff, repo.root).problems == []
+
+
+@pytest.mark.parametrize("theorem", ["Outer.Space.t", "Other.t", "Space.Space.t"])
+def test_a_name_that_is_longer_than_the_full_name_or_another_is_refused(
+    repo: Repo, handoff: Path, theorem: str
+) -> None:
+    trust(handoff, NAMESPACED)
+    name_theorem(handoff, theorem)
+    (problem,) = refused(repo, handoff)
+    assert (
+        f"names the theorem {theorem}, which the trusted file {TRUSTED} does not leave" in problem
+    )
+    assert "are Space.t" in problem
+
+
+def test_a_root_theorem_is_not_named_by_a_namespace_it_is_not_in(repo: Repo, handoff: Path) -> None:
+    trust(handoff, HEAD + "theorem t : 1 = 1 := by\n  sorry\n")
+    name_theorem(handoff, "Other.t")
+    (problem,) = refused(repo, handoff)
+    assert "does not leave to sorry; its public theorems proved by sorry are t" in problem
+
+
+@pytest.mark.parametrize("short", ["t", "C.t", "B.C.t"])
+def test_a_name_that_is_only_the_end_of_the_full_name_is_refused_with_the_full_one(
+    repo: Repo, handoff: Path, short: str
+) -> None:
+    trust(handoff, NESTED)
+    name_theorem(handoff, short)
+    assert refused(repo, handoff) == [
+        f"check lean-challenge names the theorem {short}, which the trusted file {TRUSTED} "
+        "states as A.B.C.t; name it in full"
+    ]
+
+
+@pytest.mark.parametrize("theorem", ["u", "s", "Space.u"])
+def test_a_challenge_that_names_a_theorem_the_trusted_file_does_not_leave_to_sorry_is_refused(
+    repo: Repo, handoff: Path, theorem: str
+) -> None:
+    trust(handoff, HEAD + "theorem t : 1 = 1 := by\n  sorry\n\ntheorem s : 2 = 2 := rfl\n")
+    name_theorem(handoff, theorem)
+    assert refused(repo, handoff) == [
+        f"check lean-challenge names the theorem {theorem}, which the trusted file {TRUSTED} "
+        "does not leave to sorry; its public theorems proved by sorry are t"
+    ]
+
+
+@pytest.mark.parametrize("theorem", ["_root_.t", "a..b", "«t»", "t.", "\ud800"])
+def test_a_theorem_name_the_driver_cannot_match_is_refused_by_the_model(
+    repo: Repo, handoff: Path, theorem: str
+) -> None:
+    trust(handoff, HEAD + "theorem t : 1 = 1 := by\n  sorry\n")
+    path = handoff / "acceptance.json"
+    data = json.loads(path.read_text())
+    for check in data["checks"]:
+        if check["id"] == "lean-challenge":
+            check["theorem"] = theorem
+    path.write_text(json.dumps(data), encoding="utf-8", errors="surrogatepass")
+    assert not prepare(handoff, repo.root).ready
 
 
 def test_a_proof_file_whose_name_cannot_be_mounted_is_refused(repo: Repo, handoff: Path) -> None:

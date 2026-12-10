@@ -2,11 +2,12 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
+import pytest
 from test_init import manifest_of, run_init, task, write_spec
 from test_init import origin as origin
 
 from relay_cli.init import initialize
-from relay_cli.init_spec import PROOF_SUFFIXES
+from relay_cli.init_spec import PROOF_SUFFIXES, TaskSpec
 from relay_cli.prepare import prepare
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.loading import load_json, load_yaml
@@ -149,6 +150,7 @@ def test_the_derived_checks_carry_the_hash_the_timeouts_and_the_environment(
         "proof_file": PROOF,
         "target": "trusted/EvenAdd.lean",
         "target_sha256": digest,
+        "theorem": "even_add_even",
         "held_out": "heldout/even-add",
     }
     assert checks["even-add-builds"]["timeout_seconds"] == 1800
@@ -347,3 +349,54 @@ def test_prepare_orders_files_by_path_string_when_one_task_id_prefixes_another(
     paths = [entry.path for entry in prepared.index.files]
     assert paths == sorted(paths)
     assert "heldout/a-b-c/trusted/a-b-c.lean" in paths
+
+
+SPACE = "import Mathlib\n\nnamespace Space\ntheorem t : 1 = 1 := by\n  sorry\nend Space\n"
+TWO = (
+    "import Mathlib\n\nnamespace A\ntheorem t : 1 = 1 := by\n  sorry\nend A\n"
+    "namespace B\ntheorem t : 1 = 1 := by\n  sorry\nend B\n"
+)
+
+
+@pytest.mark.parametrize("written", ["t", "Space.t"])
+def test_the_challenge_names_the_theorem_by_the_full_name_of_the_statement(
+    origin: Repo, tmp_path: Path, written: str
+) -> None:
+    out, result = run_init(
+        tmp_path,
+        lean_repo(origin, SPACE),
+        tasks=[proof_task(theorem=written)],
+        checks=[CHECK_ANY],
+    )
+    assert result.problems == []
+    assert acceptance_of(out)["even-add-statement"]["theorem"] == "Space.t"
+
+
+def test_a_name_that_fits_two_theorems_of_the_statement_is_refused_until_it_is_in_full(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, result = run_init(
+        tmp_path, lean_repo(origin, TWO), tasks=[proof_task(theorem="t")], checks=[CHECK_ANY]
+    )
+    assert result.problems == [
+        f"task even-add: t names more than one theorem of {PROOF}: A.t, B.t; name it in full"
+    ]
+    assert not out.exists()
+
+
+def test_a_full_name_picks_one_of_two_theorems_with_the_same_ending(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, result = run_init(
+        tmp_path, lean_repo(origin, TWO), tasks=[proof_task(theorem="B.t")], checks=[CHECK_ANY]
+    )
+    assert result.problems == []
+    assert acceptance_of(out)["even-add-statement"]["theorem"] == "B.t"
+
+
+@pytest.mark.parametrize("theorem", ["_root_.t", "a..b", "«t»", "t.", ".t", "a b", "t\n", "\ud800"])
+def test_a_theorem_name_the_challenge_could_not_carry_is_refused_by_the_spec(
+    origin: Repo, tmp_path: Path, theorem: str
+) -> None:
+    with pytest.raises(ValueError, match="theorem"):
+        TaskSpec.model_validate(proof_task(theorem=theorem))

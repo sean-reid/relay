@@ -7,6 +7,8 @@ same statement; one it lacks may be added, but only as a definition, a
 theorem, an opaque constant or an inductive type with its constructors and recursors, and never
 as an axiom, a quotient, or anything the kernel does not vouch for. A theorem the trusted side
 proves by sorry, a target or not, may have any proof, which the kernel and the axioms check judge.
+No target may use an unsafe or partial constant, the trusted side's own included; one that is
+identical and that no target uses is left alone.
 """
 
 from collections.abc import Callable, Iterable
@@ -131,19 +133,15 @@ def _block_is_new(reference: Export, entry: Entry) -> bool:
     return bool(entry.block) and not any(name in reference.consts for name in entry.block)
 
 
-def _unsafe_in_closure(reference: Export, candidate: Export, targets: list[int]) -> bool:
-    """Whether what the targets use includes anything unsafe that is not the trusted side's own."""
+def _unsafe_in_closure(candidate: Export, targets: list[int]) -> bool:
+    """Whether what the targets use includes anything unsafe or partial, the trusted side's own
+    included."""
     roots: list[int] = []
     for target in targets:
         if (entry := candidate.consts.get(target)) is not None:
             roots.extend(entry.roots)
     used, _ = closure(candidate, roots)
-    for name in used:
-        entry = candidate.consts[name]
-        theirs = reference.consts.get(name)
-        if entry.unsafe and (theirs is None or theirs.sig != entry.sig):
-            return True
-    return False
+    return any(candidate.consts[name].unsafe for name in used)
 
 
 def compare(
@@ -187,7 +185,7 @@ def compare(
                 declarations = "changed"
         elif not _same(name, trusted, entry, pending):
             declarations = "changed"
-    if declarations == "ok" and _unsafe_in_closure(reference, candidate, targets):
+    if declarations == "ok" and _unsafe_in_closure(candidate, targets):
         declarations = "changed"
     return {
         "kind": kind,

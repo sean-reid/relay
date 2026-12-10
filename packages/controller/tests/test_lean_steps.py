@@ -1,5 +1,7 @@
+import re
+
 import pytest
-from lean_support import ALL
+from lean_support import ALL, candidate
 
 from relay_controller.check_result import Executed, Fault, limit_line
 from relay_controller.lean_steps import (
@@ -283,3 +285,39 @@ def test_a_verify_step_whose_trusted_side_failed_is_an_environment_error_for_all
 def test_the_module_the_proof_is_compiled_as_is_shown_as_the_proof() -> None:
     raw = b"Trusted/Target.lean:3:4: error: no\n`_private.Trusted.Target.0.f`\n"
     assert clip_messages(raw) == "Cand/Proof.lean:3:4: error: no\n`_private.Cand.Proof.0.f`"
+
+
+def test_the_forged_verdict_candidate_writes_a_verdict_the_controller_would_accept() -> None:
+    written = re.search(r'writeFile "/relay/out/verdict.txt" "(.*)"', candidate("forged_verdict"))
+    assert written is not None
+    assert parse_verdict(written.group(1).replace("\\n", "\n"), True) == dict(
+        line.split("=") for line in (GOOD + "theorem=even_add_even\n").split()
+    )
+
+
+ASKED = GOOD + "theorem=Space.t\n"
+
+
+def test_a_verdict_that_was_asked_for_a_theorem_needs_the_theorem_line() -> None:
+    assert parse_verdict(ASKED, True) == dict(line.split("=") for line in ASKED.split())
+    assert parse_verdict(GOOD, True) is None
+
+
+def test_a_theorem_line_nobody_asked_for_is_not_a_verdict() -> None:
+    assert parse_verdict(ASKED) is None
+    assert parse_verdict(ASKED, False) is None
+
+
+@pytest.mark.parametrize("value", ["", "a b", "a=b", "a\tb"])
+def test_the_theorem_line_holds_one_name_or_the_verdict_is_refused(value: str) -> None:
+    assert parse_verdict(GOOD + f"theorem={value}\n", True) is None
+
+
+@pytest.mark.parametrize("line", ["export=malformed", "export=too_large"])
+def test_an_unreadable_export_still_carries_the_theorem_line_when_it_was_asked_for(
+    line: str,
+) -> None:
+    assert parse_verdict(f"{line}\ntheorem=A.t\n", True) == {"export": line[7:], "theorem": "A.t"}
+    assert parse_verdict(f"{line}\n", True) is None
+    assert parse_verdict(f"{line}\ntheorem=A.t\n") is None
+    assert parse_verdict(f"{line}\n") == {"export": line[7:]}

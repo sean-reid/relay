@@ -13,12 +13,14 @@ from lean_fake import (
     make_tree,
     make_trusted,
 )
+from lean_support import lean
 
 from relay_controller.check_result import limit_line
 from relay_controller.container import RefusedError, SandboxError
 from relay_controller.container_start import Finished
 from relay_controller.lean_container import LeanContainers
-from relay_controller.lean_steps import Ended, Plan
+from relay_controller.lean_steps import Ended, Plan, Step, results
+from relay_domain.acceptance import CheckOutcome
 
 
 @pytest.fixture
@@ -196,6 +198,7 @@ def verify_with(script: Script, plan: Plan, trusted: Path, tmp_path: Path) -> An
         (Script(status=None), Ended.TIMED_OUT, None),
         (Script(status=4), Ended.TIMED_OUT, 4),
         (Script(status=3), Ended.BROKEN, 3),
+        (Script(status=7), Ended.BROKEN, 7),
         (Script(status=2), Ended.BROKEN, 2),
         (Script(status=126), Ended.BROKEN, 126),
         (Script(status=127), Ended.BROKEN, 127),
@@ -210,6 +213,22 @@ def test_the_verify_exit_status_decides_whose_fault_it_was(
     (step, verdict), _ = verify_with(script, plan, trusted, tmp_path)
     assert (step.ended, step.status) == (ended, status)
     assert (verdict is not None) == (ended is Ended.PASSED)
+
+
+def test_a_checker_the_machine_killed_is_an_environment_fault_and_never_a_pass(
+    plan: Plan, trusted: Path, tmp_path: Path
+) -> None:
+    (step, verdict), _ = verify_with(Script(status=7), plan, trusted, tmp_path)
+    assert step.detail == "the proof checker was killed by the machine"
+    found = results(
+        [lean("lean_challenge", 700), lean("lean_recheck", 900)],
+        Step(Ended.PASSED, 0),
+        b"",
+        True,
+        step,
+        verdict,
+    )
+    assert {item.outcome for item in found.values()} == {CheckOutcome.ENVIRONMENT_ERROR}
 
 
 def test_a_verify_timeout_carries_its_limit_in_the_shared_wording(

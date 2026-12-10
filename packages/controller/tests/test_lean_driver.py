@@ -1,6 +1,7 @@
 """The container driver's own decisions, run in this process with the Lean programs replaced."""
 
 import json
+import os
 import re
 import resource
 import shutil
@@ -30,11 +31,17 @@ def test_the_drivers_exit_codes_are_the_ones_the_controller_reads(driver: Any) -
     assert driver.EXIT_BUDGET_SPENT == lean_steps.EXIT_BUDGET_SPENT
     assert driver.EXIT_EXPORT_FAILED == lean_steps.EXIT_EXPORT_FAILED
     assert driver.EXIT_COMPILE_FAILED == lean_steps.EXIT_COMPILE_FAILED
+    assert driver.EXIT_CHECKER_KILLED == lean_steps.EXIT_CHECKER_KILLED
 
 
 @pytest.mark.parametrize(
     ("body", "accepted"),
-    [("exit 0", True), ("exit 1", False), ("exit 101", False), ("kill -SEGV $$", False)],
+    [
+        ("exit 0", True),
+        ("exit 1", False),
+        ("exit 101", False),
+        ("kill -SEGV $$", False),
+    ],
 )
 def test_the_checker_is_believed_only_when_it_exits_cleanly(
     driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, accepted: bool
@@ -42,6 +49,34 @@ def test_the_checker_is_believed_only_when_it_exits_cleanly(
     monkeypatch.setattr(driver, "CHECKER", checker(tmp_path, body))
     budget = driver.Budget(30)
     assert driver._nanoda(tmp_path / "x.export", [], tmp_path / "n.json", budget) is accepted
+
+
+def test_a_checker_killed_by_sigkill_is_the_machines_doing_and_no_verdict_of_the_proof(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(driver, "CHECKER", checker(tmp_path, "kill -KILL $$"))
+    with pytest.raises(driver.CheckerKilledError):
+        driver._nanoda(tmp_path / "x.export", [], tmp_path / "n.json", driver.Budget(30))
+
+
+def test_the_verify_step_ends_with_its_own_status_and_no_verdict_when_the_checker_is_killed(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_trusted(driver, monkeypatch, [["Nat", "add_comm"]])
+    shutil.copyfile(REAL, driver.IN / "proof.export")
+    monkeypatch.setattr(driver, "CHECKER", checker(tmp_path, "kill -KILL $$"))
+    assert driver.verify(60, []) == driver.EXIT_CHECKER_KILLED
+    assert verdict_of(driver) is None
+
+
+def test_a_checker_that_crashes_of_another_signal_still_refuses_the_proof(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_trusted(driver, monkeypatch, [["Nat", "add_comm"]])
+    shutil.copyfile(REAL, driver.IN / "proof.export")
+    monkeypatch.setattr(driver, "CHECKER", checker(tmp_path, "kill -SEGV $$"))
+    assert driver.verify(60, []) == 0
+    assert "kernel=rejected" in (verdict_of(driver) or "")
 
 
 def test_the_checker_gets_the_same_stack_whatever_this_process_has(
@@ -55,6 +90,21 @@ def test_the_checker_gets_the_same_stack_whatever_this_process_has(
         driver, "CHECKER", checker(tmp_path, f'[ "$(ulimit -s)" = {size // 1024} ]')
     )
     assert driver._nanoda(tmp_path / "x.export", [], tmp_path / "n.json", driver.Budget(30))
+
+
+@pytest.mark.parametrize("hard", [8 * 1024 * 1024, 16 * 1024 * 1024, 32 * 1024 * 1024])
+def test_a_hard_stack_limit_below_the_wanted_size_is_not_raised(driver: Any, hard: int) -> None:
+    pid = os.fork()
+    if pid == 0:
+        try:
+            resource.setrlimit(resource.RLIMIT_STACK, (hard // 2, hard))
+            driver._limit_stack()
+            ok = resource.getrlimit(resource.RLIMIT_STACK) == (hard, hard)
+        except BaseException:
+            ok = False
+        os._exit(0 if ok else 1)
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0
 
 
 def test_a_checker_that_runs_past_the_budget_is_killed_and_judges_nothing(

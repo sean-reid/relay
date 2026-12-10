@@ -4,7 +4,7 @@ import re
 from enum import StrEnum
 from typing import Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from relay_domain.base import Contract
 from relay_domain.environments import FORBIDDEN_AXIOMS, environment_problem
@@ -55,6 +55,27 @@ LEAN_ADAPTERS = frozenset(
 EXECUTABLE_ADAPTERS = frozenset({CheckAdapter.COMMAND}) | LEAN_ADAPTERS
 
 
+MAX_THEOREM_CHARS = 512
+
+
+def theorem_name(value: str) -> str:
+    """A theorem name the driver can match against the trusted file's public targets: one word of
+    bounded length, in dotted parts that are not empty, internal or quoted, and text that can be
+    written to a file. Raises ValueError for any other."""
+    if not value or len(value) > MAX_THEOREM_CHARS or any(c.isspace() for c in value):
+        raise ValueError("a theorem name is one word of at most 512 characters")
+    parts = value.split(".")
+    if not all(parts) or any(part.startswith("_") for part in parts):
+        raise ValueError("a theorem name has empty or internal parts")
+    if "«" in value or "»" in value:
+        raise ValueError("a theorem name has no quoted parts")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("a theorem name must be text") from None
+    return value
+
+
 HOLDS_OUT = frozenset({CheckAdapter.COMMAND, CheckAdapter.LEAN_CHALLENGE})
 
 
@@ -72,6 +93,7 @@ class CheckDefinition(Contract):
     protected_paths: tuple[RelativeGlob, ...] = ()
     held_out: RelativePath | None = None
     proof_file: RelativePath | None = None
+    theorem: str | None = Field(default=None, pattern=r"^\S+$", max_length=MAX_THEOREM_CHARS)
     upstream: tuple[UpstreamFile, ...] = Field(default=(), max_length=MAX_UPSTREAM_FILES)
     feedback_pattern: str | None = Field(default=None, min_length=1, max_length=500)
     feedback_shows_output: bool = Field(
@@ -84,6 +106,11 @@ class CheckDefinition(Contract):
         ),
     )
     regression_guard: bool = False
+
+    @field_validator("theorem")
+    @classmethod
+    def _name_the_driver_can_find(cls, value: str | None) -> str | None:
+        return None if value is None else theorem_name(value)
 
     @model_validator(mode="after")
     def _shape(self) -> Self:
@@ -118,6 +145,8 @@ class CheckDefinition(Contract):
             raise ValueError(f"challenge check {self.id} needs a target and its sha256")
         if (self.target is None) != (self.target_sha256 is None):
             raise ValueError(f"check {self.id} gives a target without its hash, or the reverse")
+        if self.theorem is not None and self.adapter is not CheckAdapter.LEAN_CHALLENGE:
+            raise ValueError(f"check {self.id} names a theorem but is not a challenge")
         if self.upstream and self.adapter is not CheckAdapter.LEAN_CHALLENGE:
             raise ValueError(f"check {self.id} lists upstream files but is not a challenge")
         modules = [item.module for item in self.upstream]

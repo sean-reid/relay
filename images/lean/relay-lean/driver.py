@@ -8,6 +8,10 @@ verify  reads /relay/in/proof.export as text only. It exports the same theorems 
         writes one result per property to /relay/out/verdict.txt. No compiled module of the
         candidate is read.
 
+/relay/in/Theorem.txt, when there is one, names a theorem the verify step must find among the
+targets; it stops with EXIT_TRUSTED_UNUSABLE when none matches or the name matches several, and
+otherwise adds theorem=<the target's full name> to the result. Without the file it adds nothing.
+
 /relay/in/Upstream.json, when there is one, lists the project modules the proof imports, in the order
 to compile them. The trusted side compiles trusted-<n>.lean as the n-th module, the candidate's
 side cand-<n>.lean, each under its own module name in a root of its own. The proof is compiled
@@ -45,6 +49,7 @@ EXIT_TRUSTED_UNUSABLE = 3
 EXIT_BUDGET_SPENT = 4
 EXIT_EXPORT_FAILED = 5
 EXIT_EXPORT_TOO_LARGE = 6
+EXIT_CHECKER_KILLED = 7
 EXIT_COMPILE_FAILED = 20
 
 LEAN = "/usr/local/bin/lean"
@@ -63,6 +68,7 @@ REPORT_BYTES = 2048
 MAX_TARGETS = 64
 AWKWARD = (".", "«", "»")
 UPSTREAM = "Upstream.json"
+THEOREM = "Theorem.txt"
 MAX_UPSTREAM = 64
 MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 RESERVED_ROOTS = ("Cand", "Trusted")
@@ -80,6 +86,11 @@ TOO_LARGE = {
 
 class BudgetSpentError(Exception):
     pass
+
+
+class CheckerKilledError(Exception):
+    """The checker was killed by SIGKILL, which is the machine's memory killer's doing and no
+    verdict on the proof."""
 
 
 class Budget:
@@ -206,6 +217,32 @@ def _modules() -> list[str] | None:
         return None
     libraries = _library_roots()
     return None if any(module.split(".")[0] in libraries for module in found) else found
+
+
+def _theorem_parts(text: str) -> list[str] | None:
+    """The parts of a theorem name as written in the source, or None when it is not one."""
+    parts = text.split(".")
+    return parts if all(parts) and "«" not in text and "»" not in text else None
+
+
+def _theorem_note(names: list[list[str | int]]) -> list[str] | None:
+    """The result lines that report the theorem in Theorem.txt: none without the file, and None
+    when the file is unusable, or its theorem is not the last parts of exactly one of `names`, or
+    of one of them whole. The line holds that target's full name."""
+    path = IN / THEOREM
+    if not path.exists():
+        return []
+    try:
+        wanted = _theorem_parts(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if wanted is None:
+        return None
+    full = [[str(part) for part in name] for name in names]
+    found = [name for name in full if name[-len(wanted) :] == wanted]
+    whole = [name for name in found if name == wanted]
+    chosen = whole or found
+    return [f"theorem={'.'.join(chosen[0])}"] if len(chosen) == 1 else None
 
 
 def _lay(root: Path, modules: list[str], prefix: str) -> bool:
@@ -373,7 +410,10 @@ def _nanoda(export: Path, allowed: list[str], config: Path, budget: Budget) -> b
         start_new_session=True,
     )
     try:
-        return process.wait(timeout=max(budget.remaining() - 2, 1)) == 0
+        status = process.wait(timeout=max(budget.remaining() - 2, 1))
+        if status == -signal.SIGKILL:
+            raise CheckerKilledError
+        return status == 0
     except subprocess.TimeoutExpired:
         os.killpg(process.pid, signal.SIGKILL)
         process.wait()
@@ -411,7 +451,13 @@ def _trusted_reference(
     return True
 
 
-def _judge(root: Path, names: list[list[str | int]], allowed: list[str], budget: Budget) -> int:
+def _judge(
+    root: Path,
+    names: list[list[str | int]],
+    allowed: list[str],
+    budget: Budget,
+    notes: list[str],
+) -> int:
     clock = _Clock()
     interner = exportmodel.Interner()
     targets = [exportmodel.intern_name(interner, parts) for parts in names]
@@ -425,18 +471,21 @@ def _judge(root: Path, names: list[list[str | int]], allowed: list[str], budget:
     except BudgetSpentError:
         raise
     except exportmodel.TooLargeError as error:
-        _verdict([f"export={TOO_LARGE[error.what]}"])
+        _verdict([f"export={TOO_LARGE[error.what]}", *notes])
         return 0
     except (exportmodel.TrustedSideError, OSError, MemoryError):
         return EXIT_TRUSTED_UNUSABLE
     except Exception:
-        _verdict(["export=malformed"])
+        _verdict(["export=malformed", *notes])
         return 0
-    kernel = _nanoda(canonical, allowed, root / "nanoda.json", budget)
+    try:
+        kernel = _nanoda(canonical, allowed, root / "nanoda.json", budget)
+    except CheckerKilledError:
+        return EXIT_CHECKER_KILLED
     clock.note("nanoda")
     order = ("kind", "statement", "declarations", "axioms")
     lines = ["export=ok", *(f"{key}={found[key]}" for key in order)]
-    _verdict([*lines, f"kernel={'ok' if kernel else 'rejected'}"])
+    _verdict([*lines, f"kernel={'ok' if kernel else 'rejected'}", *notes])
     return 0
 
 
@@ -477,7 +526,11 @@ def verify(seconds: int, allowed: list[str]) -> int:
             names = _trusted(root, budget)
             if names is None:
                 return EXIT_TRUSTED_UNUSABLE
-            return _judge(root, names, allowed, budget)
+            notes = _theorem_note(names)
+            if notes is None:
+                print("relay: the theorem to prove is not one of the targets", file=sys.stderr)
+                return EXIT_TRUSTED_UNUSABLE
+            return _judge(root, names, allowed, budget, notes)
         except BudgetSpentError:
             return EXIT_BUDGET_SPENT
         finally:
