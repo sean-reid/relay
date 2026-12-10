@@ -1,5 +1,83 @@
 # Changelog
 
+## [0.9.0](https://github.com/sean-reid/relay/compare/v0.8.0...v0.9.0) (2026-12-10)
+
+
+### Features
+
+* add a landing page at seanre.id/relay ([#254](https://github.com/sean-reid/relay/issues/254)) ([5150220](https://github.com/sean-reid/relay/commit/5150220a7479b317cbb83b890a0d0e1e35aebd95))
+* add a share image to the site ([#258](https://github.com/sean-reid/relay/issues/258)) ([4f58a85](https://github.com/sean-reid/relay/commit/4f58a85408ed6c195ec4e8513f0fe69d5c05caf1))
+* add relay-cloud up, which sets relay up in an AWS account ([#269](https://github.com/sean-reid/relay/issues/269)) ([eef7401](https://github.com/sean-reid/relay/commit/eef74018af304e16ad863b05d60bc0d68fd5cbac))
+* **cli:** protect every pytest config file by default ([#284](https://github.com/sean-reid/relay/issues/284)) ([4c159dd](https://github.com/sean-reid/relay/commit/4c159dd92e8cbd7da339c0b18d47f5c974c5ed5e))
+* **cloud:** add relay-cloud down ([#305](https://github.com/sean-reid/relay/issues/305)) ([36225a2](https://github.com/sean-reid/relay/commit/36225a2c43c913d57fc4319d873db4cf7897699a))
+* **cloud:** add relay-cloud status ([#295](https://github.com/sean-reid/relay/issues/295)) ([9638a00](https://github.com/sean-reid/relay/commit/9638a00cd356a458a1ff34258552d04228a77e9b))
+* **cloud:** add relay-cloud update ([#303](https://github.com/sean-reid/relay/issues/303)) ([4ad259d](https://github.com/sean-reid/relay/commit/4ad259d22a0a70ee5fd309b49865af9c5a2b11a4))
+* **cloud:** make relay's GitHub App from a manifest ([#287](https://github.com/sean-reid/relay/issues/287)) ([ff6e48d](https://github.com/sean-reid/relay/commit/ff6e48df50616129f59a65b790f2040130bff617))
+* **cloud:** remove an install from your own Terraform stack ([#307](https://github.com/sean-reid/relay/issues/307)) ([7caf738](https://github.com/sean-reid/relay/commit/7caf738537abd528b4b6d1c7cd7c546db8491b5b))
+* **cloud:** run relay in an existing Terraform stack ([#306](https://github.com/sean-reid/relay/issues/306)) ([c61bc38](https://github.com/sean-reid/relay/commit/c61bc38bed4cd086b2483f5703dbd4644d7d7056))
+* **cloud:** set up the GitHub App in up ([#292](https://github.com/sean-reid/relay/issues/292)) ([048fa3f](https://github.com/sean-reid/relay/commit/048fa3f5645db513ca6c4e48e425143faa652589))
+* **cloud:** set up the worker machine and its provider key in up ([#289](https://github.com/sean-reid/relay/issues/289)) ([f8c2000](https://github.com/sean-reid/relay/commit/f8c20006a64a88506c8ab542746252be002ce291))
+* **cloud:** wait for the worker's first sign of life in up ([#291](https://github.com/sean-reid/relay/issues/291)) ([0639bc5](https://github.com/sean-reid/relay/commit/0639bc59afee0e518abecaf5c71acd3136facef4))
+* **controller:** don't run an unchanged Lean proof again in the combined check ([#280](https://github.com/sean-reid/relay/issues/280)) ([58a1269](https://github.com/sean-reid/relay/commit/58a126902d208837859532042262d0e807b563ce))
+* **controller:** record what each Lean verification read ([#279](https://github.com/sean-reid/relay/issues/279)) ([e70816d](https://github.com/sean-reid/relay/commit/e70816d4c39b7753e981f10d04655a8e35a0af44))
+* **controller:** warn when a Node or Cargo test report is incomplete ([#283](https://github.com/sean-reid/relay/issues/283)) ([458eee7](https://github.com/sean-reid/relay/commit/458eee729b68fae172096825e581d79b207f7184))
+* **domain:** add an optional input digest to check records ([#274](https://github.com/sean-reid/relay/issues/274)) ([a2be2d1](https://github.com/sean-reid/relay/commit/a2be2d16f1c252ec13729e8034b8aed4161e618d))
+* install a project's dependencies from its committed lock ([#318](https://github.com/sean-reid/relay/issues/318)) ([504eaff](https://github.com/sean-reid/relay/commit/504eaff0df77b1d3d85459b5ded07446de92bf00))
+* list the tests each check should run in prove ([#266](https://github.com/sean-reid/relay/issues/266)) ([b03fbf3](https://github.com/sean-reid/relay/commit/b03fbf38b1bef53606400f82c222f86fd7141770))
+* **publish:** write a short pull request with the owner's title and description ([#285](https://github.com/sean-reid/relay/issues/285)) ([088f5a8](https://github.com/sean-reid/relay/commit/088f5a815633fb51a7567e1c667050327a9a13a6))
+* run prove's checks in the worker's container images ([#260](https://github.com/sean-reid/relay/issues/260)) ([a90ac24](https://github.com/sean-reid/relay/commit/a90ac247be310b13b143f250f424f77277dbb9f1))
+* ship the handoff skill and start the README with it ([#255](https://github.com/sean-reid/relay/issues/255)) ([d857df4](https://github.com/sean-reid/relay/commit/d857df490fc56b22b1dd0ed094c16299b32414d3))
+* **site:** show one readable screenshot on phones ([#282](https://github.com/sean-reid/relay/issues/282)) ([abba392](https://github.com/sean-reid/relay/commit/abba392d46eb863c4588657a5e827b3b53d823ca))
+* warn when a passed check has no complete test report ([#270](https://github.com/sean-reid/relay/issues/270)) ([a5f4954](https://github.com/sean-reid/relay/commit/a5f49543821936ec8c289fe3157b6dff8696475c))
+* warn when a passed pytest check never finished its session ([#271](https://github.com/sean-reid/relay/issues/271)) ([6ac420d](https://github.com/sean-reid/relay/commit/6ac420d953afe6bca6174af40095ba08f7da6976))
+
+
+### Bug Fixes
+
+* cap the worker's build cache by size and drop the daily prune timer ([#250](https://github.com/sean-reid/relay/issues/250)) ([57c458d](https://github.com/sean-reid/relay/commit/57c458de975368b62b78babaf978ae5451fccd70))
+* check a finished result even when the budget ran out ([#268](https://github.com/sean-reid/relay/issues/268)) ([20a3c41](https://github.com/sean-reid/relay/commit/20a3c4188b8e2d07338e859a540698d2955670c1))
+* **cloud:** make a forced stop of OpenTofu always work ([#308](https://github.com/sean-reid/relay/issues/308)) ([4c89c24](https://github.com/sean-reid/relay/commit/4c89c246f089b0457a7ade7d11edda61ccd83546))
+* **cloud:** make update work on a slow connection ([#309](https://github.com/sean-reid/relay/issues/309)) ([8bc5e45](https://github.com/sean-reid/relay/commit/8bc5e45cd70beb1c9d5dfd34fd44f231b5214e53))
+* **cloud:** say how to sign in at the end of up ([#315](https://github.com/sean-reid/relay/issues/315)) ([d1f09d4](https://github.com/sean-reid/relay/commit/d1f09d45895556d6dec72e3bb1bc4287ea2e2c7c))
+* **cloud:** show a failed worker update in status ([#311](https://github.com/sean-reid/relay/issues/311)) ([476f5e2](https://github.com/sean-reid/relay/commit/476f5e22e9a509e72cfea8e9a4d8a24e873d7bd4))
+* **controller:** cap each sandbox at what the machine can give ([#325](https://github.com/sean-reid/relay/issues/325)) ([89a0554](https://github.com/sean-reid/relay/commit/89a0554d82621a97177d1e5778de96d5a9b33863))
+* **controller:** fail a check whose test report is incomplete where no honest run ends so ([#324](https://github.com/sean-reid/relay/issues/324)) ([45ae8da](https://github.com/sean-reid/relay/commit/45ae8da8d93d9b2bd3a2ea6a481e4eacc8535e2e))
+* **controller:** remove a container whose create was interrupted ([#304](https://github.com/sean-reid/relay/issues/304)) ([8582a29](https://github.com/sean-reid/relay/commit/8582a2922b5e578d3fb0bff0e41ca3a0475e66d4))
+* **controller:** try a stuck publish at once after a restart ([#298](https://github.com/sean-reid/relay/issues/298)) ([70da881](https://github.com/sean-reid/relay/commit/70da881cdc0356deef1f89f6fee8324afed49c43))
+* **domain:** allow the small model 32,000 output tokens a reply ([#293](https://github.com/sean-reid/relay/issues/293)) ([c60affd](https://github.com/sean-reid/relay/commit/c60affdb655a4708f7438d0c2e9337d15a96946f))
+* hide matched text when a custom held-out check fails ([#275](https://github.com/sean-reid/relay/issues/275)) ([9212028](https://github.com/sean-reid/relay/commit/9212028d00ca16848cac2a63ce34335f2fce3a3c))
+* hold runs only when the provider refuses the key itself ([#319](https://github.com/sean-reid/relay/issues/319)) ([f8e4c3f](https://github.com/sean-reid/relay/commit/f8e4c3f470eb8aa8321d71db5ebaeeee460c9518))
+* **lean:** accept proofs of statements that use private declarations ([#301](https://github.com/sean-reid/relay/issues/301)) ([3b8738c](https://github.com/sean-reid/relay/commit/3b8738c91b3d0bb591fda5e4732e3980199238fc))
+* **lean:** check the exact theorem a task names, by its full name ([#323](https://github.com/sean-reid/relay/issues/323)) ([fdfb359](https://github.com/sean-reid/relay/commit/fdfb359c933be856eb6b801ae30cc479f4f80320))
+* **lean:** give the proof checker the same stack on every machine ([#302](https://github.com/sean-reid/relay/issues/302)) ([359aa50](https://github.com/sean-reid/relay/commit/359aa504e66fc2d2f681074c9e902d65d9860170))
+* let a proof raise Lean's own limits again ([#256](https://github.com/sean-reid/relay/issues/256)) ([2974082](https://github.com/sean-reid/relay/commit/2974082e555cb72a546821da2b0d555f6c93a465))
+* never blame the candidate for a setup the kernel killed ([#273](https://github.com/sean-reid/relay/issues/273)) ([e2481e2](https://github.com/sean-reid/relay/commit/e2481e2624ea0b4a04f2d0add824a4b722f91d70))
+* **publish:** don't open a pull request for a cancelled run ([#286](https://github.com/sean-reid/relay/issues/286)) ([d85eebc](https://github.com/sean-reid/relay/commit/d85eebcc1d76dda10ebbde32e1b50cd4f3d9aeea))
+* **publish:** keep a run's pull request under GitHub's size limit ([#276](https://github.com/sean-reid/relay/issues/276)) ([b8db1ab](https://github.com/sean-reid/relay/commit/b8db1ab444a2f0fbe1344f4f1d3efeea92354106))
+* **publish:** say why GitHub refused a push for good ([#290](https://github.com/sean-reid/relay/issues/290)) ([d7462d3](https://github.com/sean-reid/relay/commit/d7462d3d4cb902ad594ff66527abf3e389c4e2e7))
+* raise the standard route's output maximum to 32,000 tokens ([#246](https://github.com/sean-reid/relay/issues/246)) ([451d6df](https://github.com/sean-reid/relay/commit/451d6df51010bbeb28702089b1fe7c3cea1333eb))
+* recover a hung power-off and resend a lost stopped notice ([#257](https://github.com/sean-reid/relay/issues/257)) ([338a8e8](https://github.com/sean-reid/relay/commit/338a8e8a063f4bbe09b278cec48aec4aa9c50b3b))
+* refuse a proof that lifts Lean's own limits before it builds ([#252](https://github.com/sean-reid/relay/issues/252)) ([dc42ad9](https://github.com/sean-reid/relay/commit/dc42ad9da34bd99e8034b43c8c0fc6397e21a948))
+* refuse a task budget that can't pay for one request ([#253](https://github.com/sean-reid/relay/issues/253)) ([f3ec25e](https://github.com/sean-reid/relay/commit/f3ec25e6adc29f8e0f62badf5d06afed0d3245c8))
+* say nothing changed when relay-cloud up is run again ([#278](https://github.com/sean-reid/relay/issues/278)) ([2396b73](https://github.com/sean-reid/relay/commit/2396b73746dfa622c34909f76a74fe098e32b3ac))
+* say when the worker is starting, powering off or overdue ([#263](https://github.com/sean-reid/relay/issues/263)) ([56a8f62](https://github.com/sean-reid/relay/commit/56a8f625f70287a19a080846e5803605aada119a))
+* settle a streamed request before its last chunk reaches the agent ([#251](https://github.com/sean-reid/relay/issues/251)) ([bf53c82](https://github.com/sean-reid/relay/commit/bf53c8245262d187a21736d9ed0f78f679980d91))
+* show a failed held-out check only as declared test names ([#272](https://github.com/sean-reid/relay/issues/272)) ([1fd717c](https://github.com/sean-reid/relay/commit/1fd717ce418e6a1e259bf1757ba9030e0736e099))
+* wait out a Docker or network outage and bound a refused key ([#262](https://github.com/sean-reid/relay/issues/262)) ([8f33007](https://github.com/sean-reid/relay/commit/8f33007cb7f2878827c76eaac41c59839a7cfd13))
+* **worker:** keep an update from filling the disk ([#310](https://github.com/sean-reid/relay/issues/310)) ([c482ecb](https://github.com/sean-reid/relay/commit/c482ecb60b76e22b18788cc5ef27c6e7ceaca33b))
+* **worker:** keep the attempt's gateway token from the model's shell ([#327](https://github.com/sean-reid/relay/issues/327)) ([7ad87f2](https://github.com/sean-reid/relay/commit/7ad87f2c63d3d1292608699c16a284825baaf13f))
+* **worker:** show progress while images build ([#313](https://github.com/sean-reid/relay/issues/313)) ([30f8e04](https://github.com/sean-reid/relay/commit/30f8e045d0f7a86e5cd660f079ee133c070bd1b8))
+
+
+### Performance
+
+* **api:** count accepted attempts for the budget from the digests ([#300](https://github.com/sean-reid/relay/issues/300)) ([c680832](https://github.com/sean-reid/relay/commit/c6808325112161cedff5d56fe887b0e6b858cd12))
+* **gateway:** look up the requests in flight by scope ([#296](https://github.com/sean-reid/relay/issues/296)) ([84c62a7](https://github.com/sean-reid/relay/commit/84c62a79d08d99d66b8ed6fe0c06d2f70ade56c9))
+* **lean:** compile the trusted side once per check ([#328](https://github.com/sean-reid/relay/issues/328)) ([129249b](https://github.com/sean-reid/relay/commit/129249bd46927f28ae32f28c9aba334121d2df00))
+* settle the budget's digests in one request and keep them across deploys ([#320](https://github.com/sean-reid/relay/issues/320)) ([7ebac50](https://github.com/sean-reid/relay/commit/7ebac50b5582aaa222f86ac42297d9e8b262b5dd))
+* stop rereading all evidence for the budget, run detail and report ([#265](https://github.com/sean-reid/relay/issues/265)) ([e4a4292](https://github.com/sean-reid/relay/commit/e4a429276b765275a860880d940ec1f56db24143))
+* submit a run in about half the time ([#267](https://github.com/sean-reid/relay/issues/267)) ([d8cb2e9](https://github.com/sean-reid/relay/commit/d8cb2e9c0fec6fa3c119672181a316b690f25ee0))
+
 ## [0.8.0](https://github.com/sean-reid/relay/compare/v0.7.0...v0.8.0) (2026-12-06)
 
 
