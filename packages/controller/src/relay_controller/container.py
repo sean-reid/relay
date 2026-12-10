@@ -261,7 +261,7 @@ class DockerSandbox:
             timeout_seconds=timeout_seconds,
             log=log,
         )
-        if finished.oom_killed:
+        if finished.memory_killed:
             raise MemoryKilledError(finished.status, finished)
         return finished.status
 
@@ -341,7 +341,7 @@ class DockerSandbox:
                 why = f"timed out after {self._setup_seconds:g} seconds"
             elif finished.lowered_kill:
                 raise SetupLimitError(f"setup {finished.killed()}")
-            elif finished.oom_killed:
+            elif finished.memory_killed:
                 why = finished.killed()
             elif finished.status == KILLED:
                 why = "killed by signal 9"

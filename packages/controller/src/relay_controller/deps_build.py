@@ -26,6 +26,7 @@ from relay_controller.deps_types import (
     guarded,
 )
 from relay_controller.deps_watch import FolderWatch
+from relay_controller.sandbox_memory import MemoryUnreadableError
 from relay_controller.sandbox_net import bind_address
 
 EXPORT_SECONDS = 180
@@ -76,17 +77,20 @@ class Builder:
                 (inbox / name).write_bytes(data)
                 (inbox / name).chmod(0o755 if name in step.executable else 0o644)
             log = Path(scratch, "log")
-            finished = self._sandbox.run_step(
-                step.argv,
-                [Mount(inbox, "/relay/in", False), *mounts],
-                {**step.env, **(env or {})},
-                network,
-                seconds,
-                log,
-                None
-                if limits is None
-                else FolderWatch(limits[0], limits[1], limits[2], DISK_RESERVE, POLL_SECONDS),
-            )
+            try:
+                finished = self._sandbox.run_step(
+                    step.argv,
+                    [Mount(inbox, "/relay/in", False), *mounts],
+                    {**step.env, **(env or {})},
+                    network,
+                    seconds,
+                    log,
+                    None
+                    if limits is None
+                    else FolderWatch(limits[0], limits[1], limits[2], DISK_RESERVE, POLL_SECONDS),
+                )
+            except MemoryUnreadableError as error:
+                raise DependencyOutageError(f"{phase}: {error}") from error
             text = log.read_bytes()[-LOG_BYTES:].decode(errors="replace") if log.exists() else ""
         if finished.stopped:
             raise DependencyError(f"{phase} was stopped: {finished.stopped}")
@@ -96,7 +100,7 @@ class Builder:
             )
         if finished.lowered_kill:
             raise DependencyLimitError(f"{phase} was {finished.killed()}")
-        if finished.oom_killed:
+        if finished.memory_killed:
             raise DependencyError(f"{phase} was {finished.killed()}")
         if finished.status != 0 and NO_SPACE.search(text):
             raise DependencyError(f"{phase} ran out of space on this machine's disk")

@@ -109,7 +109,7 @@ class ContainerRunner:
             )
         if finished.lowered_kill:
             return Executed(CheckOutcome.ENVIRONMENT_ERROR, status, finished.killed())
-        if finished.oom_killed:
+        if finished.memory_killed:
             return Executed(CheckOutcome.FAILED, status, finished.killed())
         if status in SIGNALS:
             return Executed(

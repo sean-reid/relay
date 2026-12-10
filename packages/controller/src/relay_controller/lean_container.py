@@ -168,7 +168,7 @@ def _ended(finished: Finished, seconds: int, what: str) -> Step:
         return Step(Ended.TIMED_OUT, status, limit_line(seconds), seconds=seconds)
     if finished.lowered_kill:
         return Step(Ended.BROKEN, status, finished.killed())
-    if finished.oom_killed:
+    if finished.memory_killed:
         return Step(Ended.OUT_OF_MEMORY, status, finished.killed())
     if status == 0:
         return Step(Ended.PASSED, 0)

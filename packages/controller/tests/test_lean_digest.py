@@ -781,7 +781,7 @@ PINNED_MODULES = (
 PINNED_FUNCTIONS = (docker, module_path, held_landing)
 SOURCES_PINNED = {
     1: "97f934674ad61d0ce49306b84d11214cb78aee535739d8609984ffc14e2d0c79",
-    2: "c4a0bd78513f3db1cd2f8f557e960d70272122e7d8204bb4496dfcb42d2f46f9",
+    2: "300417e77edb189832cbbbc756ffdcfe40d9a29bbbb48e6301c1fc6059d8f4c3",
 }
 
 

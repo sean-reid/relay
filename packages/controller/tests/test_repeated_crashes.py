@@ -29,6 +29,7 @@ from relay_controller.crashes import (
 )
 from relay_controller.enduring import CRASHING_REASON, ENVIRONMENT_ERROR_LIMIT, REPEATED_REASON
 from relay_controller.local import _Session, carry
+from relay_controller.sandbox_memory import MemoryUnreadableError
 from relay_controller.scripted import (
     LimitLoweredError,
     OutageError,
@@ -704,3 +705,14 @@ def test_an_attempt_a_limit_that_stands_killed_fails_the_task_after_three_like_a
     assert (task.state, task.attempts) == (TaskState.FAILED, 3)
     assert "the same failure ended the last 3 attempts" in task.blocker
     assert "killed by the memory limit (2.0 GB)" in task.blocker
+
+
+def test_an_unreadable_machine_never_fails_the_task_however_often_it_ends_an_attempt(
+    scene: Callable[..., Scene],
+) -> None:
+    run = scene(lambda n: MemoryUnreadableError("the machine's memory could not be read"))
+    for _ in range(8):
+        run.go()
+        assert run.task().state is TaskState.READY
+    assert all(a.detail.startswith(CUT_OFF) for a in run.attempts())
+    assert all(passed_over(a) for a in run.attempts())

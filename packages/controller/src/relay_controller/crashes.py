@@ -13,12 +13,20 @@ from pathlib import Path
 
 from relay_controller.container import SetupError, SetupOutageError
 from relay_controller.dockerio import Daemon, SandboxError, probe_daemon
+from relay_controller.sandbox_memory import MemoryUnreadableError
 from relay_controller.scripted import LimitLoweredError, OutageError, ProviderRefusedError
 from relay_domain.states import AttemptState, FailureCategory
 from relay_domain.tasks import AttemptRecord
 from relay_store.errors import StoreUnavailableError
 
-OUTAGES = (OutageError, SetupOutageError, ConnectionError, TimeoutError, StoreUnavailableError)
+OUTAGES = (
+    OutageError,
+    SetupOutageError,
+    MemoryUnreadableError,
+    ConnectionError,
+    TimeoutError,
+    StoreUnavailableError,
+)
 UNREACHABLE = frozenset({errno.ENETUNREACH, errno.ENETDOWN, errno.EHOSTUNREACH, errno.EHOSTDOWN})
 CLEARS_BY_ITSELF = frozenset(
     {errno.ENOSPC, errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EAGAIN} | UNREACHABLE
