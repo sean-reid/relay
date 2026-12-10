@@ -1,27 +1,30 @@
-"""The two steps relay runs a proof through, each in its own container.
+"""The three steps relay runs a proof through, each in its own container.
 
+trust   compiles the trusted file and the trusted copy of each project module it imports, finds the
+        theorems the trusted file leaves to prove, and writes them to /relay/out/targets.json and
+        the compiled modules under /relay/out/oleans. Nothing of the candidate's is read.
 build   compiles /relay/in/Proof.lean, then writes /relay/out/proof.export: the lean4export text
-        of the theorems the trusted file leaves to prove and everything they depend on.
-verify  reads /relay/in/proof.export as text only. It exports the same theorems from the trusted
-        file, and every constant of the candidate's export the trusted environment also has,
-        compares the two, and replays a canonical copy of the candidate's export with nanoda. It
-        writes one result per property to /relay/out/verdict.txt. No compiled module of the
-        candidate is read.
+        of the theorems in /relay/in/Targets.json and everything they depend on.
+verify  reads /relay/in/proof.export as text only. It exports the same theorems from the compiled
+        trusted modules in /relay/in/trusted-oleans, and every constant of the candidate's export
+        the trusted environment also has, compares the two, and replays a canonical copy of the
+        candidate's export with nanoda. It writes one result per property to
+        /relay/out/verdict.txt. No compiled module of the candidate is read.
 
 /relay/in/Theorem.txt, when there is one, names a theorem the verify step must find among the
 targets; it stops with EXIT_TRUSTED_UNUSABLE when none matches or the name matches several, and
 otherwise adds theorem=<the target's full name> to the result. Without the file it adds nothing.
 
 /relay/in/Upstream.json, when there is one, lists the project modules the proof imports, in the order
-to compile them. The trusted side compiles trusted-<n>.lean as the n-th module, the candidate's
-side cand-<n>.lean, each under its own module name in a root of its own. The proof is compiled
+to compile them. The trust step compiles trusted-<n>.lean as the n-th module, the build step
+cand-<n>.lean, each under its own module name in a root of its own. The proof is compiled
 under the module name of the trusted file, in a root of its own, so that a private name, which
 carries its module's name, is the same on both sides.
 
 Before it runs any code of the candidate's the build step prints PHASE_LINE, so whatever ends
 the container after that is the candidate's doing.
 
-Exit codes: 0 done, 3 the trusted file is not usable, 4 the time budget ran out, 5 the export
+Exit codes: 0 done, 3 the trusted side is not usable, 4 the time budget ran out, 5 the export
 could not be made, 6 the export reached the size limit, 20 the proof does not compile. Any
 other code is a fault of the image.
 """
@@ -57,6 +60,10 @@ EXPORTER = "/usr/local/bin/relay-export"
 CHECKER = "/opt/lean/bin/nanoda_bin"
 CHECKER_STACK_BYTES = 1024 * 1024 * 1024
 TARGETS = "/opt/relay-lean/Targets.lean"
+TARGET_LIST = "Targets.json"
+OLEANS = "trusted-oleans"
+TARGETS_OUT = "targets.json"
+OLEANS_OUT = "oleans"
 FLAGS = ["-DautoImplicit=false"]
 IN, OUT = (
     Path(os.environ.get("RELAY_IN", "/relay/in")),
@@ -295,6 +302,19 @@ def _targets(root: Path, budget: Budget | None = None) -> list[list[str | int]] 
     return found if 0 < len(found) <= MAX_TARGETS else None
 
 
+def _read_targets(path: Path) -> list[list[str | int]] | None:
+    """The target names the trust step wrote, or None when the file is not a list of one to
+    MAX_TARGETS names."""
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(found, list) or not 0 < len(found) <= MAX_TARGETS:
+        return None
+    names = [_plain(parts) for parts in found]
+    return None if any(parts is None for parts in names) else names  # type: ignore[return-value]
+
+
 def _scan(path: Path) -> tuple[bool, bytes]:
     """Whether the exporter's messages hold a panic, and their last REPORT_BYTES bytes."""
     tail = b""
@@ -355,12 +375,44 @@ def _trusted(root: Path, budget: Budget | None = None) -> list[list[str | int]] 
     return found
 
 
+def _publish(root: Path, names: list[list[str | int]]) -> bool:
+    """Write the targets and the compiled trusted modules under `root` to the output."""
+    modules = _modules()
+    if modules is None:
+        return False
+    try:
+        for module in [*modules, TARGET_MODULE]:
+            path = f"{module.replace('.', '/')}.olean"
+            target = OUT / OLEANS_OUT / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(root / path, target)
+        (OUT / TARGETS_OUT).write_text(json.dumps(names, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        return False
+    return True
+
+
+def trust(seconds: int) -> int:
+    budget = Budget(max(seconds - max(5, seconds // 10), 1))
+    with tempfile.TemporaryDirectory(prefix="trust-") as scratch:
+        root = Path(scratch)
+        try:
+            names = _trusted(root, budget)
+            if names is None or not _publish(root, names):
+                return EXIT_TRUSTED_UNUSABLE
+            _Clock().note("publish")
+            return 0
+        except BudgetSpentError:
+            return EXIT_BUDGET_SPENT
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+
+
 def build() -> int:
     with tempfile.TemporaryDirectory(prefix="build-") as scratch:
-        trusted, candidate = Path(scratch, "trusted"), Path(scratch, "candidate")
-        trusted.mkdir()
+        candidate = Path(scratch, "candidate")
         (candidate / MODULE_ROOT).mkdir(parents=True)
-        names = _trusted(trusted)
+        names = _read_targets(IN / TARGET_LIST)
         if names is None:
             return EXIT_TRUSTED_UNUSABLE
         modules = _modules()
@@ -523,8 +575,12 @@ def verify(seconds: int, allowed: list[str]) -> int:
     with tempfile.TemporaryDirectory(prefix="verify-") as scratch:
         root = Path(scratch)
         try:
-            names = _trusted(root, budget)
+            names = _read_targets(IN / TARGET_LIST)
             if names is None:
+                return EXIT_TRUSTED_UNUSABLE
+            try:
+                shutil.copytree(IN / OLEANS, root, dirs_exist_ok=True)
+            except OSError:
                 return EXIT_TRUSTED_UNUSABLE
             notes = _theorem_note(names)
             if notes is None:
@@ -538,11 +594,16 @@ def verify(seconds: int, allowed: list[str]) -> int:
 
 
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["trust"] and len(argv) == 2 and argv[1].isdigit():
+        return trust(int(argv[1]))
     if argv[:1] == ["build"] and len(argv) == 1:
         return build()
     if argv[:1] == ["verify"] and len(argv) >= 2 and argv[1].isdigit():
         return verify(int(argv[1]), argv[2:])
-    print("usage: driver.py build | verify <seconds> <allowed axiom>...", file=sys.stderr)
+    print(
+        "usage: driver.py trust <seconds> | build | verify <seconds> <allowed axiom>...",
+        file=sys.stderr,
+    )
     return 2
 
 

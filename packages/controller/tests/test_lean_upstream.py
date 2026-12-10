@@ -76,27 +76,32 @@ def build(
     )
 
 
-def test_the_build_gets_the_list_and_both_sides_files(
+def test_the_trust_container_gets_the_trusted_files_and_the_build_the_candidates(
     tmp_path: Path, tree: Path, trusted_copies: tuple[Path, ...]
 ) -> None:
     sandbox = FakeSandbox(built())
     export, step = build(tmp_path, plan_with(), tree, trusted_copies, sandbox)
     assert export is not None
     assert step.ended is Ended.PASSED
-    (call,) = sandbox.calls
-    files = call["files"]
-    assert sorted(files) == [
-        "Proof.lean",
+    trust, call = sandbox.calls
+    assert sorted(trust["files"]) == [
         "Trusted.lean",
         "Upstream.json",
-        "cand-0.lean",
-        "cand-1.lean",
         "trusted-0.lean",
         "trusted-1.lean",
     ]
+    assert trust["files"]["trusted-0.lean"] == trusted_copies[0]
+    assert trust["files"]["trusted-1.lean"] == trusted_copies[1]
+    files = call["files"]
+    assert sorted(files) == [
+        "Proof.lean",
+        "Targets.json",
+        "Upstream.json",
+        "cand-0.lean",
+        "cand-1.lean",
+    ]
     assert json.loads(files["Upstream.json"].read_text()) == ["Lib.Defs", "Lib.One"]
-    assert files["trusted-0.lean"] == trusted_copies[0]
-    assert files["trusted-1.lean"] == trusted_copies[1]
+    assert json.loads(files["Targets.json"].read_text()) == [["t"]]
     assert files["cand-0.lean"].read_text() == DEFS
     assert files["cand-1.lean"].read_text() == ONE_PROVED
 
@@ -107,10 +112,10 @@ def test_the_candidate_files_are_staged_copies_not_the_trees_own(
     sandbox = FakeSandbox(built())
     build(tmp_path, plan_with(), tree, trusted_copies, sandbox)
     for name in ("cand-0.lean", "cand-1.lean"):
-        assert not sandbox.calls[0]["files"][name].is_relative_to(tree)
+        assert not sandbox.calls[1]["files"][name].is_relative_to(tree)
 
 
-def test_the_verify_step_gets_only_trusted_copies(
+def test_the_verify_step_gets_only_what_the_trust_step_left(
     tmp_path: Path, trusted_copies: tuple[Path, ...]
 ) -> None:
     export = tmp_path / "proof.export"
@@ -120,14 +125,9 @@ def test_the_verify_step_gets_only_trusted_copies(
     LeanContainers(sandbox).verify(  # type: ignore[arg-type]
         plan, export, make_trusted(tmp_path), tmp_path, tmp_path / "v.log"
     )
-    files = sandbox.calls[0]["files"]
-    assert sorted(files) == [
-        "Trusted.lean",
-        "Upstream.json",
-        "proof.export",
-        "trusted-0.lean",
-        "trusted-1.lean",
-    ]
+    files = sandbox.calls[-1]["files"]
+    assert sorted(files) == ["Targets.json", "proof.export", "trusted-oleans"]
+    assert sandbox.calls[0]["step"] == "trust"
 
 
 def test_a_proof_without_upstream_files_is_given_exactly_what_it_was_before(
@@ -135,7 +135,9 @@ def test_a_proof_without_upstream_files_is_given_exactly_what_it_was_before(
 ) -> None:
     sandbox = FakeSandbox(built())
     build(tmp_path, plan_with([]), tree, [], sandbox)
-    assert sorted(sandbox.calls[0]["files"]) == ["Proof.lean", "Trusted.lean"]
+    trust, call = sandbox.calls
+    assert sorted(trust["files"]) == ["Trusted.lean"]
+    assert sorted(call["files"]) == ["Proof.lean", "Targets.json"]
 
 
 def test_a_fixed_file_that_is_not_the_pinned_one_ends_the_build_before_any_container(
@@ -156,7 +158,7 @@ def test_an_owned_file_is_taken_as_the_tree_has_it(
     (tree / "Lib/One.lean").write_text("import Lib.Defs\n-- anything\n")
     sandbox = FakeSandbox(built())
     build(tmp_path, plan_with(), tree, trusted_copies, sandbox)
-    assert sandbox.calls[0]["files"]["cand-1.lean"].read_text().endswith("-- anything\n")
+    assert sandbox.calls[1]["files"]["cand-1.lean"].read_text().endswith("-- anything\n")
 
 
 @pytest.mark.parametrize("path", ["Lib/Defs.lean", "Lib/One.lean"])

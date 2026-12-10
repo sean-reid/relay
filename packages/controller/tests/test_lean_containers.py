@@ -116,7 +116,9 @@ def test_the_marker_is_found_whatever_the_candidate_printed_after_it(
     plan: Plan, tree: Path, trusted: Path, tmp_path: Path
 ) -> None:
     class Flooding(FakeSandbox):
-        def run_finished(self, *args: Any, **kwargs: Any) -> Finished:
+        def run_finished(self, argv: list[str], *args: Any, **kwargs: Any) -> Finished:
+            if argv[3] == "trust":
+                return super().run_finished(argv, *args, **kwargs)
             kwargs["log"].write_bytes(b"relay-phase candidate\n" + b"x" * (3 << 20))
             return Finished(137)
 
@@ -143,7 +145,9 @@ def test_a_build_that_leaves_a_link_in_place_of_the_export_has_no_export(
     plan: Plan, tree: Path, trusted: Path, tmp_path: Path
 ) -> None:
     class Linking(FakeSandbox):
-        def run_finished(self, *args: Any, **kwargs: Any) -> Finished:
+        def run_finished(self, argv: list[str], *args: Any, **kwargs: Any) -> Finished:
+            if argv[3] == "trust":
+                return super().run_finished(argv, *args, **kwargs)
             (kwargs["out"] / "proof.export").symlink_to("/etc/hostname")
             return Finished(0)
 
@@ -261,4 +265,4 @@ def test_the_verify_step_is_given_its_time_and_the_allowed_axioms(
     plan: Plan, trusted: Path, tmp_path: Path
 ) -> None:
     _, sandbox = verify_with(Script(writes={"verdict.txt": GOOD.encode()}), plan, trusted, tmp_path)
-    assert sandbox.calls[0]["argv"][3:] == ["verify", "900", "propext"]
+    assert sandbox.calls[-1]["argv"][3:] == ["verify", "900", "propext"]

@@ -33,8 +33,11 @@ class Script:
 class FakeSandbox:
     """Stands in for the sandbox of the Lean environment; each call takes the next script."""
 
-    def __init__(self, build: Script, verify: Script | None = None) -> None:
+    def __init__(
+        self, build: Script, verify: Script | None = None, trust: Script | None = None
+    ) -> None:
         self.scripts = {
+            "trust": trust or Script(writes={"targets.json": b'[["t"]]'}, image=build.image),
             "build": build,
             "verify": verify or Script(writes={"verdict.txt": GOOD.encode()}),
         }
@@ -63,6 +66,8 @@ class FakeSandbox:
         script = self.scripts[step]
         if script.raises is not None:
             raise script.raises
+        if step == "trust" and script.status == 0:
+            (out / "oleans").mkdir()
         for name, data in script.writes.items():
             asked = step == "verify" and THEOREM in files and data == GOOD.encode()
             said = b"theorem=" + files[THEOREM].read_bytes() + b"\n" if asked else b""

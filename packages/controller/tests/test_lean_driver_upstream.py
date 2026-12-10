@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from lean_driver_support import driver as driver
+from lean_driver_support import give_targets
 
 from relay_controller import lean_steps
 
@@ -138,17 +139,99 @@ def test_a_list_the_driver_cannot_read_makes_the_trusted_side_unusable(
 ) -> None:
     write_list(driver, ["Cand.Proof"])
     (driver.IN / "Trusted.lean").write_text("-- target\n")
+    give_targets(driver, [["t"]])
     seen = record(driver, monkeypatch)
     assert driver._trusted(tmp_path) is None
     assert driver.build() == driver.EXIT_TRUSTED_UNUSABLE
     assert seen == []
 
 
-def test_the_build_compiles_the_candidates_modules_after_the_marker_in_a_root_of_their_own(
+def compiled_copies(driver: Any, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """A compile that leaves each module's olean holding the source it was given."""
+    seen = record(driver, monkeypatch)
+    inner = driver._compile
+
+    def compile_(root: Path, module: str, budget: Any = None, quiet: bool = False) -> bool:
+        inner(root, module, budget, quiet)
+        path = root / module.replace(".", "/")
+        path.with_suffix(".olean").write_text(path.with_suffix(".lean").read_text())
+        return True
+
+    monkeypatch.setattr(driver, "_compile", compile_)
+    return seen
+
+
+def test_the_trust_step_leaves_the_targets_and_each_trusted_module_compiled(
+    driver: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provide(driver, ["Lib.Defs", "Lib.Deep.A"], candidate=False)
+    (driver.IN / "Trusted.lean").write_text("-- target\n")
+    seen = compiled_copies(driver, monkeypatch)
+    assert driver.trust(60) == 0
+    assert all(item[0].startswith("trust-") for item in seen)
+    assert [item[1] for item in seen] == ["Lib.Defs", "Lib.Deep.A", "Trusted.Target"]
+    assert json.loads((driver.OUT / "targets.json").read_text()) == [["t"]]
+    olean = driver.OUT / "oleans"
+    assert sorted(p.relative_to(olean).as_posix() for p in olean.rglob("*") if p.is_file()) == [
+        "Lib/Deep/A.olean",
+        "Lib/Defs.olean",
+        "Trusted/Target.olean",
+    ]
+    assert (olean / "Lib/Defs.olean").read_text() == "-- trusted Lib.Defs\n"
+    assert not list(driver.OUT.rglob("*.lean"))
+
+
+def test_the_trust_step_leaves_nothing_when_a_module_does_not_compile(
+    driver: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provide(driver, ["Lib.Defs"], candidate=False)
+    (driver.IN / "Trusted.lean").write_text("-- target\n")
+    record(driver, monkeypatch, fail="Lib.Defs")
+    assert driver.trust(60) == driver.EXIT_TRUSTED_UNUSABLE
+    assert list(driver.OUT.iterdir()) == []
+
+
+@pytest.mark.parametrize("text", ["", "[", "{}", "[]", '[["a.b"]]', '[[""]]', '"Nat"', "[1]"])
+def test_a_target_list_that_is_not_a_list_of_plain_names_is_the_trusted_sides_fault(
+    driver: Any, text: str
+) -> None:
+    (driver.IN / "Targets.json").write_text(text)
+    (driver.IN / "Proof.lean").write_text("")
+    assert driver.build() == driver.EXIT_TRUSTED_UNUSABLE
+    assert driver.verify(60, []) == driver.EXIT_TRUSTED_UNUSABLE
+
+
+def test_the_verify_step_has_no_trusted_modules_without_the_directory_the_trust_step_wrote(
+    driver: Any,
+) -> None:
+    (driver.IN / "Targets.json").write_text('[["t"]]')
+    assert driver.verify(60, []) == driver.EXIT_TRUSTED_UNUSABLE
+
+
+def test_the_verify_step_exports_from_a_copy_of_the_compiled_trusted_modules(
+    driver: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    give_targets(driver, [["t"]])
+    (driver.IN / "trusted-oleans" / "Lib").mkdir()
+    (driver.IN / "trusted-oleans" / "Lib" / "Defs.olean").write_text("compiled")
+    (driver.IN / "proof.export").write_text("")
+    seen: list[tuple[str, str]] = []
+
+    def export(root: Path, module: str, names: Any, destination: Path, *a: Any, **k: Any) -> bool:
+        seen.append((str(root), (root / "Lib" / "Defs.olean").read_text()))
+        return False
+
+    monkeypatch.setattr(driver, "_export", export)
+    assert driver.verify(60, []) == driver.EXIT_TRUSTED_UNUSABLE
+    assert [text for _, text in seen] == ["compiled"]
+    assert seen[0][0] != str(driver.IN / "trusted-oleans")
+
+
+def test_the_build_compiles_only_the_candidates_modules_after_the_marker_in_a_root_of_their_own(
     driver: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    provide(driver, ["Lib.Defs", "Lib.A"])
-    (driver.IN / "Trusted.lean").write_text("-- target\n")
+    provide(driver, ["Lib.Defs", "Lib.A"], trusted=False)
+    give_targets(driver, [["t"]])
     (driver.IN / "Proof.lean").write_text("-- proof\n")
     seen = record(driver, monkeypatch)
     after_marker: list[bool] = []
@@ -163,21 +246,18 @@ def test_the_build_compiles_the_candidates_modules_after_the_marker_in_a_root_of
     monkeypatch.setattr(driver, "_compile", compile_)
     driver.build()
     assert seen == [
-        ("trusted", "Lib.Defs", True, "-- trusted Lib.Defs\n"),
-        ("trusted", "Lib.A", True, "-- trusted Lib.A\n"),
-        ("trusted", "Trusted.Target", True, "-- target\n"),
         ("candidate", "Lib.Defs", False, "-- candidate Lib.Defs\n"),
         ("candidate", "Lib.A", False, "-- candidate Lib.A\n"),
         ("candidate", "Trusted.Target", False, "-- proof\n"),
     ]
-    assert after_marker == [False] * 3 + [True] * 3
+    assert after_marker == [True] * 3
 
 
 def test_the_candidates_export_is_of_the_module_name_the_trusted_file_has_in_its_own_root(
     driver: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    provide(driver, ["Lib.Defs"])
-    (driver.IN / "Trusted.lean").write_text("-- target\n")
+    provide(driver, ["Lib.Defs"], trusted=False)
+    give_targets(driver, [["t"]])
     (driver.IN / "Proof.lean").write_text("-- proof\n")
     seen = record(driver, monkeypatch)
     exported: list[tuple[str, str, str]] = []
@@ -192,15 +272,14 @@ def test_the_candidates_export_is_of_the_module_name_the_trusted_file_has_in_its
     monkeypatch.setattr(driver, "_export", export)
     assert driver.build() == 0
     assert exported == [("candidate", "Trusted.Target", "-- proof\n")]
-    roots = {(root, module) for root, module, _, _ in seen if module == "Trusted.Target"}
-    assert roots == {("trusted", "Trusted.Target"), ("candidate", "Trusted.Target")}
+    assert {root for root, _, _, _ in seen} == {"candidate"}
 
 
 def test_a_candidate_module_that_does_not_compile_stops_the_build_before_the_proof(
     driver: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    provide(driver, ["Lib.Defs", "Lib.A"])
-    (driver.IN / "Trusted.lean").write_text("-- target\n")
+    provide(driver, ["Lib.Defs", "Lib.A"], trusted=False)
+    give_targets(driver, [["t"]])
     (driver.IN / "Proof.lean").write_text("-- proof\n")
     compiled: list[tuple[str, str]] = []
 
@@ -218,12 +297,12 @@ def test_a_candidate_module_that_does_not_compile_stops_the_build_before_the_pro
 def test_a_candidate_file_missing_from_the_input_is_the_images_fault(
     driver: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    provide(driver, ["Lib.Defs"], candidate=False)
-    (driver.IN / "Trusted.lean").write_text("-- target\n")
+    provide(driver, ["Lib.Defs"], trusted=False, candidate=False)
+    give_targets(driver, [["t"]])
     (driver.IN / "Proof.lean").write_text("-- proof\n")
     seen = record(driver, monkeypatch)
     assert driver.build() == driver.EXIT_TRUSTED_UNUSABLE
-    assert [item[0] for item in seen] == ["trusted", "trusted"]
+    assert seen == []
 
 
 def test_a_module_under_a_root_the_images_libraries_hold_is_refused(
@@ -259,7 +338,7 @@ def test_a_library_root_is_a_refusal_before_anything_is_compiled(
     (libs / "pkg" / "Mathlib").mkdir(parents=True)
     monkeypatch.setattr(driver, "LIBRARIES", (str(libs), str(tmp_path / "none")))
     provide(driver, ["Mathlib.Extra"])
-    (driver.IN / "Trusted.lean").write_text("-- target\n")
+    give_targets(driver, [["t"]])
     (driver.IN / "Proof.lean").write_text("-- proof\n")
     seen = record(driver, monkeypatch)
     assert driver.build() == driver.EXIT_TRUSTED_UNUSABLE

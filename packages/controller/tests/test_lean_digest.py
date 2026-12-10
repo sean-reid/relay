@@ -70,6 +70,7 @@ class Case:
     statement: str = STATEMENT
     trusted_one: str = ONE
     other_modules: Mapping[str, str] = field(default_factory=lambda: {"Lib/Two.lean": TWO})
+    trust_image: str | None = IMAGE_A
     build_image: str | None = IMAGE_A
     verify_image: str | None = IMAGE_A
     memory: str = "10g"
@@ -154,7 +155,8 @@ def held_of(parent: Path, case: Case, name: str = "a") -> dict[str, dict[str, Pa
 
 def sandbox_of(case: Case) -> FakeSandbox:
     verify = Script(writes={"verdict.txt": GOOD.encode()}, image=case.verify_image)
-    sandbox = FakeSandbox(built(image=case.build_image), verify)
+    trust = Script(writes={"targets.json": b'[["t"]]'}, image=case.trust_image)
+    sandbox = FakeSandbox(built(image=case.build_image), verify, trust)
     sandbox.memory = case.memory
     return sandbox
 
@@ -196,6 +198,7 @@ EACH_INPUT = {
     "the trusted statement": Case(statement=STATEMENT + "-- changed\n"),
     "a trusted upstream file": Case(trusted_one=ONE + "-- changed\n"),
     "the upstream module order": Case(modules=("Lib.One", "Lib.Defs")),
+    "the trust image": Case(trust_image=IMAGE_B),
     "the build image": Case(build_image=IMAGE_B),
     "the verify image": Case(verify_image=IMAGE_B),
     "the memory limit": Case(memory="4g"),
@@ -350,7 +353,7 @@ def test_the_digest_uses_the_bytes_each_container_read_when_it_ran(
         "trusted-1.lean": held["a-challenge"][held_landing("Lib.One")],
     }
     (observed,) = originals
-    assert len(mounted) == 2
+    assert len(mounted) == 3
     checked = 0
     for call, seen in zip(sandbox.calls, mounted, strict=True):
         for name, staged in observed.files.items():
@@ -361,13 +364,13 @@ def test_the_digest_uses_the_bytes_each_container_read_when_it_ran(
             if name in call["files"]:
                 assert call["files"][name] != original
                 assert seen[name] == original.read_bytes()
-    assert checked == 11
+    assert checked == 8
 
 
 @pytest.mark.parametrize(
     "case",
-    [Case(build_image=None), Case(verify_image=None)],
-    ids=["no build image id", "no verify image id"],
+    [Case(trust_image=None), Case(build_image=None), Case(verify_image=None)],
+    ids=["no trust image id", "no build image id", "no verify image id"],
 )
 def test_an_unknown_image_leaves_no_digest_and_the_same_outcomes(
     tmp_path: Path, case: Case
@@ -564,7 +567,7 @@ def test_the_digest_asked_for_before_the_run_is_the_one_the_run_records(tmp_path
         asked.append(digest)
 
     sandbox, found = run_deciding(tmp_path, decide)
-    assert len(sandbox.calls) == 2
+    assert len(sandbox.calls) == 3
     (before,) = asked
     assert before is not None
     assert {done.digest for done in found.values()} == {before}
@@ -598,7 +601,7 @@ def test_a_decision_that_fails_runs_the_containers(tmp_path: Path) -> None:
         raise RuntimeError("no")
 
     sandbox, found = run_deciding(tmp_path, broken)
-    assert len(sandbox.calls) == 2
+    assert len(sandbox.calls) == 3
     assert {done.outcome for done in found.values()} == {CheckOutcome.PASSED}
 
 
@@ -770,6 +773,7 @@ PINNED_FUNCTIONS = (docker, module_path, held_landing)
 SOURCES_PINNED = {
     1: "97f934674ad61d0ce49306b84d11214cb78aee535739d8609984ffc14e2d0c79",
     2: "ebae8661427e951fba19e0a5e5e6942ff9bc57e358a69a4302e3cc40ebea7119",
+    3: "cbb5277f7fcd8a99b55b3b4b3b89647b9b4b438cc02018803efee8336c87c9f9",
 }
 
 
