@@ -15,12 +15,13 @@ from moto import settings as moto_settings
 
 from relay_cloud import domain_step, plans, prompts, screen, settings
 from relay_cloud.aws import Connection
-from relay_cloud.errors import CloudError
+from relay_cloud.errors import AliasInUse, CloudError
 from relay_cloud.identity import Identity
 from relay_cloud.layout import Layout
 from relay_cloud.plans import Plan
 from relay_cloud.run import Run, platform_values
 from relay_cloud.settings import Settings
+from relay_cloud.tofu import Tofu
 
 ROOT = Path(__file__).resolve().parents[3]
 VARIABLES = (ROOT / "infra" / "relay" / "variables.tf").read_text("utf-8")
@@ -765,3 +766,46 @@ def test_an_old_certificate_that_could_not_be_read_is_named_when_it_is_left(
     assert "I left it" in said
     acm = boto3.client("acm", region_name="us-east-1")
     assert acm.describe_certificate(CertificateArn=arn)
+
+
+CLOUDFRONT_REFUSAL = (
+    "Error: updating CloudFront Distribution (E97G2ZXOSZ1WL): operation error CloudFront: "
+    "UpdateDistribution, https response error StatusCode: 409, RequestID: x, "
+    "CNAMEAlreadyExists: One or more aliases specified for the distribution includes an "
+    "incorrectly configured DNS record that points to another CloudFront distribution. You "
+    "must update the DNS record to correct the problem."
+)
+
+
+class Refusing:
+    """A tofu runner whose apply fails the way the real one reports CloudFront's refusal."""
+
+    def __init__(self, tmp_path: Path, shown: dict[str, Any]) -> None:
+        self.tofu = Tofu(tmp_path, tmp_path, {}, print)
+        self.shown = shown
+
+    def apply(self, plan: Path, *, what: str) -> None:
+        raise self.tofu._failure(what, CLOUDFRONT_REFUSAL)
+
+    def outputs(self) -> dict[str, Any]:
+        return self.shown
+
+
+def test_a_host_name_whose_dns_points_elsewhere_is_told_what_to_change(tmp_path: Path) -> None:
+    run = a_run(tmp_path, HOST, True)
+    with pytest.raises(AliasInUse) as refused:
+        domain_step.apply_naming_the_host(run, Refusing(tmp_path, outputs()), tmp_path / "plan")
+    message = str(refused.value)
+    assert f"Change the CNAME for {HOST} to the dashboard's CloudFront address, " in message
+    assert "d111111abcdef8.cloudfront.net, then run `up` again." in message
+    assert f"expected when {HOST} served an earlier install" in message
+    assert "already exists" not in message
+    assert "delete it yourself" not in message
+
+
+def test_the_refusal_still_names_the_host_when_the_address_is_not_in_the_outputs(
+    tmp_path: Path,
+) -> None:
+    run = a_run(tmp_path, HOST, True)
+    with pytest.raises(AliasInUse, match=f"CNAME for {HOST} to the dashboard's address"):
+        domain_step.apply_naming_the_host(run, Refusing(tmp_path, {}), tmp_path / "plan")

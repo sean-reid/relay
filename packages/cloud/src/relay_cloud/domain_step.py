@@ -11,7 +11,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_cloud import beat, plans, preview, prompts, settings
 from relay_cloud.aws import CERTIFICATE_REGION, Connection
-from relay_cloud.errors import CloudError
+from relay_cloud.errors import AliasInUse, CloudError
 from relay_cloud.inventory import parse
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
@@ -296,9 +296,33 @@ def _apply(
     plans.refuse_removals(found, replaceable(run))
     plans.refuse_unpublished(found)
     say(f"Applying the plan that {what}.")
-    runner.apply(out, what="applying the plan")
+    apply_naming_the_host(run, runner, out)
     run.layout.harden()
     return runner.outputs()
+
+
+def apply_naming_the_host(run: Run, runner: Any, plan: Path) -> None:
+    """Applies the plan. When CloudFront refuses the host name because its DNS record points at
+    another distribution, says which record to change."""
+    try:
+        runner.apply(plan, what="applying the plan")
+    except AliasInUse as error:
+        domain = run.dashboard_domain
+        if not domain:
+            raise
+        try:
+            target = _output(runner.outputs(), "dashboard_cname_target")
+        except CloudError:
+            target = None
+        where = (
+            f"the dashboard's CloudFront address, {target}" if target else "the dashboard's address"
+        )
+        raise AliasInUse(
+            f"CloudFront won't serve the dashboard on {domain} yet, because the DNS record for it "
+            f"still points at another CloudFront distribution. That is expected when {domain} "
+            f"served an earlier install. Change the CNAME for {domain} to {where}, then run `up` "
+            f"again."
+        ) from error
 
 
 def prepare_certificate(
