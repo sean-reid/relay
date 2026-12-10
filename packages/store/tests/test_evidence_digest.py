@@ -12,10 +12,11 @@ from pydantic import ValidationError
 
 from relay_domain.evidence import Evidence
 from relay_store import evidence_digest
-from relay_store.dynamo_items import ITEM_LIMIT
+from relay_store.dynamo_items import ITEM_LIMIT, s
 from relay_store.evidence import PROVISIONAL_DETAIL, UNAVAILABLE, Found
 from relay_store.evidence_digest import (
     CHUNK_BYTES,
+    PARTITION,
     VERSION,
     DigestedEvidence,
     Document,
@@ -283,6 +284,39 @@ def test_a_flagging_job_that_runs_out_of_time_ends_at_its_next_step(
     with pytest.raises(TimeoutError):
         digests.flag(flags, client.clock.now + 0.25)
     assert client.reads == 3
+
+
+class Holding(Slow):
+    """A table with one unflagged chunk, whose reads take `seconds` of `clock`."""
+
+    def __init__(self, clock: Clock, seconds: float) -> None:
+        super().__init__(clock, seconds)
+        self.puts = 0
+
+    def query(self, **_: Any) -> dict[str, Any]:
+        super().query()
+        document = encode([widest().model_copy(update={"t": "t", "a": "t-1"})])[0]
+        return {"Items": [{"pk": s(PARTITION), "sk": s("run-a#0"), "digest": s(document)}]}
+
+    def put_item(self, **_: Any) -> None:
+        self.puts += 1
+
+
+@pytest.mark.parametrize(("allowed", "puts"), [(5.0, 1), (0.05, 0)])
+def test_a_flagging_job_whose_time_runs_out_after_a_read_does_not_write(
+    monkeypatch: pytest.MonkeyPatch, allowed: float, puts: int
+) -> None:
+    clock = Clock()
+    monkeypatch.setattr(evidence_digest, "time", clock)
+    client = Holding(clock, 0.1)
+    digests = DynamoDigests("table", client)  # type: ignore[arg-type]
+    until = clock.now + allowed
+    if puts:
+        digests.flag({"run-a": {("t", "t-1"): True}}, until)
+    else:
+        with pytest.raises(TimeoutError):
+            digests.flag({"run-a": {("t", "t-1"): True}}, until)
+    assert (client.reads, client.puts) == (1, puts)
 
 
 def test_flagging_does_not_start_when_the_time_is_already_up(
