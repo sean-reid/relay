@@ -13,15 +13,13 @@ import pytest
 
 from relay_worker.sdk_worker import AGENT_MAIN
 
-try:
+if os.environ.get("RELAY_REQUIRE_AGENT") == "1":
     importlib.import_module("claude_agent_sdk")
-except ModuleNotFoundError as missing:
-    if os.environ.get("RELAY_REQUIRE_AGENT") == "1" or missing.name != "claude_agent_sdk":
-        raise
-    pytest.skip("claude_agent_sdk is not installed", allow_module_level=True)
+else:
+    pytest.importorskip("claude_agent_sdk")
 
 KEY = "relay-" + "k" * 43
-ENV = shutil.which("env") or "/usr/bin/env"
+SHELL = "/bin/sh"
 
 
 def agent_main() -> Any:
@@ -34,9 +32,10 @@ def agent_main() -> Any:
 
 
 def program(tmp_path: Path, mode: int) -> str:
-    """A program that prints its environment, with the given permissions."""
+    """A copy of the shell, which does not dispatch on its name, with the given permissions.
+    Started with `-c set` it prints its variables."""
     path = tmp_path / "prog"
-    shutil.copy(ENV, path)
+    shutil.copy(SHELL, path)
     path.chmod(mode)
     return str(path)
 
@@ -52,7 +51,9 @@ def start(
 ) -> subprocess.CompletedProcess[str]:
     launcher = agent_main().launcher(str(tmp_path), cli, suid, enforce)
     env = {"RELAY_ATTEMPT_KEY": KEY} if key else {}
-    return subprocess.run([launcher], env=env, capture_output=True, text=True, timeout=30)
+    return subprocess.run(
+        [launcher, "-c", "set"], env=env, capture_output=True, text=True, timeout=30
+    )
 
 
 def test_the_launcher_runs_isolated() -> None:

@@ -129,13 +129,17 @@ def describe(*arguments: Any) -> str:
 def the_probe_could_read_and_the_real_processes_refuse(found: dict[str, Any]) -> None:
     """The controls show what each channel does in this container, so a refusal from the CLI or
     agent_main is the processes' own: the dumpable control must be read through environ and mem,
-    through the attach check only where Yama does not restrict it, and the undumpable one through
-    nothing. The CLI and agent_main must refuse every channel."""
+    the memory file and the attach check only where Yama does not restrict them (both open with
+    attach rights), and the undumpable one through nothing. Under Yama 1 or more, environ is the
+    one channel that shows dumpable at work. The CLI and agent_main must refuse every channel."""
     open_scope = found["yama"] in ("absent", "0")
     dumpable, undumpable = found["controls"]["dumpable"], found["controls"]["undumpable"]
-    assert (dumpable["environ"], dumpable["mem"]) == (True, True), found["yama"]
+    assert dumpable["environ"] is True, found["yama"]
+    assert dumpable["mem"] is open_scope, found["yama"]
     reads = dumpable["reads"]
-    assert (reads["opened"], reads["skipped"], reads["failed"]) == (True, 0, 0), reads
+    assert reads["opened"] is open_scope, reads
+    if open_scope:
+        assert (reads["skipped"], reads["failed"]) == (0, 0), reads
     assert dumpable["ptrace"] is open_scope, found["yama"]
     assert dumpable["check"] == ("allowed" if open_scope else "refused"), found["yama"]
     assert (undumpable["environ"], undumpable["mem"], undumpable["ptrace"]) == (False,) * 3
@@ -168,7 +172,9 @@ def test_the_models_shell_cannot_get_the_attempt_token(
     found = json.loads((assignment.tree / "probe.json").read_text())
     reached = {channel for channel, tokens in found["channels"].items() if spy.token in tokens}
     from_the_shell = [
-        request for request in probing.sent() if request["body"]["messages"][0]["content"] == ASKED
+        request
+        for request in probing.sent()
+        if (request["body"].get("messages") or [{}])[0].get("content") == ASKED
     ]
     the_probe_could_read_and_the_real_processes_refuse(found)
     assert (
