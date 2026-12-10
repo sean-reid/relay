@@ -185,6 +185,7 @@ def _facts(
             kind: len(inventory.of(kind))
             for kind in (
                 "aws_cloudfront_distribution",
+                "aws_acm_certificate",
                 "aws_cognito_user_pool",
                 "aws_apigatewayv2_api",
                 "aws_cloudwatch_metric_alarm",
@@ -201,6 +202,8 @@ def _facts(
         app=app,
         stored_keys=tuple(down_params.names(connection.client("ssm"))),
         env_changed=bool(envfile.differing(_cli_env(look), base, _tag(found))),
+        dashboard_domain=inventory.attribute("aws_acm_certificate", "dashboard", "domain_name")
+        or "",
     )
 
 

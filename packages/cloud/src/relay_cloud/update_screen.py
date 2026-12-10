@@ -22,6 +22,8 @@ class Facts:
     unknown: tuple[str, ...] = ()
     unsure: tuple[tuple[str, str], ...] = ()
     gone: str | None = None
+    dashboard_domain: str = ""
+    dashboard_domain_live: bool = False
 
 
 def moves_row(count: int) -> str:
@@ -137,6 +139,18 @@ def _warnings(facts: Facts) -> list[str]:
     return lines
 
 
+def _address(facts: Facts) -> list[str]:
+    host = facts.dashboard_domain
+    if not host:
+        return []
+    if facts.dashboard_domain_live:
+        return [f"The dashboard is served on your own host name, https://{host}/."]
+    return [
+        f"The dashboard's host name {host} is waiting for its certificate, so the dashboard is "
+        "still on its CloudFront address. Run `uv run relay-cloud up` to carry on with it."
+    ]
+
+
 def render(facts: Facts) -> str:
     who = facts.profile or "the default credentials"
     lines = [
@@ -147,6 +161,7 @@ def render(facts: Facts) -> str:
     ]
     if facts.survey.machine.absent:
         lines.append("This install has no worker machine.")
+    lines += _address(facts)
     lines += [
         "",
         *changes(facts),

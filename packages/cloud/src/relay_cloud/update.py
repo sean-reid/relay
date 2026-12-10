@@ -76,6 +76,8 @@ class Basis:
     state: str | None
     outputs: dict[str, Any] | None
     stack: bool
+    dashboard_domain: str = ""
+    dashboard_domain_live: bool = False
 
 
 STACK_FUNCTIONS = {
@@ -104,6 +106,8 @@ def _of_state(seen: install.Install, connection: Connection, ssm: Any, head: str
         seen.state,
         None,
         False,
+        stored.dashboard_domain,
+        stored.dashboard_domain_live,
     )
 
 
@@ -658,6 +662,8 @@ def _update(
         basis.month_limit,
         seen.bucket.name,
         basis.worker,
+        basis.dashboard_domain,
+        basis.dashboard_domain_live,
     )
     say("Building and planning. This changes nothing in AWS.")
     reuse = bool(stand_in and stand_in.reuse_build)
@@ -695,6 +701,8 @@ def _update(
         ),
         unsure,
         _gone(connection, inventory),
+        basis.dashboard_domain,
+        basis.dashboard_domain_live,
     )
     if not update_screen.changes(facts):
         _note_current(connection, run, before, packages, root, plain, head)

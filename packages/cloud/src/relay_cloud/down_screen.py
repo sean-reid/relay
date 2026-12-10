@@ -40,6 +40,7 @@ class Facts:
     stored_keys: tuple[str, ...] = ()
     env_changed: bool = False
     stack: bool = False
+    dashboard_domain: str = ""
 
 
 def size(number: int) -> str:
@@ -109,6 +110,17 @@ def _github(app: Choice) -> str:
     return f"The GitHub App{name} on GitHub. relay can't delete it.{where}"
 
 
+def _dns(facts: Facts) -> list[str]:
+    if not facts.counts.get("aws_acm_certificate"):
+        return []
+    host = facts.dashboard_domain or "the dashboard's host name"
+    return [
+        f"  The two DNS records you added for {host} at your DNS host, the certificate's "
+        "validation record and the CNAME to CloudFront. relay can't reach them, so remove them "
+        "there once this is done."
+    ]
+
+
 def render(facts: Facts) -> str:
     made = f" Set up by relay-cloud on {facts.set_up:%Y-%m-%d}." if facts.set_up else ""
     out = [
@@ -138,6 +150,10 @@ def render(facts: Facts) -> str:
         text
         for kind, text in (
             ("aws_cloudfront_distribution", "the dashboard"),
+            (
+                "aws_acm_certificate",
+                f"the certificate for {facts.dashboard_domain or 'its host name'}",
+            ),
             ("aws_cognito_user_pool", f"the login ({users})"),
             ("aws_apigatewayv2_api", "the control API"),
         )
@@ -197,6 +213,7 @@ def render(facts: Facts) -> str:
         "Not removed:",
         f"  {_github(facts.app)}",
         "  Parameter Store's own key, which AWS keeps for free.",
+        *_dns(facts),
         f"  Your sign-in on this computer. Run `{LOGOUT}`.",
         "  The plugin cache under ~/.relay/cloud/plugins, which every install here shares.",
         "",
