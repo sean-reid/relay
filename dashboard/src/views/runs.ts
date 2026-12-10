@@ -15,6 +15,7 @@ import {
 } from "../runs/group.ts";
 import { runPath } from "../router.ts";
 import { cardText } from "../runs/card.ts";
+import { damagedToShow } from "../runs/damaged.ts";
 import { pageHeader, pill } from "./chrome.ts";
 import { banner, errorNotice, notice } from "./states.ts";
 import { storeSwitch } from "./store-switch.ts";
@@ -199,7 +200,7 @@ export function runsScreen(ctx: Ctx): Screen {
     const grouped = groupRuns(runs);
     const now = ctx.now();
     const shown = GROUP_ORDER.filter((id) => filter === "all" || filter === id);
-    const damaged = [...new Set([...firstDamaged, ...olderDamaged])];
+    const damaged = damagedToShow(firstDamaged, olderDamaged, runs);
     const damagedSection =
       damaged.length > 0 && (filter === "all" || filter === "needs_you")
         ? [
@@ -297,6 +298,7 @@ export function runsScreen(ctx: Ctx): Screen {
       runs = mergeRuns(page.items, runs ?? []);
       if (!loadedMore) next = page.next;
       firstDamaged = page.damaged;
+      if (!loadedMore) olderDamaged = [];
       error = null;
       updatedAt = ctx.now();
       lastGood = updatedAt;
