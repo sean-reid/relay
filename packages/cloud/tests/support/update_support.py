@@ -16,6 +16,7 @@ from health_stand_in import Health
 from older_commit import clone_at, git
 from stand_in_state import Standard, restore, snapshot
 
+import deploy_dashboard
 from aws_sandbox import REGION, Sandbox, make_sandbox
 from bundle_fixture import REFERENCE
 from relay_cloud import bucket, build, lambdas
@@ -246,6 +247,19 @@ def current_of(standard: Standard) -> Installed:
     return Installed(moto, standard.sandbox, None, root, head, head, {}, {})
 
 
+def match_dashboard(moto: Moto, root: Path) -> None:
+    """Puts this checkout's dashboard in the older install's bucket, so that the one stale page
+    is the only difference whatever the dashboard's sources did since the older commit."""
+    s3 = moto.client("s3")
+    bucket_name = dashboard_bucket(moto)
+    files = deploy_dashboard.read_dist(build.build_dashboard(root, os.environ, reuse=True))
+    config = bytes(s3.get_object(Bucket=bucket_name, Key="config.json")["Body"].read())
+    remote = deploy_dashboard.list_remote(s3, bucket_name, [*files, "config.json"])
+    actions = deploy_dashboard.plan(files, remote, config)
+    changes = [action for action in actions if action.kind != "skip"]
+    assert deploy_dashboard.apply(s3, bucket_name, changes) == len(changes)
+
+
 def make_older(moto: Moto, factory: pytest.TempPathFactory) -> Installed:
     """The install an older commit's own `up` makes, with its drift and its stale dashboard, its
     worker stopped, and saved so that a test puts it back in a moment."""
@@ -271,6 +285,7 @@ def make_older(moto: Moto, factory: pytest.TempPathFactory) -> Installed:
     new = {name: lambdas.package_sha(path) for name, path in packages.items()}
     new[NOTIFY] = new[API] = new[LIFECYCLE]
     moto.client("ec2").stop_instances(InstanceIds=[machine_id(moto)])
+    match_dashboard(moto, root)
     moto.client("s3").put_object(Bucket=dashboard_bucket(moto), Key="index.html", Body=STALE_PAGE)
     drift(moto)
     keep = factory.mktemp("older-kept") / "home"

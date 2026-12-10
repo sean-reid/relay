@@ -3,7 +3,7 @@ import type { Session, SessionState, Timers } from "./auth/session.ts";
 import type { Config } from "./config.ts";
 import type { Ctx } from "./ctx.ts";
 import { h, icon, replace, type Screen } from "./dom.ts";
-import { forgetAll } from "./memo.ts";
+import { forgetAll, forgetSaved } from "./memo.ts";
 import type { Visibility } from "./poll.ts";
 import { matchRoute, tabFor, type Route } from "./router.ts";
 import { budgetScreen } from "./views/budget.ts";
@@ -118,6 +118,7 @@ export class App {
     }
     this.signedIn = false;
     forgetAll();
+    if (state.kind === "signedOut") forgetSaved();
     this.leave();
     this.badgePoller?.stop();
     this.badgePoller = null;
@@ -221,6 +222,7 @@ export class App {
       timers,
       now,
       email: state.kind === "signedIn" ? state.email : "",
+      apiUrl: config.apiUrl,
       reportWaiting: (count) => {
         this.reportWaiting(count);
       },
