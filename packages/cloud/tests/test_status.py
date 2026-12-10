@@ -116,7 +116,7 @@ def test_a_real_install_reads_as_one_screen_and_nothing_is_written(
     assert f"Awake and working since {since:%H:%M} UTC" in out
     assert "disagree" not in out
     assert "The machine is running. Last heard from" in out
-    assert "Its type t4g.large (2 vCPU, 8 GB) and its data volume 64 GB." in out
+    assert "It's a t4g.large (2 vCPU, 8 GB) with a 64 GB data volume." in out
     assert (
         f"API 0.14.2. The newest release is 0.15.0. Every function and the worker's release at "
         f"{release['Value'][:12]}, level with main."

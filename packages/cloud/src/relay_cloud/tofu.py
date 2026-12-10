@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from relay_cloud import checkout, supervise
-from relay_cloud.errors import AliasInUse, CloudError, Terminated
+from relay_cloud.errors import AliasInUseError, CloudError, Terminated
 from relay_cloud.standin import StandIn
 from relay_cloud.supervise import HALF_MADE
 
@@ -210,7 +210,7 @@ class Tofu:
         tail = text.strip().splitlines()
         reasons = "; ".join(_errors(text)) or (tail[-1] if tail else "it printed nothing")
         if "CNAMEAlreadyExists" in text:
-            return AliasInUse(
+            return AliasInUseError(
                 f"CloudFront refused the host name: {reasons}. Point the CNAME for it at the "
                 "dashboard's CloudFront address, then run me again."
             )

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
+from relay_cloud import dns_check
 from relay_cloud.status_read import Machine, Notice, Ran, SignedOut, Unread
 from relay_cloud.status_read import when as when_of
 from relay_cloud.worker_size import describe
@@ -52,6 +53,7 @@ class Facts:
     domain: str = ""
     domain_live: bool = False
     cname_target: str = ""
+    cname_found: str | Unread | None = None
 
 
 @dataclass(frozen=True)
@@ -107,12 +109,12 @@ def _worker_says(worker: Any, now: datetime) -> tuple[str, bool]:
 
 
 def _size(found: Machine) -> str:
-    parts = []
-    if found.kind:
-        parts.append(f"type {describe(found.kind)}")
-    if found.volume_gb:
-        parts.append(f"data volume {found.volume_gb} GB")
-    return f" Its {' and its '.join(parts)}." if parts else ""
+    volume = f"{found.volume_gb} GB data volume" if found.volume_gb else ""
+    if not found.kind:
+        return f" It has a {volume}." if volume else ""
+    kind = describe(found.kind)
+    article = "an" if kind[0] in "aefhilmnorsx" else "a"
+    return f" It's {article} {kind}{f' with a {volume}' if volume else ''}."
 
 
 def _machine_says(found: Machine | Unread | None, now: datetime) -> tuple[str, bool]:
@@ -315,11 +317,7 @@ def versions_line(facts: Facts) -> Line:
 def dashboard_line(facts: Facts) -> Line:
     line = _dashboard_line(facts)
     if facts.domain and facts.domain_live and facts.dashboard:
-        record = (
-            [f"Needs a DNS record: CNAME {facts.domain} -> {facts.cname_target}"]
-            if facts.cname_target
-            else []
-        )
+        record = _record_lines(facts) if facts.cname_target else []
         return Line(line.label, [f"https://{facts.domain}/", *line.text[1:], *record], line.problem)
     if facts.domain and not facts.domain_live:
         waiting = (
@@ -328,6 +326,20 @@ def dashboard_line(facts: Facts) -> Line:
         )
         return Line(line.label, [*line.text, waiting], True)
     return line
+
+
+def _record_lines(facts: Facts) -> list[str]:
+    found, host = facts.cname_found, facts.domain
+    record = f"CNAME {host} -> {facts.cname_target}"
+    if dns_check.points_at(found, facts.cname_target):
+        return [f"The DNS record is in place: {record}"]
+    if isinstance(found, Unread):
+        return [f"Couldn't check the DNS record ({found.why}). It should be {record}"]
+    if not found:
+        return [f"Check the DNS record: it should be {record}, and {host} doesn't resolve"]
+    if found == dns_check.canonical(host):
+        return [f"Check the DNS record: it should be {record}, and {host} has no CNAME"]
+    return [f"Check the DNS record: it should be {record}, and it points at {found}"]
 
 
 def _dashboard_line(facts: Facts) -> Line:

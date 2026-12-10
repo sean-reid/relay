@@ -15,7 +15,7 @@ from moto import settings as moto_settings
 
 from relay_cloud import domain_step, plans, prompts, screen, settings
 from relay_cloud.aws import Connection
-from relay_cloud.errors import AliasInUse, CloudError
+from relay_cloud.errors import AliasInUseError, CloudError
 from relay_cloud.identity import Identity
 from relay_cloud.layout import Layout
 from relay_cloud.plans import Plan
@@ -793,7 +793,7 @@ class Refusing:
 
 def test_a_host_name_whose_dns_points_elsewhere_is_told_what_to_change(tmp_path: Path) -> None:
     run = a_run(tmp_path, HOST, True)
-    with pytest.raises(AliasInUse) as refused:
+    with pytest.raises(AliasInUseError) as refused:
         domain_step.apply_naming_the_host(run, Refusing(tmp_path, outputs()), tmp_path / "plan")
     message = str(refused.value)
     assert f"Change the CNAME for {HOST} to the dashboard's CloudFront address, " in message
@@ -807,5 +807,5 @@ def test_the_refusal_still_names_the_host_when_the_address_is_not_in_the_outputs
     tmp_path: Path,
 ) -> None:
     run = a_run(tmp_path, HOST, True)
-    with pytest.raises(AliasInUse, match=f"CNAME for {HOST} to the dashboard's address"):
+    with pytest.raises(AliasInUseError, match=f"CNAME for {HOST} to the dashboard's address"):
         domain_step.apply_naming_the_host(run, Refusing(tmp_path, {}), tmp_path / "plan")

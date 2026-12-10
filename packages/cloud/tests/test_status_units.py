@@ -559,5 +559,9 @@ def test_a_hand_edited_limit_is_printed_as_it_is() -> None:
 
 def test_the_machine_s_type_and_data_volume_are_named() -> None:
     text, _ = screen(machine=Machine("stopped", NOW, kind="r7g.large", volume_gb=100))
-    assert "Its type r7g.large (2 vCPU, 16 GB) and its data volume 100 GB." in text
+    assert "It's an r7g.large (2 vCPU, 16 GB) with a 100 GB data volume." in text
     assert "data volume" not in screen()[0]
+    only_type, _ = screen(machine=Machine("stopped", NOW, kind="t4g.large"))
+    assert "It's a t4g.large (2 vCPU, 8 GB)." in only_type
+    only_volume, _ = screen(machine=Machine("stopped", NOW, volume_gb=64))
+    assert "It has a 64 GB data volume." in only_volume

@@ -1,10 +1,18 @@
 """What `up`, `update` and `status` say about the dashboard's own host name."""
 
+import socket
+import threading
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
-from relay_cloud import screen, status_screen, update_screen
+import pytest
+
+from relay_cloud import dns_check, screen, status, status_screen, update_screen
 from relay_cloud.plans import Plan
+from relay_cloud.settings import Settings
+from relay_cloud.standin import StandIn
+from relay_cloud.status_read import Unread
 from relay_cloud.survey import Machine, Site, Survey
 
 HOST = "relay.example.com"
@@ -119,19 +127,84 @@ def test_status_shows_the_custom_address_when_it_is_live() -> None:
     assert (line.label, line.text, line.problem) == ("Dashboard", [f"https://{HOST}/"], False)
 
 
-def test_status_names_the_cname_record_a_live_host_name_needs() -> None:
-    line = status_screen.dashboard_line(
+TARGET = "d111111abcdef8.cloudfront.net"
+RECORD = f"CNAME {HOST} -> {TARGET}"
+
+
+def record_text(found: Any) -> list[str]:
+    return status_screen.dashboard_line(
         status_facts(
             domain=HOST,
             domain_live=True,
             dashboard=f"https://{HOST}/",
-            cname_target="d111111abcdef8.cloudfront.net",
+            cname_target=TARGET,
+            cname_found=found,
         )
-    )
-    assert line.text == [
+    ).text
+
+
+def test_status_says_the_record_is_in_place_when_the_lookup_finds_it() -> None:
+    assert record_text("D111111ABCDEF8.cloudfront.net.") == [
         f"https://{HOST}/",
-        f"Needs a DNS record: CNAME {HOST} -> d111111abcdef8.cloudfront.net",
+        f"The DNS record is in place: {RECORD}",
     ]
+
+
+@pytest.mark.parametrize(
+    ("found", "says"),
+    [
+        ("d222222abcdef8.cloudfront.net", "it points at d222222abcdef8.cloudfront.net"),
+        (HOST, f"{HOST} has no CNAME"),
+        ("", f"{HOST} doesn't resolve"),
+        (None, ""),
+    ],
+)
+def test_status_shows_the_record_to_check_when_the_lookup_finds_another(
+    found: Any, says: str
+) -> None:
+    text = record_text(found)
+    assert text[0] == f"https://{HOST}/"
+    assert text[1].startswith(f"Check the DNS record: it should be {RECORD}")
+    assert says in text[1]
+    assert "in place" not in text[1]
+
+
+def test_status_says_the_record_could_not_be_checked_and_shows_it() -> None:
+    assert record_text(Unread("the lookup took longer than 4 seconds"))[1] == (
+        f"Couldn't check the DNS record (the lookup took longer than 4 seconds). It should be {RECORD}"
+    )
+
+
+def test_the_lookup_reads_the_name_the_resolver_ends_at() -> None:
+    seen: list[str] = []
+
+    def resolver(host: str) -> tuple[str, list[str], list[str]]:
+        seen.append(host)
+        return (TARGET + ".", [], ["192.0.2.1"])
+
+    assert dns_check.cname_of(HOST, resolver) == TARGET
+    assert seen == [HOST]
+
+
+def test_a_name_the_resolver_does_not_know_is_empty() -> None:
+    def resolver(host: str) -> tuple[str, list[str], list[str]]:
+        raise socket.gaierror(socket.EAI_NONAME, "not known")
+
+    assert dns_check.cname_of(HOST, resolver) == ""
+
+
+def test_a_resolver_that_fails_or_hangs_is_unread() -> None:
+    def broken(host: str) -> tuple[str, list[str], list[str]]:
+        raise socket.gaierror(socket.EAI_AGAIN, "try again")
+
+    def slow(host: str) -> tuple[str, list[str], list[str]]:
+        threading.Event().wait(5)
+        return (TARGET, [], [])
+
+    assert isinstance(dns_check.cname_of(HOST, broken), Unread)
+    hung = dns_check.cname_of(HOST, slow, seconds=0.05)
+    assert isinstance(hung, Unread)
+    assert "longer than 0.05 seconds" in hung.why
 
 
 def test_status_says_it_is_waiting_for_the_certificate_when_it_is_not_live() -> None:
@@ -152,3 +225,35 @@ def test_status_prints_the_waiting_line_on_its_screen() -> None:
 def test_status_is_unchanged_without_a_host_name() -> None:
     line = status_screen.dashboard_line(status_facts())
     assert (line.text, line.problem) == ([CLOUDFRONT], False)
+
+
+def stored_with(live: bool) -> Settings:
+    return Settings(
+        "123456789012",
+        "us-west-2",
+        "relay",
+        "o@example.com",
+        "5",
+        dashboard_domain=HOST,
+        dashboard_domain_live=live,
+    )
+
+
+def test_status_asks_dns_only_for_a_live_host_name_with_a_record_to_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[str] = []
+
+    def ask(host: str) -> str:
+        asked.append(host)
+        return TARGET
+
+    monkeypatch.setattr(dns_check, "cname_of", ask)
+    found: Any = SimpleNamespace(state=None)
+    assert status._cname_found(stored_with(True), found, TARGET, None) == TARGET
+    assert status._cname_found(stored_with(False), found, TARGET, None) is None
+    assert status._cname_found(stored_with(True), found, "", None) is None
+    assert asked == [HOST]
+    under = status._cname_found(stored_with(True), found, TARGET, StandIn("http://127.0.0.1:1"))
+    assert isinstance(under, Unread)
+    assert asked == [HOST]

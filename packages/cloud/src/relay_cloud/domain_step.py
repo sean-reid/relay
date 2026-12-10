@@ -11,7 +11,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_cloud import beat, plans, preview, prompts, settings
 from relay_cloud.aws import CERTIFICATE_REGION, Connection
-from relay_cloud.errors import AliasInUse, CloudError
+from relay_cloud.errors import AliasInUseError, CloudError
 from relay_cloud.inventory import parse
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
@@ -306,7 +306,7 @@ def apply_naming_the_host(run: Run, runner: Any, plan: Path) -> None:
     another distribution, says which record to change."""
     try:
         runner.apply(plan, what="applying the plan")
-    except AliasInUse as error:
+    except AliasInUseError as error:
         domain = run.dashboard_domain
         if not domain:
             raise
@@ -317,7 +317,7 @@ def apply_naming_the_host(run: Run, runner: Any, plan: Path) -> None:
         where = (
             f"the dashboard's CloudFront address, {target}" if target else "the dashboard's address"
         )
-        raise AliasInUse(
+        raise AliasInUseError(
             f"CloudFront won't serve the dashboard on {domain} yet, because the DNS record for it "
             f"still points at another CloudFront distribution. That is expected when {domain} "
             f"served an earlier install. Change the CNAME for {domain} to {where}, then run `up` "

@@ -14,6 +14,7 @@ from typing import Any
 
 from relay_cloud import (
     commits,
+    dns_check,
     domain_step,
     existing,
     module_record,
@@ -66,6 +67,18 @@ def _recorded(
         return Unread(str(error))
 
 
+def _cname_found(
+    stored: Any, found: reading.Install, cname: str, stand_in: StandIn | None
+) -> str | Unread | None:
+    """Where the host name's CNAME points now, asked only when a record is to be named. A
+    stand-in makes no lookup."""
+    if not (cname and stored.dashboard_domain and domain_step.is_live(stored, found.state)):
+        return None
+    if stand_in is not None:
+        return Unread("no lookups are made under a stand-in")
+    return dns_check.cname_of(stored.dashboard_domain)
+
+
 def _facts(
     found: reading.Install,
     environ: Mapping[str, str],
@@ -101,6 +114,7 @@ def _facts(
     if reference is None and isinstance(recorded, dict):
         reference = recorded.get("api")
     distribution = inventory.output("dashboard_distribution_id")
+    cname = str(inventory.output("dashboard_cname_target") or "")
     return Facts(
         account=found.account,
         region=found.region,
@@ -120,7 +134,8 @@ def _facts(
         dashboard=inventory.output("dashboard_url"),
         domain=stored.dashboard_domain,
         domain_live=domain_step.is_live(stored, found.state),
-        cname_target=str(inventory.output("dashboard_cname_target") or ""),
+        cname_target=cname,
+        cname_found=_cname_found(stored, found, cname, stand_in),
         dashboard_present=(
             None if not distribution else str(distribution) in found.found.distributions
         ),
