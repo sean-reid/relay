@@ -9,6 +9,7 @@ from test_init import origin as origin
 from test_init import run_init
 from test_init_lean import CHECK_ANY, acceptance_of, proof_task
 
+from relay_cli.init_lean import case_collisions
 from relay_cli.prepare import prepare
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.lean_imports import HeaderError, UpstreamFile, header_imports
@@ -355,6 +356,11 @@ def test_the_header_reader(source: str, expected: list[str]) -> None:
 @pytest.mark.parametrize("name", ["Mathlib.Foo'", "Batteries.Data.List'", "Mathlib.Λ.Basic"])
 def test_a_library_module_may_use_any_identifier_the_library_does(name: str) -> None:
     assert header_imports(f"import Lib.A\nimport {name}\n") == ["Lib.A", name]
+
+
+def test_modules_that_differ_only_in_case_collide() -> None:
+    assert case_collisions(["Lib.A", "Lib.B", "Lib.a"]) == [("Lib.A", "Lib.a")]
+    assert case_collisions(["Lib.A", "Lib.A", "Lib.B"]) == []
 
 
 @pytest.mark.parametrize(

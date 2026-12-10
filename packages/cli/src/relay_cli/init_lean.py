@@ -181,6 +181,18 @@ class _Walk:
         self.entries.append(entry | ({"owner": owner.id} if owner is not None else {}))
 
 
+def case_collisions(modules: list[str]) -> list[tuple[str, str]]:
+    """Pairs of modules whose names differ only in case, which a case-folding disk would lay out
+    as one file."""
+    seen: dict[str, str] = {}
+    found: list[tuple[str, str]] = []
+    for module in modules:
+        other = seen.setdefault(module.casefold(), module)
+        if other != module:
+            found.append((other, module))
+    return found
+
+
 def upstream_files(
     repo: Path, spec: HandoffSpec, statements: dict[str, bytes]
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, bytes], list[str]]:
@@ -197,6 +209,10 @@ def upstream_files(
         walk.walk(statement, task.proof_file or "")
         problems += walk.problems
         sizes = [len(data) for data in walk.files.values()]
+        problems += [
+            f"task {task.id}: its upstream modules {one} and {two} differ only in case"
+            for one, two in case_collisions([item["module"] for item in walk.entries])
+        ]
         if len(sizes) > MAX_UPSTREAM_FILES:
             problems.append(
                 f"task {task.id}: its proof file has more than {MAX_UPSTREAM_FILES} upstream files"
