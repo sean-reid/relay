@@ -21,6 +21,9 @@ _DETAILS = {
         "With --dashboard-domain it serves the dashboard on your own host name. It prints a DNS "
         "record for you to add, waits up to 30 minutes for AWS to issue the certificate, then "
         "prints a second record that points the host name at CloudFront.",
+        "A first install makes the worker a t4g.large with a 64 GB data volume. "
+        "--worker-instance-type and --worker-volume-gb choose another, and an install that "
+        "is there keeps its worker's size, which `update` changes.",
     ),
     "status": (
         "It changes nothing. Sign in with `agentctl login` first to see the worker and this "
@@ -34,6 +37,9 @@ _DETAILS = {
         "you try again later. If it stops halfway, run it again and it carries on.",
         "For an install in your own Terraform stack, set the commit in the module block and "
         "apply it first. Then run `update`, and it prints the command with --outputs to use.",
+        "--worker-instance-type and --worker-volume-gb resize the worker. The machine's type "
+        "changes in place while it is stopped, and the data volume grows in place and keeps its "
+        "contents. A volume can't be made smaller.",
     ),
     "down": (
         "It lists what goes and what stays, and asks for the account number. The run history, "

@@ -555,3 +555,9 @@ def test_a_hand_edited_limit_is_printed_as_it_is() -> None:
     assert "Spend       $1.00 of $5 USD model spend this month." in text
     text, _ = screen(spend=None, month_limit="5 USD")
     assert "The limit is set to $5 USD." in text
+
+
+def test_the_machine_s_type_and_data_volume_are_named() -> None:
+    text, _ = screen(machine=Machine("stopped", NOW, kind="r7g.large", volume_gb=100))
+    assert "Its type r7g.large (2 vCPU, 16 GB) and its data volume 100 GB." in text
+    assert "data volume" not in screen()[0]

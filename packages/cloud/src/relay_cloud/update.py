@@ -7,6 +7,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from botocore.exceptions import BotoCoreError, ClientError, WaiterError
+
 from relay_cloud import (
     ancestry,
     artifacts,
@@ -18,6 +20,7 @@ from relay_cloud import (
     identity,
     install,
     lambdas,
+    limits,
     module_digest,
     module_record,
     ownership,
@@ -34,6 +37,7 @@ from relay_cloud import (
     tools,
     update_screen,
     worker_release,
+    worker_size,
 )
 from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
 from relay_cloud.errors import CloudError
@@ -61,6 +65,12 @@ class Options:
     name_prefix: str = "relay"
     allow_older: bool = False
     outputs: str | None = None
+    worker_instance_type: str | None = None
+    worker_volume_gb: str | None = None
+
+    @property
+    def size_given(self) -> worker_size.Given:
+        return worker_size.Given(self.worker_instance_type, self.worker_volume_gb)
 
 
 @dataclass(frozen=True)
@@ -79,6 +89,7 @@ class Basis:
     stack: bool
     dashboard_domain: str = ""
     dashboard_domain_live: bool = False
+    resize: worker_size.Resize | None = None
 
 
 STACK_FUNCTIONS = {
@@ -89,19 +100,26 @@ STACK_FUNCTIONS = {
 }
 
 
-def _of_state(seen: install.Install, connection: Connection, ssm: Any, head: str) -> Basis:
+def _of_state(
+    seen: install.Install,
+    connection: Connection,
+    ssm: Any,
+    head: str,
+    given: worker_size.Given,
+) -> Basis:
     inventory = ownership.verify(seen)
     ownership.verify_parameters(ssm, inventory)
     names = _refuse_unfinished(seen, inventory, connection)
     stored = seen.settings
     assert stored is not None
     assert seen.state is not None
+    worker, resize = _worker(seen, connection, head, given)
     return Basis(
         inventory,
         names,
         stored.owner_email,
         stored.month_limit_usd,
-        _worker(seen, head),
+        worker,
         stored.worker_release,
         _installed(ssm, seen),
         seen.state,
@@ -109,6 +127,7 @@ def _of_state(seen: install.Install, connection: Connection, ssm: Any, head: str
         False,
         stored.dashboard_domain,
         domain_step.is_live(stored, seen.state),
+        resize,
     )
 
 
@@ -378,12 +397,105 @@ def _require_asleep(connection: Connection, inventory: Inventory) -> None:
         )
 
 
-def _worker(seen: install.Install, head: str) -> Worker | None:
+def _worker(
+    seen: install.Install, connection: Connection, head: str, given: worker_size.Given
+) -> tuple[Worker | None, worker_size.Resize | None]:
+    """The machine the platform is planned with: the one the state holds, with the type and
+    volume size the flags or the stored answers ask for. A type that is not the machine's is
+    checked against the zone it is in and the account's quota, before anything is shown."""
     assert seen.state is not None
     held = states.worker_of(seen.state)
     if not held["machine"]:
+        if given.any:
+            raise CloudError(
+                "This install has no worker machine, so there is nothing to resize. I changed "
+                "nothing. `uv run relay-cloud up` adds one, and takes the same flags."
+            )
+        return None, None
+    kind, size = worker_size.settle(given, seen.settings, held)
+    zone = str(held["zone"])
+    resize = worker_size.Resize(str(held["instance_type"]), kind, int(held["volume_gb"]), size)
+    if resize.type_changes:
+        limits.check(connection, kind, kept_zone=zone)
+    return Worker(head, zone, kind, size), resize if resize.any else None
+
+
+def _stop_again(run: Run, inventory: Inventory) -> str | None:
+    """The apply of a new type starts the machine it stopped, and the machine was stopped just
+    before the apply, so one that is awake now is the apply's doing. It is stopped again, before
+    anything moves, so it never runs a release the API has left behind. Returns what went wrong,
+    None when the machine is stopped."""
+    instance = inventory.attribute("aws_instance", "worker", "id")
+    if instance is None:
         return None
-    return Worker(head, str(held["zone"]), str(held["instance_type"]), int(held["volume_gb"]))
+    ec2 = run.connection.client("ec2")
+    try:
+        if worker_release.machine_state(run.connection, instance) in ("stopped", "stopping"):
+            return None
+        say("The apply started the worker machine, so I stop it again.")
+        ec2.stop_instances(InstanceIds=[instance])
+        ec2.get_waiter("instance_stopped").wait(
+            InstanceIds=[instance], WaiterConfig={"Delay": 5, "MaxAttempts": 120}
+        )
+    except (ClientError, BotoCoreError, WaiterError, CloudError) as error:
+        return (
+            f"I could not stop the worker machine {instance} again ({type(error).__name__}). It "
+            "powers itself off after about 10 minutes with nothing to do; stop it yourself if "
+            "it is not wanted."
+        )
+    return None
+
+
+def _apply_resized(
+    run: Run,
+    uploads: Mapping[str, tuple[str, str]],
+    plan: Plan,
+    inventory: Inventory,
+    *,
+    kind: bool,
+) -> tuple[dict[str, Any], str | None]:
+    """The apply, with the machine stopped again after it when the type changes, whether the
+    apply worked or stopped partway. Returns the outputs and what went wrong stopping it."""
+    try:
+        outputs = _apply_infra(run, uploads, plan)
+    except CloudError as error:
+        if not kind:
+            raise
+        problem = _stop_again(run, inventory)
+        raise CloudError(f"{error} {problem or 'The worker machine is stopped again.'}") from None
+    return outputs, _stop_again(run, inventory) if kind else None
+
+
+def _refuse_replaced(plan: Plan, resize: worker_size.Resize | None) -> None:
+    """A size change is an in-place update of the machine and the volume. A plan that deletes
+    either to make it again would lose the disk, so it is refused with that said."""
+    if resize is None:
+        return
+    hit = [a for a in plan.unsafe if plan.types[a] in ("aws_instance", "aws_ebs_volume")]
+    if hit:
+        raise CloudError(
+            f"The plan would delete and make again {', '.join(hit)} to change the worker's size. "
+            "That loses the worker's data volume and what is on it, so I never do it. I changed "
+            "nothing. Look at the plan with tofu by hand before going on."
+        )
+
+
+def _store_size(
+    connection: Connection, run: Run, stored: settings.Settings, *, asked: bool
+) -> settings.Settings:
+    """The size goes into the stored answers once the apply has made it, so they never say a
+    size the state does not hold."""
+    worker = run.worker
+    if worker is None or not asked:
+        return stored
+    wanted = replace(
+        stored,
+        worker_instance_type=worker.instance_type,
+        worker_data_volume_gb=worker.data_volume_gb,
+    )
+    if wanted != stored:
+        settings.write(connection.client("s3"), run.bucket, wanted)
+    return wanted
 
 
 def _upload(
@@ -600,6 +712,7 @@ def _update(
     options: Options, stand_in: StandIn | None, environ: Mapping[str, str], base: Path
 ) -> int:
     refuse_endpoint_variables(environ)
+    worker_size.validate(options.size_given)
     plain = without_aws(environ)
     tools.require(plain)
     root = checkout.find()
@@ -624,6 +737,12 @@ def _update(
         and stack_owner.owner_of(connection.client("s3"), seen.bucket.name, seen.account)
         == stack_owner.MODULE
     )
+    if by_stack and options.size_given.any:
+        raise CloudError(
+            "This install is looked after by your own stack, so its worker's size is set in your "
+            "block. Edit worker_instance_type or worker_data_volume_gb there and apply it. I "
+            "changed nothing."
+        )
     if not by_stack:
         ownership.require_bucket(seen)
         if options.outputs is not None:
@@ -642,7 +761,7 @@ def _update(
     basis = (
         _of_stack(options, seen, connection, ssm, root, head, plain)
         if by_stack
-        else _of_state(seen, connection, ssm, head)
+        else _of_state(seen, connection, ssm, head, options.size_given)
     )
     names, inventory = basis.names, basis.inventory
     records = commits.recorded(connection, seen.bucket.name, seen.account, names)
@@ -674,6 +793,7 @@ def _update(
         plan = Plan({}, {})
     else:
         plan, _ = preview.plan_platform(run, packages[API], packages[BROKER], state=basis.state)
+        _refuse_replaced(plan, basis.resize)
         plans.refuse_removals(plan)
     outputs = basis.outputs if basis.outputs is not None else run.tofu("platform").outputs()
     if not all(name in outputs for name in NEEDED):
@@ -704,6 +824,7 @@ def _update(
         _gone(connection, inventory),
         basis.dashboard_domain,
         basis.dashboard_domain_live,
+        basis.resize,
     )
     if not update_screen.changes(facts):
         _note_current(connection, run, before, packages, root, plain, head)
@@ -731,6 +852,7 @@ def _update(
         _stop(run, "moves")
         say(preview.MOVES_DONE)
     recorded = basis.recorded
+    answers = seen.settings
     try:
         uploads = _upload(run, packages, before, plan, {})
         _stop(run, "packages")
@@ -742,9 +864,24 @@ def _update(
             plain,
             {f.served.sha for f in before.functions},
         )
+        unstopped: str | None = None
         if not plan.empty:
             assert basis.state is not None
-            outputs = _apply_infra(run, uploads, plan)
+            _require_asleep(connection, inventory)
+            outputs, unstopped = _apply_resized(
+                run,
+                uploads,
+                plan,
+                inventory,
+                kind=basis.resize is not None and basis.resize.type_changes,
+            )
+        if not basis.stack:
+            assert answers is not None
+            answers = _store_size(
+                connection, run, answers, asked=options.size_given.any or basis.resize is not None
+            )
+        if unstopped:
+            raise CloudError(f"The apply worked. {unstopped} Run `{AGAIN}` again.")
         _stop(run, "infra")
         _recheck(run)
         current = read(outputs, recorded, check=False)
@@ -768,12 +905,12 @@ def _update(
         _stop(run, "dashboard")
         if recorded != head:
             if not basis.stack:
-                assert seen.settings is not None
+                assert answers is not None
                 settings.write(
                     connection.client("s3"),
                     run.bucket,
                     replace(
-                        seen.settings,
+                        answers,
                         worker_release=head,
                         dashboard_domain_live=basis.dashboard_domain_live,
                     ),

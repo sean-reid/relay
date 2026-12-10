@@ -27,6 +27,8 @@ class Settings:
     worker_zone: str = ""
     dashboard_domain: str = ""
     dashboard_domain_live: bool = False
+    worker_instance_type: str = ""
+    worker_data_volume_gb: int = 0
     created_by: str = MARKER
     format: int = 1
 

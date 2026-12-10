@@ -94,8 +94,8 @@ def test_a_worker_that_is_there_keeps_its_type_and_the_size_its_volume_grew_to()
     assert chosen.kept
     assert (chosen.worker.instance_type, chosen.worker.data_volume_gb) == ("t4g.xlarge", 200)
     text = render(facts(chosen.worker, True))
-    assert "a t4g.xlarge in us-west-2b, with a 200 GB data volume" in text
-    assert "I do not know the price of a t4g.xlarge" in text
+    assert "a t4g.xlarge (4 vCPU, 16 GB) in us-west-2b, with a 200 GB data volume" in text
+    assert "$0.1394 an hour ($0.1344 for the t4g.xlarge" in text
     assert "$16.64 a month for the disks (200 GB data and 8 GB root" in text
 
 

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from relay_cloud.costs import KNOWN, cost_lines
 from relay_cloud.plans import Plan, moves_text
 from relay_cloud.survey import Function, Site, Survey
+from relay_cloud.worker_size import Resize, resize_rows
 
 WIDTH = 20
 
@@ -24,6 +25,7 @@ class Facts:
     gone: str | None = None
     dashboard_domain: str = ""
     dashboard_domain_live: bool = False
+    resize: Resize | None = None
 
 
 def moves_row(count: int) -> str:
@@ -69,6 +71,8 @@ def rows(facts: Facts) -> list[str]:
         found.append(_row("Packages", "uploaded to the state bucket first"))
     if not facts.plan.empty:
         found += _infrastructure(facts.plan)
+    if facts.resize is not None:
+        found += [_row(label, text) for label, text in resize_rows(facts.resize)]
     machine = facts.survey.machine
     for item in facts.survey.functions:
         if item.part.resource == "api" and machine.next_start != facts.head:
@@ -134,7 +138,7 @@ def _warnings(facts: Facts) -> list[str]:
     unknown_cost = any(kind not in KNOWN for kind in facts.plan.types.values())
     if facts.plan.of("create") or unknown_cost:
         lines += ["Cost:", *[f"  {line}" for line in cost_lines([facts.plan])]]
-    else:
+    elif facts.resize is None:
         lines.append("This adds no monthly cost.")
     return lines
 

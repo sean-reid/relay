@@ -142,6 +142,20 @@ def up_command(
             "flag I ask on a first install. Until it is live you can change or remove it; after that you can't yet."
         ),
     ] = None,
+    worker_instance_type: Annotated[
+        str | None,
+        typer.Option(
+            help="The worker's EC2 type, an arm64 Graviton type such as r7g.large. Without it a "
+            "first install uses t4g.large. To resize a worker that is there, use `update`."
+        ),
+    ] = None,
+    worker_volume_gb: Annotated[
+        str | None,
+        typer.Option(
+            help="The worker's data volume in GB, from 64 to 500. Without it a first install "
+            "uses 64. A volume can only grow, and `update` grows one that is there."
+        ),
+    ] = None,
 ) -> None:
     code = run_command(
         Options(
@@ -163,6 +177,8 @@ def up_command(
                 replace_github_app,
             ),
             dashboard_domain,
+            worker_instance_type,
+            worker_volume_gb,
         )
     )
     raise typer.Exit(code)
@@ -198,8 +214,34 @@ def update_command(
             "`up` set up."
         ),
     ] = None,
+    worker_instance_type: Annotated[
+        str | None,
+        typer.Option(
+            help="Change the worker's EC2 type to this arm64 Graviton type, such as r7g.large. "
+            "The worker must be stopped. Without it the type stays as it is."
+        ),
+    ] = None,
+    worker_volume_gb: Annotated[
+        str | None,
+        typer.Option(
+            help="Grow the worker's data volume to this many GB, up to 500. A volume can only "
+            "grow. Without it the size stays as it is."
+        ),
+    ] = None,
 ) -> None:
-    raise typer.Exit(run_update(UpdateOptions(profile, region, name_prefix, allow_older, outputs)))
+    raise typer.Exit(
+        run_update(
+            UpdateOptions(
+                profile,
+                region,
+                name_prefix,
+                allow_older,
+                outputs,
+                worker_instance_type,
+                worker_volume_gb,
+            )
+        )
+    )
 
 
 @app.command("down", help=help_text.of("down"))
