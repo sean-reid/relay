@@ -63,18 +63,32 @@ def test_a_present_image_is_not_announced_and_keeps_its_line(run: Run) -> None:
 
 
 def test_a_terminal_gets_a_line_while_a_build_runs(run: Run) -> None:
-    release = threading.Event()
+    lean_ticks = 0
+    twice = threading.Event()
+
+    def out(line: str) -> None:
+        nonlocal lean_ticks
+        run.out.append(line)
+        if line.startswith("Still building the Lean image"):
+            lean_ticks += 1
+            if lean_ticks == 2:
+                twice.set()
 
     def slow(dockerfile: Path, name: str, seconds: float) -> str:
         if "lean" in name:
-            while len(ticks(run.out)) < 2:
-                release.wait(0.005)
+            assert twice.wait(10)
         return run.build(dockerfile, name, seconds)
 
-    assert run.run(slow, interactive=True) == 0
+    assert build_images(out, run.err.append, slow, True, 0.01) == 0
     lines = ticks(run.out)
-    assert len(lines) >= 2
-    assert all(re.fullmatch(r"Still building the Lean image, \d+ s so far\.", x) for x in lines)
+    lean = [x for x in lines if "the Lean image" in x]
+    assert len(lean) >= 2, lines
+    assert all(re.fullmatch(r"Still building the Lean image, \d+ s so far\.", x) for x in lean), (
+        lean
+    )
+    assert all(re.fullmatch(r"Still building the \w+ image, \d+ s so far\.", x) for x in lines), (
+        lines
+    )
 
 
 def test_no_line_is_periodic_without_a_terminal(run: Run) -> None:

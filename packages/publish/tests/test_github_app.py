@@ -1,4 +1,5 @@
 import os
+import threading
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -376,6 +377,41 @@ def test_a_directory_and_an_oversized_file_are_not_keys(tmp_path: Path, config: 
         read_key(config.key_file)
 
 
+def record_closes(monkeypatch: pytest.MonkeyPatch, opened: list[int]) -> list[int]:
+    """The descriptors in `opened` that this thread calls os.close on, in order."""
+    closed: list[int] = []
+    real_close = os.close
+    mine = threading.get_ident()
+
+    def closing(descriptor: int) -> None:
+        if threading.get_ident() == mine and descriptor in opened:
+            closed.append(descriptor)
+        real_close(descriptor)
+
+    monkeypatch.setattr(os, "close", closing)
+    return closed
+
+
+def test_closes_on_other_threads_are_not_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened: list[int] = []
+    closed = record_closes(monkeypatch, opened)
+    path = tmp_path / "other"
+    path.write_bytes(b"x")
+
+    def elsewhere() -> None:
+        descriptor = os.open(path, os.O_RDONLY)
+        opened.append(descriptor)
+        os.close(descriptor)
+
+    worker = threading.Thread(target=elsewhere)
+    worker.start()
+    worker.join()
+    assert len(opened) == 1
+    assert closed == []
+
+
 def test_the_checks_read_the_descriptor_not_the_path(
     config: AppConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -385,26 +421,29 @@ def test_the_checks_read_the_descriptor_not_the_path(
     loose.chmod(0o644)
     real_open = os.open
     opened: list[int] = []
+    mine = threading.get_ident()
 
     def swapping(path: Path, flags: int, *args: int) -> int:
         descriptor = real_open(path, flags, *args)
-        opened.append(descriptor)
-        os.replace(loose, path)
+        if threading.get_ident() == mine:
+            opened.append(descriptor)
+            os.replace(loose, path)
         return descriptor
 
     inspected: list[int] = []
     real_fstat = os.fstat
 
     def recording(descriptor: int) -> os.stat_result:
-        inspected.append(descriptor)
+        if threading.get_ident() == mine:
+            inspected.append(descriptor)
         return real_fstat(descriptor)
 
+    closed = record_closes(monkeypatch, opened)
     monkeypatch.setattr(os, "open", swapping)
     monkeypatch.setattr(os, "fstat", recording)
     assert read_key(config.key_file) == original
     assert inspected == opened
-    with pytest.raises(OSError, match="Bad file descriptor"):
-        real_fstat(opened[0])
+    assert closed == opened
 
 
 def test_the_descriptor_is_closed_when_a_check_refuses(
@@ -414,15 +453,20 @@ def test_the_descriptor_is_closed_when_a_check_refuses(
     opened: list[int] = []
     real_open = os.open
 
-    def recording(path: Path, flags: int, *args: int) -> int:
-        opened.append(real_open(path, flags, *args))
-        return opened[-1]
+    mine = threading.get_ident()
 
+    def recording(path: Path, flags: int, *args: int) -> int:
+        descriptor = real_open(path, flags, *args)
+        if threading.get_ident() == mine:
+            opened.append(descriptor)
+        return descriptor
+
+    closed = record_closes(monkeypatch, opened)
     monkeypatch.setattr(os, "open", recording)
     with pytest.raises(PublishError, match="chmod 600"):
         read_key(config.key_file)
-    with pytest.raises(OSError, match="Bad file descriptor"):
-        os.fstat(opened[0])
+    assert len(opened) == 1
+    assert closed == opened
 
 
 def test_a_password_protected_key_is_refused_without_the_password(
