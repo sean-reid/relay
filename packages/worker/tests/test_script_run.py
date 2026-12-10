@@ -48,7 +48,7 @@ def test_run_refuses_a_run_with_a_task_the_script_lacks(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    run_id = submit_foreign(tmp_path, machine.store)
+    run_id = submit_foreign(tmp_path, machine.store, datetime.now(UTC))
     before = machine.store.run(run_id)
     assert main(argv(machine, "run", "--script", SCRIPT, target=run_id)) == 2
     assert capsys.readouterr().err.strip() == f"run {run_id}: {NOT_COVERED}"

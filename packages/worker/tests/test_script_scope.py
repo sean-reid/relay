@@ -26,7 +26,7 @@ def test_a_loop_carries_the_run_its_script_covers_and_leaves_a_foreign_run_alone
     machine: Machine, submit: Callable[..., str], tmp_path: Path
 ) -> None:
     ours = submit("ours")
-    foreign = submit_foreign(tmp_path, machine.store)
+    foreign = submit_foreign(tmp_path, machine.store, machine.clock.now)
     before = machine.store.run(foreign)
     assert machine.run(script=GOOD, api_base=None) == 0
     assert states(machine, ours) == [RunState.PUBLISHING]
