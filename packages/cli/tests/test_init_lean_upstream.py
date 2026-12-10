@@ -352,8 +352,26 @@ def test_the_header_reader(source: str, expected: list[str]) -> None:
     assert header_imports(source) == expected
 
 
+@pytest.mark.parametrize("name", ["Mathlib.Foo'", "Batteries.Data.List'", "Mathlib.Λ.Basic"])
+def test_a_library_module_may_use_any_identifier_the_library_does(name: str) -> None:
+    assert header_imports(f"import Lib.A\nimport {name}\n") == ["Lib.A", name]
+
+
 @pytest.mark.parametrize(
-    "name", ["«Lib A».B", "«Lib.A»", "«»", "«Lib", "Lib».A", "Lib.Ä", "Ä", "Libé.A", "Lib'.A", "Λ"]
+    "name",
+    [
+        "«Lib A».B",
+        "«Lib.A»",
+        "«»",
+        "«Lib",
+        "Lib».A",
+        "Lib.Ä",
+        "Ä",
+        "Libé.A",
+        "Lib.Foo'",
+        "Lib'.A",
+        "Λ",
+    ],
 )
 def test_the_reader_stops_at_an_import_it_cannot_read(name: str) -> None:
     with pytest.raises(HeaderError, match="line 2: an import names a module that is not a plain"):

@@ -369,6 +369,7 @@ def test_an_import_the_upstream_list_lacks_is_a_structure_problem() -> None:
         "Lib/Two.lean imports Lib.Extra, which is not in the task's upstream list"
     ]
     assert _import_problems("Lib/Two.lean", challenge, "import «Lib».Defs\n") == []
+    assert _import_problems("Lib/Two.lean", challenge, "import Mathlib.Foo'\n") == []
     assert _import_problems("Lib/Two.lean", challenge, "import «Lib x».Defs\n") == [
         "Lib/Two.lean line 1: an import names a module that is not a plain name"
     ]

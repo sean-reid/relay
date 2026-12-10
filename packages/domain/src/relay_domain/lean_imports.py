@@ -39,6 +39,8 @@ _PART = r"[A-Za-z_][A-Za-z0-9_]*"
 MODULE_PATTERN = rf"{_PART}(?:\.{_PART})*"
 _MODULE = re.compile(MODULE_PATTERN)
 _NAME = re.compile(rf"(?:«{_PART}»|{_PART})(?:\.(?:«{_PART}»|{_PART}))*")
+_LIBRARY_NAME = re.compile(r"[^\W\d][\w']*(?:\.[^\W\d][\w']*)*")
+_ENDS = ("", " ", "\t", "\r", "\n")
 _IMPORT = re.compile(r"(?:(?:public|private|meta)[ \t\r\n]+)*import\b")
 _WORD = re.compile(r"(?:module|prelude)\b")
 _SPACE = re.compile(r"[ \t\r\n]*")
@@ -134,7 +136,8 @@ def header_imports(source: str) -> list[str]:
     """The modules the header of `source` imports, in order, up to its first command.
 
     A module name is read by the rule the containers lay modules out by: ASCII letters, digits
-    and underscores, each part optionally written in guillemets, which are dropped.
+    and underscores, each part optionally written in guillemets, which are dropped. A module of
+    a library of the image may use any identifier the library does.
 
     Raises HeaderError for what Lean would refuse or the reader cannot read: a byte-order mark,
     a documentation comment before an import, a module name that is not plain.
@@ -167,7 +170,10 @@ def header_imports(source: str) -> list[str]:
         if text.startswith("all", at) and text[at + 3 : at + 4].isspace():
             at = _skip(text, at + 3)
         name = _NAME.match(text, at)
-        if name is None or text[name.end() : name.end() + 1] not in ("", " ", "\t", "\r", "\n"):
-            raise HeaderError(line(at), "an import names a module that is not a plain name")
+        if name is None or text[name.end() : name.end() + 1] not in _ENDS:
+            name = _LIBRARY_NAME.match(text, at)
+            library = name is not None and name.group().split(".")[0] in LIBRARY_ROOTS
+            if name is None or not library or text[name.end() : name.end() + 1] not in _ENDS:
+                raise HeaderError(line(at), "an import names a module that is not a plain name")
         found.append(name.group().replace("«", "").replace("»", ""))
         at = _skip(text, name.end())
