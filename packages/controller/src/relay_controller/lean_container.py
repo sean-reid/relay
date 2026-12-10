@@ -1,5 +1,7 @@
-"""The two containers a proof goes through: build and export the candidate's file, then verify
-the export. No compiled module of the candidate ever reaches the second container."""
+"""The three containers a proof goes through: compile the trusted side, build and export the
+candidate's file, then verify the export. The trusted side is compiled once, from the trusted
+files alone, and the verify container reads it. No compiled module of the candidate ever reaches
+another container."""
 
 import contextlib
 import dataclasses
@@ -48,6 +50,12 @@ from relay_domain.lean_imports import MAX_UPSTREAM_FILE_BYTES, MAX_UPSTREAM_TOTA
 DRIVER = ["python3", "-I", "/opt/relay-lean/driver.py"]
 ENVIRONMENT = {"LANG": "C.UTF-8"}
 EXPORT = "proof.export"
+TARGETS = "Targets.json"
+OLEANS = "trusted-oleans"
+TRUSTED_TARGETS = "targets.json"
+TRUSTED_OLEANS = "oleans"
+MAX_TARGETS_BYTES = 1 << 20
+DERIVED = {"trust": (), "build": (TARGETS,), "verify": (EXPORT, TARGETS, OLEANS)}
 MAX_PROOF_BYTES = 1 << 20
 _OTHER_THEOREM = (
     "the verifier found the theorem {theorem}, which is not the one the challenge names"
@@ -63,6 +71,7 @@ LIMITS = {
     "export_bytes": MAX_EXPORT_BYTES,
     "export_log_bytes": MAX_EXPORT_LOG_BYTES,
     "verdict_bytes": MAX_VERDICT_BYTES,
+    "targets_bytes": MAX_TARGETS_BYTES,
 }
 
 
@@ -98,9 +107,9 @@ def _stage_trusted(plan: Plan, trusted: Path, root: Path, observed: Observed) ->
     return copy(trusted, TRUSTED, target), dataclasses.replace(plan, trusted_upstream=staged)
 
 
-def _trusted_inputs(plan: Plan, root: Path, observed: Observed | None = None) -> dict[str, Path]:
-    """The files that name the project modules and hold their trusted copies, for a container
-    that compiles the trusted side. Nothing when the proof imports no project module."""
+def _listing_input(plan: Plan, root: Path, observed: Observed | None = None) -> dict[str, Path]:
+    """The file that names the project modules, for a container that compiles them. Nothing
+    when the proof imports no project module."""
     modules = [item.module for item in plan.challenge.upstream]
     if len(plan.trusted_upstream) != len(modules):
         raise ValueError("the trusted copies are not those of the upstream files")
@@ -111,8 +120,17 @@ def _trusted_inputs(plan: Plan, root: Path, observed: Observed | None = None) ->
     listing.write_text(text, encoding="utf-8")
     if observed is not None:
         observed.stage(LISTING, listing, text.encode("utf-8"), "modules")
+    return {LISTING: listing}
+
+
+def _trusted_inputs(plan: Plan, root: Path, observed: Observed | None = None) -> dict[str, Path]:
+    """The files that name the project modules and hold their trusted copies, for the container
+    that compiles the trusted side."""
+    listing = _listing_input(plan, root, observed)
+    if not listing:
+        return {}
     return {
-        LISTING: listing,
+        **listing,
         **{trusted_name(index): path for index, path in enumerate(plan.trusted_upstream)},
     }
 
@@ -227,7 +245,8 @@ def _write_export_log(root: Path, out: Path, size: int | None) -> None:
 class Prepared:
     """A group's inputs as staged under `root`: what the containers will mount, and the record
     of how each file was read. `blame` is the build's end when staging found the candidate at
-    fault, and then no container runs."""
+    fault, and then no container runs. `compiled` is set once the trust container has left the
+    target list and the trusted modules where the other two containers mount them."""
 
     plan: Plan
     trusted: Path
@@ -236,6 +255,7 @@ class Prepared:
     proof: Path | None = None
     candidate: dict[str, Path] = field(default_factory=dict)
     blame: Step | None = None
+    compiled: bool = False
 
 
 def _stage_candidate(plan: Plan, tree: Path, root: Path, observed: Observed) -> Prepared:
@@ -262,6 +282,10 @@ def _stage_candidate(plan: Plan, tree: Path, root: Path, observed: Observed) -> 
     return prepared
 
 
+def _trust_argv(plan: Plan) -> list[str]:
+    return [*DRIVER, "trust", str(plan.verify_seconds)]
+
+
 def _build_argv() -> list[str]:
     return [*DRIVER, "build"]
 
@@ -270,12 +294,19 @@ def _verify_argv(plan: Plan) -> list[str]:
     return [*DRIVER, "verify", str(plan.verify_seconds), *plan.allowed_axioms]
 
 
+def _trust_files(prepared: Prepared, observed: Observed | None) -> dict[str, Path]:
+    return {
+        TRUSTED: prepared.trusted,
+        **_trusted_inputs(prepared.plan, prepared.root, observed),
+    }
+
+
 def _build_files(prepared: Prepared, observed: Observed | None) -> dict[str, Path]:
     assert prepared.proof is not None
     return {
         PROOF: prepared.proof,
-        TRUSTED: prepared.trusted,
-        **_trusted_inputs(prepared.plan, prepared.root, observed),
+        TARGETS: prepared.root / TARGETS,
+        **_listing_input(prepared.plan, prepared.root, observed),
         **prepared.candidate,
     }
 
@@ -283,8 +314,8 @@ def _build_files(prepared: Prepared, observed: Observed | None) -> dict[str, Pat
 def _verify_files(prepared: Prepared, export: Path, observed: Observed | None) -> dict[str, Path]:
     return {
         EXPORT: export,
-        TRUSTED: prepared.trusted,
-        **_trusted_inputs(prepared.plan, prepared.root, observed),
+        TARGETS: prepared.root / TARGETS,
+        OLEANS: prepared.root / OLEANS,
         **_theorem_input(prepared.plan, prepared.root, observed),
     }
 
@@ -363,12 +394,20 @@ class LeanContainers:
         plan = prepared.plan
         ahead = prepared.observed.copy()
         ahead.mounted(
+            "trust",
+            _trust_argv(plan),
+            ENVIRONMENT,
+            plan.verify_seconds,
+            _trust_files(prepared, ahead),
+        )
+        ahead.ran("trust", image)
+        ahead.mounted(
             "build",
             _build_argv(),
             ENVIRONMENT,
             plan.build_seconds,
             _build_files(prepared, ahead),
-            derived=(EXPORT,),
+            derived=DERIVED["build"],
         )
         ahead.ran("build", image)
         ahead.mounted(
@@ -377,7 +416,7 @@ class LeanContainers:
             ENVIRONMENT,
             plan.verify_seconds,
             _verify_files(prepared, prepared.root / EXPORT, ahead),
-            derived=(EXPORT,),
+            derived=DERIVED["verify"],
         )
         ahead.ran("verify", image)
         return self._digest(ahead, plan, definitions)
@@ -405,10 +444,12 @@ class LeanContainers:
     ) -> tuple[Finished, Path]:
         """One container on a scratch directory made for it alone and thrown away after."""
         work, out = root / f"{name}-work", root / f"{name}-out"
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(out, ignore_errors=True)
         work.mkdir()
         out.mkdir()
         if observed is not None:
-            observed.mounted(name, argv, ENVIRONMENT, seconds, files, derived=(EXPORT,))
+            observed.mounted(name, argv, ENVIRONMENT, seconds, files, derived=DERIVED.get(name, ()))
         finished = self._sandbox.run_finished(
             argv,
             work,
@@ -423,6 +464,68 @@ class LeanContainers:
         if observed is not None:
             observed.ran(name, finished.image)
         return finished, out
+
+    def _trust(
+        self, prepared: Prepared, log: Path, observed: Observed | None = None
+    ) -> Step | None:
+        """Compile the trusted side in a container that holds no file of the candidate's, and
+        leave its target list and compiled modules where the build and verify containers mount
+        them. None when it passed; otherwise how it ended, with its log copied to `log`."""
+        plan, root = prepared.plan, prepared.root
+        observed = observed or prepared.observed
+        trust_log = root / "trust.log"
+        trust_log.touch()
+        try:
+            finished, out = self._step(
+                _trust_argv(plan),
+                root,
+                "trust",
+                _trust_files(prepared, observed),
+                plan.verify_seconds,
+                trust_log,
+                observed,
+            )
+        except RefusedError:
+            return Step(Ended.BROKEN, None, "the trusted build left output that is not accepted")
+        except SandboxError as error:
+            return Step(Ended.BROKEN, None, sandbox_failed_line(error))
+        step = _ended(finished, plan.verify_seconds, "trusted build")
+        if step.ended is Ended.FAILED:
+            detail = f"the trusted build stopped with status {step.status}"
+            step = Step(Ended.BROKEN, step.status, detail)
+        if step.ended is Ended.OUT_OF_MEMORY:
+            step = _by_phase(step, False)
+        if step.ended is Ended.TIMED_OUT:
+            seconds = plan.verify_seconds
+            detail = f"the trusted build {limit_line(seconds)}"
+            step = Step(Ended.TIMED_OUT, step.status, detail, seconds=seconds)
+        if step.ended is Ended.PASSED:
+            try:
+                step = self._keep(prepared, out, step)
+            except OSError:
+                step = Step(Ended.BROKEN, step.status, "the trusted build's result was not kept")
+        if step.ended is not Ended.PASSED:
+            shutil.copyfile(trust_log, log)
+            return step
+        prepared.compiled = True
+        return None
+
+    def _keep(self, prepared: Prepared, out: Path, step: Step) -> Step:
+        """Move what the trust container left to where the other containers mount it, or say it
+        left no usable result."""
+        root = prepared.root
+        targets, oleans = _regular(out, TRUSTED_TARGETS), out / TRUSTED_OLEANS
+        if (
+            targets is None
+            or targets.stat().st_size > MAX_TARGETS_BYTES
+            or oleans.is_symlink()
+            or not oleans.is_dir()
+        ):
+            return Step(Ended.BROKEN, step.status, "the trusted build left no usable result")
+        shutil.copyfile(targets, root / TARGETS)
+        shutil.rmtree(root / OLEANS, ignore_errors=True)
+        oleans.replace(root / OLEANS)
+        return step
 
     def build(
         self,
@@ -444,6 +547,8 @@ class LeanContainers:
             return None, prepared.blame
         plan, root = prepared.plan, prepared.root
         observed = observed or prepared.observed
+        if not prepared.compiled and (stopped := self._trust(prepared, log, observed)) is not None:
+            return None, stopped
         try:
             finished, out = self._step(
                 _build_argv(),
@@ -494,6 +599,8 @@ class LeanContainers:
     ) -> tuple[Step, dict[str, str] | None]:
         plan, root = prepared.plan, prepared.root
         observed = observed or prepared.observed
+        if not prepared.compiled and (stopped := self._trust(prepared, log, observed)) is not None:
+            return stopped, None
         try:
             finished, out = self._step(
                 _verify_argv(plan),

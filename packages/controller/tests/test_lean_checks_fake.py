@@ -107,6 +107,8 @@ def test_two_proofs_are_each_built_and_verified_and_the_second_is_not_given_the_
         last_ok = False
 
         def run_finished(self, argv: list[str], tree: Path, **kwargs: Any) -> Finished:
+            if argv[3] == "trust":
+                return super().run_finished(argv, tree, **kwargs)
             if argv[3] == "build":
                 seen.append(kwargs["files"]["Proof.lean"].read_text())
                 self.last_ok = "theorem t" in seen[-1]

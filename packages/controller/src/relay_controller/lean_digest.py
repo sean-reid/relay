@@ -6,13 +6,15 @@ mounts. A file a container is given that was not staged here, or an image whose 
 unknown, leaves no digest: the digest is complete or it is absent.
 
 The export the verify container reads is derived from the hashed inputs by the recorded build,
-and is not hashed itself.
+and the target list and compiled trusted modules the later containers read are derived from
+them by the recorded trust container; none of them is hashed itself.
 
 FORMAT is the version of the encoding and of every controller-side rule that decides a verdict
 from what the containers leave; a change to either bumps it. Format 2 hashes the theorem a
 challenge names and the file that carries it into the verify container, and requires the
 verdict's theorem line exactly when it asked for it; a result recorded under format 1 never
-matches a digest of format 2.
+matches a digest of format 2. Format 3 adds the trust container, which compiles the trusted
+side once for the build and verify containers, and gives the build container no trusted file.
 """
 
 import hashlib
@@ -25,13 +27,13 @@ from typing import Any
 from relay_controller.lean_steps import Plan
 from relay_domain.acceptance import CheckDefinition
 
-FORMAT = 2
+FORMAT = 3
 DOMAIN = "relay.lean-inputs"
 PROOF = "Proof.lean"
 TRUSTED = "Trusted.lean"
 LISTING = "Upstream.json"
 THEOREM = "Theorem.txt"
-STEPS = ("build", "verify")
+STEPS = ("trust", "build", "verify")
 
 
 def candidate_name(index: int) -> str:

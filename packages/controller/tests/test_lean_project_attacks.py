@@ -222,8 +222,7 @@ def test_the_upstream_theorem_is_in_the_closure_because_the_have_term_keeps_it(
 
 LIBRARY_FILES = {
     "Proof.lean": "theorem t : (1 : Nat) = 1 := rfl\n",
-    "Trusted.lean": "theorem t : (1 : Nat) = 1 := by\n  sorry\n",
-    "trusted-0.lean": "def e : Nat := 1\n",
+    "Targets.json": '[["t"]]',
     "cand-0.lean": "def e : Nat := 1\n",
 }
 
@@ -249,10 +248,13 @@ def test_the_driver_refuses_a_project_module_named_under_a_library_root_instead_
     assert driver_status(sandbox, tmp_path, "Lib.Extra", "control") == 0
     assert driver_status(sandbox, tmp_path, "Mathlib.Extra", "mathlib") == 3
     assert driver_status(sandbox, tmp_path, "Init.Extra", "init") == 3
+    assert driver_status(sandbox, tmp_path, "LeanExport.Extra", "export") == 3
+    assert driver_status(sandbox, tmp_path, "Lib.Ä", "letter") == 3
+    assert driver_status(sandbox, tmp_path, "Lib.«Extra»", "guillemets") == 3
 
 
 @pytest.mark.lean_mathlib
-def test_the_library_roots_the_driver_reads_hold_every_root_the_domain_lists(
+def test_the_library_roots_the_driver_reads_are_exactly_the_roots_the_domain_lists(
     sandbox: DockerSandbox, tmp_path: Path
 ) -> None:
     root = tmp_path / "roots"
@@ -265,11 +267,11 @@ def test_the_library_roots_the_driver_reads_hold_every_root_the_domain_lists(
         ["python3", "-I", "-c", script], root, "roots", {}, 120, root / "log"
     )
     found = set(json.loads((out / "roots.json").read_text()))
-    assert found >= LIBRARY_ROOTS
+    assert {name for name in found if "." not in name} == LIBRARY_ROOTS
     assert not found & {"Lib", "Proofs", "Cand", "Trusted"}
 
 
-def test_the_files_in_relay_in_are_read_only_for_the_container_user_in_both_steps(
+def test_the_files_in_relay_in_are_read_only_for_the_container_user_in_every_step(
     sandbox: DockerSandbox, tmp_path: Path
 ) -> None:
     script = (
@@ -285,14 +287,19 @@ def test_the_files_in_relay_in_are_read_only_for_the_container_user_in_both_step
     )
     boxes = LeanContainers(sandbox)
     for name, names in (
-        ("build", ["Proof.lean", "Trusted.lean", "Upstream.json", "cand-0.lean", "trusted-0.lean"]),
-        ("verify", ["proof.export", "Trusted.lean", "Upstream.json", "trusted-0.lean"]),
+        ("trust", ["Trusted.lean", "Upstream.json", "trusted-0.lean"]),
+        ("build", ["Proof.lean", "Targets.json", "Upstream.json", "cand-0.lean"]),
+        ("verify", ["proof.export", "Targets.json", "trusted-oleans"]),
     ):
         root = tmp_path / name
         root.mkdir()
         files = {}
         for file in names:
-            (root / file).write_text("x\n")
+            if file == "trusted-oleans":
+                (root / file).mkdir()
+                (root / file / "x.olean").write_text("x\n")
+            else:
+                (root / file).write_text("x\n")
             files[file] = root / file
         log = root / "log"
         finished, _ = boxes._step(["sh", "-c", script], root, name, files, 120, log)

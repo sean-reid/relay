@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from lean_driver_support import driver as driver
+from lean_driver_support import give_targets
 
 from relay_controller import lean_steps
 
@@ -133,8 +134,9 @@ def test_the_checker_is_given_the_allowed_axioms_and_the_canonical_file(
 
 
 def fake_trusted(driver: Any, monkeypatch: pytest.MonkeyPatch, names: list[Any]) -> None:
-    """The trusted side finds `names` and exports the real `Nat.add_comm` closure."""
-    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: names)
+    """The trust step found `names`, and the trusted side exports the real `Nat.add_comm`
+    closure."""
+    give_targets(driver, names)
 
     def export(root: Path, module: str, wanted: Any, destination: Path, budget: Any = None) -> bool:
         shutil.copyfile(REAL, destination)
@@ -160,7 +162,7 @@ def test_a_reference_without_the_target_is_a_trusted_side_fault_not_a_malformed_
 def test_a_reference_that_cannot_be_read_is_a_trusted_side_fault(
     driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: [["Nat", "add_comm"]])
+    give_targets(driver, [["Nat", "add_comm"]])
 
     def junk(root: Path, module: str, wanted: Any, destination: Path, budget: Any = None) -> bool:
         destination.write_text("not an export\n")
@@ -311,7 +313,7 @@ def test_the_candidates_record_count_is_in_the_log_line_for_its_parse(
     assert int(found.group(1)) == len([x for x in REAL.read_bytes().splitlines() if x.strip()])
 
 
-def test_a_verify_step_that_runs_past_its_budget_exits_with_the_budget_code(
+def test_a_trust_step_that_runs_past_its_budget_exits_with_the_budget_code(
     driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def slow(root: Path, budget: Any = None) -> list[Any]:
@@ -320,7 +322,7 @@ def test_a_verify_step_that_runs_past_its_budget_exits_with_the_budget_code(
 
     monkeypatch.setattr(driver, "_trusted", slow)
     started = time.monotonic()
-    assert driver.verify(6, []) == driver.EXIT_BUDGET_SPENT
+    assert driver.trust(6) == driver.EXIT_BUDGET_SPENT
     assert time.monotonic() - started < 6
 
 
@@ -380,9 +382,8 @@ def test_the_build_step_reports_each_way_it_can_stop(
     driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (driver.IN / "Proof.lean").write_text("")
-    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: None)
     assert driver.build() == driver.EXIT_TRUSTED_UNUSABLE
-    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: [["t"]])
+    give_targets(driver, [["t"]])
     monkeypatch.setattr(driver, "_compile", lambda *a, **k: False)
     assert driver.build() == driver.EXIT_COMPILE_FAILED
     monkeypatch.setattr(driver, "_compile", lambda *a, **k: True)
@@ -401,9 +402,11 @@ def test_the_driver_refuses_arguments_it_does_not_know(driver: Any) -> None:
     assert driver.main(["verify"]) == 2
     assert driver.main(["verify", "soon"]) == 2
     assert driver.main(["build", "extra"]) == 2
+    assert driver.main(["trust"]) == 2
+    assert driver.main(["trust", "soon"]) == 2
 
 
-def test_the_build_prints_its_marker_after_the_trusted_file_and_before_the_candidates_code(
+def test_the_build_prints_its_marker_before_the_candidates_code(
     driver: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (driver.IN / "Proof.lean").write_text("")
@@ -413,7 +416,7 @@ def test_the_build_prints_its_marker_after_the_trusted_file_and_before_the_candi
         seen.append((module, lean_steps.PHASE_LINE in capsys.readouterr().err))
         return False
 
-    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: [["t"]])
+    give_targets(driver, [["t"]])
     monkeypatch.setattr(driver, "_compile", compile_)
     assert driver.build() == driver.EXIT_COMPILE_FAILED
     assert seen == [("Trusted.Target", True)]
@@ -424,7 +427,7 @@ def test_a_build_whose_output_directory_is_emptied_under_it_ends_as_a_failed_exp
     driver: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (driver.IN / "Proof.lean").write_text("")
-    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: [["t"]])
+    give_targets(driver, [["t"]])
     monkeypatch.setattr(driver, "_compile", lambda *a, **k: True)
 
     def vanishing(*args: Any, **kwargs: Any) -> bool:
@@ -437,7 +440,7 @@ def test_a_build_whose_output_directory_is_emptied_under_it_ends_as_a_failed_exp
 
 def two_exports(driver: Any, monkeypatch: pytest.MonkeyPatch, second_works: bool) -> list[Any]:
     """The trusted side finds `Nat.add_comm`; its first export works, its second as told."""
-    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: [["Nat", "add_comm"]])
+    give_targets(driver, [["Nat", "add_comm"]])
     asked: list[Any] = []
 
     def export(root: Path, module: str, wanted: Any, destination: Path, budget: Any = None) -> bool:
@@ -482,7 +485,7 @@ def test_a_second_trusted_export_that_reached_the_size_limit_is_too_large(
 def test_the_first_trusted_export_that_fails_before_any_candidate_byte_is_read_is_the_images(
     driver: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: [["Nat", "add_comm"]])
+    give_targets(driver, [["Nat", "add_comm"]])
     monkeypatch.setattr(driver, "_export", lambda *a, **k: False)
     read: list[str] = []
     original = driver.exportreader.read

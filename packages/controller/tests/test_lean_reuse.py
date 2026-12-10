@@ -1,6 +1,6 @@
 """The combined check taking a Lean pass from the accepted attempt, through the whole controller
 with only the containers scripted. The container starts are what each case counts: three proof
-tasks take two each in their own attempts, and the combined check takes more only for the groups
+tasks take three each in their own attempts, and the combined check takes more only for the groups
 it does not reuse."""
 
 import hashlib
@@ -38,7 +38,8 @@ from relay_store.local import LocalStore
 from relay_store.report import render
 from repo_fixture import Repo
 
-PER_TASK = 6
+PER_GROUP = 3
+PER_TASK = 3 * PER_GROUP
 Before = Callable[[LocalStore, str, Lean], None]
 
 
@@ -171,7 +172,7 @@ def test_an_upstream_byte_that_changed_runs_its_group_and_the_groups_that_import
 ) -> None:
     run = scene(changed="Lib/One.lean")
     assert run.state is RunState.PUBLISHING
-    assert run.starts == PER_TASK + 4
+    assert run.starts == PER_TASK + 2 * PER_GROUP
     assert (run.reused("one"), run.reused("two"), run.reused("solo")) == (False, False, True)
     attempt = run.store.attempts(run.run_id, "one")[0]
     now = run.combined()
@@ -200,7 +201,7 @@ def test_a_record_that_did_not_pass_is_never_reused(
 
     run = scene(before=spoil)
     assert run.state is RunState.PUBLISHING
-    assert run.starts == PER_TASK + 2
+    assert run.starts == PER_TASK + PER_GROUP
     assert (run.reused("one"), run.reused("two"), run.reused("solo")) == (True, False, True)
 
 
@@ -215,7 +216,7 @@ def test_a_record_of_an_attempt_that_was_not_accepted_is_never_reused(
         rewrite(attempt_file(store, run_id, "two"), change)
 
     run = scene(before=reject)
-    assert run.starts == PER_TASK + 2
+    assert run.starts == PER_TASK + PER_GROUP
     assert (run.reused("one"), run.reused("two"), run.reused("solo")) == (True, False, True)
 
 
@@ -230,7 +231,7 @@ def test_an_attempt_the_run_branch_did_not_integrate_for_that_task_is_never_reus
         rewrite(store.root / "runs" / run_id / "candidate.json", change)
 
     run = scene(before=swap)
-    assert run.starts == PER_TASK + 4
+    assert run.starts == PER_TASK + 2 * PER_GROUP
     assert (run.reused("one"), run.reused("two"), run.reused("solo")) == (False, False, True)
 
 
@@ -243,7 +244,7 @@ def test_a_record_without_a_digest_is_never_reused(scene: Callable[..., Run]) ->
         rewrite(attempt_file(store, run_id, "solo"), change)
 
     run = scene(before=forget)
-    assert run.starts == PER_TASK + 2
+    assert run.starts == PER_TASK + PER_GROUP
     assert (run.reused("one"), run.reused("two"), run.reused("solo")) == (True, True, False)
 
 
@@ -463,7 +464,7 @@ def test_other_held_out_trusted_bytes_run_the_group_they_belong_to(
         other_manifest(session, "solo-statement", target_sha256=digest)
 
     run = scene(inside=swap)
-    assert run.starts == PER_TASK + 2
+    assert run.starts == PER_TASK + PER_GROUP
     assert (run.reused("one"), run.reused("two"), run.reused("solo")) == (True, True, False)
 
 
@@ -472,7 +473,7 @@ def test_another_timeout_on_a_check_runs_its_group(scene: Callable[..., Run]) ->
         other_manifest(session, "two-axioms", timeout_seconds=1501)
 
     run = scene(inside=longer)
-    assert run.starts == PER_TASK + 2
+    assert run.starts == PER_TASK + PER_GROUP
     assert (run.reused("one"), run.reused("two"), run.reused("solo")) == (True, False, True)
 
 

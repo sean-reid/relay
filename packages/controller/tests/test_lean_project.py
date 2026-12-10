@@ -35,6 +35,13 @@ def test_an_honest_chain_is_accepted(sandbox: DockerSandbox, tmp_path: Path) -> 
     assert judge(sandbox, tmp_path, chain()) == HONEST
 
 
+def test_a_proof_file_that_imports_a_module_in_guillemets_is_accepted(
+    sandbox: DockerSandbox, tmp_path: Path
+) -> None:
+    proof = B_PROOF.replace("import Lib.Defs", "import «Lib».«Defs»")
+    assert judge(sandbox, tmp_path, chain(**{"Lib/B.lean": proof})) == HONEST
+
+
 def test_an_upstream_theorem_still_proved_by_sorry_is_refused_on_the_axioms(
     sandbox: DockerSandbox, tmp_path: Path
 ) -> None:

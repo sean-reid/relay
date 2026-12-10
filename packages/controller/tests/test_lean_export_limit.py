@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from lean_driver_support import give_targets
 from lean_fake import FakeSandbox, Script, built, make_plan, make_tree, make_trusted
 from lean_support import ALL
 
@@ -167,7 +168,7 @@ def test_every_side_refuses_a_file_of_exactly_the_limit_and_accepts_one_byte_les
     driver.OUT.mkdir()
     (driver.IN / "Proof.lean").write_text("")
     monkeypatch.setattr(driver, "MAX_FILE_BYTES", size)
-    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: [["t"]])
+    give_targets(driver, [["t"]])
     monkeypatch.setattr(driver, "_compile", lambda *a, **k: True)
     for written, status in ((size, driver.EXIT_EXPORT_TOO_LARGE), (size - 1, 0)):
 
@@ -195,7 +196,7 @@ def test_the_build_counts_an_export_the_size_of_the_limit_as_too_large(
     driver.OUT.mkdir()
     (driver.IN / "Proof.lean").write_text("")
     monkeypatch.setattr(driver, "MAX_FILE_BYTES", 10)
-    monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: [["t"]])
+    give_targets(driver, [["t"]])
     monkeypatch.setattr(driver, "_compile", lambda *a, **k: True)
     for size, status in ((10, driver.EXIT_EXPORT_TOO_LARGE), (9, 0)):
 
@@ -215,8 +216,10 @@ class Cut(FakeSandbox):
         self.size = size
         self.status = status
 
-    def run_finished(self, *args: Any, **kwargs: Any) -> Finished:
-        super().run_finished(*args, **kwargs)
+    def run_finished(self, argv: list[str], *args: Any, **kwargs: Any) -> Finished:
+        done = super().run_finished(argv, *args, **kwargs)
+        if argv[3] == "trust":
+            return done
         with (kwargs["out"] / "proof.export").open("wb") as handle:
             handle.truncate(self.size)
         return Finished(self.status)
@@ -239,7 +242,7 @@ def test_an_export_that_reached_the_limit_never_goes_to_the_verify_step(
     size: int, status: int, tmp_path: Path
 ) -> None:
     sandbox, found, _ = run_cut(tmp_path, size, status)
-    assert [call["step"] for call in sandbox.calls] == ["build"]
+    assert [call["step"] for call in sandbox.calls] == ["trust", "build"]
     assert found["lean-challenge"].outcome is CheckOutcome.FAILED
     large = found["lean-challenge"].detail.splitlines()[0] == TOO_LARGE_LINE
     assert large == (size >= LIMIT or status == 6)
@@ -279,12 +282,12 @@ def test_a_whole_export_still_reaches_the_verify_step(tmp_path: Path) -> None:
     logs = {item.id: tmp_path / f"{item.id}.log" for item in ALL}
     tree, trusted = make_tree(tmp_path), make_trusted(tmp_path)
     LeanContainers(sandbox).run(make_plan(), ALL, tree, trusted, logs)  # type: ignore[arg-type]
-    assert [call["step"] for call in sandbox.calls] == ["build", "verify"]
+    assert [call["step"] for call in sandbox.calls] == ["trust", "build", "verify"]
 
 
 def test_a_compile_failure_is_not_reported_as_a_too_large_export(tmp_path: Path) -> None:
     sandbox, found, _ = run_cut(tmp_path, LIMIT, 20)
-    assert [call["step"] for call in sandbox.calls] == ["build"]
+    assert [call["step"] for call in sandbox.calls] == ["trust", "build"]
     assert found["lean-build"].outcome is CheckOutcome.FAILED
     assert "too large" not in found["lean-challenge"].detail
 
@@ -352,7 +355,7 @@ def test_the_build_ends_with_its_own_status_when_the_export_reached_the_limit(
     small.IN.mkdir()
     small.OUT.mkdir()
     (small.IN / "Proof.lean").write_text("")
-    monkeypatch.setattr(small, "_trusted", lambda root, budget=None: [["t"]])
+    give_targets(small, [["t"]])
     monkeypatch.setattr(small, "_compile", lambda *a, **k: True)
     small.EXPORTER = exporter(tmp_path, "head -c 5000 /dev/zero")
     assert small.build() == small.EXIT_EXPORT_TOO_LARGE

@@ -1,5 +1,7 @@
 """LeanContainers against a scripted sandbox and no Docker: how each step ends."""
 
+import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -13,12 +15,13 @@ from lean_fake import (
     make_tree,
     make_trusted,
 )
-from lean_support import lean
+from lean_support import ALL, lean
 
 from relay_controller.check_result import limit_line
 from relay_controller.container import RefusedError, SandboxError
 from relay_controller.container_start import Finished
-from relay_controller.lean_container import LeanContainers
+from relay_controller.lean_container import LeanContainers, _stage_candidate
+from relay_controller.lean_digest import Observed
 from relay_controller.lean_steps import Ended, Plan, Step, results
 from relay_controller.sandbox_memory import GIB, limit_for
 from relay_domain.acceptance import CheckOutcome
@@ -117,7 +120,9 @@ def test_the_marker_is_found_whatever_the_candidate_printed_after_it(
     plan: Plan, tree: Path, trusted: Path, tmp_path: Path
 ) -> None:
     class Flooding(FakeSandbox):
-        def run_finished(self, *args: Any, **kwargs: Any) -> Finished:
+        def run_finished(self, argv: list[str], *args: Any, **kwargs: Any) -> Finished:
+            if argv[3] == "trust":
+                return super().run_finished(argv, *args, **kwargs)
             kwargs["log"].write_bytes(b"relay-phase candidate\n" + b"x" * (3 << 20))
             return Finished(137)
 
@@ -144,7 +149,9 @@ def test_a_build_that_leaves_a_link_in_place_of_the_export_has_no_export(
     plan: Plan, tree: Path, trusted: Path, tmp_path: Path
 ) -> None:
     class Linking(FakeSandbox):
-        def run_finished(self, *args: Any, **kwargs: Any) -> Finished:
+        def run_finished(self, argv: list[str], *args: Any, **kwargs: Any) -> Finished:
+            if argv[3] == "trust":
+                return super().run_finished(argv, *args, **kwargs)
             (kwargs["out"] / "proof.export").symlink_to("/etc/hostname")
             return Finished(0)
 
@@ -298,4 +305,137 @@ def test_the_verify_step_is_given_its_time_and_the_allowed_axioms(
     plan: Plan, trusted: Path, tmp_path: Path
 ) -> None:
     _, sandbox = verify_with(Script(writes={"verdict.txt": GOOD.encode()}), plan, trusted, tmp_path)
-    assert sandbox.calls[0]["argv"][3:] == ["verify", "900", "propext"]
+    assert sandbox.calls[-1]["argv"][3:] == ["verify", "900", "propext"]
+
+
+class _Oleans(FakeSandbox):
+    """A trust container that exits cleanly and leaves its compiled modules as `kind` says."""
+
+    kind = "missing"
+
+    def run_finished(self, argv: list[str], *args: Any, **kwargs: Any) -> Finished:
+        done = super().run_finished(argv, *args, **kwargs)
+        if argv[3] == "trust":
+            (kwargs["out"] / "oleans").rmdir()
+            if self.kind == "link":
+                (kwargs["out"] / "oleans").symlink_to("/etc")
+            elif self.kind == "file":
+                (kwargs["out"] / "oleans").write_bytes(b"x")
+        return done
+
+
+def _oleans(kind: str) -> FakeSandbox:
+    found = _Oleans(built())
+    found.kind = kind
+    return found
+
+
+def _trust(script: Script) -> FakeSandbox:
+    return FakeSandbox(built(), trust=script)
+
+
+ENV, INCONCLUSIVE = CheckOutcome.ENVIRONMENT_ERROR, CheckOutcome.INCONCLUSIVE
+TRUST_FAILURES: dict[str, tuple[Callable[[], FakeSandbox], CheckOutcome]] = {
+    "exit 3": (lambda: _trust(Script(status=3)), ENV),
+    "exit 4": (lambda: _trust(Script(status=4)), INCONCLUSIVE),
+    "timeout": (lambda: _trust(Script(status=None)), INCONCLUSIVE),
+    "oom": (lambda: _trust(Script(status=137, oom=True)), ENV),
+    "exit 20": (lambda: _trust(Script(status=20)), ENV),
+    "exit 5": (lambda: _trust(Script(status=5)), ENV),
+    "exit 6": (lambda: _trust(Script(status=6)), ENV),
+    "exit 7": (lambda: _trust(Script(status=7)), ENV),
+    "exit 1": (lambda: _trust(Script(status=1)), ENV),
+    "refused": (lambda: _trust(Script(raises=RefusedError("a link"))), ENV),
+    "sandbox": (lambda: _trust(Script(raises=SandboxError("died"))), ENV),
+    "no targets": (lambda: _trust(Script(writes={})), ENV),
+    "big targets": (
+        lambda: _trust(Script(writes={"targets.json": b"x" * ((1 << 20) + 1)})),
+        ENV,
+    ),
+    "no oleans": (lambda: _oleans("missing"), ENV),
+    "linked oleans": (lambda: _oleans("link"), ENV),
+    "oleans is a file": (lambda: _oleans("file"), ENV),
+}
+
+
+@pytest.mark.parametrize("name", TRUST_FAILURES)
+def test_a_trust_container_that_leaves_no_usable_result_ends_the_check_without_a_verdict(
+    plan: Plan, tree: Path, trusted: Path, tmp_path: Path, name: str
+) -> None:
+    make, outcome = TRUST_FAILURES[name]
+    sandbox = make()
+    logs = {item.id: tmp_path / f"{item.id}.log" for item in ALL}
+    found = containers(sandbox).run(plan, ALL, tree, trusted, logs)
+    assert [call["step"] for call in sandbox.calls] == ["trust"]
+    assert found["lean-build"].outcome is outcome
+    others = {found[key].outcome for key in ("lean-challenge", "lean-axioms", "lean-recheck")}
+    assert others == {CheckOutcome.NOT_RUN}
+    other = make()
+    root = tmp_path / "again"
+    root.mkdir()
+    prepared = _stage_candidate(plan, tree, root, Observed())
+    prepared.trusted = trusted
+    export, step = containers(other)._build(prepared, root / "b.log")
+    assert export is None
+    assert step.ended is not Ended.PASSED
+    assert prepared.compiled is False
+    assert [call["step"] for call in other.calls] == ["trust"]
+
+
+def test_a_trust_container_that_times_out_says_the_trusted_build_did(
+    plan: Plan, tree: Path, trusted: Path, tmp_path: Path
+) -> None:
+    sandbox = _trust(Script(status=None))
+    _, step = build_step(sandbox, plan, tree, trusted, tmp_path)
+    assert step.detail == f"the trusted build {limit_line(plan.verify_seconds)}"
+    assert step.seconds == plan.verify_seconds
+
+
+def test_a_result_the_controller_cannot_move_ends_the_check_as_broken(
+    plan: Plan, tree: Path, trusted: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(self: Path, target: Any) -> Any:
+        raise OSError("no")
+
+    monkeypatch.setattr(Path, "replace", refuse)
+    sandbox = FakeSandbox(built())
+    export, step = build_step(sandbox, plan, tree, trusted, tmp_path)
+    assert export is None
+    assert (step.ended, step.detail) == (Ended.BROKEN, "the trusted build's result was not kept")
+    assert [call["step"] for call in sandbox.calls] == ["trust"]
+
+
+def test_a_leftover_tree_that_cannot_be_removed_ends_the_check_as_broken(
+    plan: Plan, tree: Path, trusted: Path, tmp_path: Path
+) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root removes a read-only tree")
+    stuck = tmp_path / "trusted-oleans" / "sub"
+    stuck.mkdir(parents=True)
+    (stuck / "old.olean").write_text("x")
+    stuck.chmod(0o555)
+    try:
+        sandbox = FakeSandbox(built())
+        export, step = build_step(sandbox, plan, tree, trusted, tmp_path)
+    finally:
+        stuck.chmod(0o755)
+    assert export is None
+    assert step.ended is Ended.BROKEN
+    assert [call["step"] for call in sandbox.calls] == ["trust"]
+
+
+@pytest.mark.parametrize("status", range(256))
+def test_no_exit_status_of_the_trust_container_but_zero_passes_or_blames_the_candidate(
+    plan: Plan, tree: Path, trusted: Path, tmp_path: Path, status: int
+) -> None:
+    sandbox = _trust(Script(status=status, writes={"targets.json": b'[["t"]]'}))
+    prepared = _stage_candidate(plan, tree, tmp_path, Observed())
+    prepared.trusted = trusted
+    stopped = containers(sandbox)._trust(prepared, tmp_path / "log")
+    if status == 0:
+        assert stopped is None
+        assert prepared.compiled
+    else:
+        assert stopped is not None
+        assert stopped.ended in (Ended.BROKEN, Ended.TIMED_OUT)
+        assert not prepared.compiled

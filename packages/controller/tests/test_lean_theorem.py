@@ -4,6 +4,7 @@ The controller side is the real LeanContainers and the real verdict parser; the 
 is the real driver run in this process, with only the Lean programs it calls replaced.
 """
 
+import json
 import shutil
 import tempfile
 from pathlib import Path
@@ -59,7 +60,6 @@ class DriverSandbox:
         checker.write_text("#!/bin/sh\nexit 0\n")
         checker.chmod(0o755)
         monkeypatch.setattr(driver, "CHECKER", str(checker))
-        monkeypatch.setattr(driver, "_trusted", lambda root, budget=None: self.names)
         self.names: list[list[str | int]] = [["Nat", "add_comm"]]
 
         def export(
@@ -91,13 +91,19 @@ class DriverSandbox:
     ) -> Finished:
         log.write_bytes(b"")
         step = argv[3]
+        if step == "trust":
+            (out / "targets.json").write_text(json.dumps(self.names))
+            (out / "oleans").mkdir()
+            return Finished(0, False, IMAGE)
         if step == "build":
             shutil.copyfile(REAL, out / "proof.export")
             return Finished(0, False, IMAGE)
         self.mounted.append(dict(files))
         inputs = Path(tempfile.mkdtemp(dir=self.tmp_path))
         for name, path in files.items():
-            if not (self.old and name == lean_digest.THEOREM):
+            if path.is_dir():
+                shutil.copytree(path, inputs / name)
+            elif not (self.old and name == lean_digest.THEOREM):
                 shutil.copyfile(path, inputs / name)
         self.driver.IN, self.driver.OUT = inputs, out
         if self.old:

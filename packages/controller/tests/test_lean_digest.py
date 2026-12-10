@@ -71,6 +71,7 @@ class Case:
     statement: str = STATEMENT
     trusted_one: str = ONE
     other_modules: Mapping[str, str] = field(default_factory=lambda: {"Lib/Two.lean": TWO})
+    trust_image: str | None = IMAGE_A
     build_image: str | None = IMAGE_A
     verify_image: str | None = IMAGE_A
     memory: str = "10g"
@@ -155,7 +156,8 @@ def held_of(parent: Path, case: Case, name: str = "a") -> dict[str, dict[str, Pa
 
 def sandbox_of(case: Case) -> FakeSandbox:
     verify = Script(writes={"verdict.txt": GOOD.encode()}, image=case.verify_image)
-    sandbox = FakeSandbox(built(image=case.build_image), verify)
+    trust = Script(writes={"targets.json": b'[["t"]]'}, image=case.trust_image)
+    sandbox = FakeSandbox(built(image=case.build_image), verify, trust)
     sandbox.memory = case.memory
     return sandbox
 
@@ -197,6 +199,7 @@ EACH_INPUT = {
     "the trusted statement": Case(statement=STATEMENT + "-- changed\n"),
     "a trusted upstream file": Case(trusted_one=ONE + "-- changed\n"),
     "the upstream module order": Case(modules=("Lib.One", "Lib.Defs")),
+    "the trust image": Case(trust_image=IMAGE_B),
     "the build image": Case(build_image=IMAGE_B),
     "the verify image": Case(verify_image=IMAGE_B),
     "the memory limit": Case(memory="4g"),
@@ -351,7 +354,7 @@ def test_the_digest_uses_the_bytes_each_container_read_when_it_ran(
         "trusted-1.lean": held["a-challenge"][held_landing("Lib.One")],
     }
     (observed,) = originals
-    assert len(mounted) == 2
+    assert len(mounted) == 3
     checked = 0
     for call, seen in zip(sandbox.calls, mounted, strict=True):
         for name, staged in observed.files.items():
@@ -362,13 +365,13 @@ def test_the_digest_uses_the_bytes_each_container_read_when_it_ran(
             if name in call["files"]:
                 assert call["files"][name] != original
                 assert seen[name] == original.read_bytes()
-    assert checked == 11
+    assert checked == 8
 
 
 @pytest.mark.parametrize(
     "case",
-    [Case(build_image=None), Case(verify_image=None)],
-    ids=["no build image id", "no verify image id"],
+    [Case(trust_image=None), Case(build_image=None), Case(verify_image=None)],
+    ids=["no trust image id", "no build image id", "no verify image id"],
 )
 def test_an_unknown_image_leaves_no_digest_and_the_same_outcomes(
     tmp_path: Path, case: Case
@@ -565,7 +568,7 @@ def test_the_digest_asked_for_before_the_run_is_the_one_the_run_records(tmp_path
         asked.append(digest)
 
     sandbox, found = run_deciding(tmp_path, decide)
-    assert len(sandbox.calls) == 2
+    assert len(sandbox.calls) == 3
     (before,) = asked
     assert before is not None
     assert {done.digest for done in found.values()} == {before}
@@ -599,7 +602,7 @@ def test_a_decision_that_fails_runs_the_containers(tmp_path: Path) -> None:
         raise RuntimeError("no")
 
     sandbox, found = run_deciding(tmp_path, broken)
-    assert len(sandbox.calls) == 2
+    assert len(sandbox.calls) == 3
     assert {done.outcome for done in found.values()} == {CheckOutcome.PASSED}
 
 
@@ -782,6 +785,7 @@ PINNED_FUNCTIONS = (docker, module_path, held_landing)
 SOURCES_PINNED = {
     1: "97f934674ad61d0ce49306b84d11214cb78aee535739d8609984ffc14e2d0c79",
     2: "300417e77edb189832cbbbc756ffdcfe40d9a29bbbb48e6301c1fc6059d8f4c3",
+    3: "7fc8b61e157a57e329390c1a731dc3898df8082763cf06e65ab496d4250e6766",
 }
 
 
@@ -814,3 +818,25 @@ def test_a_change_to_what_decides_a_verdict_comes_with_a_new_digest_format() -> 
         f"{found}. Only a change that cannot touch a verdict may keep the number, and then the "
         "existing hash is replaced; say why in the commit."
     )
+
+
+@pytest.mark.parametrize(
+    ("step", "name"),
+    [("trust", "Targets.json"), ("trust", "trusted-oleans"), ("build", "trusted-oleans")],
+)
+def test_a_file_a_step_was_given_that_is_derived_only_for_a_later_step_is_unaccounted(
+    step: str, name: str
+) -> None:
+    observed = Observed()
+    observed.mounted(step, [step], {}, 1, {name: Path(name)}, derived=lean_container.DERIVED[step])
+    assert observed.unaccounted
+
+
+@pytest.mark.parametrize(
+    ("step", "name"),
+    [("build", "Targets.json"), ("verify", "trusted-oleans"), ("verify", "proof.export")],
+)
+def test_a_file_derived_for_the_step_that_mounts_it_is_accounted(step: str, name: str) -> None:
+    observed = Observed()
+    observed.mounted(step, [step], {}, 1, {name: Path(name)}, derived=lean_container.DERIVED[step])
+    assert not observed.unaccounted
