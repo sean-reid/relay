@@ -13,11 +13,12 @@ from help_plain import help_of
 from moto import mock_aws
 from moto import settings as moto_settings
 
-from relay_cloud import domain_step, prompts, settings
+from relay_cloud import domain_step, plans, prompts, screen, settings
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.identity import Identity
 from relay_cloud.layout import Layout
+from relay_cloud.plans import Plan
 from relay_cloud.run import Run, platform_values
 from relay_cloud.settings import Settings
 
@@ -103,12 +104,12 @@ def at_a_terminal(monkeypatch: pytest.MonkeyPatch, on: bool = True) -> None:
 
 def test_the_flag_sets_the_host_name_without_a_question(monkeypatch: pytest.MonkeyPatch) -> None:
     at_a_terminal(monkeypatch)
-    assert domain_step.settle(HOST, None, never) == (HOST, False)
+    assert domain_step.settle(HOST, None, read=never) == (HOST, False)
 
 
 def test_an_empty_flag_keeps_the_cloudfront_address(monkeypatch: pytest.MonkeyPatch) -> None:
     at_a_terminal(monkeypatch)
-    assert domain_step.settle("", None, never) == ("", False)
+    assert domain_step.settle("", None, read=never) == ("", False)
 
 
 def test_a_first_install_at_a_terminal_is_asked_once(
@@ -122,7 +123,7 @@ def test_a_first_install_at_a_terminal_is_asked_once(
         seen.append(question)
         return next(answers)
 
-    assert domain_step.settle(None, None, read) == (HOST, False)
+    assert domain_step.settle(None, None, read=read) == (HOST, False)
     assert len(seen) == 2
     assert "empty keeps the CloudFront address" in seen[0]
     assert "That is not valid" in capsys.readouterr().out
@@ -130,24 +131,24 @@ def test_a_first_install_at_a_terminal_is_asked_once(
 
 def test_an_empty_answer_keeps_the_cloudfront_address(monkeypatch: pytest.MonkeyPatch) -> None:
     at_a_terminal(monkeypatch)
-    assert domain_step.settle(None, None, lambda _: "") == ("", False)
+    assert domain_step.settle(None, None, read=lambda _: "") == ("", False)
 
 
 def test_a_first_install_with_no_terminal_and_no_flag_keeps_the_cloudfront_address(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     at_a_terminal(monkeypatch, on=False)
-    assert domain_step.settle(None, None, never) == ("", False)
+    assert domain_step.settle(None, None, read=never) == ("", False)
 
 
 def test_an_install_without_a_host_name_is_not_asked(monkeypatch: pytest.MonkeyPatch) -> None:
     at_a_terminal(monkeypatch)
-    assert domain_step.settle(None, STORED, never) == ("", False)
+    assert domain_step.settle(None, STORED, read=never) == ("", False)
 
 
 def test_a_bad_flag_is_refused_in_one_line() -> None:
     with pytest.raises(CloudError) as refused:
-        domain_step.settle("Relay.Example.com", None, never)
+        domain_step.settle("Relay.Example.com", None, read=never)
     text = str(refused.value)
     assert text.startswith("--dashboard-domain 'Relay.Example.com' is not valid")
     assert "\n" not in text
@@ -160,26 +161,141 @@ def test_an_install_with_a_host_name_keeps_it_with_no_question(
     at_a_terminal(monkeypatch)
     waiting = Settings(**{**STORED.__dict__, "dashboard_domain": HOST})
     live = Settings(**{**waiting.__dict__, "dashboard_domain_live": True})
-    assert domain_step.settle(None, waiting, never) == (HOST, False)
-    assert domain_step.settle(HOST, waiting, never) == (HOST, False)
-    assert domain_step.settle(None, live, never) == (HOST, True)
-    assert domain_step.settle(HOST, live, never) == (HOST, True)
+    assert domain_step.settle(None, waiting, read=never) == (HOST, False)
+    assert domain_step.settle(HOST, waiting, read=never) == (HOST, False)
+    assert domain_step.settle(None, live, read=never) == (HOST, True)
+    assert domain_step.settle(HOST, live, read=never) == (HOST, True)
 
 
 @pytest.mark.parametrize("flag", ["", OTHER])
-@pytest.mark.parametrize("live", [False, True])
-def test_changing_or_removing_the_host_name_is_refused(flag: str, live: bool) -> None:
+def test_changing_or_removing_a_live_host_name_is_refused(flag: str) -> None:
     stored = Settings(
-        **{**STORED.__dict__, "dashboard_domain": HOST, "dashboard_domain_live": live}
+        **{**STORED.__dict__, "dashboard_domain": HOST, "dashboard_domain_live": True}
     )
     with pytest.raises(CloudError) as refused:
-        domain_step.settle(flag, stored, never)
+        domain_step.settle(flag, stored, read=never)
     assert "isn't supported yet" in str(refused.value)
     assert HOST in str(refused.value)
 
 
+def waiting_for(host: str = HOST) -> Settings:
+    return Settings(**{**STORED.__dict__, "dashboard_domain": host})
+
+
+def test_a_host_name_that_is_not_live_can_be_changed_to_fix_a_typo() -> None:
+    assert domain_step.settle(OTHER, waiting_for(), read=never) == (OTHER, False)
+
+
+def test_a_host_name_that_is_not_live_can_be_removed() -> None:
+    assert domain_step.settle("", waiting_for(), read=never) == ("", False)
+
+
+def state_with(*kinds: str) -> str:
+    provider = 'module.relay.provider["registry.opentofu.org/hashicorp/aws"]'
+    return json.dumps(
+        {
+            "resources": [
+                {
+                    "module": "module.relay",
+                    "mode": "managed",
+                    "type": kind,
+                    "name": "dashboard",
+                    "provider": f"{provider}.us_east_1",
+                    "instances": [{"index_key": 0, "attributes": {"id": "x"}}],
+                }
+                for kind in kinds
+            ]
+        }
+    )
+
+
+def test_an_apply_that_finished_before_the_settings_could_say_so_is_found_in_the_state() -> None:
+    both = state_with("aws_acm_certificate", "aws_acm_certificate_validation")
+    assert domain_step.applied_live(both)
+    assert not domain_step.applied_live(state_with("aws_acm_certificate"))
+    assert not domain_step.applied_live(None)
+    assert not domain_step.applied_live("not json")
+    assert domain_step.settle(None, waiting_for(), both, read=never) == (HOST, True)
+    assert domain_step.settle(HOST, waiting_for(), both, read=never) == (HOST, True)
+    with pytest.raises(CloudError, match="isn't supported yet"):
+        domain_step.settle(OTHER, waiting_for(), both, read=never)
+
+
+def test_the_certificates_real_address_is_read_from_the_state() -> None:
+    state = state_with("aws_acm_certificate")
+    assert domain_step.certificate_address(state) == "module.relay.aws_acm_certificate.dashboard[0]"
+    with pytest.raises(CloudError, match="no dashboard certificate"):
+        domain_step.certificate_address(state_with("aws_acm_certificate_validation"))
+
+
+def plan_of(*changes: tuple[str, str, list[str]]) -> Plan:
+    return Plan({a: tuple(acts) for a, _, acts in changes}, {a: kind for a, kind, _ in changes})
+
+
+CERT = "aws_acm_certificate.dashboard[0]"
+
+
+@pytest.mark.parametrize("actions", [["create", "delete"], ["delete", "create"], ["delete"]])
+def test_the_plan_guard_lets_the_certificate_be_replaced_or_removed_until_it_is_live(
+    actions: list[str], tmp_path: Path
+) -> None:
+    plan = plan_of((CERT, "aws_acm_certificate", actions))
+    plans.refuse_removals(plan, domain_step.replaceable(a_run(tmp_path, HOST, False)))
+    with pytest.raises(CloudError, match="would delete or replace 1 resource"):
+        plans.refuse_removals(plan)
+    with pytest.raises(CloudError, match="would delete or replace 1 resource"):
+        plans.refuse_removals(plan, domain_step.replaceable(a_run(tmp_path, HOST, True)))
+
+
+def test_the_plan_guard_still_refuses_anything_else_that_is_replaced(tmp_path: Path) -> None:
+    plan = plan_of(
+        (CERT, "aws_acm_certificate", ["create", "delete"]),
+        ("aws_dynamodb_table.main", "aws_dynamodb_table", ["create", "delete"]),
+    )
+    allowed = domain_step.replaceable(a_run(tmp_path, HOST, False))
+    with pytest.raises(CloudError, match=r"1 resource\(s\): aws_dynamodb_table"):
+        plans.refuse_removals(plan, allowed)
+
+
+def plan_screen(plan: Plan) -> str:
+    return screen.render(
+        screen.Facts(
+            account=ACCOUNT,
+            region="us-west-2",
+            profile=None,
+            caller="arn",
+            prefix="relay",
+            email="owner@example.com",
+            month_limit="5",
+            state_bucket="b",
+            bucket_plan=None,
+            plan=plan,
+            dashboard_files=0,
+            user_missing=False,
+            dashboard_domain=OTHER,
+        )
+    )
+
+
+def test_the_plan_screen_counts_a_replaced_certificate_and_says_nothing_serves_it() -> None:
+    text = plan_screen(
+        plan_of(
+            (CERT, "aws_acm_certificate", ["create", "delete"]),
+            ("aws_s3_bucket.dashboard", "aws_s3_bucket", ["update"]),
+        )
+    )
+    assert "0 to create, 1 to update in place, 1 to replace, 0 to delete" in text
+    assert "Nothing serves it yet" in text
+
+
+def test_the_plan_screen_is_as_before_when_no_certificate_goes() -> None:
+    text = plan_screen(plan_of((CERT, "aws_acm_certificate", ["create"])))
+    assert "1 to create, 0 to update in place, 0 to delete" in text
+    assert "Nothing serves it yet" not in text
+
+
 def test_a_host_name_can_be_added_to_an_install_that_has_none() -> None:
-    assert domain_step.settle(HOST, STORED, never) == (HOST, False)
+    assert domain_step.settle(HOST, STORED, read=never) == (HOST, False)
 
 
 OLD_DOCUMENT = {
@@ -507,7 +623,7 @@ def test_up_help_names_the_flag_and_what_the_owner_does() -> None:
     assert "--dashboard-domain" in text
     assert "Serve the dashboard on your own host name" in text
     assert "two DNS records that you add" in text
-    assert "can't be changed or removed yet" in text
+    assert "Until it is live you can change or remove it" in text
     assert "waits up to 30 minutes" in text
     assert domain_step.WAIT_SECONDS == 30 * 60
     assert domain_step.POLL_SECONDS == 15
@@ -515,3 +631,34 @@ def test_up_help_names_the_flag_and_what_the_owner_does() -> None:
 
 def test_down_help_says_the_dns_records_stay() -> None:
     assert "DNS records you added" in help_of("down")
+
+
+@pytest.mark.parametrize(
+    ("status", "replaced"),
+    [("VALIDATION_TIMED_OUT", True), ("FAILED", True), ("EXPIRED", True), ("REVOKED", False)],
+)
+def test_only_a_certificate_acm_gave_up_on_is_offered_a_replacement(
+    aws: None, status: str, replaced: bool
+) -> None:
+    from moto.acm.models import acm_backends
+
+    arn = certificate()
+    acm_backends[ACCOUNT]["us-east-1"]._certificates[arn].status = status
+    assert domain_step.read_status(Connection("stand-in", "us-west-2"), arn) == status
+    with pytest.raises(CloudError) as ended:
+        wait(arn, Time())
+    assert ("I'll replace it with a new one" in str(ended.value)) is replaced
+
+
+def test_a_status_read_that_fails_says_to_run_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    error = Failing("ThrottlingException", 10)
+
+    class Client:
+        def client(self, _: str) -> Failing:
+            return error
+
+    monkeypatch.setattr(domain_step, "replace", lambda *_, **__: Client())
+    with pytest.raises(
+        CloudError, match=r"ThrottlingException when I read the certificate[.] Run me"
+    ):
+        domain_step.read_status(Connection("stand-in", "us-west-2"), "arn")

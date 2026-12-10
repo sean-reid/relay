@@ -139,7 +139,7 @@ def up_command(
         typer.Option(
             help="Serve the dashboard on your own host name, such as relay.example.com. Empty "
             "keeps the CloudFront address. It needs two DNS records that you add. Without the "
-            "flag I ask on a first install. It can't be changed or removed yet."
+            "flag I ask on a first install. Until it is live you can change or remove it; after that you can't yet."
         ),
     ] = None,
 ) -> None:

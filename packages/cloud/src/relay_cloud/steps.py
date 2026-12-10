@@ -148,7 +148,12 @@ def _apply_platform(
     )
     out = run.layout.root / "platform.tfplan"
     shown = runner.plan(variables, out, lock=True, what="planning the install")
-    plans.require_same(previewed, plans.summarize(shown), cleared=left)
+    plans.require_same(
+        previewed,
+        plans.summarize(shown),
+        cleared=left,
+        replaceable=domain_step.replaceable(run),
+    )
     if not previewed.empty:
         say("Applying the plan.")
         runner.apply(out, what="applying the plan")
@@ -161,8 +166,11 @@ def _go_live(
     run: Run, s3: Any, packages: tuple[Path, Path], outputs: Mapping[str, Any]
 ) -> dict[str, Any]:
     """Waits for the certificate, then applies the platform with the host name live."""
-    domain_step.say_validation(run.dashboard_domain, outputs)
     stand_in = run.stand_in
+    say(
+        "Waiting for ACM to issue the certificate, checking every 15 seconds for up to 30 "
+        "minutes. Ctrl-C is safe: when you run me again I pick up here."
+    )
     domain_step.wait_for_certificate(
         run.connection,
         domain_step.certificate_arn(outputs),
@@ -383,7 +391,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     target = (who.account, connection.region, prefix)
     existing.refuse_if_not_ours(found, stored, platform_state, target)
     email, limit = _answers(options, stored)
-    domain, live = domain_step.settle(options.dashboard_domain, stored)
+    domain, live = domain_step.settle(options.dashboard_domain, stored, platform_state)
     chosen = worker_step.choose(connection, root, plain, stored, platform_state, stand_in)
     secret, there = provider_key.obtain(
         connection.client("ssm"),
@@ -431,7 +439,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         preview.prepare_platform(run, real=True)
     for planned in (bucket_plan, platform_plan):
         if planned is not None:
-            plans.refuse_removals(planned)
+            plans.refuse_removals(planned, domain_step.replaceable(run))
     plans.refuse_unpublished(platform_plan)
     moves_only = has_state and not left and platform_plan.empty and bool(platform_plan.moved)
     extra = preview.inspect_existing(run, dist) if has_state else None
@@ -498,6 +506,10 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
             f"Nothing to change: relay is already set up at {extra.outputs['dashboard_url']['value']}"
         )
         worker_step.say_kept(chosen)
+        if stored is not None and stored.dashboard_domain_live != live:
+            settings.write(s3, name, replace(stored, dashboard_domain_live=live))
+        if run.dashboard_domain and run.dashboard_domain_live:
+            domain_step.say_cname(run.dashboard_domain, extra.outputs)
         app = github_step.run_step(run, options.app)
         if app.stop is not None:
             _stopped(run, extra.outputs, app)
@@ -568,6 +580,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
             record_warning = (
                 f"{error} The install itself is done. Run `uv run relay-cloud update` to record it."
             )
+    given_up = domain_step.stale_certificate(run, platform_state)
     outputs = (
         extra.outputs
         if only_dashboard and extra
@@ -576,6 +589,9 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         )
     )
     _clear_marker(s3, name, who.account, cancelled)
+    domain_step.drop_stale(run, given_up, outputs)
+    if domain_step.pending(run):
+        outputs = domain_step.prepare_certificate(run, s3, (package, broker), outputs)
     unpublished: CloudError | None = None
     try:
         worker_step.put_settings_live(run, outputs)
@@ -589,9 +605,17 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     went_live = app.stop is None and domain_step.pending(run)
     if went_live:
         outputs = _go_live(run, s3, (package, broker), outputs)
+        try:
+            worker_step.put_settings_live(run, outputs)
+        except CloudError as error:
+            unpublished = unpublished or error
+        _deploy_dashboard(run, outputs, dist)
+        _save_env(run, outputs)
     _finish(run, outputs, new_login=new_login, new_topic=bool(platform_plan.emails()), app=app)
-    if went_live:
+    if went_live or (run.dashboard_domain and run.dashboard_domain_live):
         domain_step.say_cname(run.dashboard_domain, outputs)
+    if went_live:
+        domain_step.say_worker(run, outputs)
     if record_warning:
         say(record_warning)
     if app.stop is not None:

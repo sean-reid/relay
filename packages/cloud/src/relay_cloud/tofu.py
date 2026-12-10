@@ -303,8 +303,17 @@ class Tofu:
             args.append(f"-backend-config={backend_config_file}")
         self._run(args, what="setting up OpenTofu", seconds=INIT_SECONDS)
 
-    def plan(self, var_file: Path, out: Path, *, lock: bool, what: str) -> dict[str, Any]:
+    def plan(
+        self,
+        var_file: Path,
+        out: Path,
+        *,
+        lock: bool,
+        what: str,
+        replace: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
         args = ["plan", "-input=false", "-no-color", f"-var-file={var_file}", f"-out={out}"]
+        args += [f"-replace={address}" for address in replace]
         if not lock:
             args.append("-lock=false")
         self._run(args, what=what, seconds=PLAN_SECONDS)

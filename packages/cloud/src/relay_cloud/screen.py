@@ -129,6 +129,13 @@ def groups(plan: Plan) -> list[str]:
 
 def _changes(plan: Plan) -> str:
     creates, updates = plan.of("create"), plan.of("update")
+    replaced = [a for a, actions in plan.changes.items() if set(actions) == {"create", "delete"}]
+    deleted = plan.of("delete")
+    if replaced or deleted:
+        return (
+            f"{len(creates)} to create, {len(updates)} to update in place, "
+            f"{len(replaced)} to replace, {len(deleted)} to delete"
+        )
     return f"{len(creates)} to create, {len(updates)} to update in place, 0 to delete"
 
 
@@ -241,6 +248,13 @@ def render(facts: Facts) -> str:
         lines.append(f"  Dashboard: upload {_count(facts.dashboard_files, 'file')}.")
     if facts.dashboard_domain and not facts.dashboard_domain_live:
         lines.append(_domain_line(facts.dashboard_domain))
+    if any(
+        facts.plan.types[a] == "aws_acm_certificate" and "delete" in actions
+        for a, actions in facts.plan.changes.items()
+    ):
+        lines.append(
+            "  Certificate: the one that is there is replaced or removed. Nothing serves it yet."
+        )
     if facts.invalidate:
         lines.append("  Dashboard cache: clear it, since the last upload was not followed by one.")
     if facts.republish:

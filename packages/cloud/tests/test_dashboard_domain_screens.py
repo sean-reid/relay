@@ -119,6 +119,21 @@ def test_status_shows_the_custom_address_when_it_is_live() -> None:
     assert (line.label, line.text, line.problem) == ("Dashboard", [f"https://{HOST}/"], False)
 
 
+def test_status_names_the_cname_record_a_live_host_name_needs() -> None:
+    line = status_screen.dashboard_line(
+        status_facts(
+            domain=HOST,
+            domain_live=True,
+            dashboard=f"https://{HOST}/",
+            cname_target="d111111abcdef8.cloudfront.net",
+        )
+    )
+    assert line.text == [
+        f"https://{HOST}/",
+        f"Needs a DNS record: CNAME {HOST} -> d111111abcdef8.cloudfront.net",
+    ]
+
+
 def test_status_says_it_is_waiting_for_the_certificate_when_it_is_not_live() -> None:
     line = status_screen.dashboard_line(status_facts(domain=HOST))
     assert line.text == [

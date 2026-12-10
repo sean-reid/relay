@@ -12,6 +12,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from relay_cloud import beat, plans, preview, prompts, settings
 from relay_cloud.aws import CERTIFICATE_REGION, Connection
 from relay_cloud.errors import CloudError
+from relay_cloud.inventory import parse
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
 from relay_cloud.settings import Settings
@@ -22,6 +23,8 @@ POLL_SECONDS = 15
 REPORT_SECONDS = 60
 READ_FAILURE_SECONDS = 5 * 60
 WAITING = "PENDING_VALIDATION"
+ISSUED = "ISSUED"
+GIVEN_UP = ("VALIDATION_TIMED_OUT", "FAILED", "EXPIRED")
 RECORD_KEYS = ("name", "type", "value")
 PROBLEM = (
     "a host name of at least two lowercase labels, up to 64 characters, with no scheme and no "
@@ -29,12 +32,30 @@ PROBLEM = (
 )
 
 
+def applied_live(state: str | None) -> bool:
+    """Whether the platform state holds the certificate validation, which only an apply with the
+    host name live makes. It is how a run finds out that an apply finished before the settings
+    could say so."""
+    if state is None:
+        return False
+    try:
+        found = parse(state)
+    except CloudError:
+        return False
+    return found.one("aws_acm_certificate_validation", "dashboard") is not None
+
+
 def settle(
-    given: str | None, stored: Settings | None, read: Callable[[str], str] = input
+    given: str | None,
+    stored: Settings | None,
+    state: str | None = None,
+    read: Callable[[str], str] = input,
 ) -> tuple[str, bool]:
     """The host name and whether it is live. The flag wins, then what the install stores, then
-    the question on a first install at a terminal. An install that has a host name keeps it."""
+    the question on a first install at a terminal. Until the name is live it can be changed or
+    removed, since nothing serves it."""
     kept = stored.dashboard_domain if stored else ""
+    live = bool(kept and stored and (stored.dashboard_domain_live or applied_live(state)))
     if given is None and (stored is not None or not prompts.interactive()):
         wanted = kept
     else:
@@ -46,13 +67,19 @@ def settle(
             given=given,
             read=read,
         )
-    if kept and wanted != kept:
+    if live and wanted != kept:
         raise CloudError(
             f"This install serves its dashboard on {kept}. Changing or removing the host name "
-            f"isn't supported yet. I changed nothing. Run me without {FLAG}, or with "
-            f"{FLAG} {kept}."
+            f"once it is live isn't supported yet. I changed nothing. Run me without {FLAG}, "
+            f"or with {FLAG} {kept}."
         )
-    return wanted, bool(kept and stored and stored.dashboard_domain_live)
+    return wanted, live and wanted == kept
+
+
+def replaceable(run: Run) -> frozenset[str]:
+    """The resource types a plan may replace: until the host name is live, nothing serves its
+    certificate, so a new name or a certificate ACM gave up on is replaced."""
+    return frozenset() if run.dashboard_domain_live else frozenset({"aws_acm_certificate"})
 
 
 def pending(run: Run) -> bool:
@@ -96,11 +123,7 @@ def say_validation(domain: str, outputs: Mapping[str, Any]) -> None:
     say(f"Add this DNS record at your DNS host, so AWS can issue the certificate for {domain}:")
     for line in record_lines(record["type"], record["name"], record["value"]):
         say(line)
-    say(
-        "I check every 15 seconds, for up to 30 minutes. The certificate is issued a few "
-        "minutes after the record is in DNS. Ctrl-C is safe: when you run me again I pick up "
-        "here."
-    )
+    say("ACM issues the certificate a few minutes after the record is in DNS.")
 
 
 def _status(acm: Any, arn: str) -> str:
@@ -152,15 +175,11 @@ def wait_for_certificate(
                 ) from None
             sleep(min(poll, 5))
             continue
-        if status == "ISSUED":
+        if status == ISSUED:
             say(f"The certificate for {domain} is issued.")
             return
         if status != WAITING:
-            raise CloudError(
-                f"ACM says the certificate for {domain} is {status}, which it won't recover "
-                "from. Nothing is undone. Check the certificate in the ACM console in "
-                f"{CERTIFICATE_REGION}. Changing the host name isn't supported yet."
-            )
+            raise CloudError(_gave_up(domain, status))
         waited = clock() - started
         if waited >= seconds:
             raise CloudError(
@@ -176,29 +195,121 @@ def wait_for_certificate(
         sleep(min(poll, max(seconds - waited, 0.1)))
 
 
+def _gave_up(domain: str, status: str) -> str:
+    if status in GIVEN_UP:
+        return (
+            f"ACM says the certificate for {domain} is {status}. Nothing is undone. Run me again "
+            "and I'll replace it with a new one."
+        )
+    return (
+        f"ACM says the certificate for {domain} is {status}, which I don't replace. Nothing is "
+        f"undone. Look at the certificate in the ACM console in {CERTIFICATE_REGION}."
+    )
+
+
+def read_status(connection: Connection, arn: str) -> str:
+    """The certificate's status in ACM, once."""
+    acm = replace(connection, region=CERTIFICATE_REGION).client("acm")
+    try:
+        return _status(acm, arn)
+    except beat.ReadError as error:
+        raise CloudError(str(error).replace(" I will try again.", " Run me again.")) from None
+
+
+def stale_certificate(run: Run, state: str | None) -> str | None:
+    """The certificate the state records when ACM has given up on it. The AWS provider drops such
+    a certificate from the state on the next plan and makes another, which leaves this one in the
+    account."""
+    if not pending(run) or state is None:
+        return None
+    try:
+        arn = parse(state).output("dashboard_certificate_arn")
+        if isinstance(arn, str) and arn and read_status(run.connection, arn) in GIVEN_UP:
+            return arn
+    except CloudError:
+        return None
+    return None
+
+
+def drop_stale(run: Run, stale: str | None, outputs: Mapping[str, Any]) -> None:
+    """Deletes the certificate ACM gave up on once another has taken its place."""
+    if stale is None or _output(outputs, "dashboard_certificate_arn") == stale:
+        return
+    acm = replace(run.connection, region=CERTIFICATE_REGION).client("acm")
+    try:
+        acm.delete_certificate(CertificateArn=stale)
+    except ClientError as error:
+        code = str(error.response.get("Error", {}).get("Code"))
+        if code != "ResourceNotFoundException":
+            say(f"I couldn't delete the old certificate {stale} ({code}). It costs nothing.")
+        return
+    except BotoCoreError:
+        say(f"I couldn't delete the old certificate {stale}. It costs nothing.")
+        return
+    say(f"Deleted the old certificate {stale}, which ACM gave up on.")
+
+
+def certificate_address(state: str | None) -> str:
+    found = parse(state).one("aws_acm_certificate", "dashboard") if state else None
+    if found is None:
+        raise CloudError("The platform state has no dashboard certificate. I changed nothing more.")
+    return found.address
+
+
+def _apply(
+    run: Run,
+    packages: tuple[Path, Path],
+    what: str,
+    replacing: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    runner = preview.prepare_platform(run, real=True)
+    package, broker = packages
+    variables = run.write_json(
+        "platform.tfvars.json",
+        run.platform_variables({"filename": str(package)}, {"filename": str(broker)}),
+    )
+    out = run.layout.root / "platform.tfplan"
+    shown = runner.plan(variables, out, lock=True, what=f"planning {what}", replace=replacing)
+    found = plans.summarize(shown)
+    plans.refuse_removals(found, replaceable(run))
+    plans.refuse_unpublished(found)
+    say(f"Applying the plan that {what}.")
+    runner.apply(out, what="applying the plan")
+    run.layout.harden()
+    return runner.outputs()
+
+
+def prepare_certificate(
+    run: Run, s3: Any, packages: tuple[Path, Path], outputs: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Reads the certificate in ACM and prints the validation record when the owner still has to
+    add it. A certificate ACM gave up on is replaced by a new one first."""
+    domain = run.dashboard_domain
+    status = read_status(run.connection, certificate_arn(outputs))
+    found = dict(outputs)
+    if status in GIVEN_UP:
+        say("")
+        say(f"ACM says the certificate for {domain} is {status}, so I replace it with a new one.")
+        address = certificate_address(settings.state_text(s3, run.bucket, run.account))
+        found = _apply(run, packages, "makes a new certificate", (address,))
+        status = WAITING
+    if status == WAITING:
+        say_validation(domain, found)
+    elif status != ISSUED:
+        raise CloudError(_gave_up(domain, status))
+    return found
+
+
 def go_live(run: Run, s3: Any, packages: tuple[Path, Path]) -> dict[str, Any]:
-    """Stores that the host name is live, then applies the platform with it. The settings come
-    first: a run that stops between the two finds them and applies the change itself."""
+    """Applies the platform with the host name live, then stores that it is. The settings come
+    after the apply, so they never say live for a platform that is not."""
+    live = replace(run, dashboard_domain_live=True)
+    outputs = _apply(live, packages, f"serves the dashboard on {run.dashboard_domain}")
     stored = settings.read(s3, run.bucket, run.account)
     if stored is None:
         raise CloudError(f"The settings in {run.bucket} are gone. I changed nothing more.")
     settings.write(s3, run.bucket, replace(stored, dashboard_domain_live=True))
-    live = replace(run, dashboard_domain_live=True)
-    runner = preview.prepare_platform(live, real=True)
-    package, broker = packages
-    variables = live.write_json(
-        "platform.tfvars.json",
-        live.platform_variables({"filename": str(package)}, {"filename": str(broker)}),
-    )
-    out = live.layout.root / "platform.tfplan"
-    shown = runner.plan(variables, out, lock=True, what="planning the switch to your host name")
-    found = plans.summarize(shown)
-    plans.refuse_removals(found)
-    plans.refuse_unpublished(found)
-    say(f"Applying the plan that serves the dashboard on {run.dashboard_domain}.")
-    runner.apply(out, what="applying the plan")
-    live.layout.harden()
-    return runner.outputs()
+    return outputs
 
 
 def say_cname(domain: str, outputs: Mapping[str, Any]) -> None:
@@ -206,10 +317,31 @@ def say_cname(domain: str, outputs: Mapping[str, Any]) -> None:
     if not isinstance(target, str) or not target:
         raise CloudError("The platform's outputs have no CloudFront address. Run me again.")
     say("")
-    say(f"The dashboard is set up for {domain}. Add this second DNS record at your DNS host:")
+    say(
+        f"The dashboard is set up for {domain}. It is served there once this DNS record is in place:"
+    )
     for line in record_lines("CNAME", domain, target):
         say(line)
     say(
         f"Until it is in DNS, {domain} doesn't reach the dashboard, and signing in on the "
         f"CloudFront address stops working, because the login now returns to {domain}."
+    )
+
+
+def say_worker(run: Run, outputs: Mapping[str, Any]) -> None:
+    """The worker reads the dashboard's address from Parameter Store when its machine starts, so
+    a machine that is up keeps the address it started with."""
+    instance = _output(outputs, "worker_instance_id")
+    table = _output(outputs, "table_name")
+    if not instance or not table:
+        return
+    try:
+        state = beat.look(run.connection, table, instance).state
+    except CloudError:
+        state = "unknown"
+    if state in ("stopped", "stopping", "terminated"):
+        return
+    say(
+        "The worker machine reads the dashboard's address when it starts, and it is up now, so "
+        f"links it sends use the old address until it next starts. After that they use {run.dashboard_domain}."
     )

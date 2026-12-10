@@ -48,7 +48,15 @@ class Plan:
 
     @property
     def unsafe(self) -> list[str]:
-        return sorted(a for a, actions in self.changes.items() if not set(actions) <= SAFE)
+        return self.unsafe_except(frozenset())
+
+    def unsafe_except(self, replaceable: frozenset[str]) -> list[str]:
+        """The addresses that are deleted or replaced, apart from resources of the given types."""
+        return sorted(
+            a
+            for a, actions in self.changes.items()
+            if not set(actions) <= SAFE and self.types.get(a) not in replaceable
+        )
 
 
 def moves_text(count: int) -> str:
@@ -110,11 +118,12 @@ def summarize(shown: dict[str, Any]) -> Plan:
     return Plan(changes, types, values, changed, moved)
 
 
-def refuse_removals(plan: Plan) -> None:
-    if plan.unsafe:
-        shown = ", ".join(plan.unsafe[:5]) + (", ..." if len(plan.unsafe) > 5 else "")
+def refuse_removals(plan: Plan, replaceable: frozenset[str] = frozenset()) -> None:
+    unsafe = plan.unsafe_except(replaceable)
+    if unsafe:
+        shown = ", ".join(unsafe[:5]) + (", ..." if len(unsafe) > 5 else "")
         raise CloudError(
-            f"The plan would delete or replace {len(plan.unsafe)} resource(s): {shown}. "
+            f"The plan would delete or replace {len(unsafe)} resource(s): {shown}. "
             "I never do that. I changed nothing. Look at the plan with tofu by hand "
             "before going on."
         )
@@ -159,17 +168,23 @@ def _after_a_clear(error: CloudError, cleared: list[str]) -> CloudError:
     )
 
 
-def require_same(preview: Plan, real: Plan, *, cleared: list[str] | None = None) -> None:
+def require_same(
+    preview: Plan,
+    real: Plan,
+    *,
+    cleared: list[str] | None = None,
+    replaceable: frozenset[str] = frozenset(),
+) -> None:
     try:
-        _require_same(preview, real)
+        _require_same(preview, real, replaceable)
     except CloudError as error:
         if not cleared:
             raise
         raise _after_a_clear(error, cleared) from None
 
 
-def _require_same(preview: Plan, real: Plan) -> None:
-    refuse_removals(real)
+def _require_same(preview: Plan, real: Plan, replaceable: frozenset[str]) -> None:
+    refuse_removals(real, replaceable)
     lines = differences(preview, real)
     if lines:
         raise CloudError(

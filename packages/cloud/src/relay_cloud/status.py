@@ -119,6 +119,7 @@ def _facts(
         dashboard=inventory.output("dashboard_url"),
         domain=stored.dashboard_domain,
         domain_live=stored.dashboard_domain_live,
+        cname_target=str(inventory.output("dashboard_cname_target") or ""),
         dashboard_present=(
             None if not distribution else str(distribution) in found.found.distributions
         ),
