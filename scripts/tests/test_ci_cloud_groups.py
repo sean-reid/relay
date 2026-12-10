@@ -138,12 +138,12 @@ def test_asking_for_a_matrix_prints_json_and_a_failure_prints_nothing() -> None:
     assert failed.stdout == ""
 
 
-def test_the_changes_job_picks_nine_jobs_when_only_cloud_runs_and_five_otherwise() -> None:
+def test_the_changes_job_picks_nine_cloud_jobs_for_a_heavy_change_and_eleven_otherwise() -> None:
     steps = jobs()["changes"]["steps"]
     step = next(step for step in steps if step.get("id") == "matrix")
     assert step["env"] == {"HEAVY": "${{ steps.paths.outputs.heavy }}"}
     script = step["run"]
-    assert "jobs=8" in script
+    assert "jobs=9" in script
     assert 'if [ "$HEAVY" != true ]; then jobs=11; fi' in script
     assert 'matrix="$(python3 scripts/ci_cloud_tests.py --matrix "$jobs")"' in script
     assert 'test -n "$matrix"' in script
@@ -151,7 +151,7 @@ def test_the_changes_job_picks_nine_jobs_when_only_cloud_runs_and_five_otherwise
     assert (
         jobs()["changes"]["outputs"]["cloud_matrix"] == "${{ steps.matrix.outputs.cloud_matrix }}"
     )
-    assert len(runner.matrix(8)["include"]) == 9
+    assert len(runner.matrix(9)["include"]) == 10
     assert len(runner.matrix(11)["include"]) == 12
 
 
