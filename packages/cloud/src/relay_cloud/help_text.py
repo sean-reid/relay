@@ -18,6 +18,9 @@ _DETAILS = {
         "only when there's work, and a GitHub App that opens the pull requests.",
         "It sets up the commit you have checked out, which must be on relay's main branch. If "
         "it stops, run it again and it carries on.",
+        "With --dashboard-domain it serves the dashboard on your own host name. It prints a DNS "
+        "record for you to add, waits up to 30 minutes for AWS to issue the certificate, then "
+        "prints a second record that points the host name at CloudFront.",
     ),
     "status": (
         "It changes nothing. Sign in with `agentctl login` first to see the worker and this "
@@ -35,7 +38,8 @@ _DETAILS = {
     "down": (
         "It lists what goes and what stays, and asks for the account number. The run history, "
         "the stored keys and relay's files on this computer go too. The GitHub App stays on "
-        "GitHub, where only you can delete it.",
+        "GitHub, where only you can delete it. The DNS records you added for a dashboard host "
+        "name stay at your DNS host, and you remove them there.",
         "If it stops, run it again and it carries on. At the end it looks for anything left in "
         "AWS and names it.",
         "For an install in your own Terraform stack, it empties the data and turns off what "

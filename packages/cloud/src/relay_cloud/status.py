@@ -14,6 +14,7 @@ from typing import Any
 
 from relay_cloud import (
     commits,
+    domain_step,
     existing,
     module_record,
     ownership,
@@ -117,6 +118,9 @@ def _facts(
         behind=status_read.behind(reference, stand_in, spent) if reference else None,
         recorded=recorded,
         dashboard=inventory.output("dashboard_url"),
+        domain=stored.dashboard_domain,
+        domain_live=domain_step.is_live(stored, found.state),
+        cname_target=str(inventory.output("dashboard_cname_target") or ""),
         dashboard_present=(
             None if not distribution else str(distribution) in found.found.distributions
         ),

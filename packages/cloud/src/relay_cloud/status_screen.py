@@ -48,6 +48,9 @@ class Facts:
     repositories: str | Unread | None
     spend: Any
     ran: Ran | Unread | None = None
+    domain: str = ""
+    domain_live: bool = False
+    cname_target: str = ""
 
 
 @dataclass(frozen=True)
@@ -299,6 +302,24 @@ def versions_line(facts: Facts) -> Line:
 
 
 def dashboard_line(facts: Facts) -> Line:
+    line = _dashboard_line(facts)
+    if facts.domain and facts.domain_live and facts.dashboard:
+        record = (
+            [f"Needs a DNS record: CNAME {facts.domain} -> {facts.cname_target}"]
+            if facts.cname_target
+            else []
+        )
+        return Line(line.label, [f"https://{facts.domain}/", *line.text[1:], *record], line.problem)
+    if facts.domain and not facts.domain_live:
+        waiting = (
+            f"Waiting for the certificate for {facts.domain}. Run `uv run relay-cloud up` "
+            "to carry on."
+        )
+        return Line(line.label, [*line.text, waiting], True)
+    return line
+
+
+def _dashboard_line(facts: Facts) -> Line:
     if not facts.dashboard:
         return Line("Dashboard", ["The state records no dashboard address."], True)
     if facts.dashboard_present is None:

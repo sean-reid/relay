@@ -131,12 +131,18 @@ def _app(marker: Marker) -> None:
             say("Its key is still in Parameter Store, so the next relay-cloud up reuses it.")
 
 
-def _closing(target: Target, kinds: int) -> None:
+def _closing(target: Target, kinds: int, marker: Marker) -> None:
     say("")
     say(
         f"Removed. I checked {kinds} kinds of thing in account {target.account} and found "
         "nothing left."
     )
+    if any(kind == "aws_acm_certificate" for kind, _ in marker.things):
+        say(
+            "Remove the two DNS records you added for the dashboard's host name at your DNS "
+            "host: the certificate's validation record and the CNAME to CloudFront. I can't "
+            "reach them."
+        )
     say(f"Your sign-in on this computer is still saved. Run `{LOGOUT}` to remove it.")
 
 
@@ -193,7 +199,7 @@ def _finish(target: Target, held: Held, stop: Callable[[str], None]) -> bool:
         say("")
         say(f"Not clean. The state bucket {target.bucket} is still there. Run me again.")
         return False
-    _closing(target, found.kinds + 1)
+    _closing(target, found.kinds + 1, marker)
     return True
 
 

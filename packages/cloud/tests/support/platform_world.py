@@ -150,18 +150,6 @@ def without_move(platform: Path, address: str) -> None:
     moved.write_text(text[: block.start()] + text[block.end() :])
 
 
-# What the stand-in plans again after the base layout's own apply, which the real provider does
-# not: it does not return the distribution's certificate settings once the domain is live, so the
-# plan keeps proposing them and the policies built from the distribution's address.
-STAND_IN_DIFFERENCES = {
-    "the dashboard on its own domain": {
-        "aws_cloudfront_distribution.dashboard": ["viewer_certificate"],
-        "aws_iam_role_policy.ci_deploy[0]": ["policy"],
-        "aws_s3_bucket_policy.dashboard": ["policy"],
-    }
-}
-
-
 def holds(shown: dict[str, Any], targets: set[str]) -> None:
     """The rule that lasts, for the files as they are now: nothing is deleted or replaced, and no
     address of the base is made anew."""
@@ -171,17 +159,16 @@ def holds(shown: dict[str, Any], targets: set[str]) -> None:
             assert actions in (("no-op",), ("update",)), f"{address} would be made anew"
 
 
-def exactly(shown: dict[str, Any], before: plans.Plan, case: str) -> None:
+def exactly(shown: dict[str, Any], before: plans.Plan) -> None:
     """The move itself: the base layout's own plan after its own apply is what the plan of the
     files as the move left them shows, and nothing is created, updated, deleted or replaced beyond
     it."""
-    allowed = STAND_IN_DIFFERENCES.get(case, {})
-    assert before.changed == allowed
-    assert before.changes == dict.fromkeys(allowed, ("update",))
+    assert before.changed == {}
+    assert before.changes == {}
     summary = plans.summarize(shown)
     assert summary.changes == before.changes
     assert summary.changed == before.changed
-    assert set(kinds(shown).values()) == {("no-op",)} | ({("update",)} if allowed else set())
+    assert set(kinds(shown).values()) == {("no-op",)}
 
 
 def frozen_files(root: Path, destination: Path, stand_in: StandIn) -> Path:

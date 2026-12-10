@@ -24,6 +24,7 @@ from urllib.parse import parse_qs
 import stand_in_fast  # noqa: F401
 import stand_in_snapshot  # noqa: F401
 import xmltodict
+from moto.acm.models import CertBundle
 from moto.awslambda.models import LambdaAlias, LambdaBackend, LambdaFunction
 from moto.budgets.responses import BudgetsResponse
 from moto.cloudfront.models import DefaultCacheBehaviour, ViewerCertificate
@@ -358,6 +359,8 @@ _certificate_init = ViewerCertificate.__init__
 def _certificate_init_as_sent(self: ViewerCertificate, config: dict[str, Any]) -> None:
     _certificate_init(self, config)
     self.ssl_support_method = config.get("SSLSupportMethod") or ""
+    if self.acm_certificate_arn or self.iam_certificate_id:
+        self.cloud_front_default_certificate = config.get("CloudFrontDefaultCertificate", False)
 
 
 _default_key = KmsBackend._generate_default_keys
@@ -724,6 +727,12 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
         _record(environ, action)
     if action and os.path.exists(os.path.join(CONTROL or "", f"deny-{action}")):
         return _denied(action, environ, respond)
+    if (
+        environ.get("REQUEST_METHOD") == "PUT"
+        and environ.get("PATH_INFO", "").endswith("/settings/platform.json")
+        and os.path.exists(os.path.join(CONTROL or "", "deny-settings-write"))
+    ):
+        return _denied("s3:PutObject", environ, respond)
     if (failed := _unreadable(environ, respond)) is not None:
         return failed
     if action and os.path.exists(os.path.join(CONTROL or "", f"invalid-{action}")):
@@ -770,7 +779,26 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
     return _dispatch(self, environ, respond)
 
 
+_certificate_check = CertBundle.check
+
+
+def _check_unless_unissued(self: CertBundle) -> None:
+    """A file named unissued in the control directory keeps every certificate pending, as AWS
+    does until the validation record is in DNS. A file named certificate-status holds an ARN and
+    a status, which that certificate then reports, as after ACM gives up on it."""
+    folder = CONTROL or ""
+    forced = os.path.join(folder, "certificate-status")
+    if os.path.exists(forced):
+        arn, _, status = _text(forced).partition(" ")
+        if arn == self.arn:
+            self.status = status
+            return
+    if not os.path.exists(os.path.join(folder, "unissued")):
+        _certificate_check(self)
+
+
 DomainDispatcherApplication.__call__ = _controlled
+CertBundle.check = _check_unless_unissued
 DefaultCacheBehaviour.__init__ = _behaviour_init
 ViewerCertificate.__init__ = _certificate_init_as_sent
 LambdaFunction.__init__ = _function_init

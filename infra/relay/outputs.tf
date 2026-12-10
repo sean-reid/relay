@@ -27,6 +27,11 @@ output "dashboard_certificate_validation" {
   }) : tomap({})
 }
 
+output "dashboard_certificate_arn" {
+  description = "ARN of the dashboard certificate in us-east-1; empty without dashboard_domain."
+  value       = local.dashboard_custom ? aws_acm_certificate.dashboard[0].arn : ""
+}
+
 output "dashboard_bucket" {
   description = "Bucket the dashboard assets are uploaded to."
   value       = aws_s3_bucket.dashboard.id

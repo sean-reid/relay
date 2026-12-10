@@ -3,14 +3,14 @@ recorded and by the names the install uses. It does not use OpenTofu or the stat
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_cloud import down_params, existing
-from relay_cloud.aws import Connection
+from relay_cloud.aws import CERTIFICATE_REGION, Connection
 from relay_cloud.errors import CloudError
 
 GONE = {
@@ -84,7 +84,12 @@ def _budget(budgets: Any, account: str, ident: str) -> bool:
 def _checks(connection: Connection, account: str) -> dict[str, tuple[str, Callable[[str], bool]]]:
     c = connection.client
     s3, ec2 = c("s3"), c("ec2")
+    certificates = replace(connection, region=CERTIFICATE_REGION).client("acm")
     return {
+        "aws_acm_certificate": (
+            "the certificate",
+            lambda i: bool(certificates.describe_certificate(CertificateArn=i)),
+        ),
         "aws_lambda_function": (
             "the function",
             lambda i: bool(c("lambda").get_function(FunctionName=i)),

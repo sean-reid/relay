@@ -124,6 +124,17 @@ class Moto:
                     lifecycle.beat(Beat(at=at, host=instance["InstanceId"], started_at=at, cycle=0))
                     self._beaten.add(mark)
 
+    def keep_certificates_pending(self) -> None:
+        """No certificate is issued until `issue_certificates`, as before the owner's DNS record."""
+        (self.control / "unissued").write_text("")
+
+    def give_up_on_certificate(self, arn: str, status: str) -> None:
+        """The certificate reports `status`, as ACM does after it gives up on it."""
+        (self.control / "certificate-status").write_text(f"{arn} {status}")
+
+    def issue_certificates(self) -> None:
+        (self.control / "unissued").unlink(missing_ok=True)
+
     def hold(self, action: str, spare_key: str = "") -> None:
         """Hold every call of service:Action until release, except the calls that carry the
         access key `spare_key`, which is how a second profile's calls go through."""
@@ -212,6 +223,14 @@ class Moto:
         """Answer every call of service:Action as a profile that may not make it."""
         (self.control / f"deny-{action}").touch()
 
+    def deny_settings_write(self) -> None:
+        """Answer every write of the install's settings object, and no other S3 call, as a
+        profile that may not make it."""
+        (self.control / "deny-settings-write").touch()
+
+    def allow_settings_write(self) -> None:
+        (self.control / "deny-settings-write").unlink(missing_ok=True)
+
     def allow(self, action: str) -> None:
         (self.control / f"deny-{action}").unlink(missing_ok=True)
 
@@ -230,7 +249,14 @@ class Moto:
         for path in self.control.glob("confirmed-*"):
             path.unlink()
         self._beaten.clear()
-        for name in ("quota", "quota-applied", "dropparts", "unreadable"):
+        for name in (
+            "quota",
+            "quota-applied",
+            "dropparts",
+            "unreadable",
+            "unissued",
+            "certificate-status",
+        ):
             (self.control / name).unlink(missing_ok=True)
         for path in self.control.glob("hold-*"):
             path.unlink()

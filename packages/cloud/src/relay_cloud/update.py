@@ -13,6 +13,7 @@ from relay_cloud import (
     build,
     checkout,
     commits,
+    domain_step,
     finish_outputs,
     identity,
     install,
@@ -76,6 +77,8 @@ class Basis:
     state: str | None
     outputs: dict[str, Any] | None
     stack: bool
+    dashboard_domain: str = ""
+    dashboard_domain_live: bool = False
 
 
 STACK_FUNCTIONS = {
@@ -104,6 +107,8 @@ def _of_state(seen: install.Install, connection: Connection, ssm: Any, head: str
         seen.state,
         None,
         False,
+        stored.dashboard_domain,
+        domain_step.is_live(stored, seen.state),
     )
 
 
@@ -658,6 +663,8 @@ def _update(
         basis.month_limit,
         seen.bucket.name,
         basis.worker,
+        basis.dashboard_domain,
+        basis.dashboard_domain_live,
     )
     say("Building and planning. This changes nothing in AWS.")
     reuse = bool(stand_in and stand_in.reuse_build)
@@ -695,6 +702,8 @@ def _update(
         ),
         unsure,
         _gone(connection, inventory),
+        basis.dashboard_domain,
+        basis.dashboard_domain_live,
     )
     if not update_screen.changes(facts):
         _note_current(connection, run, before, packages, root, plain, head)
@@ -763,7 +772,11 @@ def _update(
                 settings.write(
                     connection.client("s3"),
                     run.bucket,
-                    replace(seen.settings, worker_release=head),
+                    replace(
+                        seen.settings,
+                        worker_release=head,
+                        dashboard_domain_live=basis.dashboard_domain_live,
+                    ),
                 )
             recorded = head
         _stop(run, "settings")
