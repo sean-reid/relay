@@ -310,7 +310,8 @@ class _Loop:
                 self.viewer.view(run, now, self._idle_until(run.run_id, now)), run
             )
             if view.control_damaged:
-                self.damage.seen(run.run_id, run.version, Kind.CONTROL, now, False)
+                if held is None:
+                    self.damage.seen(run.run_id, run.version, Kind.CONTROL, now, False)
             else:
                 self.damage.clear_control(run.run_id)
             done.views[run.run_id] = (run, view)

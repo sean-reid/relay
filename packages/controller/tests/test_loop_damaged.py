@@ -167,6 +167,28 @@ def test_a_repaired_request_ends_the_park_and_the_run_is_worked(shop: Shop, exit
     assert not (shop.root / DAMAGED).read_text().count(run_id)
 
 
+def test_a_run_parked_for_its_request_stays_parked_when_the_loop_restarts_hours_later(
+    shop: Shop, exit_: Exit
+) -> None:
+    run_id = shop.submit("one")
+    control_file(shop, run_id).write_text("{")
+    version = shop.records.run(run_id).version
+    channel = RecordingChannel()
+    assert exit_.loop(release="v1.0.0", channel=channel) == IDLE
+    parked_at = Damage.open(shop.root, print, "v1.0.0").parked(run_id, version)
+    assert parked_at is not None
+    shop.wall.now = shop.wall.now + timedelta(hours=3)
+    again = elapsed(shop)
+    assert exit_.loop(release="v1.0.0", channel=channel) == IDLE
+    assert elapsed(shop) - again < 5 * MINUTE
+    kept = Damage.open(shop.root, print, "v1.0.0").parked(run_id, version)
+    assert kept is not None
+    assert (kept.since, kept.told) == (parked_at.since, True)
+    assert exit_.left[1].parked == exit_.left[0].parked
+    assert told(shop, CONTROL_REASON) == [run_id]
+    assert parked_keys(channel, "control") == [f"control/{run_id}/{version}"]
+
+
 def test_a_manifest_with_a_field_this_release_lacks_takes_the_same_path(
     shop: Shop, exit_: Exit
 ) -> None:
