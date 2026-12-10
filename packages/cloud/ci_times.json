@@ -67,6 +67,7 @@
    "test_up_whole_function.py": 445,
    "test_up_worker.py": 311,
    "test_up_worker_boot.py": 406,
+  "test_up_worker_size.py": 170,
    "test_update_current.py": 343,
    "test_update_cuts.py": 410,
    "test_update_edges.py": 484,
@@ -75,7 +76,8 @@
    "test_update_races.py": 571,
    "test_update_refused.py": 309,
    "test_update_stack.py": 280,
-   "test_update_unfinished.py": 276
+   "test_update_unfinished.py": 276,
+  "test_update_worker_size.py": 255
   }
  },
  "newer": {
