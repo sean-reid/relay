@@ -72,6 +72,8 @@ class Machine:
     last: datetime | None
     unread: str | None = None
     launched: datetime | None = None
+    kind: str | None = None
+    volume_gb: int | None = None
 
 
 @dataclass(frozen=True)
@@ -137,17 +139,22 @@ def machine(connection: Connection, inventory: Inventory) -> Machine | Unread | 
         listed = found["Reservations"][0]["Instances"][0]
         state = str(listed["State"]["Name"])
         launched = listed.get("LaunchTime")
+        kind = listed.get("InstanceType")
     except ClientError as error:
         if error.response.get("Error", {}).get("Code") == "InvalidInstanceID.NotFound":
             return Machine("gone", None)
         return Unread(_why(error))
     except (BotoCoreError, IndexError, KeyError) as error:
         return Unread(_why(error))
+    size = inventory.attribute("aws_ebs_volume", "worker_data", "size")
+    volume = int(size) if size else None
     try:
         seen = beat.look(connection, str(table), str(instance))
     except CloudError as error:
-        return Machine(state, None, unread=str(error), launched=launched)
-    return Machine(state, seen.last, launched=launched)
+        return Machine(
+            state, None, unread=str(error), launched=launched, kind=kind, volume_gb=volume
+        )
+    return Machine(state, seen.last, launched=launched, kind=kind, volume_gb=volume)
 
 
 def worker_ran(connection: Connection, inventory: Inventory, ssm: Any) -> Ran | Unread | None:

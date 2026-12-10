@@ -8,6 +8,7 @@ from typing import Any
 
 from relay_cloud.status_read import Machine, Notice, Ran, SignedOut, Unread
 from relay_cloud.status_read import when as when_of
+from relay_cloud.worker_size import describe
 
 LABEL = 12
 SIGN_IN = "`uv run agentctl login`"
@@ -105,6 +106,15 @@ def _worker_says(worker: Any, now: datetime) -> tuple[str, bool]:
     )
 
 
+def _size(found: Machine) -> str:
+    parts = []
+    if found.kind:
+        parts.append(f"type {describe(found.kind)}")
+    if found.volume_gb:
+        parts.append(f"data volume {found.volume_gb} GB")
+    return f" Its {' and its '.join(parts)}." if parts else ""
+
+
 def _machine_says(found: Machine | Unread | None, now: datetime) -> tuple[str, bool]:
     if found is None:
         return "This install has no worker machine.", True
@@ -112,9 +122,10 @@ def _machine_says(found: Machine | Unread | None, now: datetime) -> tuple[str, b
         return f"Couldn't read the machine: {found.why}", True
     if found.state == "gone":
         return "The machine is gone: EC2 no longer knows it.", True
+    size = _size(found)
     if found.unread:
         return (
-            f"The machine is {found.state}. Couldn't read when it was last heard from "
+            f"The machine is {found.state}.{size} Couldn't read when it was last heard from "
             f"({found.unread}).",
             True,
         )
@@ -123,7 +134,7 @@ def _machine_says(found: Machine | Unread | None, now: datetime) -> tuple[str, b
         if found.last
         else "It has not been heard from since it last started."
     )
-    return f"The machine is {found.state}. {heard}", found.state == "terminated"
+    return f"The machine is {found.state}.{size} {heard}", found.state == "terminated"
 
 
 SAYS = {
