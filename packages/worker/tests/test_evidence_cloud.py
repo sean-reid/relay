@@ -66,7 +66,7 @@ def _spend_and_write(
                 "messages": [{"role": "user", "content": "hello"}],
             },
             headers={
-                "Authorization": f"Bearer {call['env']['RELAY_ATTEMPT_TOKEN']}",
+                "Authorization": f"Bearer {call['token']}",
                 "anthropic-version": "2023-06-01",
             },
             timeout=30,

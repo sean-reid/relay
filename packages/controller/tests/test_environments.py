@@ -366,3 +366,12 @@ def test_the_notes_say_where_the_tools_are_and_are_not() -> None:
         assert "start empty and are discarded when the attempt ends" in note
         assert "counting what you put in /tmp and home" in note
         assert "where your task allows" in note
+
+
+def test_every_image_makes_the_bundled_cli_unreadable_to_the_sandbox_user() -> None:
+    dockerfiles = sorted(IMAGES.glob("*/Dockerfile"))
+    assert len(dockerfiles) >= 6
+    for dockerfile in dockerfiles:
+        text = dockerfile.read_text()
+        assert re.search(r"chmod 0711 [^\n]*_bundled", text), dockerfile
+        assert text.index("chmod 0711") < text.index("USER sandbox"), dockerfile

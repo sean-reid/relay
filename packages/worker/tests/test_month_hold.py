@@ -171,7 +171,7 @@ def test_an_attempt_in_flight_at_the_limit_ends_without_a_question_and_without_u
 ) -> None:
     def asks_again(call: dict[str, Any]) -> None:
         base = f"http://127.0.0.1:{call['gateway_port']}"
-        ask(base, call["env"]["RELAY_ATTEMPT_TOKEN"])
+        ask(base, call["token"])
 
     machine.after_post = asks_again
     machine.report = GAVE_UP
@@ -198,7 +198,7 @@ def test_a_candidate_handed_in_before_the_limit_refused_a_request_is_accepted_an
 ) -> None:
     def asks_again(call: dict[str, Any]) -> None:
         base = f"http://127.0.0.1:{call['gateway_port']}"
-        ask(base, call["env"]["RELAY_ATTEMPT_TOKEN"])
+        ask(base, call["token"])
 
     machine.after_post = asks_again
     cycles(machine, 4, month_limit_usd=Decimal(FUNDS_ONE_REQUEST_AND_A_HALF))
@@ -227,7 +227,7 @@ def test_the_retry_after_the_hold_is_an_ordinary_attempt_and_spend_is_counted_on
         machine.report = dict(REPORT)
         if not asked:
             asked.append(call["log"].parts[call["log"].parts.index("runs") + 1])
-            ask(f"http://127.0.0.1:{call['gateway_port']}", call["env"]["RELAY_ATTEMPT_TOKEN"])
+            ask(f"http://127.0.0.1:{call['gateway_port']}", call["token"])
             machine.report = GAVE_UP
 
     def next_month(number: int) -> None:

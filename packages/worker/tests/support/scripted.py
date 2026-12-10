@@ -9,6 +9,7 @@ from typing import Any
 from relay_controller.worker import Assignment
 from relay_gateway.serve import Serving
 from relay_store.evidence import evidence_name
+from relay_worker.sandbox import TOKEN_FILE
 
 REPORT: dict[str, Any] = {
     "status": "candidate",
@@ -41,15 +42,17 @@ class ScriptedSandbox:
         timeout_seconds: float,
         log: Path,
     ) -> int | None:
+        token = out / TOKEN_FILE
         self.calls.append(
             {
                 "argv": list(argv),
+                "token": token.read_text(),
                 "env": dict(env),
                 "files": {name: path.read_bytes() for name, path in files.items()},
                 "gateway_port": gateway_port,
                 "timeout_seconds": timeout_seconds,
                 "log": log,
-                "empty_out": not any(out.iterdir()),
+                "empty_out": not any(path != token for path in out.iterdir()),
             }
         )
         log.write_text("process output\n")
@@ -96,7 +99,7 @@ def head(tree: Path) -> str:
 
 
 def revoked(gateway: Serving, sandbox: ScriptedSandbox) -> bool:
-    token = sandbox.calls[0]["env"]["RELAY_ATTEMPT_TOKEN"]
+    token = sandbox.calls[0]["token"]
     return gateway.gateway.credentials.resolve(token, gateway.gateway.clock()) is None
 
 

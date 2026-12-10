@@ -10,7 +10,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from relay_worker.sandbox import IN_DIR, OUT_DIR
+from relay_worker.sandbox import IN_DIR, OUT_DIR, TOKEN_FILE
 
 
 def _copy(source: Path, target: Path) -> None:
@@ -68,11 +68,19 @@ class LocalSandbox:
                 "PATH": os.environ["PATH"],
                 "RELAY_IN": str(inbox),
                 "RELAY_OUT": str(out),
+                "RELAY_UNISOLATED_CLI": "1",
             }
             if gateway_port is not None:
                 process_env["RELAY_GATEWAY_URL"] = f"http://127.0.0.1:{gateway_port}"
             command = [self._local(arg, inbox, out) for arg in argv]
-            self.calls.append({"argv": list(argv), "env": process_env, "files": dict(files)})
+            self.calls.append(
+                {
+                    "argv": list(argv),
+                    "env": process_env,
+                    "files": dict(files),
+                    "token": (out / TOKEN_FILE).read_text(),
+                }
+            )
             with log.open("wb") as sink:
                 process = subprocess.Popen(
                     command,

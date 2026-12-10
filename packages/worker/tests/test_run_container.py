@@ -223,7 +223,7 @@ def test_the_flags_reach_the_agent_and_its_environment_is_the_sandboxs_own(
     )
 
     (passed,) = container_calls["envs"]
-    assert set(passed) == {"RELAY_ATTEMPT_TOKEN"}
+    assert passed == {}
     (attempt,) = store.attempts(run_id, "api")
     assert attempt.result is not None
     commit = attempt.result.candidate_commit
@@ -231,6 +231,7 @@ def test_the_flags_reach_the_agent_and_its_environment_is_the_sandboxs_own(
     inside = show(store, run_id, f"{commit}:src/env.txt")
     names = {line.split("=", 1)[0] for line in inside.splitlines() if "=" in line}
     assert "RELAY_PROVIDER_API_KEY" not in names
+    assert not {"RELAY_ATTEMPT_KEY", "ANTHROPIC_AUTH_TOKEN"} & names
     assert not {"USER", "LOGNAME", "TMPDIR", "SSH_AUTH_SOCK", "XPC_SERVICE_NAME"} & names
     assert "ANTHROPIC_API_KEY=" in inside.splitlines()
     assert SECRET not in inside

@@ -99,7 +99,7 @@ class Machine:
         self.before_post(call)
         base = f"http://127.0.0.1:{call['gateway_port']}"
         ceiling = assigned["max_output_tokens"] if self.ask_ceiling else 1000
-        token = call["env"]["RELAY_ATTEMPT_TOKEN"]
+        token = call["token"]
         ask(base, token, ceiling, assigned["model"]).raise_for_status()
         self.after_post(call)
         (out / "session.json").write_text(json.dumps({"turns": 1, "subtype": "success"}))

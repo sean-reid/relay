@@ -70,7 +70,7 @@ class Journaled:
         """A worker whose sandbox runs `act(token, tree, out)` with the attempt's credential."""
 
         def behave(tree: Path, out: Path) -> int | None:
-            return act(sandbox.calls[-1]["env"]["RELAY_ATTEMPT_TOKEN"], tree, out)
+            return act(sandbox.calls[-1]["token"], tree, out)
 
         sandbox = ScriptedSandbox(behave)
         worker = SdkWorker(

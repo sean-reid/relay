@@ -56,8 +56,8 @@ def test_a_candidate_is_committed_and_the_attempt_is_recorded(
 
     (call,) = sandbox.calls
     assert call["argv"] == ["python", "/relay/in/agent_main.py"]
-    assert list(call["env"]) == ["RELAY_ATTEMPT_TOKEN"]
-    assert call["env"]["RELAY_ATTEMPT_TOKEN"].startswith("relay-")
+    assert call["env"] == {}
+    assert call["token"].startswith("relay-")
     assert (call["gateway_port"], call["timeout_seconds"], call["empty_out"]) == (
         gateway.port,
         3300,
@@ -272,3 +272,30 @@ def test_the_report_is_a_task_result_without_its_commit() -> None:
         if name == "questions":
             continue
         assert field.annotation == TaskResult.model_fields[name].annotation
+
+
+def test_the_token_file_is_gone_once_the_sandbox_has_run(
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kept = tmp_path / "kept"
+    kept.mkdir()
+
+    class Scratch:
+        def __init__(self, **options: Any) -> None:
+            pass
+
+        def __enter__(self) -> str:
+            return str(kept)
+
+        def __exit__(self, *error: Any) -> None:
+            pass
+
+    monkeypatch.setattr("relay_worker.sdk_worker.tempfile.TemporaryDirectory", Scratch)
+    sandbox = ScriptedSandbox(writes())
+    make_worker(sandbox).work(assignment)
+
+    assert sandbox.calls[0]["token"].startswith("relay-")
+    assert not (kept / "out" / "attempt-token").exists()

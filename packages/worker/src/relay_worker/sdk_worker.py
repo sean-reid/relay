@@ -53,7 +53,7 @@ from relay_worker.no_result import (
     reason,
 )
 from relay_worker.request_journal import AttemptJournals, full_sync
-from relay_worker.sandbox import IN_DIR, Sandbox
+from relay_worker.sandbox import IN_DIR, TOKEN_FILE, Sandbox
 
 AGENT_MAIN = Path(__file__).with_name("agent_main.py")
 MAX_SUBJECT = 200
@@ -122,6 +122,13 @@ def _subject(task: Task, report: Report) -> tuple[str, bool]:
         neutral="agent changes",
     )
     return chosen.subject, chosen.replaced
+
+
+def _hand_over(path: Path, token: str) -> None:
+    """Write the attempt's token where only the agent reads it: agent_main deletes the file
+    before it starts anything the model drives."""
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
+        handle.write(token)
 
 
 def _runner(assignment: Assignment) -> list[str]:
@@ -374,6 +381,7 @@ class SdkWorker:
                 result_schema=ShownReport.model_json_schema(),
             )
             (inbox / "assignment.json").write_text(description.model_dump_json(), encoding="utf-8")
+            _hand_over(out / TOKEN_FILE, token)
             sandboxes = self._sandbox
             if assignment.dependencies and isinstance(sandboxes, Sandboxes):
                 sandboxes = sandboxes.bound(assignment.dependencies)
@@ -382,7 +390,7 @@ class SdkWorker:
                 status = sandbox.run(
                     [*_runner(assignment), f"{IN_DIR}/agent_main.py"],
                     assignment.tree,
-                    env={"RELAY_ATTEMPT_TOKEN": token},
+                    env={},
                     files={
                         "agent_main.py": AGENT_MAIN,
                         "assignment.json": inbox / "assignment.json",
@@ -397,6 +405,9 @@ class SdkWorker:
                 if killed.lowered:
                     raise AgentLimitError(str(killed)) from killed
                 raise AgentRunError(str(killed)) from killed
+            finally:
+                with suppress(FileNotFoundError):
+                    (out / TOKEN_FILE).unlink()
             facts["exit_status"] = status
             facts["timed_out"] = status is None
             session = _session(out)

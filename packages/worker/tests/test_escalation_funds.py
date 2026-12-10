@@ -203,7 +203,7 @@ def test_a_pool_too_small_to_reserve_fails_the_attempt_as_a_spent_budget_naming_
                 "messages": [{"role": "user", "content": "hello"}],
             },
             headers={
-                "Authorization": f"Bearer {call['env']['RELAY_ATTEMPT_TOKEN']}",
+                "Authorization": f"Bearer {call['token']}",
                 "anthropic-version": "2023-06-01",
             },
             timeout=30,

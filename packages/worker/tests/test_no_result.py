@@ -236,7 +236,7 @@ def _after_asking(
     `failing` says (None for answering), and then behaves as `behavior` does."""
 
     def behave(tree: Path, out: Path) -> int | None:
-        token = sandbox.calls[-1]["env"]["RELAY_ATTEMPT_TOKEN"]
+        token = sandbox.calls[-1]["token"]
         upstream.failing = failing
         try:
             ask(f"http://127.0.0.1:{gateway.port}", token)

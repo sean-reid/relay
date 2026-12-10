@@ -248,7 +248,7 @@ def test_a_refusal_for_funds_is_a_failed_result_that_says_the_budget_is_spent(
                 "messages": [{"role": "user", "content": "hello"}],
             },
             headers={
-                "Authorization": f"Bearer {call['env']['RELAY_ATTEMPT_TOKEN']}",
+                "Authorization": f"Bearer {call['token']}",
                 "anthropic-version": "2023-06-01",
             },
             timeout=30,
@@ -299,7 +299,7 @@ def _refused_for_funds(sandbox: ScriptedSandbox) -> None:
             "messages": [{"role": "user", "content": "hello"}],
         },
         headers={
-            "Authorization": f"Bearer {call['env']['RELAY_ATTEMPT_TOKEN']}",
+            "Authorization": f"Bearer {call['token']}",
             "anthropic-version": "2023-06-01",
         },
         timeout=30,
