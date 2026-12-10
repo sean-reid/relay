@@ -21,6 +21,7 @@ from relay_cloud.layout import Layout
 from relay_cloud.plans import Plan
 from relay_cloud.run import Run, platform_values
 from relay_cloud.settings import Settings
+from relay_cloud.supervise import HALF_MADE
 from relay_cloud.tofu import Tofu
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -797,7 +798,7 @@ def test_a_host_name_whose_dns_points_elsewhere_is_told_what_to_change(tmp_path:
         domain_step.apply_naming_the_host(run, Refusing(tmp_path, outputs()), tmp_path / "plan")
     message = str(refused.value)
     assert f"Change the CNAME for {HOST} to the dashboard's CloudFront address, " in message
-    assert "d111111abcdef8.cloudfront.net, then run `up` again." in message
+    assert "d111111abcdef8.cloudfront.net, then run `uv run relay-cloud up` again." in message
     assert f"expected when {HOST} served an earlier install" in message
     assert "already exists" not in message
     assert "delete it yourself" not in message
@@ -809,3 +810,30 @@ def test_the_refusal_still_names_the_host_when_the_address_is_not_in_the_outputs
     run = a_run(tmp_path, HOST, True)
     with pytest.raises(AliasInUseError, match=f"CNAME for {HOST} to the dashboard's address"):
         domain_step.apply_naming_the_host(run, Refusing(tmp_path, {}), tmp_path / "plan")
+
+
+def test_the_refusal_keeps_the_half_made_text_and_the_rerun_command_it_is_given(
+    tmp_path: Path,
+) -> None:
+    run = a_run(tmp_path, HOST, True)
+    with pytest.raises(AliasInUseError) as refused:
+        domain_step.apply_naming_the_host(
+            run, Refusing(tmp_path, outputs()), tmp_path / "plan", "uv run relay-cloud update"
+        )
+    message = str(refused.value)
+    assert "run `uv run relay-cloud update` again" in message
+    assert "run `up`" not in message
+    assert "Whatever it already created stays. " + HALF_MADE in message
+
+
+@pytest.mark.parametrize("mode", ["read", "remove"])
+def test_only_an_apply_gets_the_host_name_message(tmp_path: Path, mode: str) -> None:
+    failed = Tofu(tmp_path, tmp_path, {}, print)._failure("reading", CLOUDFRONT_REFUSAL, mode=mode)
+    assert not isinstance(failed, AliasInUseError)
+    assert "something it was creating already exists" in str(failed)
+
+
+def test_an_apply_that_hits_it_says_what_it_left_behind(tmp_path: Path) -> None:
+    failed = Tofu(tmp_path, tmp_path, {}, print)._failure("applying", CLOUDFRONT_REFUSAL)
+    assert isinstance(failed, AliasInUseError)
+    assert "Whatever it already created stays. " + HALF_MADE in str(failed)

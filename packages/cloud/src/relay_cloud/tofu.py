@@ -209,10 +209,11 @@ class Tofu:
             )
         tail = text.strip().splitlines()
         reasons = "; ".join(_errors(text)) or (tail[-1] if tail else "it printed nothing")
-        if "CNAMEAlreadyExists" in text:
+        if mode == "make" and "CNAMEAlreadyExists" in text:
             return AliasInUseError(
-                f"CloudFront refused the host name: {reasons}. Point the CNAME for it at the "
-                "dashboard's CloudFront address, then run me again."
+                f"OpenTofu failed while {what}: {reasons}. Whatever it already created stays. "
+                f"{HALF_MADE} Point the CNAME for the host name at the dashboard's CloudFront "
+                "address, then run me again."
             )
         if COLLISION.search(reasons):
             return CloudError(

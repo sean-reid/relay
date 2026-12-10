@@ -534,7 +534,7 @@ def _apply_infra(
     shown = runner.plan(variables, out, lock=True, what="planning the update")
     plans.require_same(previewed, plans.summarize(shown))
     say("Applying the infrastructure changes.")
-    domain_step.apply_naming_the_host(run, runner, out)
+    domain_step.apply_naming_the_host(run, runner, out, AGAIN)
     run.layout.harden()
     return runner.outputs()
 

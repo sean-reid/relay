@@ -16,6 +16,7 @@ from relay_cloud.inventory import parse
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
 from relay_cloud.settings import Settings
+from relay_cloud.supervise import HALF_MADE
 
 FLAG = "--dashboard-domain"
 WAIT_SECONDS = 30 * 60
@@ -301,7 +302,9 @@ def _apply(
     return runner.outputs()
 
 
-def apply_naming_the_host(run: Run, runner: Any, plan: Path) -> None:
+def apply_naming_the_host(
+    run: Run, runner: Any, plan: Path, rerun: str = "uv run relay-cloud up"
+) -> None:
     """Applies the plan. When CloudFront refuses the host name because its DNS record points at
     another distribution, says which record to change."""
     try:
@@ -320,8 +323,8 @@ def apply_naming_the_host(run: Run, runner: Any, plan: Path) -> None:
         raise AliasInUseError(
             f"CloudFront won't serve the dashboard on {domain} yet, because the DNS record for it "
             f"still points at another CloudFront distribution. That is expected when {domain} "
-            f"served an earlier install. Change the CNAME for {domain} to {where}, then run `up` "
-            f"again."
+            f"served an earlier install. Change the CNAME for {domain} to {where}, then run `{rerun}` "
+            f"again. Whatever it already created stays. {HALF_MADE}"
         ) from error
 
 
