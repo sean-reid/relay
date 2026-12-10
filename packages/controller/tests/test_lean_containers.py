@@ -1,6 +1,7 @@
 """LeanContainers against a scripted sandbox and no Docker: how each step ends."""
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -297,7 +298,7 @@ def _trust(script: Script) -> FakeSandbox:
 
 
 ENV, INCONCLUSIVE = CheckOutcome.ENVIRONMENT_ERROR, CheckOutcome.INCONCLUSIVE
-TRUST_FAILURES = {
+TRUST_FAILURES: dict[str, tuple[Callable[[], FakeSandbox], CheckOutcome]] = {
     "exit 3": (lambda: _trust(Script(status=3)), ENV),
     "exit 4": (lambda: _trust(Script(status=4)), INCONCLUSIVE),
     "timeout": (lambda: _trust(Script(status=None)), INCONCLUSIVE),
