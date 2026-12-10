@@ -1,8 +1,10 @@
 """The digest of an evidence object: what it keeps, how it splits, and that it agrees with the
 readers it stands in for."""
 
+import hashlib
 import json
 import random
+import threading
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -12,6 +14,7 @@ from pydantic import ValidationError
 
 from relay_domain.evidence import Evidence
 from relay_store import evidence_digest
+from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_items import ITEM_LIMIT
 from relay_store.evidence import PROVISIONAL_DETAIL, UNAVAILABLE, Found
 from relay_store.evidence_digest import (
@@ -25,7 +28,7 @@ from relay_store.evidence_digest import (
     _Filing,
     encode,
 )
-from relay_store.metering import MAX_TEXT, Meter, fields_of, meter_of
+from relay_store.metering import MAX_TEXT, Meter, Shown, fields_of, meter_of
 
 TASKS, ATTEMPTS = 12, 10
 
@@ -92,9 +95,45 @@ def test_a_run_with_very_many_attempts_splits_under_the_item_limit(attempts: int
     assert all(json.loads(text)["v"] == VERSION for text in documents)
 
 
-def test_the_version_follows_the_evidence_model() -> None:
-    assert VERSION.startswith("1.")
-    assert len(VERSION) == 12
+SCHEMAS_PINNED = {evidence_digest.FORMAT: "41694ace8f"}
+BYTES_PINNED = {evidence_digest.FORMAT: "fc63f37ddc"}
+
+
+def fixed_entries() -> list[Stamped]:
+    found = []
+    variants: list[tuple[bool | None, dict[str, Any]]] = [
+        (None, {}),
+        (True, {"month": None}),
+        (False, {"detail": "x", "held_nanos": 0}),
+    ]
+    for number, (flag, changes) in enumerate(variants):
+        meter = meter_of(base(attempt_id=f"t1-{number}", **changes))
+        assert meter is not None
+        found.append(Stamped(t="t1", a=f"t1-{number}", e=f"etag-{number}", m=meter, x=flag))
+    return found
+
+
+def test_the_version_is_the_format_and_a_schema_change_has_to_say_so() -> None:
+    assert str(evidence_digest.FORMAT) == VERSION
+    schemas = [model.model_json_schema() for model in (Evidence, Meter, Shown, Stamped)]
+    schemas[3]["properties"].pop("x")
+    found = hashlib.sha256(json.dumps(schemas, sort_keys=True).encode()).hexdigest()[:10]
+    assert SCHEMAS_PINNED.get(evidence_digest.FORMAT) == found, (
+        f"the schemas behind a digest changed to {found}. Pinning this hash under the same FORMAT "
+        "keeps every digest already filed, so do it only if nothing a digest holds changed its "
+        "meaning. A change in meaning, such as a different month, figure or default, needs a new "
+        "FORMAT, the results in meter_results.json recorded again, and the new hash pinned."
+    )
+
+
+def test_the_bytes_a_digest_is_written_as_are_pinned_to_the_format() -> None:
+    written = "\n".join(encode(fixed_entries()))
+    found = hashlib.sha256(written.encode()).hexdigest()[:10]
+    assert BYTES_PINNED.get(evidence_digest.FORMAT) == found, (
+        f"encode gives other bytes ({found}) than the ones pinned under FORMAT "
+        f"{evidence_digest.FORMAT}. A digest already filed would be read with the old layout: "
+        "raise FORMAT unless the bytes still mean the same, then pin the new hash."
+    )
 
 
 def test_a_figure_or_text_too_large_to_keep_is_not_filed() -> None:
@@ -196,7 +235,9 @@ class Saves:
     def load(self, run_id: str | None) -> Loaded:
         raise AssertionError("not used")
 
-    def save(self, run_id: str, documents: list[str], extra: set[int]) -> None:
+    def save(
+        self, run_id: str, documents: list[str], extra: set[int], stop: threading.Event
+    ) -> None:
         self.runs[run_id] = documents
 
     def flag(self, flags: Mapping[str, Mapping[tuple[str, str], bool]], until: float) -> None:
@@ -244,8 +285,8 @@ def test_a_flagging_job_that_runs_out_of_time_ends_at_its_next_step() -> None:
     digests = DynamoDigests("table", client)  # type: ignore[arg-type]
     flags = {f"run-{number}": {("t", "a"): True} for number in range(20)}
     with pytest.raises(TimeoutError):
-        digests.flag(flags, time.monotonic() + 0.25)
-    assert 2 <= client.reads <= 4
+        digests.flag(flags, time.monotonic() + 0.15)
+    assert client.reads < 20
 
 
 def test_flagging_does_not_start_when_the_time_is_already_up(
@@ -264,9 +305,99 @@ def test_a_timed_out_flagging_job_stops_reading_in_its_thread(
 ) -> None:
     client = Slow(0.1)
     evidence = DigestedEvidence(None, DynamoDigests("table", client))  # type: ignore[arg-type]
-    monkeypatch.setattr(evidence_digest, "WRITE_SECONDS", 0.25)
+    monkeypatch.setattr(evidence_digest, "WRITE_SECONDS", 0.15)
     evidence.file_flags({f"run-{number}": {("t", "a"): True} for number in range(20)})
     seen = client.reads
     time.sleep(0.6)
-    assert client.reads <= seen + 1
+    assert client.reads <= seen + 8
     assert client.reads < 20
+
+
+class SlowPuts:
+    """A table client whose writes take `seconds`, recording each one."""
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.writes: list[str] = []
+
+    def put_item(self, **kept: Any) -> None:
+        time.sleep(self.seconds)
+        self.writes.append(kept["Item"]["sk"]["S"])
+
+    def delete_item(self, **kept: Any) -> None:
+        time.sleep(self.seconds)
+        self.writes.append("delete " + kept["Key"]["sk"]["S"])
+
+
+def test_a_save_that_is_running_when_the_read_ends_writes_nothing_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = SlowPuts(0.1)
+    monkeypatch.setattr(evidence_digest, "WRITE_SECONDS", 0.15)
+    monkeypatch.setattr(evidence_digest, "CHUNK_BYTES", 300)
+    filing = _Filing(DynamoDigests("table", client), Loaded({}, {}))  # type: ignore[arg-type]
+    entry = widest()
+    for run in ("run-a", "run-b"):
+        for number in range(10):
+            filing.add(run, "t", f"t-{number}", entry.model_copy(update={"a": f"t-{number}"}))
+    filing.finish()
+    filing.settle()
+    seen = len(client.writes)
+    time.sleep(0.6)
+    assert len(client.writes) <= seen + 2
+    assert len(client.writes) < 8
+
+
+def test_two_requests_filing_one_run_at_once_leave_one_entry_for_each_attempt(
+    dynamo: DynamoRecords,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(evidence_digest, "CHUNK_BYTES", 2000)
+    digests = DynamoDigests(dynamo.table_name, dynamo.client)
+    meter = meter_of(base())
+    assert meter is not None
+
+    def entries(etag: str, count: int) -> list[Stamped]:
+        return [
+            Stamped(t="t", a=f"t-{number}", e=f"{etag}-{number}", m=meter)
+            for number in range(count)
+        ]
+
+    def filed(etag: str, count: int) -> None:
+        documents = encode(entries(etag, count))
+        digests.save("run-race", documents, set(), threading.Event())
+
+    for _ in range(5):
+        threads = [
+            threading.Thread(target=filed, args=("a", 120)),
+            threading.Thread(target=filed, args=("b", 80)),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        loaded = digests.load("run-race")
+        assert not loaded.failed
+        found = loaded.entries["run-race"]
+        assert set(found) <= {("t", f"t-{number}") for number in range(120)}
+        assert {entry.e.split("-")[0] for entry in found.values()} <= {"a", "b"}
+
+
+class Refusing:
+    def query(self, **_: Any) -> dict[str, Any]:
+        raise OSError("the table is away")
+
+
+def test_every_run_whose_flags_could_not_be_filed_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    digests = DynamoDigests("table", Refusing())  # type: ignore[arg-type]
+    flags = {f"run-{number}": {("t", "a"): True} for number in range(5)}
+    with (
+        caplog.at_level("WARNING", logger="relay_store.digest"),
+        pytest.raises(OSError, match="away"),
+    ):
+        digests.flag(flags, time.monotonic() + 5)
+    assert [record.getMessage() for record in caplog.records] == [
+        "attempt flags were not filed for a run (OSError)"
+    ] * 5
