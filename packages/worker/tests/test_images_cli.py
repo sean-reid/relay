@@ -1,5 +1,6 @@
 """The real CLI starts from its unreadable file in every sandbox image and runs one attempt."""
 
+import re
 from collections.abc import Callable
 from dataclasses import replace
 
@@ -26,7 +27,7 @@ REPORT = {
     "proposed_decisions": [],
     "next_context": "",
 }
-NAMES = ["generic@1", "go@1.27", "node@26", "rust@1.100", "lean@4.36.0"]
+NAMES = ["shell@project", "generic@1", "go@1.27", "node@26", "rust@1.100", "lean@4.36.0"]
 
 
 def built(name: str) -> str:
@@ -65,3 +66,17 @@ def test_the_cli_runs_an_attempt_from_an_unreadable_file(
         fake.responder = None
     assert result.status is ResultStatus.CANDIDATE
     assert len(fake.sent()) == 2
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_the_dockerfile_makes_unreadable_the_file_agent_main_starts(name: str) -> None:
+    dockerfile = ENVIRONMENTS[name].image_dir / "Dockerfile"
+    (literal,) = re.findall(r"chmod 0711 (\S+)", dockerfile.read_text())
+    code = (
+        "import claude_agent_sdk, os, pathlib\n"
+        "p = pathlib.Path(claude_agent_sdk.__file__).parent / '_bundled' / 'claude'\n"
+        "s = os.stat(p)\n"
+        "print(p, oct(s.st_mode & 0o777), s.st_uid, os.access(p, os.R_OK))"
+    )
+    found = docker("run", "--rm", "--entrypoint", "python", built(name), "-c", code).split()
+    assert found == [literal, "0o711", "0", "False"]

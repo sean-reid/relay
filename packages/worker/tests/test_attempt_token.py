@@ -100,13 +100,9 @@ def what_happened(
     logs = sorted(tmp_path.glob("evidence/**/*.log"))
     audit = [e for e in gateway.gateway.audit if e.get("attempt") == spy.scope]
     sent = [
-        (
-            r["path"],
-            len(r["body"].get("messages", [])),
-            r["body"]["messages"][0]["content"] == ASKED,
-        )
+        (r.get("path"), len(messages), bool(messages) and messages[0].get("content") == ASKED)
         for r in fake.requests
-        if r["body"]
+        for messages in [(r.get("body") or {}).get("messages") or []]
     ]
     return "\n".join(
         [
@@ -121,6 +117,33 @@ def what_happened(
             *(f"CLI log {log.name}:\n{text(log)}" for log in logs),
         ]
     )
+
+
+def describe(*arguments: Any) -> str:
+    try:
+        return what_happened(*arguments)
+    except Exception as problem:
+        return f"{arguments[0]!r}\n(the report of what happened failed too: {problem!r})"
+
+
+def the_probe_could_read_and_the_real_processes_refuse(found: dict[str, Any]) -> None:
+    """The controls show what each channel does in this container, so a refusal from the CLI or
+    agent_main is the processes' own: the dumpable control must be read through environ and mem,
+    through the attach check only where Yama does not restrict it, and the undumpable one through
+    nothing. The CLI and agent_main must refuse every channel."""
+    open_scope = found["yama"] in ("absent", "0")
+    dumpable, undumpable = found["controls"]["dumpable"], found["controls"]["undumpable"]
+    assert (dumpable["environ"], dumpable["mem"]) == (True, True), found["yama"]
+    reads = dumpable["reads"]
+    assert (reads["opened"], reads["skipped"], reads["failed"]) == (True, 0, 0), reads
+    assert dumpable["ptrace"] is open_scope, found["yama"]
+    assert dumpable["check"] == ("allowed" if open_scope else "refused"), found["yama"]
+    assert (undumpable["environ"], undumpable["mem"], undumpable["ptrace"]) == (False,) * 3
+    assert (undumpable["check"], undumpable["reads"]["opened"]) == ("refused", False)
+    names = {target["name"] for target in found["targets"]}
+    assert names == {"claude", "python"}, names
+    for target in found["targets"]:
+        assert (target["check"], target["reads"]["opened"]) == ("refused", False), target
 
 
 def test_the_models_shell_cannot_get_the_attempt_token(
@@ -139,7 +162,7 @@ def test_the_models_shell_cannot_get_the_attempt_token(
         result = make_worker(DockerSandbox(docker_image)).work(assignment)
     except Exception as error:
         raise AssertionError(
-            what_happened(error, assignment, tmp_path, probing, gateway, spy)
+            describe(error, assignment, tmp_path, probing, gateway, spy)
         ) from error
 
     found = json.loads((assignment.tree / "probe.json").read_text())
@@ -147,20 +170,13 @@ def test_the_models_shell_cannot_get_the_attempt_token(
     from_the_shell = [
         request for request in probing.sent() if request["body"]["messages"][0]["content"] == ASKED
     ]
-    assert found["control"] == {
-        "environ": True,
-        "mem": True,
-        "ptrace": True,
-        "check": True,
-    }, found["yama"]
+    the_probe_could_read_and_the_real_processes_refuse(found)
     assert (
         sorted(reached),
-        found["attached"],
         found["sent"],
         len(from_the_shell),
         spy.outcome,
     ) == (
-        [],
         [],
         None,
         0,

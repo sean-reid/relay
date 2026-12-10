@@ -13,10 +13,12 @@ import pytest
 
 from relay_worker.sdk_worker import AGENT_MAIN
 
-if os.environ.get("RELAY_REQUIRE_AGENT") == "1":
+try:
     importlib.import_module("claude_agent_sdk")
-else:
-    pytest.importorskip("claude_agent_sdk")
+except ModuleNotFoundError as missing:
+    if os.environ.get("RELAY_REQUIRE_AGENT") == "1" or missing.name != "claude_agent_sdk":
+        raise
+    pytest.skip("claude_agent_sdk is not installed", allow_module_level=True)
 
 KEY = "relay-" + "k" * 43
 ENV = shutil.which("env") or "/usr/bin/env"
