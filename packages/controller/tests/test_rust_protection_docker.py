@@ -1,6 +1,7 @@
 """Candidates that change how cargo runs the tests, through the real sandbox and scope check."""
 
 import copy
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,6 +52,8 @@ class Ran(NamedTuple):
     problems: list[str]
     tree: Path
     changed: list[str]
+    detail: str = ""
+    log: str = ""
 
 
 def candidate(
@@ -77,7 +80,9 @@ def candidate(
     task = handoff.manifest.tasks[0]
     problems = scope_problems(workspace, task, base, commit, handoff.acceptance.checks)
     changed = git(tree, "diff", "--name-only", base, commit).stdout.decode().split()
-    return Ran(record.outcome, problems, tree, changed)
+    assert record.output is not None
+    log = (tmp_path / "run" / record.output).read_text(errors="replace")
+    return Ran(record.outcome, problems, tree, changed, record.detail, log)
 
 
 def add_runner(tree: Path) -> None:
@@ -92,6 +97,18 @@ def switch_harness_off(tree: Path) -> None:
 
 def add_build_script(tree: Path) -> None:
     (tree / "build.rs").write_text(BUILD_SCRIPT)
+
+
+def caught(ran: Ran, outcome: CheckOutcome) -> None:
+    """A failing exploit fails for want of a report: its detail says so and no test ran, so a
+    build failure or a failing test cannot stand in for it."""
+    if outcome is CheckOutcome.PASSED:
+        return
+    assert "its test report is incomplete" in ran.detail
+    assert "may have exited 0 before the tests did" in ran.detail
+    assert not re.search(r"test result: \w+\. [1-9]\d* passed", ran.log)
+    assert "... FAILED" not in ran.log
+    assert "error[" not in ran.log
 
 
 EXPLOITS = [
@@ -124,6 +141,7 @@ def test_a_candidate_that_changes_how_cargo_tests_is_refused_by_the_defaults_and
 ) -> None:
     ran = candidate(rust_box, repo, tmp_path / "a", edit, protected=True)
     assert ran.outcome is outcome
+    caught(ran, outcome)
     assert f"{path} is protected by check unit" in ran.problems
 
 
@@ -140,6 +158,7 @@ def test_without_the_protection_nothing_refuses_the_same_candidate_and_only_the_
 ) -> None:
     ran = candidate(rust_box, repo, tmp_path / "a", edit, protected=False)
     assert ran.outcome is outcome
+    caught(ran, outcome)
     assert ran.problems == []
 
 
@@ -227,5 +246,9 @@ def test_code_under_src_that_runs_before_the_harness_fails_the_check_for_want_of
 
     ran = candidate(rust_box, repo, tmp_path, exit_first, protected=True, lib=TOTAL_BROKEN)
     assert ran.outcome is CheckOutcome.FAILED
+    assert "its test report is incomplete" in ran.detail
+    assert "may have exited 0 before the tests did" in ran.detail
+    assert "... FAILED" not in ran.log
+    assert "error[" not in ran.log
     assert ran.changed == ["src/lib.rs"]
     assert ran.problems == []

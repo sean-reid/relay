@@ -12,13 +12,30 @@ import secrets
 from collections.abc import Sequence
 
 MARKER = "relay-junit"
-SCRIPT = (
-    'n=$1; shift; f=$(mktemp) || exit $?; "$@" --junitxml="$f"; code=$?; tag=; '
-    'if [ -s "$f" ]; then while IFS= read -r line || [ -n "$line" ]; do '
-    'case $line in *"<testsuite "*) rest=${line#*"<testsuite "}; '
-    'tag="<testsuite ${rest%%>*}>"; break ;; esac; done < "$f"; fi; echo; '
-    f'[ -n "$tag" ] && echo "{MARKER} $n $tag"; rm -f "$f"; exit $code'
-)
+SCRIPT = r"""
+n=$1; shift
+f=$(mktemp) || exit $?
+"$@" --junitxml="$f"; code=$?
+tag=
+if [ -s "$f" ]; then
+  if command -v dd >/dev/null 2>&1; then part=$(dd if="$f" bs=65536 count=1 2>/dev/null)
+  elif command -v head >/dev/null 2>&1; then part=$(head -c 65536 "$f")
+  else IFS= read -r part < "$f"; fi
+  case $part in
+    *"<testsuite "*)
+      rest=${part#*"<testsuite "}
+      case $rest in
+        *">"*)
+          tag="<testsuite ${rest%%>*}>"
+          nl=$(printf '\nx'); nl=${nl%x}; cr=$(printf '\rx'); cr=${cr%x}
+          case $tag in *"$nl"*|*"$cr"*) tag= ;; esac ;;
+      esac ;;
+  esac
+fi
+printf '\n'
+[ -n "$tag" ] && printf '%s %s %s\n' "@MARKER@" "$n" "$tag"
+rm -f "$f"; exit $code
+""".replace("@MARKER@", MARKER)
 PROGRAMS = ("pytest", "py.test")
 PYTHONS = re.compile(r"python[0-9.]*")
 UV_FLAGS = frozenset(

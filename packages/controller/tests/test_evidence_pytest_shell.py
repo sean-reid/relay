@@ -4,6 +4,7 @@ and through the pytest of the dev environment."""
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -178,3 +179,79 @@ def test_a_file_with_no_trailing_newline_and_the_testsuite_after_other_tags_is_r
         last
         == f'{MARKER} {TOKEN} <testsuite name="x" errors="0" failures="0" skipped="0" tests="3">'
     )
+
+
+def emitted(tmp_path: Path, content: bytes, path: str = ENV["PATH"]) -> str:
+    """The last line the wrapper prints when pytest wrote `content` as its junit file."""
+    data = tmp_path / "data.xml"
+    data.write_bytes(content)
+    program = tmp_path / "emit"
+    program.write_text(
+        '#!/bin/sh\nfor w in "$@"; do case $w in --junitxml=*) f=${w#--junitxml=};; esac; done\n'
+        f'cp "{data}" "$f"\n'
+    )
+    program.chmod(0o755)
+    done = subprocess.run(
+        with_junit((str(program),), TOKEN),
+        capture_output=True,
+        text=True,
+        env={"PATH": path},
+        timeout=60,
+    )
+    assert done.returncode == 0
+    return done.stdout.splitlines()[-1] if done.stdout.strip() else ""
+
+
+SUITE = '<testsuite name="{}" errors="0" failures="0" skipped="0" tests="3">'
+
+
+def test_a_file_with_crlf_line_ends_gives_the_tag_without_a_carriage_return(
+    tmp_path: Path,
+) -> None:
+    xml = (
+        b'<?xml version="1.0"?>\r\n<testsuites>\r\n'
+        + SUITE.format("x").encode()
+        + b"\r\n</testsuites>\r\n"
+    )
+    assert emitted(tmp_path, xml) == f"{MARKER} {TOKEN} {SUITE.format('x')}"
+
+
+def test_a_tag_split_across_lines_is_refused(tmp_path: Path) -> None:
+    xml = b'<testsuites><testsuite name="x" errors="0"\n failures="0" skipped="0" tests="3">\n</testsuites>'
+    assert emitted(tmp_path, xml) == ""
+    crlf = xml.replace(b"\n", b"\r\n")
+    assert emitted(tmp_path, crlf) == ""
+
+
+def test_a_backslash_in_the_suite_name_reaches_the_marker_whole(tmp_path: Path) -> None:
+    name = r"a\nb\tc%s\\d"
+    xml = b"<testsuites>" + SUITE.format(name).encode() + b"</testsuites>"
+    assert emitted(tmp_path, xml) == f"{MARKER} {TOKEN} {SUITE.format(name)}"
+
+
+def test_a_tag_that_never_closes_within_the_prefix_is_refused(tmp_path: Path) -> None:
+    xml = b'<testsuites><testsuite name="' + b"a" * 100_000 + b'" errors="0">'
+    assert emitted(tmp_path, xml) == ""
+
+
+@pytest.mark.parametrize("tools", [("dd",), ("head",), ()], ids=["dd", "head", "neither"])
+def test_the_tag_is_found_with_dd_or_head_or_neither(
+    tmp_path: Path, tools: tuple[str, ...]
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("sh", "mktemp", "rm", "cp", *tools):
+        found = shutil.which(name, path=ENV["PATH"])
+        assert found is not None
+        (bin_dir / name).symlink_to(found)
+    xml = b"<testsuites>" + SUITE.format("x").encode() + b"</testsuites>"
+    assert emitted(tmp_path, xml, str(bin_dir)) == f"{MARKER} {TOKEN} {SUITE.format('x')}"
+
+
+def test_a_twenty_megabyte_file_on_one_line_is_read_in_well_under_two_seconds(
+    tmp_path: Path,
+) -> None:
+    xml = b"<testsuites>" + SUITE.format("x").encode() + b"a" * 20_000_000 + b"</testsuites>"
+    started = time.monotonic()
+    assert emitted(tmp_path, xml) == f"{MARKER} {TOKEN} {SUITE.format('x')}"
+    assert time.monotonic() - started < 2
