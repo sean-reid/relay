@@ -420,26 +420,50 @@ def _worker(
     return Worker(head, zone, kind, size), resize if resize.any else None
 
 
-def _stop_again(run: Run, inventory: Inventory) -> None:
-    """The apply of a new type starts the machine it stopped. It is stopped again here, before
-    anything moves, so it never runs a release the API has left behind."""
+def _stop_again(run: Run, inventory: Inventory) -> str | None:
+    """The apply of a new type starts the machine it stopped, and the machine was stopped just
+    before the apply, so one that is awake now is the apply's doing. It is stopped again, before
+    anything moves, so it never runs a release the API has left behind. Returns what went wrong,
+    None when the machine is stopped."""
     instance = inventory.attribute("aws_instance", "worker", "id")
     if instance is None:
-        return
+        return None
     ec2 = run.connection.client("ec2")
     try:
         if worker_release.machine_state(run.connection, instance) in ("stopped", "stopping"):
-            return
+            return None
         say("The apply started the worker machine, so I stop it again.")
         ec2.stop_instances(InstanceIds=[instance])
         ec2.get_waiter("instance_stopped").wait(
             InstanceIds=[instance], WaiterConfig={"Delay": 5, "MaxAttempts": 120}
         )
-    except (ClientError, BotoCoreError, WaiterError) as error:
-        raise CloudError(
-            f"I resized the worker but could not stop it again ({type(error).__name__}). Run "
-            f"`{AGAIN}` again once it has stopped on its own, in about 10 minutes."
-        ) from None
+    except (ClientError, BotoCoreError, WaiterError, CloudError) as error:
+        return (
+            f"I could not stop the worker machine {instance} again ({type(error).__name__}). It "
+            "powers itself off after about 10 minutes with nothing to do; stop it yourself if "
+            "it is not wanted."
+        )
+    return None
+
+
+def _apply_resized(
+    run: Run,
+    uploads: Mapping[str, tuple[str, str]],
+    plan: Plan,
+    inventory: Inventory,
+    *,
+    kind: bool,
+) -> tuple[dict[str, Any], str | None]:
+    """The apply, with the machine stopped again after it when the type changes, whether the
+    apply worked or stopped partway. Returns the outputs and what went wrong stopping it."""
+    try:
+        outputs = _apply_infra(run, uploads, plan)
+    except CloudError as error:
+        if not kind:
+            raise
+        problem = _stop_again(run, inventory)
+        raise CloudError(f"{error} {problem or 'The worker machine is stopped again.'}") from None
+    return outputs, _stop_again(run, inventory) if kind else None
 
 
 def _refuse_replaced(plan: Plan, resize: worker_size.Resize | None) -> None:
@@ -459,8 +483,8 @@ def _refuse_replaced(plan: Plan, resize: worker_size.Resize | None) -> None:
 def _store_size(
     connection: Connection, run: Run, stored: settings.Settings, *, asked: bool
 ) -> settings.Settings:
-    """The size the owner asked for goes into the stored answers before the apply, so a run
-    that is cut off carries on with it."""
+    """The size goes into the stored answers once the apply has made it, so they never say a
+    size the state does not hold."""
     worker = run.worker
     if worker is None or not asked:
         return stored
@@ -829,11 +853,6 @@ def _update(
         say(preview.MOVES_DONE)
     recorded = basis.recorded
     answers = seen.settings
-    if not basis.stack:
-        assert answers is not None
-        answers = _store_size(
-            connection, run, answers, asked=options.size_given.any or basis.resize is not None
-        )
     try:
         uploads = _upload(run, packages, before, plan, {})
         _stop(run, "packages")
@@ -845,11 +864,24 @@ def _update(
             plain,
             {f.served.sha for f in before.functions},
         )
+        unstopped: str | None = None
         if not plan.empty:
             assert basis.state is not None
-            outputs = _apply_infra(run, uploads, plan)
-            if basis.resize is not None and basis.resize.type_changes:
-                _stop_again(run, inventory)
+            _require_asleep(connection, inventory)
+            outputs, unstopped = _apply_resized(
+                run,
+                uploads,
+                plan,
+                inventory,
+                kind=basis.resize is not None and basis.resize.type_changes,
+            )
+        if not basis.stack:
+            assert answers is not None
+            answers = _store_size(
+                connection, run, answers, asked=options.size_given.any or basis.resize is not None
+            )
+        if unstopped:
+            raise CloudError(f"The apply worked. {unstopped} Run `{AGAIN}` again.")
         _stop(run, "infra")
         _recheck(run)
         current = read(outputs, recorded, check=False)

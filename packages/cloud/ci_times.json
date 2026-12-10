@@ -77,7 +77,8 @@
    "test_update_refused.py": 309,
    "test_update_stack.py": 280,
    "test_update_unfinished.py": 276,
-  "test_update_worker_size.py": 255
+  "test_update_worker_size.py": 255,
+  "test_update_worker_size_stops.py": 325
   }
  },
  "newer": {

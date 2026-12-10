@@ -83,16 +83,17 @@ def test_a_volume_is_a_whole_number_of_gb_in_the_range_the_module_takes() -> Non
             worker_size.volume_gb(text)
 
 
-def test_the_size_is_the_flag_then_what_is_stored_then_the_machine_then_the_defaults() -> None:
+def test_the_size_is_the_flag_then_the_machine_then_what_is_stored_then_the_defaults() -> None:
     assert settle(Given(), None, {}) == ("t4g.large", 64)
     assert settle(Given(), None, HELD) == ("t4g.large", 64)
-    assert settle(Given(), stored("m7g.large", 100), HELD) == ("m7g.large", 100)
+    assert settle(Given(), stored("m7g.large", 100), {}) == ("m7g.large", 100)
+    assert settle(Given(), stored("m7g.large", 100), HELD) == ("t4g.large", 100)
     assert settle(Given(), stored(), {"instance_type": "t4g.xlarge", "volume_gb": 200}) == (
         "t4g.xlarge",
         200,
     )
     assert settle(Given("r7g.large", "150"), stored("m7g.large", 100), HELD) == ("r7g.large", 150)
-    assert settle(Given(volume_gb="100"), stored("m7g.large"), HELD) == ("m7g.large", 100)
+    assert settle(Given(volume_gb="100"), stored("m7g.large"), HELD) == ("t4g.large", 100)
 
 
 def test_a_volume_never_goes_below_the_stored_or_the_current_size() -> None:

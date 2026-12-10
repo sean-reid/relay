@@ -89,8 +89,8 @@ def validate(given: Given) -> None:
 
 
 def settle(given: Given, stored: Settings | None, held: Mapping[str, Any]) -> tuple[str, int]:
-    """The type and volume size to plan: the flag, else what the install stored, else what the
-    state holds of a machine that is there, else the defaults. A volume is never asked to be
+    """The type and volume size to plan: the flag, else what the state holds of a machine that
+    is there, else what the install stored, else the defaults. A volume is never asked to be
     smaller than the stored or current size."""
     current_gb = int(held.get("volume_gb") or 0)
     stored_gb = stored.worker_data_volume_gb if stored else 0
@@ -99,8 +99,8 @@ def settle(given: Given, stored: Settings | None, held: Mapping[str, Any]) -> tu
         kind = instance_type(given.instance_type)
     else:
         kind = (
-            (stored.worker_instance_type if stored else "")
-            or str(held.get("instance_type") or "")
+            str(held.get("instance_type") or "")
+            or (stored.worker_instance_type if stored else "")
             or INSTANCE_TYPE
         )
     if given.volume_gb is not None:
