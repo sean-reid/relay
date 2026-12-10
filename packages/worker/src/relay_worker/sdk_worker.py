@@ -12,9 +12,10 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from relay_controller.container import DockerSandbox
+from relay_controller.container import DockerSandbox, MemoryKilledError
 from relay_controller.environments import Sandboxes, sandbox_of
 from relay_controller.scripted import (
+    LimitLoweredError,
     ModelDeniedError,
     OutageError,
     ProviderRefusedError,
@@ -73,6 +74,10 @@ class RouteError(Exception):
 class AgentRunError(WorkerCrashError):
     """The agent's session ended in a way no result came out of. The result it wrote, and the
     commit made from it, raise their own errors."""
+
+
+class AgentLimitError(AgentRunError, LimitLoweredError):
+    """The agent's container was killed by a memory limit this machine had lowered."""
 
 
 class TimedOutError(AgentRunError):
@@ -395,6 +400,11 @@ class SdkWorker:
                     timeout_seconds=self._timeout,
                     log=Path(facts["log"]),
                 )
+            except MemoryKilledError as killed:
+                facts |= {"exit_status": killed.status, "timed_out": False}
+                if killed.lowered:
+                    raise AgentLimitError(str(killed)) from killed
+                raise AgentRunError(str(killed)) from killed
             finally:
                 with suppress(FileNotFoundError):
                     (out / TOKEN_FILE).unlink()
