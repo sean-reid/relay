@@ -484,6 +484,9 @@ class LeanContainers:
         except SandboxError as error:
             return Step(Ended.BROKEN, None, sandbox_failed_line(error))
         step = _ended(finished, plan.verify_seconds, "trusted build")
+        if step.ended is Ended.FAILED:
+            detail = f"the trusted build stopped with status {step.status}"
+            step = Step(Ended.BROKEN, step.status, detail)
         if step.ended is Ended.OUT_OF_MEMORY:
             step = _by_phase(step, False)
         if step.ended is Ended.TIMED_OUT:

@@ -303,6 +303,10 @@ TRUST_FAILURES: dict[str, tuple[Callable[[], FakeSandbox], CheckOutcome]] = {
     "exit 4": (lambda: _trust(Script(status=4)), INCONCLUSIVE),
     "timeout": (lambda: _trust(Script(status=None)), INCONCLUSIVE),
     "oom": (lambda: _trust(Script(status=137, oom=True)), ENV),
+    "exit 20": (lambda: _trust(Script(status=20)), ENV),
+    "exit 5": (lambda: _trust(Script(status=5)), ENV),
+    "exit 6": (lambda: _trust(Script(status=6)), ENV),
+    "exit 7": (lambda: _trust(Script(status=7)), ENV),
     "exit 1": (lambda: _trust(Script(status=1)), ENV),
     "refused": (lambda: _trust(Script(raises=RefusedError("a link"))), ENV),
     "sandbox": (lambda: _trust(Script(raises=SandboxError("died"))), ENV),
@@ -381,3 +385,20 @@ def test_a_leftover_tree_that_cannot_be_removed_ends_the_check_as_broken(
     assert export is None
     assert step.ended is Ended.BROKEN
     assert [call["step"] for call in sandbox.calls] == ["trust"]
+
+
+@pytest.mark.parametrize("status", range(256))
+def test_no_exit_status_of_the_trust_container_but_zero_passes_or_blames_the_candidate(
+    plan: Plan, tree: Path, trusted: Path, tmp_path: Path, status: int
+) -> None:
+    sandbox = _trust(Script(status=status, writes={"targets.json": b'[["t"]]'}))
+    prepared = _stage_candidate(plan, tree, tmp_path, Observed())
+    prepared.trusted = trusted
+    stopped = containers(sandbox)._trust(prepared, tmp_path / "log")
+    if status == 0:
+        assert stopped is None
+        assert prepared.compiled
+    else:
+        assert stopped is not None
+        assert stopped.ended in (Ended.BROKEN, Ended.TIMED_OUT)
+        assert not prepared.compiled
