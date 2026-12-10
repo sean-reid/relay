@@ -8,9 +8,10 @@ import pytest
 
 from relay_controller.container import DockerSandbox
 from relay_controller.container_start import Finished
-from relay_controller.crashes import crash_detail
+from relay_controller.crashes import LIMITED, crash_detail
 from relay_controller.environments import Sandboxes
 from relay_controller.sandbox_memory import GIB, MEMORY_KILLED, limit_for
+from relay_controller.scripted import LimitLoweredError
 from relay_controller.worker import Assignment
 from relay_worker import SdkWorker
 from relay_worker.sdk_worker import AgentRunError
@@ -34,6 +35,9 @@ class Killed(DockerSandbox):
 def work(make_worker: Callable[..., SdkWorker], assignment: Assignment, finished: Finished) -> str:
     with pytest.raises(AgentRunError) as caught:
         make_worker(Sandboxes(Killed(finished))).work(assignment)
+    assert isinstance(caught.value, LimitLoweredError) == (
+        finished.limit is not None and finished.limit.lowered
+    )
     return str(caught.value)
 
 
@@ -46,8 +50,8 @@ def test_an_attempt_the_lowered_limit_killed_says_which_limit_and_why(
         "because the machine has 8.0 GB"
     )
     assert "help" not in said
-    detail = crash_detail(AgentRunError(said))
-    assert detail.startswith("the worker crashed: ")
+    detail = crash_detail(LimitLoweredError(said))
+    assert detail.startswith(LIMITED)
 
 
 def test_an_attempt_a_limit_that_stands_killed_says_the_figure_and_not_a_bare_status(

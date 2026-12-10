@@ -19,6 +19,7 @@ from relay_controller.container import SetupError, SetupOutageError
 from relay_controller.crashes import (
     CRASHED,
     CUT_OFF,
+    LIMITED,
     REFUSED,
     crash_detail,
     crash_key,
@@ -26,9 +27,10 @@ from relay_controller.crashes import (
     quoted,
     stable,
 )
-from relay_controller.enduring import CRASHING_REASON, REPEATED_REASON
+from relay_controller.enduring import CRASHING_REASON, ENVIRONMENT_ERROR_LIMIT, REPEATED_REASON
 from relay_controller.local import _Session, carry
 from relay_controller.scripted import (
+    LimitLoweredError,
     OutageError,
     ProviderRefusedError,
     Script,
@@ -660,3 +662,45 @@ def test_records_with_the_wording_the_earlier_release_stored_are_classified_as_b
     assert passed_over(refusal)
     assert crash_key(docker) is not None
     assert not passed_over(docker)
+
+
+LOWERED_LINE = "limit lowered from 10.0 GB to 6.4 GB because the machine has 8.0 GB"
+
+
+def test_an_attempt_the_lowered_limit_keeps_killing_blocks_the_task_with_the_line_and_never_fails_it(
+    scene: Callable[..., Scene],
+) -> None:
+    killed = LimitLoweredError(f"the agent was killed by the memory limit: {LOWERED_LINE}")
+    run = scene(lambda n: killed)
+    for _ in range(ENVIRONMENT_ERROR_LIMIT - 1):
+        run.go()
+        assert run.task().state is TaskState.READY
+    run.go()
+    task = run.task()
+    assert (task.state, task.attempts) == (TaskState.BLOCKED, ENVIRONMENT_ERROR_LIMIT)
+    assert LOWERED_LINE in task.blocker
+    assert all(a.state is AttemptState.CRASHED for a in run.attempts())
+    assert all(a.detail.startswith(LIMITED) for a in run.attempts())
+    (question,) = [q for q in run.store.questions(run.run_id) if q.pending]
+    assert LOWERED_LINE in question.text
+    assert "help" not in question.text
+    assert run.heard.notices == [] or all(n.reason != REPEATED_REASON for n in run.heard.notices)
+
+
+def test_a_lowered_limit_kill_is_not_a_crash_the_task_is_failed_for() -> None:
+    attempt_detail = f"{LIMITED}the agent was killed by the memory limit: {LOWERED_LINE}"
+    assert not attempt_detail.startswith((CRASHED, REFUSED))
+    assert crash_detail(LimitLoweredError("x")).startswith(LIMITED)
+
+
+def test_an_attempt_a_limit_that_stands_killed_fails_the_task_after_three_like_any_crash(
+    scene: Callable[..., Scene],
+) -> None:
+    killed = WorkerCrashError("the agent was killed by the memory limit (2.0 GB)")
+    run = scene(lambda n: killed)
+    for _ in range(3):
+        run.go()
+    task = run.task()
+    assert (task.state, task.attempts) == (TaskState.FAILED, 3)
+    assert "the same failure ended the last 3 attempts" in task.blocker
+    assert "killed by the memory limit (2.0 GB)" in task.blocker
