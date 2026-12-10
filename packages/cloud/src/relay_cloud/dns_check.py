@@ -16,11 +16,10 @@ def canonical(name: str) -> str:
     return name.strip().rstrip(".").lower()
 
 
-def cname_of(
-    host: str, resolve: Resolve = socket.gethostbyname_ex, seconds: float = SECONDS
-) -> str | Unread:
-    """The name `host` resolves through: `host` itself when it has no CNAME, and "" when the name
-    does not exist. An Unread says the lookup did not finish."""
+def _ask(
+    host: str, resolve: Resolve, seconds: float
+) -> tuple[str, list[str], list[str]] | str | Unread:
+    """The resolver's answer, "" for a name that does not exist, or an Unread."""
     answer: dict[str, Any] = {}
 
     def look() -> None:
@@ -39,7 +38,31 @@ def cname_of(
         return ""
     if error is not None:
         return Unread(str(error) or type(error).__name__)
-    return canonical(answer["found"][0])
+    found: tuple[str, list[str], list[str]] = answer["found"]
+    return found
+
+
+def cname_of(
+    host: str,
+    target: str = "",
+    resolve: Resolve = socket.gethostbyname_ex,
+    seconds: float = SECONDS,
+) -> str | Unread:
+    """The name `host` resolves through: `host` itself when it has no CNAME, and "" when the name
+    does not exist. A host with no CNAME whose addresses are the target's (an alias record) reads
+    as the target. An Unread says the lookup did not finish."""
+    found = _ask(host, resolve, seconds)
+    if isinstance(found, (str, Unread)):
+        return found
+    name = canonical(found[0])
+    if name != canonical(host) or not target:
+        return name
+    there = _ask(target, resolve, seconds)
+    if isinstance(there, Unread):
+        return there
+    if isinstance(there, tuple) and set(found[2]) & set(there[2]):
+        return canonical(target)
+    return name
 
 
 def points_at(found: str | Unread | None, target: str) -> bool:

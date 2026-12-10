@@ -182,7 +182,39 @@ def test_the_lookup_reads_the_name_the_resolver_ends_at() -> None:
         seen.append(host)
         return (TARGET + ".", [], ["192.0.2.1"])
 
-    assert dns_check.cname_of(HOST, resolver) == TARGET
+    assert dns_check.cname_of(HOST, resolve=resolver) == TARGET
+    assert seen == [HOST]
+
+
+def addresses(table: dict[str, list[str]]) -> Any:
+    def resolver(host: str) -> tuple[str, list[str], list[str]]:
+        return (host, [], table[host])
+
+    return resolver
+
+
+def test_an_alias_record_to_the_distribution_reads_as_pointing_at_it() -> None:
+    same = addresses({HOST: ["192.0.2.1", "192.0.2.2"], TARGET: ["192.0.2.2", "192.0.2.3"]})
+    found = dns_check.cname_of(HOST, TARGET, resolve=same)
+    assert dns_check.points_at(found, TARGET)
+    assert "in place" in record_text(found)[1]
+
+
+def test_an_address_record_elsewhere_is_still_checked() -> None:
+    other = addresses({HOST: ["198.51.100.1"], TARGET: ["192.0.2.2"]})
+    found = dns_check.cname_of(HOST, TARGET, resolve=other)
+    assert found == HOST
+    assert f"{HOST} has no CNAME" in record_text(found)[1]
+
+
+def test_the_target_is_only_resolved_for_a_name_with_no_cname() -> None:
+    seen: list[str] = []
+
+    def resolver(host: str) -> tuple[str, list[str], list[str]]:
+        seen.append(host)
+        return (TARGET, [], ["192.0.2.1"])
+
+    assert dns_check.cname_of(HOST, TARGET, resolve=resolver) == TARGET
     assert seen == [HOST]
 
 
@@ -190,7 +222,7 @@ def test_a_name_the_resolver_does_not_know_is_empty() -> None:
     def resolver(host: str) -> tuple[str, list[str], list[str]]:
         raise socket.gaierror(socket.EAI_NONAME, "not known")
 
-    assert dns_check.cname_of(HOST, resolver) == ""
+    assert dns_check.cname_of(HOST, resolve=resolver) == ""
 
 
 def test_a_resolver_that_fails_or_hangs_is_unread() -> None:
@@ -201,8 +233,8 @@ def test_a_resolver_that_fails_or_hangs_is_unread() -> None:
         threading.Event().wait(5)
         return (TARGET, [], [])
 
-    assert isinstance(dns_check.cname_of(HOST, broken), Unread)
-    hung = dns_check.cname_of(HOST, slow, seconds=0.05)
+    assert isinstance(dns_check.cname_of(HOST, resolve=broken), Unread)
+    hung = dns_check.cname_of(HOST, resolve=slow, seconds=0.05)
     assert isinstance(hung, Unread)
     assert "longer than 0.05 seconds" in hung.why
 
@@ -244,7 +276,8 @@ def test_status_asks_dns_only_for_a_live_host_name_with_a_record_to_name(
 ) -> None:
     asked: list[str] = []
 
-    def ask(host: str) -> str:
+    def ask(host: str, target: str) -> str:
+        assert target == TARGET
         asked.append(host)
         return TARGET
 

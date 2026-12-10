@@ -76,7 +76,7 @@ def _cname_found(
         return None
     if stand_in is not None:
         return Unread("no lookups are made under a stand-in")
-    return dns_check.cname_of(stored.dashboard_domain)
+    return dns_check.cname_of(stored.dashboard_domain, cname)
 
 
 def _facts(
