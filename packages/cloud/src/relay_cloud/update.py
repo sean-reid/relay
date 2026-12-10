@@ -13,6 +13,7 @@ from relay_cloud import (
     build,
     checkout,
     commits,
+    domain_step,
     finish_outputs,
     identity,
     install,
@@ -107,7 +108,7 @@ def _of_state(seen: install.Install, connection: Connection, ssm: Any, head: str
         None,
         False,
         stored.dashboard_domain,
-        stored.dashboard_domain_live,
+        domain_step.is_live(stored, seen.state),
     )
 
 
@@ -771,7 +772,11 @@ def _update(
                 settings.write(
                     connection.client("s3"),
                     run.bucket,
-                    replace(seen.settings, worker_release=head),
+                    replace(
+                        seen.settings,
+                        worker_release=head,
+                        dashboard_domain_live=basis.dashboard_domain_live,
+                    ),
                 )
             recorded = head
         _stop(run, "settings")

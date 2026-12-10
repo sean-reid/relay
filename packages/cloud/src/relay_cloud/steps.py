@@ -107,6 +107,8 @@ def _apply_platform(
     replace_key: bool,
     previewed: Plan,
     left: list[str],
+    *,
+    apply_anyway: bool = False,
 ) -> dict[str, Any]:
     package, broker = packages
     stack_owner.claim(s3, run.bucket, run.account, stack_owner.UP, "up")
@@ -117,6 +119,7 @@ def _apply_platform(
     )
     _stop(run, "packages")
     worker = run.worker
+    before = settings.read(s3, run.bucket, run.account)
     stored = settings.Settings(
         account=run.account,
         region=run.region,
@@ -127,9 +130,13 @@ def _apply_platform(
         worker_release=worker.release if worker else "",
         worker_zone=worker.zone if worker else "",
         dashboard_domain=run.dashboard_domain,
-        dashboard_domain_live=run.dashboard_domain_live,
+        dashboard_domain_live=bool(
+            before
+            and before.dashboard_domain == run.dashboard_domain
+            and before.dashboard_domain_live
+        ),
     )
-    if settings.read(s3, run.bucket, run.account) != stored:
+    if before != stored:
         settings.write(s3, run.bucket, stored)
     _stop(run, "settings")
     worker_step.store_key(run, secret, replace=replace_key)
@@ -154,7 +161,7 @@ def _apply_platform(
         cleared=left,
         replaceable=domain_step.replaceable(run),
     )
-    if not previewed.empty:
+    if not previewed.empty or apply_anyway:
         say("Applying the plan.")
         runner.apply(out, what="applying the plan")
     run.layout.harden()
@@ -466,8 +473,14 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     )
     if late and not chosen.kept:
         raise commits.refuse_adding_a_worker(late, chosen.head)
+    given_up = domain_step.stale_certificate(run, platform_state)
     only_dashboard = (
-        bool(extra) and platform_plan.empty and bucket_idle and not unfinished and secret is None
+        bool(extra)
+        and platform_plan.empty
+        and bucket_idle
+        and not unfinished
+        and secret is None
+        and given_up is None
     )
     rest_quiet = bool(
         platform_plan.empty
@@ -475,6 +488,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         and extra
         and not (puts or missing or stale or unfinished or api_stale or secret)
         and not domain_step.pending(run)
+        and given_up is None
     )
     if rest_quiet and moves_only:
         say(
@@ -580,18 +594,26 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
             record_warning = (
                 f"{error} The install itself is done. Run `uv run relay-cloud update` to record it."
             )
-    given_up = domain_step.stale_certificate(run, platform_state)
     outputs = (
         extra.outputs
         if only_dashboard and extra
         else _apply_platform(
-            run, s3, (package, broker), secret, mode == KEY_REPLACE, platform_plan, left
+            run,
+            s3,
+            (package, broker),
+            secret,
+            mode == KEY_REPLACE,
+            platform_plan,
+            left,
+            apply_anyway=given_up is not None,
         )
     )
     _clear_marker(s3, name, who.account, cancelled)
     domain_step.drop_stale(run, given_up, outputs)
-    if domain_step.pending(run):
-        outputs = domain_step.prepare_certificate(run, s3, (package, broker), outputs)
+    if run.dashboard_domain_live and not (stored and stored.dashboard_domain_live):
+        recorded = settings.read(s3, name, who.account)
+        if recorded is not None:
+            settings.write(s3, name, replace(recorded, dashboard_domain_live=True))
     unpublished: CloudError | None = None
     try:
         worker_step.put_settings_live(run, outputs)
@@ -601,6 +623,8 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     new_login = _finish_login(run, outputs)
     _deploy_dashboard(run, outputs, dist)
     _save_env(run, outputs)
+    if domain_step.pending(run):
+        outputs = domain_step.prepare_certificate(run, s3, (package, broker), outputs)
     app = github_step.run_step(run, options.app)
     went_live = app.stop is None and domain_step.pending(run)
     if went_live:

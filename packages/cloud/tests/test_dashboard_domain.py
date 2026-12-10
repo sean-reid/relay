@@ -662,3 +662,70 @@ def test_a_status_read_that_fails_says_to_run_again(monkeypatch: pytest.MonkeyPa
         CloudError, match=r"ThrottlingException when I read the certificate[.] Run me"
     ):
         domain_step.read_status(Connection("stand-in", "us-west-2"), "arn")
+
+
+def test_a_live_platform_is_live_whatever_the_settings_say() -> None:
+    both = state_with("aws_acm_certificate", "aws_acm_certificate_validation")
+    only = state_with("aws_acm_certificate")
+    assert domain_step.is_live(waiting_for(), both)
+    assert not domain_step.is_live(waiting_for(), only)
+    assert not domain_step.is_live(waiting_for(), None)
+    live = Settings(**{**waiting_for().__dict__, "dashboard_domain_live": True})
+    assert domain_step.is_live(live, None)
+    assert not domain_step.is_live(STORED, both)
+    assert not domain_step.is_live(None, both)
+
+
+def state_naming(arn: str, *kinds: str) -> str:
+    document = json.loads(state_with(*kinds))
+    document["outputs"] = {"dashboard_certificate_arn": {"value": arn}}
+    return json.dumps(document)
+
+
+def gave_up(arn: str, status: str) -> None:
+    from moto.acm.models import acm_backends
+
+    acm_backends[ACCOUNT]["us-east-1"]._certificates[arn].status = status
+
+
+def test_the_old_certificate_is_found_whether_or_not_a_name_is_pending(
+    aws: None, tmp_path: Path
+) -> None:
+    arn = certificate()
+    run = a_run(tmp_path, "", False)
+    state = state_naming(arn, "aws_acm_certificate")
+    assert domain_step.stale_certificate(run, state) is None
+    gave_up(arn, "VALIDATION_TIMED_OUT")
+    assert domain_step.stale_certificate(run, state) == (arn, "VALIDATION_TIMED_OUT")
+    assert domain_step.stale_certificate(run, None) is None
+    live = state_naming(arn, "aws_acm_certificate", "aws_acm_certificate_validation")
+    assert domain_step.stale_certificate(run, live) is None
+    gone = state_naming(arn + "-gone", "aws_acm_certificate")
+    assert domain_step.stale_certificate(run, gone) == (arn + "-gone", None)
+
+
+def test_the_old_certificate_goes_when_the_outputs_name_none_or_another(
+    aws: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arn = certificate()
+    run = a_run(tmp_path, "", False)
+    acm = boto3.client("acm", region_name="us-east-1")
+    domain_step.drop_stale(run, (arn, "FAILED"), {"dashboard_certificate_arn": {"value": arn}})
+    assert acm.describe_certificate(CertificateArn=arn)
+    domain_step.drop_stale(run, (arn, "FAILED"), {"dashboard_certificate_arn": {"value": ""}})
+    assert f"Deleted the old certificate {arn}" in capsys.readouterr().out
+    with pytest.raises(ClientError):
+        acm.describe_certificate(CertificateArn=arn)
+
+
+def test_an_old_certificate_that_could_not_be_read_is_named_when_it_is_left(
+    aws: None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arn = certificate()
+    run = a_run(tmp_path, "", False)
+    domain_step.drop_stale(run, (arn, None), {"dashboard_certificate_arn": {"value": ""}})
+    said = capsys.readouterr().out
+    assert arn in said
+    assert "I left it" in said
+    acm = boto3.client("acm", region_name="us-east-1")
+    assert acm.describe_certificate(CertificateArn=arn)

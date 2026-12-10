@@ -223,6 +223,14 @@ class Moto:
         """Answer every call of service:Action as a profile that may not make it."""
         (self.control / f"deny-{action}").touch()
 
+    def deny_settings_write(self) -> None:
+        """Answer every write of the install's settings object, and no other S3 call, as a
+        profile that may not make it."""
+        (self.control / "deny-settings-write").touch()
+
+    def allow_settings_write(self) -> None:
+        (self.control / "deny-settings-write").unlink(missing_ok=True)
+
     def allow(self, action: str) -> None:
         (self.control / f"deny-{action}").unlink(missing_ok=True)
 

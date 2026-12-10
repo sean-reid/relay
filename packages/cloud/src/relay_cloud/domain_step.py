@@ -45,6 +45,14 @@ def applied_live(state: str | None) -> bool:
     return found.one("aws_acm_certificate_validation", "dashboard") is not None
 
 
+def is_live(stored: Settings | None, state: str | None) -> bool:
+    """Whether the dashboard is served on its host name: the settings say so, or the platform
+    state shows an apply that made it so."""
+    return bool(
+        stored and stored.dashboard_domain and (stored.dashboard_domain_live or applied_live(state))
+    )
+
+
 def settle(
     given: str | None,
     stored: Settings | None,
@@ -55,7 +63,7 @@ def settle(
     the question on a first install at a terminal. Until the name is live it can be changed or
     removed, since nothing serves it."""
     kept = stored.dashboard_domain if stored else ""
-    live = bool(kept and stored and (stored.dashboard_domain_live or applied_live(state)))
+    live = is_live(stored, state)
     if given is None and (stored is not None or not prompts.interactive()):
         wanted = kept
     else:
@@ -216,37 +224,51 @@ def read_status(connection: Connection, arn: str) -> str:
         raise CloudError(str(error).replace(" I will try again.", " Run me again.")) from None
 
 
-def stale_certificate(run: Run, state: str | None) -> str | None:
-    """The certificate the state records when ACM has given up on it. The AWS provider drops such
-    a certificate from the state on the next plan and makes another, which leaves this one in the
-    account."""
-    if not pending(run) or state is None:
+def stale_certificate(run: Run, state: str | None) -> tuple[str, str | None] | None:
+    """The certificate the state records, with its status when ACM has given up on it, or None
+    for its status when it can't be read. The AWS provider drops a certificate ACM gave up on from
+    the state on the next plan, which leaves it in the account, whether the plan makes another or
+    the host name is removed. A certificate that is serving is not one."""
+    if state is None or applied_live(state):
         return None
     try:
         arn = parse(state).output("dashboard_certificate_arn")
-        if isinstance(arn, str) and arn and read_status(run.connection, arn) in GIVEN_UP:
-            return arn
     except CloudError:
         return None
-    return None
+    if not isinstance(arn, str) or not arn:
+        return None
+    try:
+        status = read_status(run.connection, arn)
+    except CloudError:
+        return arn, None
+    return (arn, status) if status in GIVEN_UP else None
 
 
-def drop_stale(run: Run, stale: str | None, outputs: Mapping[str, Any]) -> None:
-    """Deletes the certificate ACM gave up on once another has taken its place."""
-    if stale is None or _output(outputs, "dashboard_certificate_arn") == stale:
+def drop_stale(run: Run, stale: tuple[str, str | None] | None, outputs: Mapping[str, Any]) -> None:
+    """Deletes the certificate ACM gave up on once the outputs name another or none."""
+    if stale is None or _output(outputs, "dashboard_certificate_arn") == stale[0]:
+        return
+    arn, status = stale
+    if status is None:
+        say(
+            f"I couldn't read the status of the old certificate {arn}, so if it is still in ACM "
+            f"in {CERTIFICATE_REGION} I left it. It costs nothing."
+        )
         return
     acm = replace(run.connection, region=CERTIFICATE_REGION).client("acm")
     try:
-        acm.delete_certificate(CertificateArn=stale)
+        acm.delete_certificate(CertificateArn=arn)
     except ClientError as error:
         code = str(error.response.get("Error", {}).get("Code"))
         if code != "ResourceNotFoundException":
-            say(f"I couldn't delete the old certificate {stale} ({code}). It costs nothing.")
+            say(
+                f"I couldn't delete the old certificate {arn} ({code}), so I left it. It costs nothing."
+            )
         return
     except BotoCoreError:
-        say(f"I couldn't delete the old certificate {stale}. It costs nothing.")
+        say(f"I couldn't delete the old certificate {arn}, so I left it. It costs nothing.")
         return
-    say(f"Deleted the old certificate {stale}, which ACM gave up on.")
+    say(f"Deleted the old certificate {arn}, which ACM gave up on.")
 
 
 def certificate_address(state: str | None) -> str:

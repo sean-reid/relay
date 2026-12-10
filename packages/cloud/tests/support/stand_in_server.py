@@ -727,6 +727,12 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
         _record(environ, action)
     if action and os.path.exists(os.path.join(CONTROL or "", f"deny-{action}")):
         return _denied(action, environ, respond)
+    if (
+        environ.get("REQUEST_METHOD") == "PUT"
+        and environ.get("PATH_INFO", "").endswith("/settings/platform.json")
+        and os.path.exists(os.path.join(CONTROL or "", "deny-settings-write"))
+    ):
+        return _denied("s3:PutObject", environ, respond)
     if (failed := _unreadable(environ, respond)) is not None:
         return failed
     if action and os.path.exists(os.path.join(CONTROL or "", f"invalid-{action}")):
