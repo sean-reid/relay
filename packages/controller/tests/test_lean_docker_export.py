@@ -22,7 +22,12 @@ SMALL_TAG = f"relay-lean-limit-test:{SMALL_LIMIT}"
 
 
 def records(
-    runner: ContainerRunner, tmp_path: Path, text: str, trusted: Path, seconds: int
+    runner: ContainerRunner,
+    tmp_path: Path,
+    text: str,
+    trusted: Path,
+    seconds: int,
+    theorem: str = "even_add_even",
 ) -> list[tuple[CheckOutcome, str, str]]:
     tree = tmp_path / "tree"
     (tree / PROOF_FILE).parent.mkdir(parents=True)
@@ -38,7 +43,7 @@ def records(
                 ),
             }
         )
-        for item in fixture_checks()
+        for item in fixture_checks(theorem=theorem)
     ]
     held = {"proof-statement": {"trusted/EvenAdd.lean": trusted}}
     found = run_all_checks(checks, tree, "c" * 40, tmp_path / "run", "evidence", runner, held)
@@ -92,7 +97,14 @@ def test_a_proof_whose_export_is_over_the_old_limit_is_accepted(
 ) -> None:
     text = (CANDIDATES / "commutator_nilpotent.lean").read_text(encoding="utf-8")
     trusted = CANDIDATES / "commutator_nilpotent_trusted.lean"
-    found = records(full, tmp_path, text, trusted, seconds=3600)
+    found = records(
+        full,
+        tmp_path,
+        text,
+        trusted,
+        seconds=3600,
+        theorem="isNilpotent_of_mul_sub_mul_eq_self",
+    )
     assert [(outcome, detail) for outcome, detail, _ in found] == [(CheckOutcome.PASSED, "")] * 4
     size = re.search(r"relay-time export-candidate .* size (\d+)", found[0][2])
     count = re.search(r"relay-time parse-candidate .* records (\d+)", found[1][2])

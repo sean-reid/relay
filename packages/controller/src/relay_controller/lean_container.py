@@ -17,6 +17,7 @@ from relay_controller.container_start import Finished
 from relay_controller.lean_digest import (
     LISTING,
     PROOF,
+    THEOREM,
     TRUSTED,
     Observed,
     candidate_name,
@@ -25,12 +26,14 @@ from relay_controller.lean_digest import (
 )
 from relay_controller.lean_steps import (
     EXIT_BUDGET_SPENT,
+    EXIT_CHECKER_KILLED,
     EXIT_COMPILE_FAILED,
     EXIT_EXPORT_FAILED,
     EXIT_EXPORT_TOO_LARGE,
     EXIT_TRUSTED_UNUSABLE,
     MAX_EXPORT_BYTES,
     PHASE_LINE,
+    UNKNOWN_THEOREM_CHECK,
     Ended,
     Plan,
     Step,
@@ -45,6 +48,9 @@ DRIVER = ["python3", "-I", "/opt/relay-lean/driver.py"]
 ENVIRONMENT = {"LANG": "C.UTF-8"}
 EXPORT = "proof.export"
 MAX_PROOF_BYTES = 1 << 20
+_OTHER_THEOREM = (
+    "the verifier found the theorem {theorem}, which is not the one the challenge names"
+)
 EXPORT_LOG = "export.log"
 MESSAGE_PREFIX = "  | "
 MAX_EXPORT_LOG_BYTES = 4096
@@ -110,6 +116,19 @@ def _trusted_inputs(plan: Plan, root: Path, observed: Observed | None = None) ->
     }
 
 
+def _theorem_input(plan: Plan, root: Path, observed: Observed | None = None) -> dict[str, Path]:
+    """The file that names the theorem the verify container must find among the targets.
+    Nothing when the challenge names none."""
+    theorem = plan.challenge.theorem
+    if theorem is None:
+        return {}
+    path = root / THEOREM
+    path.write_text(theorem, encoding="utf-8")
+    if observed is not None:
+        observed.stage(THEOREM, path, theorem.encode("utf-8"), "theorem")
+    return {THEOREM: path}
+
+
 def _candidate_inputs(
     plan: Plan, tree: Path, root: Path, observed: Observed | None = None
 ) -> tuple[dict[str, Path], str | None]:
@@ -152,6 +171,8 @@ def _ended(finished: Finished, seconds: int, what: str) -> Step:
         return Step(Ended.PASSED, 0)
     if status == EXIT_TRUSTED_UNUSABLE:
         return Step(Ended.BROKEN, status, "the trusted file is not usable")
+    if status == EXIT_CHECKER_KILLED:
+        return Step(Ended.BROKEN, status, "the proof checker was killed by the machine")
     if status in (EXIT_COMPILE_FAILED, EXIT_EXPORT_FAILED, EXIT_EXPORT_TOO_LARGE):
         return Step(Ended.FAILED, status)
     return Step(Ended.BROKEN, status, f"the {what} stopped with status {status}")
@@ -258,6 +279,7 @@ def _verify_files(prepared: Prepared, export: Path, observed: Observed | None) -
         EXPORT: export,
         TRUSTED: prepared.trusted,
         **_trusted_inputs(prepared.plan, prepared.root, observed),
+        **_theorem_input(prepared.plan, prepared.root, observed),
     }
 
 
@@ -485,5 +507,14 @@ class LeanContainers:
         if written.stat().st_size > MAX_VERDICT_BYTES:
             return step, None
         with contextlib.suppress(UnicodeDecodeError):
-            return step, parse_verdict(written.read_text(encoding="utf-8"))
+            text = written.read_text(encoding="utf-8")
+            asked = plan.challenge.theorem is not None
+            found = parse_verdict(text, asked)
+            if found is None and asked and parse_verdict(text) is not None:
+                return Step(step.ended, step.status, UNKNOWN_THEOREM_CHECK), None
+            if found is not None and asked and found.get("theorem") != plan.challenge.theorem:
+                return Step(
+                    step.ended, step.status, _OTHER_THEOREM.format(theorem=found["theorem"])
+                ), None
+            return step, found
         return step, None

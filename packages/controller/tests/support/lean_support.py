@@ -45,11 +45,17 @@ def candidate(name: str) -> str:
     return (CANDIDATES / f"{name}.lean").read_text(encoding="utf-8")
 
 
-def fixture_checks(build_seconds: int | None = None) -> list[CheckDefinition]:
-    """The four Lean checks of the fixture handoff, with the build time optionally replaced."""
+def fixture_checks(build_seconds: int | None = None, **challenge: Any) -> list[CheckDefinition]:
+    """The four Lean checks of the fixture handoff, with the build time optionally replaced and
+    the fields of `challenge` set on its challenge check, or dropped when None."""
     checks = json.loads((HANDOFF / "acceptance.json").read_text(encoding="utf-8"))["checks"]
     if build_seconds is not None:
         checks[0]["timeout_seconds"] = build_seconds
+    for item in checks:
+        if item["adapter"] == "lean_challenge":
+            item.update({key: value for key, value in challenge.items() if value is not None})
+            for key in [key for key, value in challenge.items() if value is None]:
+                item.pop(key, None)
     return [CheckDefinition.model_validate(item) for item in checks]
 
 

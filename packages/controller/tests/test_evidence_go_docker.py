@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from evidence_support import noted
+from evidence_support import noted, refused
 from go_handoff import ASSERTION_STUB, SPEC, go_repo
 from go_support import GO, HELD_OUT, toy_tree
 from go_support import go_box as go_box
@@ -23,6 +23,23 @@ from repo_fixture import Repo
 pytestmark = pytest.mark.docker
 
 UNIT = ("go", "test", "-count=1", "./...")
+TESTS_PROTECTED = ["**/*_test.go"]
+SKIPPING_MAIN = """package skipping
+
+import (
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) {
+	if os.Getenv("NEEDS_A_DATABASE") == "" {
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func TestNeedsIt(t *testing.T) { t.Fatal("not reached") }
+"""
 EXITS = 'package early\n\nimport "os"\n\nfunc init() { os.Exit(0) }\n\nfunc F() int { return 1 }\n'
 NEVER = (
     'package early\n\nimport "testing"\n\nfunc TestNever(t *testing.T) { t.Fatal("not reached") }\n'
@@ -130,18 +147,58 @@ def record(
     return found, tmp_path / "run" / found.output
 
 
-def test_a_package_init_that_exits_0_passes_and_the_stored_log_says_its_report_is_incomplete(
+def test_a_package_init_that_exits_0_fails_the_check_when_the_test_files_are_protected(
+    go_box: DockerSandbox, tmp_path: Path
+) -> None:
+    tree = toy_tree(tmp_path / "tree")
+    add(tree, "early", {"early.go": EXITS, "early_test.go": NEVER})
+    found, log = record(go_box, tree, tmp_path / "a", *UNIT, protected_paths=TESTS_PROTECTED)
+    assert found.outcome is CheckOutcome.FAILED
+    assert found.exit_status == 0
+    assert found.argv == UNIT
+    assert found.detail == (
+        "check unit failed: its test report is incomplete, go test reported ok for 3 packages "
+        "and its output shows PASS 2 times; code it runs may have exited 0 before the tests did"
+    )
+    assert "--- FAIL" not in log.read_text()
+    assert refused(log)
+    assert noted(log) == "go test reported ok for 3 packages and its output shows PASS 2 times"
+
+
+def test_the_same_exit_only_warns_when_the_task_may_write_test_files(
     go_box: DockerSandbox, tmp_path: Path
 ) -> None:
     tree = toy_tree(tmp_path / "tree")
     add(tree, "early", {"early.go": EXITS, "early_test.go": NEVER})
     found, log = record(go_box, tree, tmp_path / "a", *UNIT)
     assert found.outcome is CheckOutcome.PASSED
-    assert found.exit_status == 0
     assert found.detail == ""
-    assert found.argv == UNIT
-    assert "FAIL" not in log.read_text()
+    assert not refused(log)
     assert noted(log) == "go test reported ok for 3 packages and its output shows PASS 2 times"
+
+
+def test_a_test_main_that_skips_its_package_in_a_file_the_task_may_write_passes_with_the_warning(
+    go_box: DockerSandbox, tmp_path: Path
+) -> None:
+    tree = toy_tree(tmp_path / "tree")
+    add(tree, "skipping", {"skipping.go": "package skipping\n", "main_test.go": SKIPPING_MAIN})
+    found, log = record(go_box, tree, tmp_path / "a", *UNIT)
+    assert found.outcome is CheckOutcome.PASSED
+    assert found.detail == ""
+    assert not refused(log)
+    note = noted(log)
+    assert note is not None
+    assert "has a TestMain in a file the task may write, which can leave early" in note
+
+
+def test_a_test_main_that_skips_its_package_in_a_protected_file_has_no_note(
+    go_box: DockerSandbox, tmp_path: Path
+) -> None:
+    tree = toy_tree(tmp_path / "tree")
+    add(tree, "skipping", {"skipping.go": "package skipping\n", "main_test.go": SKIPPING_MAIN})
+    found, log = record(go_box, tree, tmp_path / "a", *UNIT, protected_paths=TESTS_PROTECTED)
+    assert found.outcome is CheckOutcome.PASSED
+    assert noted(log) is None
 
 
 def test_the_same_exit_is_found_when_the_check_already_passes_v(
@@ -149,13 +206,23 @@ def test_the_same_exit_is_found_when_the_check_already_passes_v(
 ) -> None:
     tree = toy_tree(tmp_path / "tree")
     add(tree, "early", {"early.go": EXITS, "early_test.go": NEVER})
-    found, log = record(go_box, tree, tmp_path / "a", "go", "test", "-v", "-count=1", "./...")
-    assert found.outcome is CheckOutcome.PASSED
+    found, log = record(
+        go_box,
+        tree,
+        tmp_path / "a",
+        "go",
+        "test",
+        "-v",
+        "-count=1",
+        "./...",
+        protected_paths=TESTS_PROTECTED,
+    )
+    assert found.outcome is CheckOutcome.FAILED
     assert "=== RUN" in log.read_text()
-    assert noted(log) is not None
+    assert refused(log)
 
 
-def test_the_exit_is_found_in_a_held_out_check_whose_files_are_laid_over_both_runs(
+def test_the_exit_fails_a_held_out_check_whose_files_are_laid_over_both_runs(
     go_box: DockerSandbox, tmp_path: Path
 ) -> None:
     tree = toy_tree(tmp_path / "tree")
@@ -170,9 +237,12 @@ def test_the_exit_is_found_in_a_held_out_check_whose_files_are_laid_over_both_ru
         "./holdout",
         held_out="heldout/held",
         feedback_pattern=r"^--- FAIL: Test\w+",
+        protected_paths=TESTS_PROTECTED,
     )
-    assert found.outcome is CheckOutcome.PASSED
-    assert found.detail == ""
+    assert found.outcome is CheckOutcome.FAILED
+    assert found.detail == (
+        "held-out check unit failed: the test process exited 0 without a complete test report"
+    )
     assert noted(log) == "go test reported ok for 1 package and its output shows PASS 0 times"
     assert not (tree / "holdout").exists()
 
@@ -180,7 +250,13 @@ def test_the_exit_is_found_in_a_held_out_check_whose_files_are_laid_over_both_ru
 def test_an_honest_run_over_several_packages_has_no_note(
     go_box: DockerSandbox, tmp_path: Path
 ) -> None:
-    found, log = record(go_box, honest_tree(tmp_path / "tree"), tmp_path / "a", *UNIT)
+    found, log = record(
+        go_box,
+        honest_tree(tmp_path / "tree"),
+        tmp_path / "a",
+        *UNIT,
+        protected_paths=TESTS_PROTECTED,
+    )
     assert found.outcome is CheckOutcome.PASSED
     assert noted(log) is None
     text = log.read_text()
@@ -202,7 +278,13 @@ def test_an_honest_run_over_several_packages_has_no_note(
 def test_honest_runs_with_other_options_have_no_note(
     go_box: DockerSandbox, tmp_path: Path, argv: tuple[str, ...]
 ) -> None:
-    found, log = record(go_box, honest_tree(tmp_path / "tree"), tmp_path / "a", *argv)
+    found, log = record(
+        go_box,
+        honest_tree(tmp_path / "tree"),
+        tmp_path / "a",
+        *argv,
+        protected_paths=TESTS_PROTECTED,
+    )
     assert found.outcome is CheckOutcome.PASSED
     assert noted(log) is None
 
@@ -211,7 +293,9 @@ def test_an_honest_regression_guard_and_a_listing_have_no_note(
     go_box: DockerSandbox, tmp_path: Path
 ) -> None:
     tree = honest_tree(tmp_path / "tree")
-    guard, log = record(go_box, tree, tmp_path / "a", *UNIT, regression_guard=True)
+    guard, log = record(
+        go_box, tree, tmp_path / "a", *UNIT, regression_guard=True, protected_paths=TESTS_PROTECTED
+    )
     assert guard.outcome is CheckOutcome.PASSED
     assert noted(log) is None
     listed, other = record(go_box, tree, tmp_path / "b", "go", "test", "-list", ".", "./...")
@@ -224,13 +308,13 @@ def test_known_limit_a_program_that_prints_pass_and_exits_0_is_not_caught(
 ) -> None:
     tree = toy_tree(tmp_path / "tree")
     add(tree, "forged", {"forged.go": FORGES, "forged_test.go": NEVER_FORGED})
-    found, log = record(go_box, tree, tmp_path / "a", *UNIT)
+    found, log = record(go_box, tree, tmp_path / "a", *UNIT, protected_paths=TESTS_PROTECTED)
     assert found.outcome is CheckOutcome.PASSED
     assert "--- FAIL" not in log.read_text()
     assert noted(log) is None
 
 
-def test_prove_shows_a_guard_that_passes_without_a_complete_report(
+def test_prove_shows_a_guard_that_fails_for_want_of_a_complete_report(
     go_box: DockerSandbox, repo: Repo, tmp_path: Path
 ) -> None:
     guard = {
@@ -252,11 +336,12 @@ def test_prove_shows_a_guard_that_passes_without_a_complete_report(
     _, handoff = handoff_of(tmp_path / "handoff", base, written)
     report = prove(handoff, tmp_path / "scratch", ContainerRunner(go_box))
     lines = {line.check: line for line in report.lines}
-    assert lines["guard"].classification.value == "passes"
-    assert lines["guard"].evidence == (
-        "go test reported ok for 1 package and its output shows PASS 0 times"
+    assert lines["guard"].classification.value == "wrong_reason"
+    assert lines["guard"].caution is not None
+    assert "go test reported ok for 1 package and its output shows PASS 0 times" in (
+        lines["guard"].caution
     )
-    assert lines["unit"].evidence is None
+    assert lines["unit"].caution is None
     table = as_table(report)
-    assert "passes*" in table
-    assert "evidence: guard: its test report is incomplete" in table
+    assert "wrong_reason" in table
+    assert "* guard: check guard failed: its test report is incomplete" in table

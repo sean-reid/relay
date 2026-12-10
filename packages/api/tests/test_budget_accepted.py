@@ -2,13 +2,14 @@
 attempts that can still change, and the same number as reading every attempt's record."""
 
 import json
+import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import httpx2
 import pytest
-from digest_support import both, stored
+from digest_support import both, s3_of, stored
 from idp_fixture import FakeIdp
 from perf_seed import DAMAGED_RUNS, last_month, seed
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -185,7 +186,7 @@ def test_the_store_calls_do_not_grow_with_the_runs(cloud: Backend, idp: FakeIdp)
     many = calls_of(cloud, idp, 45, start=5)
     print(f"\n5 runs: {few['ddb_calls']} DynamoDB calls; 50 runs: {many['ddb_calls']}")
     orphans = sum(5 <= position < 50 for position in DAMAGED_RUNS)
-    assert few["ddb_calls"] <= 4
+    assert few["ddb_calls"] == 2
     assert many["ddb_calls"] == few["ddb_calls"]
     assert many["s3_calls"] == few["s3_calls"] + 2 * orphans
 
@@ -245,19 +246,19 @@ def test_the_first_request_after_a_release_costs_at_most_twice_what_it_did_befor
         ) as old,
     ):
         for _ in range(8):
-            if timed(lines, url, idp)["ddb_calls"] <= 4:
+            if timed(lines, url, idp)["ddb_calls"] == 2:
                 break
         unflag(cloud)
         first = timed(lines, url, idp)
         later = [first["ddb_calls"]]
         for _ in range(8):
             later.append(timed(lines, url, idp)["ddb_calls"])
-            if later[-1] <= 4:
+            if later[-1] == 2:
                 break
         before = timed(lines, old, idp)
     print(f"\nafter a release: {later}; before: {before['ddb_calls']}")
     assert first["ddb_calls"] <= 2 * before["ddb_calls"]
-    assert later[-1] <= 4
+    assert later[-1] == 2
     assert runs_with_flags(cloud) == {run for at, run in enumerate(runs) if not last_month(at)}
 
 
@@ -404,7 +405,7 @@ def test_a_chunk_another_request_wrote_meanwhile_is_not_overwritten(
         if item["sk"]["S"] == key and not writes:
             writes.append(key)
             if by_save:
-                digests.save(run, [text], set())
+                digests.save(run, [text], set(), threading.Event())
             else:
                 put_item(cloud, key, text)
         return made
@@ -473,3 +474,27 @@ def test_an_unreadable_digest_costs_no_more_calls_than_reading_every_attempt(
         before = timed(lines, old, idp)
     print(f"\nunreadable digest: {digested['ddb_calls']} calls; before: {before['ddb_calls']}")
     assert digested["ddb_calls"] <= before["ddb_calls"]
+
+
+def test_two_requests_file_every_run_however_long_the_read_takes(
+    cloud: Backend, idp: FakeIdp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watch(cloud.records.client, "dynamodb")  # type: ignore[attr-defined]
+    runs = seed(cloud, 40)
+    monkeypatch.setattr(evidence_digest, "WRITE_SECONDS", 0.3)
+    client = s3_of(cloud).client
+
+    def slow(**_: Any) -> None:
+        time.sleep(0.02)
+
+    client.meta.events.register("before-call.s3.GetObject", slow)
+    lines: list[str] = []
+    try:
+        with serve(make_app(cloud, idp, request_seconds=600, log_line=lines.append)) as url:
+            timed(lines, url, idp)
+            filed = {key.split("#")[0] for key in stored(cloud)}
+            assert filed >= {run for at, run in enumerate(runs) if at not in DAMAGED_RUNS}
+            timed(lines, url, idp)
+            assert timed(lines, url, idp)["ddb_calls"] == 2
+    finally:
+        client.meta.events.unregister("before-call.s3.GetObject", slow)

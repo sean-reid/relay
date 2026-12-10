@@ -16,6 +16,17 @@ from relay_store.metering import MAX_TEXT, meter_of
 
 RECORD = Path(__file__).parent / "support" / "meter_results.json"
 RUN, TASK, ATTEMPT = "run-00000001", "t1", "t1-1"
+REQUIRED = {
+    "run_id",
+    "task_id",
+    "attempt_id",
+    "number",
+    "model",
+    "effort",
+    "max_output_tokens",
+    "max_turns",
+    "outcome",
+}
 
 
 def ordinary(**changes: Any) -> dict[str, Any]:
@@ -81,8 +92,14 @@ def objects() -> dict[str, dict[str, Any]]:
         "nanos at its limit": ordinary(ledger_nanos=2**63 - 1),
         "nanos past its limit": ordinary(ledger_nanos=2**63),
         "zero everything": ordinary(ledger_nanos=0, held_nanos=0, turns=0, requests=0),
+        "next month": ordinary(month="2026-12"),
+        "month before": ordinary(month="2026-10"),
+        "only what is required": {
+            key: value for key, value in ordinary().items() if key in REQUIRED
+        },
+        "escalated": ordinary(rung=1),
     }
-    assert len(found) == 31
+    assert len(found) == 35
     return found
 
 
@@ -91,6 +108,17 @@ def results() -> dict[str, Any]:
     for name, data in objects().items():
         meter = meter_of(data)
         out[name] = None if meter is None else meter.model_dump(mode="json")
+        out[f"{name}: counts toward"] = (
+            None
+            if meter is None
+            else {
+                f"{month} {'unstamped' if unstamped else 'stamped'}": meter.counts_toward(
+                    month, unstamped=unstamped
+                )
+                for month in ("2026-10", "2026-11")
+                for unstamped in (False, True)
+            }
+        )
     return out
 
 

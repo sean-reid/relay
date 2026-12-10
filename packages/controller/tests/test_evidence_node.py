@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from check_support import definition
-from evidence_support import node_log, noted
+from evidence_support import node_log, noted, refused
 from node_cases import CASES, FLAGS, TITLES
 
 from relay_controller.checks import run_check
@@ -186,7 +186,7 @@ class Replay:
         return CheckOutcome.PASSED, 0, ""
 
 
-def test_held_out_files_are_listed_from_their_own_copy_and_the_check_still_passes(
+def test_held_out_files_are_listed_from_their_own_copy_and_the_check_fails_without_naming_them(
     tmp_path: Path,
 ) -> None:
     source = tmp_path / "held.test.js"
@@ -201,11 +201,14 @@ def test_held_out_files_are_listed_from_their_own_copy_and_the_check_still_passe
     record = run_check(
         held, tree, COMMIT, tmp_path / "run", "evidence", runner, {"unit": {"held.test.js": source}}
     )
-    assert record.outcome is CheckOutcome.PASSED
-    assert record.detail == ""
+    assert record.outcome is CheckOutcome.FAILED
+    assert record.detail == (
+        "held-out check unit failed: the test process exited 0 without a complete test report"
+    )
     assert record.exit_status == 0
     assert record.output is not None
     log = tmp_path / "run" / record.output
+    assert refused(log)
     assert noted(log) == (
         "node --test printed no result for 2 of 2 listed tests: "
         "adds in held.test.js, subtracts in held.test.js"
@@ -295,3 +298,20 @@ def test_a_held_out_file_replaces_the_tree_file_at_its_path_without_a_copy(tmp_p
     found = listed(held, tree, {"a.test.js": source})
     assert found == (ExpectedTest("a.test.js", "adds"), ExpectedTest("a.test.js", "subtracts"))
     assert sorted(path.name for path in tree.iterdir()) == ["a.test.js"]
+
+
+def test_a_missing_result_fails_the_check_when_the_files_are_named(tmp_path: Path) -> None:
+    found = judged("exits_in_import", tmp_path)
+    assert found is not None
+    assert getattr(found, "fatal", None) is True
+
+
+def test_a_missing_result_only_warns_when_the_files_are_found_by_the_default_search(
+    tmp_path: Path,
+) -> None:
+    tree = tree_of("exits_in_import", tmp_path)
+    stored = tmp_path / "log"
+    stored.write_bytes(node_log("exits_in_import"))
+    found = incomplete(check(), tree, stored, lambda _: None)
+    assert found is not None
+    assert getattr(found, "fatal", None) is False

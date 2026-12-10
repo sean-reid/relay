@@ -6,7 +6,7 @@ from typing import Any
 
 from relay_cli.init_files import head_paths, tracked_file
 from relay_cli.init_spec import PROOF_SUFFIXES, HandoffSpec, TaskSpec
-from relay_cli.lean_source import sorry_theorems
+from relay_cli.lean_source import qualified_sorry_theorems, theorem_matches
 from relay_domain.acceptance import CheckAdapter
 from relay_domain.environments import LEAN
 from relay_domain.identifiers import may_write
@@ -53,16 +53,30 @@ def proof_statement(repo: Path, task: TaskSpec) -> tuple[bytes | None, str | Non
     if blob is None:
         return None, f"task {task.id}: proof file {path} is not a regular file at HEAD"
     try:
-        names = sorry_theorems(blob.decode("utf-8"))
+        names = qualified_sorry_theorems(blob.decode("utf-8"))
     except UnicodeDecodeError:
         return None, f"task {task.id}: proof file {task.proof_file} is not UTF-8 text"
-    if task.theorem not in names:
+    found = theorem_matches(task.theorem or "", names)
+    if not found:
         held = ", ".join(names) if names else "none"
         return None, (
             f"task {task.id}: {task.proof_file} at HEAD has no theorem {task.theorem} left to "
             f"sorry; the public theorems it leaves to sorry are {held}"
         )
+    if len(found) > 1:
+        return None, (
+            f"task {task.id}: {task.theorem} names more than one theorem of {task.proof_file}: "
+            f"{', '.join(found)}; name it in full"
+        )
     return blob, None
+
+
+def theorem_of(task: TaskSpec, statement: bytes) -> str:
+    """The full name, namespaces included, of the theorem the task names in its statement."""
+    (found,) = theorem_matches(
+        task.theorem or "", qualified_sorry_theorems(statement.decode("utf-8"))
+    )
+    return found
 
 
 def lean_root(paths: frozenset[str], proof_file: str) -> str:
@@ -222,6 +236,7 @@ def proof_checks(
             **proof,
             "target": trusted_target(task),
             "target_sha256": hashlib.sha256(statement).hexdigest(),
+            "theorem": theorem_of(task, statement),
             "held_out": held_dir(task),
             **({"upstream": upstream} if upstream else {}),
         },

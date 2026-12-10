@@ -2,11 +2,12 @@
 process, and a run no script of ours was written for."""
 
 import contextlib
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
-from loop_harness import NOVEMBER, Machine
+from loop_harness import Machine
 from slice_support import SLICE, init_repo, submit_local_slice
 
 from relay_controller.checks import LOCAL
@@ -42,7 +43,7 @@ def one_shot(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return seen
 
 
-def submit_foreign(tmp_path: Path, store: LocalStore) -> str:
+def submit_foreign(tmp_path: Path, store: LocalStore, at: datetime) -> str:
     """A queued run whose only task is named `foreign-task`, which the slice script lacks."""
 
     def renamed(run: dict[str, Any]) -> None:
@@ -54,4 +55,4 @@ def submit_foreign(tmp_path: Path, store: LocalStore) -> str:
         checks["checks"] = checks["checks"][:1]
 
     repo = init_repo(tmp_path / "foreign-project")
-    return submit_local_slice(repo, store, renamed, only_its_check, NOVEMBER)
+    return submit_local_slice(repo, store, renamed, only_its_check, at)

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from box_support import sandbox_for
-from evidence_support import noted
+from evidence_support import noted, refused
 from node_cases import CASES, FLAGS, TITLES
 
 from relay_controller.checks import run_check
@@ -43,23 +43,33 @@ def judged(
     held: dict[str, Path] | None = None,
     names: list[str] | None = None,
     flags: tuple[str, ...] = (),
+    bare: bool = False,
+    fails: bool = False,
     **fields: object,
 ) -> tuple[str, str | None]:
-    """The log of node --test over `files` and the note its check ends with. The check passes."""
+    """The log of node --test over `files` and the note its check ends with. The check fails
+    when `fails` says so, which the note must agree with, and passes otherwise. With `bare` no
+    file is named and node searches for them."""
     tree = tmp_path / "tree"
     tree.mkdir(parents=True)
     for name, text in files.items():
         (tree / name).write_text(text)
-    listed = names or sorted(name for name in files if name.endswith(".test.js"))
+    listed = names or ([] if bare else sorted(n for n in files if n.endswith(".test.js")))
     found = check([*flags, *listed], **fields)
     runner = ContainerRunner(box)
     record = run_check(
         found, tree, "c" * 40, tmp_path / "run", "evidence", runner, {"unit": held or {}}
     )
     assert record.output is not None
-    assert record.outcome is CheckOutcome.PASSED
-    assert record.detail == ""
     log = tmp_path / "run" / record.output
+    assert (record.outcome is CheckOutcome.FAILED) is fails
+    assert refused(log) is fails
+    if fails:
+        assert record.exit_status == 0
+        assert "test report is incomplete" in record.detail or record.held_out
+    else:
+        assert record.outcome is CheckOutcome.PASSED
+        assert record.detail == ""
     return log.read_text(), noted(log)
 
 
@@ -93,11 +103,20 @@ SILENT = [
 
 
 @pytest.mark.parametrize("case", sorted(DISHONEST))
-def test_a_listed_test_the_report_leaves_out_is_noted_and_the_check_still_passes(
+def test_a_listed_test_the_report_leaves_out_is_noted_and_fails_the_check(
     node_box: DockerSandbox, tmp_path: Path, case: str
 ) -> None:
-    _, note = judged(node_box, tmp_path, CASES[case], protected_paths=PROTECT)
+    _, note = judged(node_box, tmp_path, CASES[case], fails=True, protected_paths=PROTECT)
     assert note == f"node --test printed no result for {DISHONEST[case]}"
+
+
+def test_the_same_run_only_warns_when_node_searches_for_its_files(
+    node_box: DockerSandbox, tmp_path: Path
+) -> None:
+    _, note = judged(
+        node_box, tmp_path, CASES["exits_in_import"], bare=True, protected_paths=PROTECT
+    )
+    assert note == f"node --test printed no result for {BOTH}"
 
 
 @pytest.mark.parametrize("case", SILENT)
@@ -127,6 +146,7 @@ def test_held_out_tests_that_never_ran_are_noted(node_box: DockerSandbox, tmp_pa
         {"helper.js": "process.exit(0);\n"},
         held={"held.test.js": source},
         names=["held.test.js"],
+        fails=True,
         held_out="held/out",
         feedback_pattern="x",
     )

@@ -3,15 +3,17 @@
 import json
 from dataclasses import dataclass, field
 
-from relay_controller.prove_classify import Kind
+from relay_controller.prove_classify import Kind, clipped
 from relay_controller.prove_expected import Expectation
 from relay_domain.proof import (
+    PROOF_CAUTION_VERSION,
     PROOF_SCHEMA_VERSION,
     ProofCheck,
     ProofDocument,
     ProofTask,
     Runner,
     Strength,
+    cautioned,
 )
 
 LOCAL_NOTE = (
@@ -69,9 +71,18 @@ class Report:
         return all(line.ok for line in self.lines)
 
 
+def _caution(line: CheckLine) -> str | None:
+    """The line's own caution, or the warning that its test report is incomplete."""
+    if line.caution is not None or line.evidence is None:
+        return line.caution
+    return clipped(f"its test report is incomplete, {line.evidence}")
+
+
 def document(report: Report) -> ProofDocument:
+    """The proof document: schema 3.1 only when a check that does not fail carries a caution."""
+    newer = any(cautioned(line.classification.value, _caution(line)) for line in report.lines)
     return ProofDocument(
-        schema_version=PROOF_SCHEMA_VERSION,
+        schema_version=PROOF_CAUTION_VERSION if newer else PROOF_SCHEMA_VERSION,
         commit=report.commit,
         acceptance_sha256=report.acceptance_sha256,
         manifest_sha256=report.manifest_sha256,
@@ -94,7 +105,7 @@ def document(report: Report) -> ProofDocument:
                         exit_status=line.exit_status,
                         reason=line.reason,
                         seconds=line.seconds,
-                        caution=line.caution,
+                        caution=_caution(line),
                         advice=line.advice,
                         structure=line.structure,
                     )

@@ -1,5 +1,5 @@
 {
- "format": 1,
+ "format": 2,
  "results": {
   "ordinary": {
    "ok": true,
@@ -18,6 +18,12 @@
     "ledger_usd": "0.000001500"
    }
   },
+  "ordinary: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
+  },
   "provisional": {
    "ok": true,
    "month": "2026-11",
@@ -34,6 +40,12 @@
     "subject_replaced": true,
     "ledger_usd": "0.000001500"
    }
+  },
+  "provisional: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
   },
   "other detail": {
    "ok": true,
@@ -52,6 +64,12 @@
     "ledger_usd": "0.000001500"
    }
   },
+  "other detail: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
+  },
   "no figures": {
    "ok": true,
    "month": "2026-11",
@@ -68,6 +86,12 @@
     "subject_replaced": true,
     "ledger_usd": null
    }
+  },
+  "no figures: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
   },
   "no held": {
    "ok": true,
@@ -86,6 +110,12 @@
     "ledger_usd": "0.000001500"
    }
   },
+  "no held: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
+  },
   "no ledger": {
    "ok": true,
    "month": "2026-11",
@@ -102,6 +132,12 @@
     "subject_replaced": true,
     "ledger_usd": "0.000001500"
    }
+  },
+  "no ledger: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
   },
   "no month": {
    "ok": true,
@@ -120,6 +156,12 @@
     "ledger_usd": "0.000001500"
    }
   },
+  "no month: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": true,
+   "2026-11 stamped": false,
+   "2026-11 unstamped": true
+  },
   "refused: no model": {
    "ok": false,
    "month": null,
@@ -136,6 +178,12 @@
     "subject_replaced": true,
     "ledger_usd": "0.000001500"
    }
+  },
+  "refused: no model: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": true,
+   "2026-11 stamped": false,
+   "2026-11 unstamped": true
   },
   "refused: no outcome": {
    "ok": false,
@@ -154,6 +202,12 @@
     "ledger_usd": "0.000001500"
    }
   },
+  "refused: no outcome: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": true,
+   "2026-11 stamped": false,
+   "2026-11 unstamped": true
+  },
   "refused: extra key": {
    "ok": false,
    "month": null,
@@ -170,6 +224,12 @@
     "subject_replaced": true,
     "ledger_usd": "0.000001500"
    }
+  },
+  "refused: extra key: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": true,
+   "2026-11 stamped": false,
+   "2026-11 unstamped": true
   },
   "refused: negative ledger": {
    "ok": false,
@@ -188,6 +248,12 @@
     "ledger_usd": "0.000001500"
    }
   },
+  "refused: negative ledger: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": true,
+   "2026-11 stamped": false,
+   "2026-11 unstamped": true
+  },
   "refused: float held": {
    "ok": false,
    "month": null,
@@ -204,6 +270,12 @@
     "subject_replaced": true,
     "ledger_usd": "0.000001500"
    }
+  },
+  "refused: float held: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": true,
+   "2026-11 stamped": false,
+   "2026-11 unstamped": true
   },
   "bool ledger": {
    "ok": false,
@@ -222,6 +294,12 @@
     "ledger_usd": "0.000001500"
    }
   },
+  "bool ledger: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": true,
+   "2026-11 stamped": false,
+   "2026-11 unstamped": true
+  },
   "bool turns": {
    "ok": true,
    "month": "2026-11",
@@ -238,6 +316,12 @@
     "subject_replaced": true,
     "ledger_usd": "0.000001500"
    }
+  },
+  "bool turns: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
   },
   "string turns": {
    "ok": true,
@@ -256,6 +340,12 @@
     "ledger_usd": "0.000001500"
    }
   },
+  "string turns: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
+  },
   "negative requests": {
    "ok": true,
    "month": "2026-11",
@@ -272,6 +362,12 @@
     "subject_replaced": true,
     "ledger_usd": "0.000001500"
    }
+  },
+  "negative requests: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
   },
   "null effort": {
    "ok": false,
@@ -290,6 +386,12 @@
     "ledger_usd": "0.000001500"
    }
   },
+  "null effort: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": true,
+   "2026-11 stamped": false,
+   "2026-11 unstamped": true
+  },
   "numeric model": {
    "ok": false,
    "month": null,
@@ -306,6 +408,12 @@
     "subject_replaced": true,
     "ledger_usd": "0.000001500"
    }
+  },
+  "numeric model: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": true,
+   "2026-11 stamped": false,
+   "2026-11 unstamped": true
   },
   "string subject": {
    "ok": true,
@@ -324,6 +432,12 @@
     "ledger_usd": "0.000001500"
    }
   },
+  "string subject: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
+  },
   "bad cost": {
    "ok": true,
    "month": "2026-11",
@@ -340,6 +454,12 @@
     "subject_replaced": true,
     "ledger_usd": null
    }
+  },
+  "bad cost: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
   },
   "long cost": {
    "ok": true,
@@ -358,6 +478,12 @@
     "ledger_usd": null
    }
   },
+  "long cost: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
+  },
   "cost at its limit": {
    "ok": true,
    "month": "2026-11",
@@ -374,6 +500,12 @@
     "subject_replaced": true,
     "ledger_usd": "999999999999999.999999999999"
    }
+  },
+  "cost at its limit: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
   },
   "text at its limit": {
    "ok": true,
@@ -392,7 +524,14 @@
     "ledger_usd": "0.000001500"
    }
   },
+  "text at its limit: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
+  },
   "text past its limit": null,
+  "text past its limit: counts toward": null,
   "month at its limit": {
    "ok": true,
    "month": "2026-11-30T23:59",
@@ -410,7 +549,14 @@
     "ledger_usd": "0.000001500"
    }
   },
+  "month at its limit: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": false,
+   "2026-11 unstamped": false
+  },
   "month past its limit": null,
+  "month past its limit: counts toward": null,
   "count at its limit": {
    "ok": true,
    "month": "2026-11",
@@ -428,7 +574,14 @@
     "ledger_usd": "0.000001500"
    }
   },
+  "count at its limit: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
+  },
   "count past its limit": null,
+  "count past its limit: counts toward": null,
   "nanos at its limit": {
    "ok": true,
    "month": "2026-11",
@@ -446,7 +599,14 @@
     "ledger_usd": "0.000001500"
    }
   },
+  "nanos at its limit: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
+  },
   "nanos past its limit": null,
+  "nanos past its limit: counts toward": null,
   "zero everything": {
    "ok": true,
    "month": "2026-11",
@@ -463,6 +623,104 @@
     "subject_replaced": true,
     "ledger_usd": "0.000001500"
    }
+  },
+  "zero everything: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
+  },
+  "next month": {
+   "ok": true,
+   "month": "2026-12",
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "next month: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": false,
+   "2026-11 unstamped": false
+  },
+  "month before": {
+   "ok": true,
+   "month": "2026-10",
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "month before: counts toward": {
+   "2026-10 stamped": true,
+   "2026-10 unstamped": true,
+   "2026-11 stamped": false,
+   "2026-11 unstamped": false
+  },
+  "only what is required": {
+   "ok": true,
+   "month": null,
+   "ledger": null,
+   "held": 0,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": null,
+    "requests": null,
+    "input_tokens": null,
+    "output_tokens": null,
+    "subject_replaced": null,
+    "ledger_usd": null
+   }
+  },
+  "only what is required: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": true,
+   "2026-11 stamped": false,
+   "2026-11 unstamped": true
+  },
+  "escalated": {
+   "ok": true,
+   "month": "2026-11",
+   "ledger": 1500,
+   "held": 500,
+   "provisional": false,
+   "shown": {
+    "model": "claude-sonnet-5-5",
+    "effort": "medium",
+    "turns": 4,
+    "requests": 3,
+    "input_tokens": 1200,
+    "output_tokens": 80,
+    "subject_replaced": true,
+    "ledger_usd": "0.000001500"
+   }
+  },
+  "escalated: counts toward": {
+   "2026-10 stamped": false,
+   "2026-10 unstamped": false,
+   "2026-11 stamped": true,
+   "2026-11 unstamped": true
   }
  }
 }
