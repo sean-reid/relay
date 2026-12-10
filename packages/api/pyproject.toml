@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-serve = ["relay-auth", "uvicorn==0.55.0"]
+serve = ["relay-auth", "uvicorn==0.56.0"]
 
 [project.scripts]
 relay-api = "relay_api.main:main"
