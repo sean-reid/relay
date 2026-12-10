@@ -6,7 +6,25 @@ from relay_domain.control import RunControl, StoreControl, Wanted
 from relay_domain.events import Actor, ActorKind
 from relay_domain.states import RunState, is_terminal
 from relay_store.control import Decided
-from relay_store.errors import CancellingError, ControlTimeError, NotLiveError, NotPausedError
+from relay_store.errors import (
+    CancellingError,
+    ControlTimeError,
+    DamagedRecordError,
+    NotLiveError,
+    NotPausedError,
+    UncancellableError,
+)
+from relay_store.records import Records
+
+
+def ensure_cancellable(records: Records, run_id: str) -> None:
+    """Refuse a new cancel while a record that applying it reads does not load."""
+    try:
+        for task in records.tasks(run_id):
+            records.attempts(run_id, task.task_id)
+        records.candidate(run_id)
+    except DamagedRecordError as error:
+        raise UncancellableError(f"run {run_id} cannot be cancelled: {error}") from error
 
 
 def decide_run(

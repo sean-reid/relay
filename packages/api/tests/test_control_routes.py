@@ -8,6 +8,7 @@ from idp_fixture import SUB, FakeIdp
 
 from api_server import READ_ONLY, access_token, call, make_app, queue_upload, serve
 from bundle_fixture import Bundle
+from records_fixture import damage_task, make_task
 from relay_domain.events import Actor, ActorKind
 from relay_domain.states import RunState
 from relay_store.backend import Backend
@@ -206,6 +207,18 @@ def test_a_damaged_run_control_is_a_409_and_the_file_is_left_alone(
     assert (body["control"], body["control_damaged"], body["damaged"]) == (None, True, [])
     assert body["run"]["run_id"] == run_id
     assert "secret" not in shown.text
+
+
+def test_a_cancel_is_a_409_while_a_task_record_cannot_be_read_and_nothing_is_recorded(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    run_id = make_run(api, idp, bundle)
+    damage_task(cloud.records, make_task(cloud.records, run_id), "{not json secret")
+    refused = post(api, idp, f"/runs/{run_id}/cancel")
+    error_of(refused, 409, "damaged_records")
+    assert "secret" not in refused.text
+    assert cloud.control.control(run_id) is None
+    assert post(api, idp, f"/runs/{run_id}/pause").status_code == 202
 
 
 def test_a_damaged_store_control_is_a_409_and_the_file_is_left_alone(

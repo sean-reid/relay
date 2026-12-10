@@ -10,6 +10,7 @@ from test_remote import prepared as prepared
 
 import relay_cli.control as control_commands
 from api_server import READ_ONLY, access_token
+from records_fixture import damage_task, make_task
 from relay_cli.main import app
 from relay_domain.control import Wanted
 from relay_domain.events import Actor, ActorKind
@@ -86,6 +87,19 @@ def test_a_damaged_control_is_refused_through_the_api_and_left_alone(
         control_commands.REFUSALS["damaged_control"],
     )
     assert stored_text(cloud.records, identifier) == "{not json secret"
+
+
+def test_a_cancel_is_refused_through_the_api_while_a_task_record_cannot_be_read(
+    configured: str, prepared: Path, cloud: Backend
+) -> None:
+    identifier = run_id(cli("submit", str(prepared)))
+    damage_task(cloud.records, make_task(cloud.records, identifier))
+    result = cli("cancel", identifier, "--yes")
+    assert (result.exit_code, result.output.strip()) == (
+        1,
+        control_commands.REFUSALS["damaged_records"],
+    )
+    assert cloud.control.control(identifier) is None
 
 
 def test_a_read_only_login_is_refused_and_nothing_is_recorded(

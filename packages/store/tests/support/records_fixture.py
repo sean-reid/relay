@@ -84,6 +84,33 @@ def damage_run(records: Records, run_id: str, text: str = "{not json") -> None:
     records.client.put_item(TableName=records.table_name, Item=item)
 
 
+def damage_task(records: Records, task: TaskRecord, text: str = "{not json") -> None:
+    """Overwrite the stored task record with `text`, which by default does not load."""
+    if isinstance(records, LocalStore):
+        path = records._run_directory(task.run_id) / "tasks" / task.task_id / "task.json"
+        path.write_text(text)
+        return
+    assert isinstance(records, DynamoRecords)
+    item = records._get(f"RUN#{task.run_id}", f"TASK#{task.task_id}", 1e12)
+    assert item is not None
+    item["record"] = {"S": text}
+    records.client.put_item(TableName=records.table_name, Item=item)
+
+
+def damage_attempt(records: Records, attempt: AttemptRecord, text: str = "{not json") -> None:
+    """Overwrite the stored attempt record with `text`, which by default does not load."""
+    if isinstance(records, LocalStore):
+        directory = records._run_directory(attempt.run_id) / "tasks" / attempt.task_id
+        (directory / "attempts" / str(attempt.number) / "attempt.json").write_text(text)
+        return
+    assert isinstance(records, DynamoRecords)
+    sort = f"ATTEMPT#{attempt.task_id}#{attempt.number:06d}"
+    item = records._get(f"RUN#{attempt.run_id}", sort, 1e12)
+    assert item is not None
+    item["record"] = {"S": text}
+    records.client.put_item(TableName=records.table_name, Item=item)
+
+
 def damage(records: Records, question: Question, text: str = "{not json") -> None:
     """Overwrite the stored question with `text`, which by default does not load."""
     if isinstance(records, LocalStore):

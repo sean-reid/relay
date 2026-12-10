@@ -14,7 +14,7 @@ from relay_domain.control import NEVER_PAUSED, RunControl, StoreControl, Wanted
 from relay_domain.events import Actor
 from relay_store import journal
 from relay_store.control import Decided
-from relay_store.control_rules import decide_run, decide_store
+from relay_store.control_rules import decide_run, decide_store, ensure_cancellable
 from relay_store.errors import DamagedControlError
 from relay_store.fsio import dump, replace
 from relay_store.scratch import run_lock
@@ -42,6 +42,8 @@ class LocalControl:
             held = _read_run(directory / FILE)
             decided = decide_run(run_id, self._store.run(run_id).state, held, wanted, actor, at)
             if decided.changed:
+                if wanted is Wanted.CANCELLED:
+                    ensure_cancellable(self._store, run_id)
                 replace(directory / FILE, dump(decided.control))
         return decided
 

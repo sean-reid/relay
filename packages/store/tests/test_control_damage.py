@@ -12,13 +12,14 @@ from control_fixture import (
 )
 
 from bundle_fixture import Bundle
-from records_fixture import submit_run
+from records_fixture import damage_attempt, damage_task, make_attempt, make_task, submit_run
 from relay_domain.control import Wanted
 from relay_store.control import ControlRecords
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_control import DynamoControl
 from relay_store.errors import (
     DamagedControlError,
+    UncancellableError,
 )
 from relay_store.local import LocalStore
 from relay_store.local_control import LocalControl
@@ -38,6 +39,32 @@ def test_a_run_control_that_does_not_load_is_an_error_and_a_request_does_not_ove
         with pytest.raises(DamagedControlError):
             control.request(run_id, wanted, PHONE, at(2))
     assert stored_text(records, run_id) == "{not json"
+
+
+@pytest.mark.parametrize("damaged", ["task", "attempt"])
+def test_a_cancel_is_refused_while_a_record_it_reads_does_not_load(
+    records: Records, control: ControlRecords, run_id: str, damaged: str
+) -> None:
+    task = make_task(records, run_id)
+    attempt = make_attempt(records, task, 1)
+    if damaged == "task":
+        damage_task(records, task)
+    else:
+        damage_attempt(records, attempt)
+    with pytest.raises(UncancellableError, match="cannot be cancelled"):
+        control.request(run_id, CANCELLED, PHONE, at(2))
+    assert control.control(run_id) is None
+    assert control.request(run_id, PAUSED, PHONE, at(3)).changed
+
+
+def test_a_cancel_asked_before_a_record_was_damaged_is_kept(
+    records: Records, control: ControlRecords, run_id: str
+) -> None:
+    task = make_task(records, run_id)
+    asked = control.request(run_id, CANCELLED, PHONE, at(1))
+    damage_task(records, task)
+    again = control.request(run_id, CANCELLED, PHONE, at(2))
+    assert (again.changed, again.control) == (False, asked.control)
 
 
 def test_a_control_that_loads_but_belongs_to_another_run_is_damaged(

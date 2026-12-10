@@ -292,12 +292,12 @@ def test_damage_in_the_runs_own_records_does_not_promise_that_a_cancel_brings_it
 ) -> None:
     run_id = shop.submit("one")
     task = make_task(shop.records, run_id)
+    shop.backend.control.request(run_id, Wanted.CANCELLED, OWNER, shop.wall())
     (shop.records._run_directory(run_id) / "tasks" / task.task_id / "task.json").write_text("{")
     channel = RecordingChannel()
     assert exit_.loop(release="v1.0.0", channel=channel) == IDLE
     assert told(shop, KEPT_REASON) == [run_id]
     (message,) = [each for each in channel.sent if each.key.startswith("kept/")]
     assert "cancel" not in message.body
-    shop.backend.control.request(run_id, Wanted.CANCELLED, OWNER, shop.wall())
     assert exit_.loop(release="v1.0.0") == IDLE
     assert shop.state(run_id) is RunState.QUEUED

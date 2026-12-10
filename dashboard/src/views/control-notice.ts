@@ -24,6 +24,12 @@ export function controlNotice(error: unknown, handlers: ErrorHandlers): HTMLElem
         "The request was not recorded because the stored request cannot be read.",
       );
     }
+    if (error.kind === "conflict" && error.code === "damaged_records") {
+      return notice(
+        "Not recorded",
+        "The cancel was not recorded because a task or attempt record of this run cannot be read, and cancelling reads them. The run goes on as it is. Repair the record or wait for a newer release of the machine, then cancel again.",
+      );
+    }
   }
   return errorNotice(error, handlers);
 }

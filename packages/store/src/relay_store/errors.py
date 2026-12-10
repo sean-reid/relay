@@ -81,6 +81,11 @@ class DamagedControlError(StoreError):
     pass
 
 
+class UncancellableError(StoreError):
+    """A cancel was asked of a run whose task, attempt or candidate records do not load, which
+    cancelling reads."""
+
+
 class DamagedOutboxError(StoreError):
     pass
 

@@ -172,9 +172,12 @@ describe("controlMoved", () => {
     },
   );
 
-  it.each(["clock", "damaged_control", "stale_version", null])("shows %s as an error", (code) => {
-    expect(controlMoved(conflict(code))).toBe(false);
-  });
+  it.each(["clock", "damaged_control", "damaged_records", "stale_version", null])(
+    "shows %s as an error",
+    (code) => {
+      expect(controlMoved(conflict(code))).toBe(false);
+    },
+  );
 
   it("never treats another kind of failure as the run having moved", () => {
     expect(controlMoved(new ApiError("server", 500, "x", "run_finished"))).toBe(false);
