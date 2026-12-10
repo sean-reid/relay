@@ -73,7 +73,7 @@ def plan_no_difference_for(world: tuple[Moto, Sandbox], tmp_path: Path, case: st
         var_file, tmp_path / "frozen.tfplan", lock=True, what="planning the move"
     )
     assert moves(moved) == expected
-    exactly(moved, before, case)
+    exactly(moved, before)
 
     new = lay_out(root, tmp_path / "new", stand_in)
     (new / "terraform.tfstate").write_text(kept)
