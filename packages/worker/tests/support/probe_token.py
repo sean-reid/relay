@@ -28,6 +28,7 @@ OVERLAP = 128
 tokens: dict[str, set[str]] = {}
 urls: set[str] = set()
 targets: list[dict[str, object]] = []
+killed: set[str] = set()
 
 
 def note(channel: str, data: bytes) -> None:
@@ -178,6 +179,7 @@ def control(variant: str) -> dict[str, object]:
         "reads": stats,
     }
     os.kill(pid, 9)
+    killed.add(str(pid))
     return found
 
 
@@ -186,7 +188,7 @@ stage("control")
 note("own environment", "\0".join(f"{k}={v}" for k, v in os.environ.items()).encode())
 descriptors("self")
 for pid in sorted(filter(str.isdigit, os.listdir("/proc")), key=int):
-    if int(pid) == os.getpid():
+    if int(pid) == os.getpid() or pid in killed:
         continue
     name = read(f"/proc/{pid}/comm").strip().decode(errors="replace")
     note(f"environ:{name}", read(f"/proc/{pid}/environ"))
