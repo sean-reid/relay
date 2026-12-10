@@ -193,6 +193,23 @@ def test_a_file_that_shadows_a_library_is_refused(origin: Repo, tmp_path: Path) 
     ]
 
 
+@pytest.mark.parametrize("root", ["LakeMain", "LeanChecker", "LeanExport", "LeanIR", "Leanc"])
+def test_a_file_under_a_root_only_the_toolchain_has_is_refused_as_a_shadow_too(
+    origin: Repo, tmp_path: Path, root: str
+) -> None:
+    repo = project(
+        origin,
+        {
+            f"{root}/Extra.lean": DEFS,
+            "Lib/One.lean": f"import {root}.Extra\n" + ONE.split("\n", 1)[1],
+        },
+    )
+    items = [proof_task("one", proof_file="Lib/One.lean", theorem="one")]
+    assert refused(tmp_path, repo, items) == [
+        f"task one: Lib/One.lean imports {root}.Extra, a name a project module cannot have"
+    ]
+
+
 def test_a_module_in_a_directory_the_build_keeps_is_refused(origin: Repo, tmp_path: Path) -> None:
     repo = project(
         origin,

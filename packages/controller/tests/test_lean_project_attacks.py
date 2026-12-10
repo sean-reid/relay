@@ -251,7 +251,7 @@ def test_the_driver_refuses_a_project_module_named_under_a_library_root_instead_
 
 
 @pytest.mark.lean_mathlib
-def test_the_library_roots_the_driver_reads_hold_every_root_the_domain_lists(
+def test_the_library_roots_the_driver_reads_are_exactly_the_roots_the_domain_lists(
     sandbox: DockerSandbox, tmp_path: Path
 ) -> None:
     root = tmp_path / "roots"
@@ -264,7 +264,7 @@ def test_the_library_roots_the_driver_reads_hold_every_root_the_domain_lists(
         ["python3", "-I", "-c", script], root, "roots", {}, 120, root / "log"
     )
     found = set(json.loads((out / "roots.json").read_text()))
-    assert found >= LIBRARY_ROOTS
+    assert {name for name in found if "." not in name} == LIBRARY_ROOTS
     assert not found & {"Lib", "Proofs", "Cand", "Trusted"}
 
 
