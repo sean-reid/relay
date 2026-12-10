@@ -15,6 +15,7 @@ from relay_cloud import bucket
 from stand_in_world import (
     ACCOUNT,
     Moto,
+    Result,
     Terminal,
     run_with_yes,
     run_without_terminal,
@@ -28,6 +29,7 @@ READ = ["--profile", "stand-in", "--region", REGION]
 ARGS = [*READ, "--email", "owner@example.com", "--month-limit-usd", "5"]
 STATE_BUCKET = bucket.name_for(ACCOUNT, REGION, "relay")
 FAST = {"RELAY_TEST_CERT_POLL": "2"}
+HOST_FLAG = ["--dashboard-domain"]
 
 
 def with_env(sandbox: Sandbox, **env: str) -> Sandbox:
@@ -107,11 +109,25 @@ def test_a_bad_flag_is_refused_in_one_line_before_anything_is_built(
     assert moto.client("s3").list_buckets()["Buckets"] == []
 
 
+def up_issuing_at_the_app_step(moto: Moto, sandbox: Sandbox, args: list[str]) -> Result:
+    """Keeps the certificate pending until `up` has printed the validation record and gone on to
+    the GitHub App, as it is before the owner adds the record, then lets ACM issue it."""
+    moto.keep_certificates_pending()
+    terminal = Terminal(sandbox, args)
+    terminal.wait_for("Type yes to go ahead")
+    terminal.send("yes")
+    terminal.wait_for("Skipped the GitHub App")
+    moto.issue_certificates()
+    return terminal.finish()
+
+
 def test_a_host_name_is_served_after_the_certificate_is_issued_and_the_second_apply(
     world: tuple[Moto, Sandbox],
 ) -> None:
     moto, sandbox = world
-    done = run_with_yes(with_env(sandbox, **FAST), [*ARGS, "--dashboard-domain", HOST])
+    done = up_issuing_at_the_app_step(
+        moto, with_env(sandbox, **FAST), [*ARGS, "--dashboard-domain", HOST]
+    )
     out = clean(done.output)
     assert done.code == 0, out[-4000:]
     screen = out.split("Type yes to go ahead")[0]
@@ -127,12 +143,15 @@ def test_a_host_name_is_served_after_the_certificate_is_issued_and_the_second_ap
         f"Type   {record['Type']}",
         f"Name   {record['Name']}",
         f"Value  {record['Value']}",
+        "Skipped the GitHub App",
         f"The certificate for {HOST} is issued.",
         f"Applying the plan that serves the dashboard on {HOST}.",
         f"Dashboard: https://{HOST}/",
-        f"Add this second DNS record at your DNS host:\n  Type   CNAME\n  Name   {HOST}\n"
+        f"It is served there once this DNS record is in place:\n  Type   CNAME\n  Name   {HOST}\n"
         f"  Value  {target}",
+        "The worker machine reads the dashboard's address when it starts",
     )
+    assert out.count("Dashboard: ") >= 2
     assert aliases(moto) == [HOST]
     assert (
         distribution(moto)["DistributionConfig"]["ViewerCertificate"]["ACMCertificateArn"]
@@ -144,10 +163,23 @@ def test_a_host_name_is_served_after_the_certificate_is_issued_and_the_second_ap
     assert variables(sandbox)["dashboard_domain"] == HOST
     assert variables(sandbox)["dashboard_domain_live"] is True
     assert "Nothing to change" not in out
+
     again = run_with_yes(sandbox, [*ARGS, "--dashboard-domain", HOST])
     assert again.code == 0, clean(again.output)[-3000:]
     assert f"Nothing to change: relay is already set up at https://{HOST}/" in again.output
+    assert f"Name   {HOST}" in again.output
+    assert f"Value  {target}" in again.output
     assert len(certificates(moto)) == 1
+
+    asking = with_env(sandbox, RELAY_TEST_DASHBOARD_DOMAIN="ask", **FAST)
+    for flag in ("", OTHER):
+        refused = run_with_yes(asking, [*ARGS, "--dashboard-domain", flag])
+        assert refused.code == 1, refused.output
+        assert "isn't supported yet" in refused.output
+    assert aliases(moto) == [HOST]
+
+    shown = run_without_terminal(asking, READ, command="status")
+    assert f"Needs a DNS record: CNAME {HOST} -> {target}" in shown.output
 
     moto.client("ec2").stop_instances(InstanceIds=[machine_id(moto)])
     drift(moto)
@@ -174,6 +206,36 @@ def test_a_host_name_is_served_after_the_certificate_is_issued_and_the_second_ap
     assert certificates(moto) == []
 
 
+def test_a_go_live_apply_that_fails_is_finished_by_the_next_run(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, sandbox = world
+    moto.deny("cognito-idp:UpdateUserPoolClient")
+    failed = up_issuing_at_the_app_step(
+        moto, with_env(sandbox, **FAST), [*ARGS, "--dashboard-domain", HOST]
+    )
+    out = clean(failed.output)
+    assert failed.code == 1, out[-4000:]
+    assert f"Applying the plan that serves the dashboard on {HOST}." in out
+    assert "It is served there once this DNS record is in place" not in out
+    saved = stored(moto)
+    assert (saved["dashboard_domain"], saved["dashboard_domain_live"]) == (HOST, False)
+    assert callbacks(moto) != [f"https://{HOST}/"]
+
+    moto.allow("cognito-idp:UpdateUserPoolClient")
+    asking = with_env(sandbox, RELAY_TEST_DASHBOARD_DOMAIN="ask", **FAST)
+    finished = run_with_yes(asking, ARGS)
+    done = clean(finished.output)
+    assert finished.code == 0, done[-4000:]
+    assert "Add this DNS record at your DNS host" not in done
+    target = distribution(moto)["DomainName"]
+    assert f"Name   {HOST}\n  Value  {target}" in done
+    assert aliases(moto) == [HOST]
+    assert callbacks(moto) == [f"https://{HOST}/"]
+    assert stored(moto)["dashboard_domain_live"] is True
+    assert len(certificates(moto)) == 1
+
+
 def test_a_wait_that_runs_out_or_is_interrupted_is_picked_up_and_the_rest_follows(
     world: tuple[Moto, Sandbox],
 ) -> None:
@@ -185,6 +247,7 @@ def test_a_wait_that_runs_out_or_is_interrupted_is_picked_up_and_the_rest_follow
     assert ran_out.code == 1, out[-4000:]
     assert f"I don't see the validation record for {HOST} yet" in out
     assert "run me again and I'll pick up where I stopped" in out
+    in_order(out, "Add this DNS record at your DNS host", "Skipped the GitHub App", "I don't see")
     [cert] = certificates(moto)
     assert cert["Status"] == "PENDING_VALIDATION"
     assert aliases(moto) == []
@@ -198,26 +261,78 @@ def test_a_wait_that_runs_out_or_is_interrupted_is_picked_up_and_the_rest_follow
     assert "index.html" in keys
 
     asking = with_env(sandbox, RELAY_TEST_DASHBOARD_DOMAIN="ask", **FAST)
-    for flag in ("", OTHER):
-        refused = run_with_yes(asking, [*ARGS, "--dashboard-domain", flag])
-        assert refused.code == 1, refused.output
-        assert "isn't supported yet" in refused.output
-    assert len(certificates(moto)) == 1
-
-    status = run_without_terminal(asking, READ, command="status")
-    assert f"Waiting for the certificate for {HOST}" in status.output
+    shown = run_without_terminal(asking, READ, command="status")
+    assert f"Waiting for the certificate for {HOST}" in shown.output
 
     waiting = Terminal(asking, ARGS)
     waiting.wait_for("Type yes to go ahead")
     assert "Nothing in the platform changes." in waiting.output
     assert "Host name for the dashboard" not in waiting.output
     waiting.send("yes")
-    waiting.wait_for("I check every 15 seconds")
+    waiting.wait_for("checking every 15 seconds")
     os.write(waiting.master, b"\x03")
     interrupted = waiting.finish()
     assert interrupted.code == 130, clean(interrupted.output)[-3000:]
     assert "Interrupted. Whatever finished stays finished." in interrupted.output
     assert aliases(moto) == []
+
+    moto.give_up_on_certificate(cert["CertificateArn"], "VALIDATION_TIMED_OUT")
+    replaced = run_with_yes(with_env(asking, RELAY_TEST_CERT_WAIT="6"), ARGS)
+    text = clean(replaced.output)
+    assert replaced.code == 1, text[-4000:]
+    in_order(
+        text,
+        "Applying the plan.",
+        "Add this DNS record at your DNS host",
+        "Skipped the GitHub App",
+        "I don't see the validation record",
+    )
+    [fresh] = certificates(moto)
+    assert f"Deleted the old certificate {cert['CertificateArn']}" in text
+    assert fresh["CertificateArn"] != cert["CertificateArn"]
+    assert fresh["Status"] == "PENDING_VALIDATION"
+    assert fresh["DomainName"] == HOST
+    assert f"Name   {fresh['DomainValidationOptions'][0]['ResourceRecord']['Name']}" in text
+
+    moto.give_up_on_certificate(fresh["CertificateArn"], "EXPIRED")
+    expired = run_with_yes(with_env(asking, RELAY_TEST_CERT_WAIT="6"), ARGS)
+    text = clean(expired.output)
+    assert expired.code == 1, text[-4000:]
+    in_order(
+        text,
+        f"ACM says the certificate for {HOST} is EXPIRED, so I replace it with a new one.",
+        "Applying the plan that makes a new certificate.",
+        "Add this DNS record at your DNS host",
+        "I don't see the validation record",
+    )
+    [renewed] = certificates(moto)
+    assert renewed["CertificateArn"] != fresh["CertificateArn"]
+    assert renewed["Status"] == "PENDING_VALIDATION"
+    fresh = renewed
+
+    typo = run_with_yes(with_env(asking, RELAY_TEST_CERT_WAIT="6"), [*ARGS, *HOST_FLAG, OTHER])
+    changed = clean(typo.output)
+    assert typo.code == 1, changed[-4000:]
+    screen = changed.split("Type yes to go ahead")[0]
+    assert "1 to replace" in screen
+    assert "Nothing serves it yet" in screen
+    assert f"Dashboard host name: {OTHER}" in screen
+    [renamed] = certificates(moto)
+    assert renamed["DomainName"] == OTHER
+    saved = stored(moto)
+    assert (saved["dashboard_domain"], saved["dashboard_domain_live"]) == (OTHER, False)
+
+    dropped = run_with_yes(asking, [*ARGS, *HOST_FLAG, ""])
+    removal = clean(dropped.output)
+    assert dropped.code == 0, removal[-4000:]
+    assert "Dashboard host name" not in removal.split("Type yes to go ahead")[0]
+    assert certificates(moto) == []
+    assert stored(moto)["dashboard_domain"] == ""
+
+    added = run_with_yes(with_env(asking, RELAY_TEST_CERT_WAIT="6"), [*ARGS, *HOST_FLAG, OTHER])
+    assert added.code == 1, clean(added.output)[-3000:]
+    [again] = certificates(moto)
+    assert again["DomainName"] == OTHER
 
     moto.issue_certificates()
     resumed = run_with_yes(asking, ARGS)
@@ -227,15 +342,15 @@ def test_a_wait_that_runs_out_or_is_interrupted_is_picked_up_and_the_rest_follow
     in_order(
         out,
         "Add this DNS record at your DNS host",
-        f"The certificate for {HOST} is issued.",
-        f"Applying the plan that serves the dashboard on {HOST}.",
-        "Add this second DNS record at your DNS host",
+        f"The certificate for {OTHER} is issued.",
+        f"Applying the plan that serves the dashboard on {OTHER}.",
+        "It is served there once this DNS record is in place",
     )
     assert len(certificates(moto)) == 1
-    assert aliases(moto) == [HOST]
-    assert callbacks(moto) == [f"https://{HOST}/"]
+    assert aliases(moto) == [OTHER]
+    assert callbacks(moto) == [f"https://{OTHER}/"]
     assert stored(moto)["dashboard_domain_live"] is True
 
     live = run_without_terminal(asking, READ, command="status")
-    assert f"Dashboard   https://{HOST}/" in live.output
+    assert f"Dashboard   https://{OTHER}/" in live.output
     assert "Waiting for the certificate" not in live.output

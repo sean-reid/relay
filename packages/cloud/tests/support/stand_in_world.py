@@ -128,6 +128,10 @@ class Moto:
         """No certificate is issued until `issue_certificates`, as before the owner's DNS record."""
         (self.control / "unissued").write_text("")
 
+    def give_up_on_certificate(self, arn: str, status: str) -> None:
+        """The certificate reports `status`, as ACM does after it gives up on it."""
+        (self.control / "certificate-status").write_text(f"{arn} {status}")
+
     def issue_certificates(self) -> None:
         (self.control / "unissued").unlink(missing_ok=True)
 
@@ -237,7 +241,14 @@ class Moto:
         for path in self.control.glob("confirmed-*"):
             path.unlink()
         self._beaten.clear()
-        for name in ("quota", "quota-applied", "dropparts", "unreadable"):
+        for name in (
+            "quota",
+            "quota-applied",
+            "dropparts",
+            "unreadable",
+            "unissued",
+            "certificate-status",
+        ):
             (self.control / name).unlink(missing_ok=True)
         for path in self.control.glob("hold-*"):
             path.unlink()

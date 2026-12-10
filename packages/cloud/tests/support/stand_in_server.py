@@ -778,8 +778,16 @@ _certificate_check = CertBundle.check
 
 def _check_unless_unissued(self: CertBundle) -> None:
     """A file named unissued in the control directory keeps every certificate pending, as AWS
-    does until the validation record is in DNS."""
-    if not os.path.exists(os.path.join(CONTROL or "", "unissued")):
+    does until the validation record is in DNS. A file named certificate-status holds an ARN and
+    a status, which that certificate then reports, as after ACM gives up on it."""
+    folder = CONTROL or ""
+    forced = os.path.join(folder, "certificate-status")
+    if os.path.exists(forced):
+        arn, _, status = _text(forced).partition(" ")
+        if arn == self.arn:
+            self.status = status
+            return
+    if not os.path.exists(os.path.join(folder, "unissued")):
         _certificate_check(self)
 
 
