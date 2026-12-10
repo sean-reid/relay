@@ -202,8 +202,18 @@ def main(argv: list[str]) -> int:
         name_prefix: str = "relay",
         allow_older: bool = False,
         outputs: str | None = None,
+        worker_instance_type: str | None = None,
+        worker_volume_gb: str | None = None,
     ) -> None:
-        options = UpdateOptions(profile, region, name_prefix, allow_older, outputs)
+        options = UpdateOptions(
+            profile,
+            region,
+            name_prefix,
+            allow_older,
+            outputs,
+            worker_instance_type,
+            worker_volume_gb,
+        )
         stopped(lambda: run_update(options, stand_in()))
 
     return int(app([command, *rest], standalone_mode=False) or 0)

@@ -37,6 +37,9 @@ _DETAILS = {
         "you try again later. If it stops halfway, run it again and it carries on.",
         "For an install in your own Terraform stack, set the commit in the module block and "
         "apply it first. Then run `update`, and it prints the command with --outputs to use.",
+        "--worker-instance-type and --worker-volume-gb resize the worker. The machine's type "
+        "changes in place while it is stopped, and the data volume grows in place and keeps its "
+        "contents. A volume can't be made smaller.",
     ),
     "down": (
         "It lists what goes and what stays, and asks for the account number. The run history, "

@@ -214,8 +214,34 @@ def update_command(
             "`up` set up."
         ),
     ] = None,
+    worker_instance_type: Annotated[
+        str | None,
+        typer.Option(
+            help="Change the worker's EC2 type to this arm64 Graviton type, such as r7g.large. "
+            "The worker must be stopped. Without it the type stays as it is."
+        ),
+    ] = None,
+    worker_volume_gb: Annotated[
+        str | None,
+        typer.Option(
+            help="Grow the worker's data volume to this many GB, up to 500. A volume can only "
+            "grow. Without it the size stays as it is."
+        ),
+    ] = None,
 ) -> None:
-    raise typer.Exit(run_update(UpdateOptions(profile, region, name_prefix, allow_older, outputs)))
+    raise typer.Exit(
+        run_update(
+            UpdateOptions(
+                profile,
+                region,
+                name_prefix,
+                allow_older,
+                outputs,
+                worker_instance_type,
+                worker_volume_gb,
+            )
+        )
+    )
 
 
 @app.command("down", help=help_text.of("down"))

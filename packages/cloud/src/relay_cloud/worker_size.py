@@ -134,9 +134,10 @@ def resize_rows(resize: Resize) -> list[tuple[str, str]]:
             (
                 "Worker machine",
                 f"stopped now, and its type changes in place from {describe(resize.from_type)} "
-                f"to {describe(resize.to_type)}. It stays stopped, starts when a run needs it "
-                f"and runs the same release. Awake it costs {_hourly(resize.to_type)}, with its "
-                f"public IPv4 address, from {_hourly(resize.from_type)}.",
+                f"to {describe(resize.to_type)}. The apply starts it, so I stop it again "
+                "straight after. It runs the same release, and starts when a run needs it. "
+                f"Awake it costs {_hourly(resize.to_type)}, with its public IPv4 address, from "
+                f"{_hourly(resize.from_type)}.",
             )
         )
     if resize.volume_grows:
