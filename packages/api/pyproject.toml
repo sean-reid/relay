@@ -13,12 +13,12 @@ dependencies = [
   "relay-domain",
   "relay-routing",
   "relay-store",
-  "fastapi==0.165.0",
+  "fastapi==0.165.2",
   "mangum==0.22.0",
 ]
 
 [project.optional-dependencies]
-serve = ["relay-auth", "uvicorn==0.55.0"]
+serve = ["relay-auth", "uvicorn==0.56.0"]
 
 [project.scripts]
 relay-api = "relay_api.main:main"
