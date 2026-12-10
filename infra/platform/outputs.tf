@@ -23,6 +23,11 @@ output "dashboard_certificate_validation" {
   value       = module.relay.dashboard_certificate_validation
 }
 
+output "dashboard_certificate_arn" {
+  description = "ARN of the dashboard certificate in us-east-1; empty without dashboard_domain."
+  value       = module.relay.dashboard_certificate_arn
+}
+
 output "dashboard_bucket" {
   description = "Bucket the dashboard assets are uploaded to."
   value       = module.relay.dashboard_bucket
