@@ -151,3 +151,28 @@ def test_a_record_lists_each_task_once() -> None:
     record["tasks"] = [task, task]
     with pytest.raises(ValidationError, match="twice"):
         ScopingRecord.model_validate(record)
+
+
+def test_a_caution_on_a_check_that_does_not_fail_needs_the_newer_schema() -> None:
+    loose = check(
+        "g", classification="passes", strength="guard", guard=True, exit_status=0, caution="x"
+    )
+    data = document()
+    data["tasks"][0]["checks"] = [loose, check()]
+    with pytest.raises(ValidationError, match=r"needs schema 3\.1"):
+        ProofDocument.model_validate(data)
+    data["schema_version"] = "3.1"
+    assert ProofDocument.model_validate(data).schema_version == "3.1"
+
+
+@pytest.mark.parametrize("version", ["3.2", "4.0", "10.0"])
+def test_a_newer_schema_version_is_said_to_be_newer_and_not_corrupt(version: str) -> None:
+    with pytest.raises(ValidationError, match="newer format"):
+        ProofDocument.model_validate(document(schema_version=version))
+
+
+@pytest.mark.parametrize("version", ["2.0", "x", 3])
+def test_an_unknown_older_or_malformed_schema_version_is_refused_plainly(version: object) -> None:
+    with pytest.raises(ValidationError) as error:
+        ProofDocument.model_validate(document(schema_version=version))
+    assert "newer format" not in str(error.value)

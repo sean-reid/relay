@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from check_support import definition
-from evidence_support import noted
+from evidence_support import noted, refused
 
 from relay_controller import checks, feedback
 from relay_controller.check_result import Executed
@@ -38,7 +38,9 @@ class Replaying:
         logs: dict[bool, str],
         status: int = 0,
         on_repeat: Callable[[], Executed | None] | None = None,
+        junit: bool = False,
     ) -> None:
+        self.junit = junit
         self.logs = logs
         self.status = status
         self.on_repeat = on_repeat
@@ -50,6 +52,10 @@ class Replaying:
         self.seen.append((tree / "holdout.txt").exists())
         name = self.logs["-v" in check.argv]
         log.write_bytes((LOGS / f"{name}.log").read_bytes())
+        if self.junit and check.argv[:2] == ("sh", "-c"):
+            suite = '<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="2">'
+            with log.open("ab") as sink:
+                sink.write(f"\nrelay-junit {check.argv[4]} {suite}\n".encode())
         changed = self.on_repeat() if len(self.runs) == 2 and self.on_repeat else None
         if changed is not None:
             return changed
@@ -119,32 +125,50 @@ def test_cargo_is_read_from_the_log_it_wrote_and_runs_once(tmp_path: Path) -> No
     runner = Replaying({False: "cargo_init_array_exit", True: "cargo_init_array_exit"})
     record, log = ran(definition("cargo", "test", environment=RUST), runner, tmp_path)
     assert runner.runs == [("cargo", "test")]
-    assert record.outcome is CheckOutcome.PASSED
+    assert record.outcome is CheckOutcome.FAILED
+    assert record.exit_status == 0
+    assert refused(log)
     assert (
         noted(log) == "cargo test started 5 test binaries and its output shows 4 test result lines"
     )
+    assert record.detail == (
+        "check unit failed: its test report is incomplete, cargo test started 5 test binaries "
+        "and its output shows 4 test result lines; code it runs may have exited 0 before the "
+        "tests did"
+    )
 
 
-def test_a_pytest_log_with_no_closing_line_is_run_again_and_the_note_lands_in_the_stored_log(
+def test_a_pytest_run_with_no_junit_report_fails_and_the_note_lands_in_the_stored_log(
     tmp_path: Path,
 ) -> None:
     runner = Replaying({False: "pytest_exit_at_import", True: "pytest_exit_at_import"})
     record, log = ran(definition("pytest", "-q", "tests"), runner, tmp_path)
-    assert record.outcome is CheckOutcome.PASSED
+    assert record.outcome is CheckOutcome.FAILED
+    assert refused(log)
     assert record.argv == ("pytest", "-q", "tests")
     assert [argv[:2] for argv in runner.runs] == [("pytest", "-q"), ("sh", "-c")]
-    assert runner.runs[1][3:] == ("sh", "pytest", "-q", "tests")
+    assert runner.runs[1][3] == "sh"
+    assert runner.runs[1][5:] == ("pytest", "-q", "tests")
     assert noted(log) == (
-        "pytest passed without a closing line, and a second run wrote no junit report"
+        "pytest passed without writing a junit report that accounts for its tests"
     )
 
 
-def test_a_pytest_log_with_its_closing_line_is_not_run_again(tmp_path: Path) -> None:
-    runner = Replaying({False: "pytest_q", True: "pytest_q"})
+def test_a_pytest_log_with_its_closing_line_is_run_again_and_passes_with_a_junit_report(
+    tmp_path: Path,
+) -> None:
+    runner = Replaying({False: "pytest_q", True: "pytest_q"}, junit=True)
     record, log = ran(definition("pytest", "-q"), runner, tmp_path)
     assert record.outcome is CheckOutcome.PASSED
-    assert len(runner.runs) == 1
+    assert len(runner.runs) == 2
     assert noted(log) is None
+
+
+def test_a_pytest_log_with_its_closing_line_and_no_junit_report_fails(tmp_path: Path) -> None:
+    runner = Replaying({False: "pytest_q", True: "pytest_q"})
+    record, log = ran(definition("pytest", "-q"), runner, tmp_path)
+    assert record.outcome is CheckOutcome.FAILED
+    assert refused(log)
 
 
 def test_the_off_mode_reads_nothing_and_runs_nothing_more(
@@ -340,7 +364,7 @@ def test_an_interrupt_during_the_repeat_goes_through(tmp_path: Path) -> None:
 def test_a_bad_mode_does_not_lose_the_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv("RELAY_EVIDENCE", "enforce")
+    monkeypatch.setenv("RELAY_EVIDENCE", "bogus")
     runner = Replaying({False: PLAIN_GO, True: CHEAT_GO})
     record, log = ran(go("./b", "./a", "./c"), runner, tmp_path)
     settled(record, log, b"")

@@ -41,17 +41,18 @@ def never(check: CheckDefinition) -> bytes | None:
     raise AssertionError(f"ran {check.argv} again")
 
 
-def test_the_mode_is_warn_unless_the_variable_says_off() -> None:
-    assert DEFAULT is Mode.WARN
-    assert mode({}) is Mode.WARN
-    assert mode({"RELAY_EVIDENCE": ""}) is Mode.WARN
+def test_the_mode_is_enforce_unless_the_variable_says_otherwise() -> None:
+    assert DEFAULT is Mode.ENFORCE
+    assert mode({}) is Mode.ENFORCE
+    assert mode({"RELAY_EVIDENCE": ""}) is Mode.ENFORCE
+    assert mode({"RELAY_EVIDENCE": "enforce"}) is Mode.ENFORCE
     assert mode({"RELAY_EVIDENCE": "warn"}) is Mode.WARN
     assert mode({"RELAY_EVIDENCE": "off"}) is Mode.OFF
 
 
-@pytest.mark.parametrize("wanted", ["enforce", "WARN", "on", "1", " off"])
+@pytest.mark.parametrize("wanted", ["fail", "WARN", "on", "1", " off"])
 def test_any_other_value_is_refused_by_name(wanted: str) -> None:
-    with pytest.raises(ValueError, match=r"RELAY_EVIDENCE=.* is not one of off, warn"):
+    with pytest.raises(ValueError, match=r"RELAY_EVIDENCE=.* is not one of off, warn, enforce"):
         mode({"RELAY_EVIDENCE": wanted})
 
 
