@@ -193,6 +193,23 @@ def _go_live(
     return live
 
 
+def _check_certificate(
+    run: Run,
+    s3: Any,
+    packages: tuple[Path, Path],
+    outputs: Mapping[str, Any],
+    notes: list[CloudError | str | None],
+) -> dict[str, Any]:
+    """The certificate check, which says what the run could not do before it if it stops."""
+    try:
+        return domain_step.prepare_certificate(run, s3, packages, outputs)
+    except CloudError:
+        for note in notes:
+            if note:
+                say(str(note))
+        raise
+
+
 def _finish_login(run: Run, outputs: Mapping[str, Any]) -> bool:
     _recheck(run)
     pool = outputs["user_pool_id"]["value"]
@@ -624,7 +641,9 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     _deploy_dashboard(run, outputs, dist)
     _save_env(run, outputs)
     if domain_step.pending(run):
-        outputs = domain_step.prepare_certificate(run, s3, (package, broker), outputs)
+        outputs = _check_certificate(
+            run, s3, (package, broker), outputs, [unpublished, record_warning]
+        )
     app = github_step.run_step(run, options.app)
     went_live = app.stop is None and domain_step.pending(run)
     if went_live:

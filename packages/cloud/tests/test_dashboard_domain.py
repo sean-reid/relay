@@ -664,6 +664,42 @@ def test_a_status_read_that_fails_says_to_run_again(monkeypatch: pytest.MonkeyPa
         domain_step.read_status(Connection("stand-in", "us-west-2"), "arn")
 
 
+def test_a_certificate_error_still_says_what_went_wrong_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from relay_cloud import main, steps
+
+    def refused(*_: Any) -> dict[str, Any]:
+        raise CloudError("ACM says the certificate for relay.example.com is REVOKED.")
+
+    monkeypatch.setattr(domain_step, "prepare_certificate", refused)
+    code = main._guarded(
+        lambda: int(
+            bool(
+                steps._check_certificate(
+                    a_run(tmp_path, HOST, False),
+                    None,
+                    (tmp_path, tmp_path),
+                    {},
+                    [
+                        CloudError("The API's new settings did not go live."),
+                        "The commit file could not be written.",
+                    ],
+                )
+            )
+        ),
+        "carry on",
+    )
+    seen = capsys.readouterr()
+    assert code == 1
+    assert "The API's new settings did not go live." in seen.out
+    assert "The commit file could not be written." in seen.out
+    assert "REVOKED" in seen.err
+    assert seen.out.index("API's new settings") < seen.out.index("commit file")
+
+
 def test_a_live_platform_is_live_whatever_the_settings_say() -> None:
     both = state_with("aws_acm_certificate", "aws_acm_certificate_validation")
     only = state_with("aws_acm_certificate")

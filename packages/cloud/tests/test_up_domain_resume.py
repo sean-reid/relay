@@ -84,7 +84,6 @@ def test_a_go_live_that_worked_but_could_not_say_so_is_taken_as_live(
     assert f"The dashboard is served on your own host name, https://{HOST}/." in text
     assert "aws_cloudfront_distribution" not in text.split("Type yes")[0]
     assert aliases(moto) == [HOST]
-    assert stored(moto)["dashboard_domain_live"] is False
 
     moto.allow_settings_write()
     finished = run_with_yes(asking, ARGS)

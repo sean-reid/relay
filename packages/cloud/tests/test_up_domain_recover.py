@@ -39,7 +39,13 @@ def test_a_wait_that_runs_out_or_is_interrupted_is_picked_up_and_the_rest_follow
     assert ran_out.code == 1, out[-4000:]
     assert f"I don't see the validation record for {HOST} yet" in out
     assert "run me again and I'll pick up where I stopped" in out
-    in_order(out, "Add this DNS record at your DNS host", "Skipped the GitHub App", "I don't see")
+    in_order(
+        out,
+        " uploaded, ",
+        "Add this DNS record at your DNS host",
+        "Skipped the GitHub App",
+        "I don't see",
+    )
     [cert] = certificates(moto)
     assert cert["Status"] == "PENDING_VALIDATION"
     assert aliases(moto) == []
