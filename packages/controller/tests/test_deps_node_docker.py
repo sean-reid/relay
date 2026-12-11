@@ -308,7 +308,7 @@ def test_vite_vitest_typescript_and_a_bundling_package_work_from_the_real_regist
         )
         log = ready.attempt(found[ENV], script, tree)
         assert "Version 5.9.3" in log
-        assert "vitest/3.2.4" in log
-        assert "vite/7.1.7" in log
+        assert "vitest/4.1.12" in log
+        assert "vite/7.3.8" in log
         assert "bundled-ok" in log
         assert "esbuild-ok let a = 1;" in log
