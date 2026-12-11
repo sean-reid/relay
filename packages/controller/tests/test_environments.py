@@ -248,6 +248,54 @@ def test_the_rust_image_fetches_one_release_by_exact_url_and_checks_a_hash_for_e
     assert "Rust 1.100.1" in environment("rust@1.100").note
 
 
+def test_the_ops_environment_has_its_own_image_and_the_limits_of_a_script_check() -> None:
+    ops = environment("ops@1")
+    assert ops.image_dir == IMAGES / "ops"
+    assert (ops.memory, ops.tmp_size, ops.home_size) == ("2g", "512m", "256m")
+    assert dict(ops.env) == {"NO_COLOR": "1", "ZIZMOR_OFFLINE": "true"}
+    assert environment_problem("ops@1", "task t") is None
+    assert environment_problem("ops@1", "task t", lean=True) == (
+        "task t needs a Lean environment, not ops@1"
+    )
+
+
+def test_the_ops_image_pins_what_the_python_image_pins() -> None:
+    def lines(name: str, *patterns: str) -> list[str]:
+        text = (IMAGES / name / "Dockerfile").read_text()
+        return [found.group(0) for p in patterns for found in re.finditer(p, text, re.MULTILINE)]
+
+    same = (r"^FROM [^\n]*", r"claude-agent-sdk==[0-9.]+", r"useradd[^\n]*", r"^USER .*")
+    assert lines("ops", *same) == lines("python", *same)
+    assert lines("ops", r"^WORKDIR .*") == lines("python", r"^WORKDIR .*")
+
+
+def test_the_ops_image_fetches_each_tool_by_exact_url_and_checks_a_hash_for_it() -> None:
+    text = (IMAGES / "ops" / "Dockerfile").read_text()
+    urls = re.findall(r'get "(https://[^"]+)" "\$(\w+)"', text)
+    assert [url.split("/")[3] + "/" + url.split("/")[4] for url, _ in urls] == [
+        "koalaman/shellcheck",
+        "mvdan/sh",
+        "rhysd/actionlint",
+        "zizmorcore/zizmor",
+        "bats-core/bats-core",
+    ]
+    assert text.count("https://") == len(urls)
+    for pin in ("v0.12.0", "v3.15.0", "1.7.12", "v1.33.1", "v1.14.0"):
+        assert any(pin in url for url, _ in urls), pin
+    for _, name in urls:
+        sums = re.findall(rf"{name}=([0-9a-f]{{64}})", text)
+        assert len(sums) == (1 if name == "bats_sum" else 2), name
+        assert len(set(sums)) == len(sums), name
+    assert 'echo "$2  /tmp/ops/$3" | sha256sum -c -' in text
+    assert "curl" not in text
+    assert not re.search(r"\|\s*(?:ba)?sh\b", text)
+    assert "apt-get" not in text
+    assert "rm -rf /tmp/ops" in text
+    ops = environment("ops@1").note
+    for version in ("0.12.0", "3.15.0", "1.14.0", "1.7.12", "1.33.1"):
+        assert version in ops
+
+
 def test_the_generic_tag_follows_relay_doc(tmp_path: Path) -> None:
     copy = tmp_path / "generic"
     shutil.copytree(IMAGES / "generic", copy, ignore=shutil.ignore_patterns("__pycache__"))
@@ -353,6 +401,11 @@ def test_the_notes_say_where_the_tools_are_and_are_not() -> None:
     assert "go test ./..." in go
     assert "dependencies must already be in vendor/" in go
     assert "pytest" not in go
+    ops = environment("ops@1").note
+    assert "shellcheck" in ops
+    assert "impostor-commit, ref-confusion" in ops
+    assert "finds none without a .git" in ops
+    assert "pytest" not in ops
     assert "relay-doc" in generic
     assert "relay-doc" not in shell + lean
     assert "--to html or latex" in generic
