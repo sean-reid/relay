@@ -14,6 +14,8 @@ _SCP_REMOTE = re.compile(
     r"(?:[^/@:\s]+@)?[^/@:\s]{2,}:(?P<owner>[^/:\s]+)/(?P<name>[^/:\s]+?)(?:\.git)?/?"
 )
 
+_QUIET = {"GIT_TERMINAL_PROMPT": "0"}
+
 
 def repository_name(remote: str) -> str | None:
     """OWNER/NAME of a remote written as scheme://host/owner/name or host:owner/name, else None."""
@@ -53,3 +55,21 @@ def repository_problems(repo: Path, recorded: str) -> list[str]:
             f"but run.yaml names {shown(recorded)}; {flag}"
         ]
     return []
+
+
+def branch_findings(repo: Path, branch: str) -> tuple[list[str], list[str]]:
+    """(problems, warnings) about `branch` on origin: a missing one is a problem, an unreadable origin a warning."""
+    found = git(repo, "ls-remote", "--heads", "origin", branch, check=False, env=_QUIET)
+    if found.returncode != 0:
+        lines = found.stderr.decode(errors="replace").strip().splitlines()
+        reason = shown(lines[-1]) if lines else f"exit {found.returncode}"
+        return [], [
+            f"could not check that target branch {shown(branch)} is on origin ({reason}); "
+            "the run's pull request needs it there"
+        ]
+    if found.stdout.strip():
+        return [], []
+    return [
+        f"target branch {shown(branch)} is not on origin, so the run's pull request "
+        "would have nowhere to go"
+    ], []

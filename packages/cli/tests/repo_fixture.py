@@ -46,6 +46,7 @@ def isolated_git(home: Path) -> Iterator[None]:
     saved = dict(os.environ)
     os.environ.update(
         HOME=str(home),
+        GIT_SSH_COMMAND="false",
         GIT_CONFIG_GLOBAL=str(home / "gitconfig"),
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CONFIG_COUNT="4",

@@ -300,11 +300,13 @@ def review(
     ceiling is over the approval line (status needs_approval, submit needs --approve-ceiling),
     a submit to the cloud API could not sign in from this shell, for want of a setting or a
     login (status cannot_authenticate; a local store needs no sign-in),
+    with --repo, the target branch is not on origin (status no_target_branch; the screen's
+    PROBLEMS section names it),
     the scoping record's proof did not prove the handoff (status unproven, submit needs
     --allow-unproven), or an open decision in decisions.jsonl (status blocked; prepare never
     leaves an index beside one, so this follows only a hand edit). When more than one applies
-    the screen states each, the status is the first of blocked, needs_approval, unproven,
-    cannot_authenticate, and
+    the screen states each, the status is the first of blocked, no_target_branch, needs_approval,
+    unproven, cannot_authenticate, and
     "settle" in --json lists them all. Exit 2: not prepared, changed since prepare, built from
     another repository than --repo, refused by the store's checks, or unreadable; no screen is
     printed, only why, and any open decisions.

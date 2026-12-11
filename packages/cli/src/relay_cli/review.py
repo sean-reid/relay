@@ -19,7 +19,7 @@ from relay_cli.prepare import (
     escalation_money,
     manifest_warnings,
 )
-from relay_cli.repository import repository_problems
+from relay_cli.repository import branch_findings, repository_problems
 from relay_cli.text import shown
 from relay_domain.acceptance import AcceptanceManifest, CheckDefinition
 from relay_domain.bundle import (
@@ -277,7 +277,13 @@ def _build(
     warnings, reasons = _preflight(directory, index)
     if reasons:
         return _not_current(directory, reasons)
-    return _screen(directory, repo, destination, index, kept, manifest, open_decisions, warnings)
+    missing: list[str] = []
+    if repo is not None:
+        missing, unchecked = branch_findings(repo, manifest.source.target_branch)
+        warnings = [*warnings, *unchecked]
+    return _screen(
+        directory, repo, destination, index, kept, manifest, open_decisions, warnings, missing
+    )
 
 
 def _bytes(kept: dict[str, bytes], name: str) -> bytes:
@@ -301,6 +307,7 @@ def _screen(
     manifest: RunManifest,
     open_decisions: list[dict[str, str]],
     prepared_warnings: list[str],
+    missing_branch: list[str],
 ) -> dict[str, Any]:
     source = SourceRecord.model_validate(load_json(kept[SOURCE_FILE].decode("utf-8")))
     checks_file = manifest.acceptance.checks_manifest
@@ -333,6 +340,7 @@ def _screen(
     settle = [
         *(["open_decision"] if open_decisions else []),
         *(["approve_ceiling"] if money["over_approval_line"] else []),
+        *(["push_branch"] if missing_branch else []),
         *(["allow_unproven"] if proof["proven"] is False else []),
         *(["authenticate"] if _cannot_authenticate(destination) else []),
     ]
@@ -341,6 +349,7 @@ def _screen(
         ("authenticate", "cannot_authenticate"),
         ("allow_unproven", "unproven"),
         ("approve_ceiling", "needs_approval"),
+        ("push_branch", "no_target_branch"),
         ("open_decision", "blocked"),
     ):
         if need in settle:
@@ -376,6 +385,7 @@ def _screen(
         },
         "open": {
             "decisions": open_decisions,
+            "problems": [shown(item) for item in missing_branch],
             "warnings": [shown(item) for item in warnings],
         },
         "advice": ADVICE,
