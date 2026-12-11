@@ -190,22 +190,20 @@ def typescript_protected(paths: frozenset[str]) -> tuple[str, ...]:
 
 OPS_FILES = (
     "**/*.bats",
-    "test/**",
+    "**/test/**",
     "**/.shellcheckrc",
     "**/.editorconfig",
     "**/actionlint.y*ml",
     "**/zizmor.y*ml",
+    ".github/workflows/**",
 )
-WORKFLOWS = ".github/workflows/**"
 
 
-def ops_protected(paths: frozenset[str], writes_workflows: bool) -> tuple[str, ...]:
-    """The bats files, the test directory and the shellcheck, shfmt, actionlint and zizmor
-    configuration at any depth, a tests directory the commit has, and the workflows unless a
-    task of the check may write them."""
+def ops_protected(paths: frozenset[str]) -> tuple[str, ...]:
+    """The bats files, the test directories, the shellcheck, shfmt, actionlint and zizmor
+    configuration and the workflows, at any depth, and a tests directory the commit has."""
     found = list(OPS_FILES)
-    found += ["tests/**"] if any(path.startswith("tests/") for path in paths) else []
-    found += [] if writes_workflows else [WORKFLOWS]
+    found += ["**/tests/**"] if any("tests" in path.split("/")[:-1] for path in paths) else []
     return tuple(found)
 
 

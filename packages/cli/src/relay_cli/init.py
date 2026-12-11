@@ -266,7 +266,7 @@ def _protection(
         elif language == NODE:
             found[check.id] = typescript_protected(paths)
         elif language == OPS:
-            found[check.id] = ops_protected(paths, _writes_workflows(spec, check.id))
+            found[check.id] = ops_protected(paths)
         elif check.held_out is not None or looks_python(paths):
             found[check.id] = default_protected(paths, left_out)
         if found.get(check.id):
@@ -282,16 +282,6 @@ def _protection(
             warnings += _blocked(spec, check.id, found[check.id])
             problems += _unwritable(spec, check.id, found[check.id])
     return found
-
-
-def _writes_workflows(spec: HandoffSpec, check_id: str) -> bool:
-    """Whether a task that names the check may write under .github/workflows."""
-    return any(
-        glob_covers(pattern, ".github/workflows/x.yml") or pattern.startswith(".github/workflows/")
-        for task in spec.tasks
-        if check_id in task.check_ids
-        for pattern in task.writable
-    )
 
 
 def _vendoring(spec: HandoffSpec, repo: Path) -> list[str]:

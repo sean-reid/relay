@@ -27,6 +27,7 @@ RUN set -eu; \
     get "https://github.com/mvdan/sh/releases/download/v3.15.0/shfmt_v3.15.0_linux_${fmt_arch}" "$fmt_sum" shfmt; \
     get "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_${al_arch}.tar.gz" "$al_sum" actionlint.tar.gz; \
     get "https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-${zz_arch}-unknown-linux-gnu.tar.gz" "$zz_sum" zizmor.tar.gz; \
+    # GitHub tag archives are not byte-stable, so the bats sum can need refreshing.
     get "https://github.com/bats-core/bats-core/archive/refs/tags/v1.14.0.tar.gz" "$bats_sum" bats.tar.gz; \
     unpack shellcheck.tar.xz sc; \
     unpack actionlint.tar.gz al; \

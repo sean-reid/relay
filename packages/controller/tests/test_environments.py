@@ -404,6 +404,7 @@ def test_the_notes_say_where_the_tools_are_and_are_not() -> None:
     ops = environment("ops@1").note
     assert "shellcheck" in ops
     assert "impostor-commit, ref-confusion" in ops
+    assert ".yml and .yaml" in ops
     assert "finds none without a .git" in ops
     assert "pytest" not in ops
     assert "relay-doc" in generic

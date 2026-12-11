@@ -144,11 +144,12 @@ def init_handoff(
 
     A code task with language: shell runs in ops@1 the same way, with bash, shellcheck, shfmt,
     bats, actionlint and zizmor, all offline. A check of such a task without protected_paths gets
-    *.bats files at any depth, test/**, tests/** when the commit has such files, and the
-    .shellcheckrc, .editorconfig, actionlint and zizmor configuration files at any depth,
-    whether or not the commit has them, and .github/workflows/** unless a writable path of one of
-    its tasks reaches the workflows. Inline shellcheck directives are not covered. actionlint
-    finds no workflows without a .git, so name the files: actionlint .github/workflows/*.yml.
+    *.bats files, test/** directories, and the .shellcheckrc, .editorconfig, actionlint and
+    zizmor configuration files at any depth, and .github/workflows/**, whether or not the commit
+    has them, and **/tests/** when the commit has a tests directory. Inline shellcheck
+    directives are not covered. actionlint finds no workflows without a .git, so give it the
+    workflow files by name, and GitHub runs .yaml as well as .yml: sh -c 'actionlint
+    .github/workflows/*.y*ml' covers both and fails only when there are none.
     zizmor runs offline, which drops its impostor-commit, ref-confusion, known-vulnerable-actions,
     stale-action-refs and ref-version-mismatch audits.
 

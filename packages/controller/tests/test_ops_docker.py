@@ -24,7 +24,7 @@ zizmor --version | grep -q '^zizmor 1.33.1$'
 shellcheck bin/greet.sh
 shfmt -d bin
 bats test
-actionlint .github/workflows/*.yml
+actionlint .github/workflows/*.y*ml
 zizmor .github/workflows
 echo "$PATH"
 """
@@ -146,3 +146,21 @@ def test_a_tool_in_the_tree_never_shadows_the_ones_in_the_image(
     assert status == 0, log
     assert "shadowed" not in log
     assert "version: 0.12.0" in log
+
+
+def test_one_glob_gives_actionlint_both_extensions_and_fails_only_without_workflows(
+    ops_box: DockerSandbox, tmp_path: Path
+) -> None:
+    command = "sh -c 'actionlint .github/workflows/*.y*ml'"
+    tree = toy_tree(tmp_path / "a")
+    assert [p.name for p in (tree / ".github" / "workflows").iterdir()] == ["ci.yml"]
+    status, log = run(ops_box, tree, command, tmp_path / "a")
+    assert status == 0, log
+    (tree / ".github" / "workflows" / "other.yaml").write_text("on: push\njobs: [\n")
+    status, log = run(ops_box, tree, command, tmp_path / "b")
+    assert status == 1, log
+    assert "other.yaml" in log
+    empty = toy_tree(tmp_path / "c")
+    (empty / ".github" / "workflows" / "ci.yml").unlink()
+    status, log = run(ops_box, empty, command, tmp_path / "c")
+    assert status != 0, log

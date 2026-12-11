@@ -21,7 +21,7 @@ SPEC: dict[str, Any] = {
         {"id": "unit", "argv": ["bats", "test"], "timeout_seconds": 300},
         {
             "id": "workflows",
-            "argv": ["sh", "-c", "actionlint .github/workflows/*.yml"],
+            "argv": ["sh", "-c", "actionlint .github/workflows/*.y*ml"],
             "timeout_seconds": 120,
         },
         {

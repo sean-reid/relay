@@ -133,7 +133,8 @@ LEAN_NOTE = (
 OPS_NOTE = (
     "bash, coreutils, shellcheck 0.12.0, shfmt 3.15.0, bats 1.14.0, actionlint 1.7.12, zizmor "
     "1.33.1 and Python 3.12 are on PATH; there is no compiler, make, git or pandoc. Give "
-    "actionlint the workflow files by name, as it finds none without a .git. zizmor runs "
+    "actionlint the workflow files by name, .yml and .yaml, as it finds none without a .git. "
+    "zizmor runs "
     "offline, so its impostor-commit, ref-confusion, known-vulnerable-actions, "
     "stale-action-refs and ref-version-mismatch audits do not run. There is no network, and "
     "nothing can be installed or fetched. NO_COLOR and ZIZMOR_OFFLINE are set; leave them "
