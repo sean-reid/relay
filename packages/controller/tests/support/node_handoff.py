@@ -6,7 +6,7 @@ from typing import Any
 
 from handoff_support import handoff_of
 from handoff_support import write_spec as write_spec_in
-from node_support import HELD_OUT, TOY
+from node_support import HELD_OUT, TOY, toy_source
 
 from relay_controller.prove_handoff import Handoff
 from repo_fixture import Repo
@@ -45,7 +45,7 @@ SYNTAX_STUB = LIB.replace(SHOUT, "export function (")
 
 def node_repo(repo: Repo, lib: str | None = None) -> Repo:
     """The checkout with the toy project at its root and `lib` as src/lib.ts when given."""
-    shutil.copytree(TOY / "tree", repo.root, dirs_exist_ok=True)
+    shutil.copytree(toy_source(), repo.root, dirs_exist_ok=True)
     if lib is not None:
         repo.write("src/lib.ts", lib)
     repo.commit("add the toy project")

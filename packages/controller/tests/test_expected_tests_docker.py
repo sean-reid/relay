@@ -14,8 +14,7 @@ from go_support import GO
 from go_support import HELD_OUT as GO_HELD
 from go_support import TOY as GO_TOY
 from node_support import HELD_OUT as NODE_HELD
-from node_support import NODE
-from node_support import TOY as NODE_TOY
+from node_support import NODE, toy_source
 from prove_support import HANDOFFS
 from rust_support import HELD_OUT as RUST_HELD
 from rust_support import RUST
@@ -130,7 +129,7 @@ def test_the_vitest_list_is_the_names_vitest_prints(
     node_box: DockerSandbox, check: CheckDefinition, tmp_path: Path
 ) -> None:
     held = NODE_HELD if check.held_out else None
-    tree, landed = landed_tree(tmp_path, NODE_TOY / "tree", held)
+    tree, landed = landed_tree(tmp_path, toy_source(), held)
     found = listing(check, tree, landed)
     log = ran(node_box, tree, [*check.argv, "--reporter=verbose"], tmp_path)
     shown = printed(log, rf"^\s*[{VITEST_MARKS}] (\S+\.ts > .+?)(?: \d+ms)?$")
@@ -153,7 +152,7 @@ def test_the_node_test_list_is_the_names_node_test_prints(
             "protected_paths": ["test/**"],
         }
     )
-    tree, landed = landed_tree(tmp_path, NODE_TOY / "tree", NODE_HELD)
+    tree, landed = landed_tree(tmp_path, toy_source(), NODE_HELD)
     found = listing(check, tree, landed)
     log = ran(node_box, tree, list(check.argv), tmp_path)
     shown = printed(log, rf"^\s*[{SPEC_MARKS}] (.+?) \([0-9.]+m?s\)$")
@@ -290,7 +289,7 @@ it("shouts", () => {
 def test_a_vitest_project_with_its_own_include_lists_what_vitest_prints(
     node_box: DockerSandbox, tmp_path: Path
 ) -> None:
-    tree = copy_of(NODE_TOY / "tree", tmp_path)
+    tree = copy_of(toy_source(), tmp_path)
     (tree / "vitest.config.ts").write_text(VITEST_CONFIG)
     (tree / "spec").mkdir()
     (tree / "spec" / "extra.check.ts").write_text(VITEST_SPEC)

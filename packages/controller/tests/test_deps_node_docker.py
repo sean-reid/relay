@@ -3,6 +3,7 @@ through the proxy and the gateway: what is mounted, what runs, and what is refus
 
 import json
 import os
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from relay_controller.deps_types import DependencyError
 
 pytestmark = pytest.mark.docker
 
-TOY = Path(__file__).parent / "support" / "node_toy" / "tree"
+CACHED = Path(__file__).parent / "support" / "node_cached"
 REAL = Path(__file__).parent / "support" / "node_real"
 ROOT = {
     "dependencies": {
@@ -157,15 +158,13 @@ def test_a_second_run_over_the_same_lock_fetches_nothing(tmp_path: Path) -> None
 
 
 def test_a_committed_npm_cache_wins_and_installs_as_before(tmp_path: Path) -> None:
-    files = {name: (TOY / name).read_bytes() for name in ("package.json", "package-lock.json")}
+    files = {name: (CACHED / name).read_bytes() for name in ("package.json", "package-lock.json")}
     with box(tmp_path, {}) as ready, ready.prepare(files, (".npm-cache",)) as found:
         assert found == {}
         tree = tmp_path / "toy"
-        import shutil
-
-        shutil.copytree(TOY, tree)
-        log = ready.check(None, "node -e \"console.log(require('zod') ? 'zod-ok' : '')\"", tree)
-        assert "zod-ok" in log
+        shutil.copytree(CACHED, tree)
+        log = ready.check(None, "node -e \"console.log(typeof require('left-pad'))\"", tree)
+        assert "function" in log
         assert "relay: dependencies" not in log
         assert ready.served.served == []  # type: ignore[union-attr]
 
