@@ -277,10 +277,15 @@ def _build(
     warnings, reasons = _preflight(directory, index)
     if reasons:
         return _not_current(directory, reasons)
+    branch = manifest.source.target_branch
     missing: list[str] = []
-    if repo is not None:
-        missing, unchecked = branch_findings(repo, manifest.source.target_branch)
-        warnings = [*warnings, *unchecked]
+    if repo is None:
+        unchecked = [
+            f"target branch {shown(branch)} was not checked on origin: no --repo was given"
+        ]
+    else:
+        missing, unchecked = branch_findings(repo, branch)
+    warnings = [*warnings, *unchecked]
     return _screen(
         directory, repo, destination, index, kept, manifest, open_decisions, warnings, missing
     )

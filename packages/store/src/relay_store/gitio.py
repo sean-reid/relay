@@ -16,6 +16,7 @@ def git(
     env: Mapping[str, str] | None = None,
     check: bool = True,
     stdin: bytes | None = None,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     full_env = os.environ | {"GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"} | dict(env or {})
     result = subprocess.run(
@@ -24,6 +25,7 @@ def git(
         env=full_env,
         check=False,
         input=stdin,
+        timeout=timeout,
     )
     if check and result.returncode != 0:
         detail = result.stderr.decode(errors="replace").strip()

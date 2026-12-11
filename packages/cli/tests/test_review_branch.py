@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from test_review import agentctl, make, prepare, slice_repo
 
+from relay_cli import repository
 from repo_fixture import Repo
 
 
@@ -76,3 +77,43 @@ def test_an_origin_that_cannot_be_asked_is_a_warning(repo: Repo, tmp_path: Path)
     assert code == 0, output
     assert "PROBLEMS" not in output
     assert "could not check that target branch main is on origin" in output
+
+
+def test_a_branch_that_only_matches_by_path_tail_is_missing(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slice_repo(repo)
+    out = make(repo, tmp_path)
+    prepare(repo, out)
+    bare = serve_origin(tmp_path, monkeypatch, repo)
+    repo.git("push", "--quiet", str(bare), "main:refs/heads/release/main")
+    code, output = agentctl("review", str(out), "--repo", str(repo.root))
+    assert code == 1, output
+    assert "target branch main is not on origin" in output
+
+
+def test_an_origin_that_never_answers_is_a_warning(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slice_repo(repo)
+    out = make(repo, tmp_path)
+    prepare(repo, out)
+    shim = tmp_path / "slow-ssh"
+    shim.write_text("#!/bin/sh\nexec sleep 30\n")
+    shim.chmod(0o755)
+    monkeypatch.setenv("GIT_SSH_COMMAND", str(shim))
+    monkeypatch.setattr(repository, "LS_REMOTE_SECONDS", 0.5)
+    code, output = agentctl("review", str(out), "--repo", str(repo.root))
+    assert code == 0, output
+    assert (
+        "could not check that target branch main is on origin (no answer in 0.5 seconds)" in output
+    )
+
+
+def test_without_repo_the_branch_is_reported_unchecked(repo: Repo, tmp_path: Path) -> None:
+    slice_repo(repo)
+    out = make(repo, tmp_path)
+    prepare(repo, out)
+    code, output = agentctl("review", str(out))
+    assert code == 0, output
+    assert "target branch main was not checked on origin: no --repo was given" in output
