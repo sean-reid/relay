@@ -24,6 +24,7 @@ from relay_cli.init_files import (
     inside,
     install_scripts,
     looks_python,
+    ops_protected,
     rust_lock,
     rust_protected,
     tracked_file,
@@ -56,7 +57,7 @@ from relay_cli.repository import origin_url, repository_name
 from relay_cli.source import Capture, looks_secret
 from relay_domain.acceptance import CheckAdapter, certainly_covers
 from relay_domain.bundle import BRIEF_FILE, DECISIONS_FILE, RUN_FILE
-from relay_domain.environments import GO, NODE, RUST
+from relay_domain.environments import GO, NODE, OPS, RUST
 from relay_domain.held_out import held_out_prefixes
 from relay_domain.identifiers import fold, glob_covers, glob_matches, may_write
 from relay_domain.loading import load_yaml
@@ -264,6 +265,8 @@ def _protection(
             found[check.id] = (*defaults, *derived)
         elif language == NODE:
             found[check.id] = typescript_protected(paths)
+        elif language == OPS:
+            found[check.id] = ops_protected(paths, _writes_workflows(spec, check.id))
         elif check.held_out is not None or looks_python(paths):
             found[check.id] = default_protected(paths, left_out)
         if found.get(check.id):
@@ -279,6 +282,16 @@ def _protection(
             warnings += _blocked(spec, check.id, found[check.id])
             problems += _unwritable(spec, check.id, found[check.id])
     return found
+
+
+def _writes_workflows(spec: HandoffSpec, check_id: str) -> bool:
+    """Whether a task that names the check may write under .github/workflows."""
+    return any(
+        glob_covers(pattern, ".github/workflows/x.yml") or pattern.startswith(".github/workflows/")
+        for task in spec.tasks
+        if check_id in task.check_ids
+        for pattern in task.writable
+    )
 
 
 def _vendoring(spec: HandoffSpec, repo: Path) -> list[str]:

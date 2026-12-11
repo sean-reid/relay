@@ -126,7 +126,10 @@ def test_without_language_the_same_spec_runs_in_the_shell_environment(
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        (lambda t: t.update(language="cobol"), "Input should be 'go', 'rust' or 'typescript'"),
+        (
+            lambda t: t.update(language="cobol"),
+            "Input should be 'go', 'rust', 'typescript' or 'shell'",
+        ),
         (lambda t: t.update(kind="lean_proof"), "belongs to a code task"),
         (lambda t: t.update(kind="documentation"), "belongs to a code task"),
     ],
@@ -228,7 +231,7 @@ def test_the_help_states_the_go_defaults_and_what_they_cannot_close() -> None:
     assert "go.mod, go.sum, go.work, go.work.sum and vendor/** at any depth" in plain
     assert "**/*_test.go and **/testdata/**" in plain
     assert "inside the test process" in plain
-    assert "A check outside a Go, Rust or TypeScript task without protected_paths" in plain
+    assert "A check outside a Go, Rust, TypeScript or shell task without protected_paths" in plain
 
 
 def test_no_go_default_is_built_from_a_committed_name() -> None:

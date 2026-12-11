@@ -99,7 +99,7 @@ def init_handoff(
 ) -> None:
     """Write a handoff directory from a spec. Reads the checkout, writes only into --out.
 
-    A check outside a Go, Rust or TypeScript task without protected_paths gets Python defaults
+    A check outside a Go, Rust, TypeScript or shell task without protected_paths gets Python defaults
     when it holds out files, or when the commit has a root pyproject.toml, setup.py, setup.cfg,
     pytest.ini, .pytest.ini, pytest.toml, .pytest.toml or tox.ini, or any .py file. The defaults
     are tests/** when the commit has a tests directory, and in a Python commit, whether or not
@@ -141,6 +141,16 @@ def init_handoff(
     setupFiles or globalSetup target under another name, a tsconfig extends to a file the task
     may write, and __mocks__ are not covered: list them in protected_paths. node_modules is
     discarded when an attempt ends, and committing it is refused.
+
+    A code task with language: shell runs in ops@1 the same way, with bash, shellcheck, shfmt,
+    bats, actionlint and zizmor, all offline. A check of such a task without protected_paths gets
+    *.bats files at any depth, test/**, tests/** when the commit has such files, and the
+    .shellcheckrc, .editorconfig, actionlint and zizmor configuration files at any depth,
+    whether or not the commit has them, and .github/workflows/** unless a writable path of one of
+    its tasks reaches the workflows. Inline shellcheck directives are not covered. actionlint
+    finds no workflows without a .git, so name the files: actionlint .github/workflows/*.yml.
+    zizmor runs offline, which drops its impostor-commit, ref-confusion, known-vulnerable-actions,
+    stale-action-refs and ref-version-mismatch audits.
 
     In every language a check runs the task's own code inside the test process, so code the
     task may write can end that process early or print what it likes; hold out a check whose

@@ -126,7 +126,10 @@ def test_without_language_the_same_spec_runs_in_the_shell_environment(
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        (lambda t: t.update(language="cobol"), "Input should be 'go', 'rust' or 'typescript'"),
+        (
+            lambda t: t.update(language="cobol"),
+            "Input should be 'go', 'rust', 'typescript' or 'shell'",
+        ),
         (lambda t: t.update(kind="lean_proof"), "belongs to a code task"),
         (lambda t: t.update(kind="documentation"), "belongs to a code task"),
     ],
@@ -312,7 +315,7 @@ def test_the_help_states_the_typescript_defaults_and_the_limit_every_language_sh
     assert "a tsconfig extends to a file the task may write, and __mocks__ are not covered" in plain
     assert plain.count("inside the test process") == 1
     assert "In every language a check runs" in plain
-    assert "A check outside a Go, Rust or TypeScript task without protected_paths" in plain
+    assert "A check outside a Go, Rust, TypeScript or shell task without protected_paths" in plain
 
 
 def package_warnings(repo: Repo, tmp_path: Path) -> list[str]:
