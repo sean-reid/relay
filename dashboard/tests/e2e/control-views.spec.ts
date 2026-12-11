@@ -361,6 +361,17 @@ test("the control writes say what was not recorded, in their own words", async (
   await expect(control(page, "Pause")).toBeVisible();
   await page.unroute("**/runs/*/pause");
 
+  await injectApi(page, "**/runs/*/cancel", 409, {
+    error: { code: "damaged_records", message: "damaged" },
+  });
+  await control(page, "Cancel run").click();
+  await confirmGroup(page).getByRole("button", { name: "Cancel run" }).click();
+  await expect(page.locator("[data-key='control-error']")).toContainText(
+    "The cancel was not recorded because a task or attempt record of this run cannot be read",
+  );
+  await expect(page.locator(".notice")).not.toContainText("That run changed");
+  await page.unroute("**/runs/*/cancel");
+
   await injectApi(page, "**/control/pause", 409, {
     error: { code: "damaged_control", message: "damaged" },
   });

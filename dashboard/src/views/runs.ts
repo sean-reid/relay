@@ -15,6 +15,7 @@ import {
 } from "../runs/group.ts";
 import { runPath } from "../router.ts";
 import { cardText } from "../runs/card.ts";
+import { damagedToShow } from "../runs/damaged.ts";
 import { pageHeader, pill } from "./chrome.ts";
 import { banner, errorNotice, notice } from "./states.ts";
 import { storeSwitch } from "./store-switch.ts";
@@ -61,9 +62,19 @@ export function runCard(item: RunItem, now: number): HTMLElement {
   );
 }
 
+export function damagedCard(runId: string): HTMLElement {
+  return h(
+    "div",
+    { class: "card run-card damaged", "data-key": `damaged:${runId}` },
+    h("span", { class: "row" }, h("span", { class: "t" }, runId), pill("damaged", "bad")),
+    h("span", { class: "m" }, "The API cannot read this run's record, so it shows no details."),
+  );
+}
+
 interface Kept {
   runs: RunItem[];
   next: string | null;
+  damaged: string[];
   at: number;
 }
 
@@ -73,6 +84,8 @@ export function runsScreen(ctx: Ctx): Screen {
   const kept = lastRuns.recall(ctx.email);
   let runs: RunItem[] | null = kept?.runs ?? null;
   let next: string | null = kept?.next ?? null;
+  let firstDamaged: string[] = kept?.damaged ?? [];
+  let olderDamaged: string[] = [];
   let loadedMore = false;
   let loadingMore = false;
   let error: unknown = null;
@@ -187,6 +200,18 @@ export function runsScreen(ctx: Ctx): Screen {
     const grouped = groupRuns(runs);
     const now = ctx.now();
     const shown = GROUP_ORDER.filter((id) => filter === "all" || filter === id);
+    const damaged = damagedToShow(firstDamaged, olderDamaged, runs);
+    const damagedSection =
+      damaged.length > 0 && (filter === "all" || filter === "needs_you")
+        ? [
+            h(
+              "section",
+              { class: "group", "aria-labelledby": "group-damaged" },
+              h("h2", { class: "sec", id: "group-damaged" }, "Damaged"),
+              ...damaged.map(damagedCard),
+            ),
+          ]
+        : [];
     const sections = shown.flatMap((id) => {
       const items = grouped[id];
       if (items.length === 0) return [];
@@ -199,6 +224,7 @@ export function runsScreen(ctx: Ctx): Screen {
         ),
       ];
     });
+    sections.unshift(...damagedSection);
     const empty =
       sections.length === 0 &&
       (runs.length === 0
@@ -245,7 +271,7 @@ export function runsScreen(ctx: Ctx): Screen {
 
   const keep = (): void => {
     if (runs !== null && lastGood !== null) {
-      lastRuns.remember(ctx.email, { runs, next, at: lastGood });
+      lastRuns.remember(ctx.email, { runs, next, damaged: firstDamaged, at: lastGood });
     }
   };
 
@@ -271,6 +297,8 @@ export function runsScreen(ctx: Ctx): Screen {
       if (disposed) return;
       runs = mergeRuns(page.items, runs ?? []);
       if (!loadedMore) next = page.next;
+      firstDamaged = page.damaged;
+      if (!loadedMore) olderDamaged = [];
       error = null;
       updatedAt = ctx.now();
       lastGood = updatedAt;
@@ -298,6 +326,7 @@ export function runsScreen(ctx: Ctx): Screen {
       const fresh = page.items.filter((item) => !before.has(item.run.run_id));
       runs = [...(runs ?? []), ...fresh];
       next = page.next;
+      olderDamaged = [...new Set([...olderDamaged, ...page.damaged])];
       loadedMore = true;
       error = null;
       keep();

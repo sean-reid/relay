@@ -243,7 +243,7 @@ def test_a_deadline_that_falls_inside_the_month_hold_is_not_work(
     assert shop.state(run) is RunState.QUEUED
 
 
-def test_a_damaged_run_control_and_a_damaged_store_control_hold_runs(
+def test_a_damaged_run_control_is_reported_and_a_damaged_store_control_holds_runs(
     shop: Shop, probe: ShopProbe, agreement: Agreement
 ) -> None:
     broken, other = submit_in_order(shop, "one", "two")
@@ -257,8 +257,9 @@ def test_a_damaged_run_control_and_a_damaged_store_control_hold_runs(
     probe.run(10)
     assert shop.state(other) is RunState.COMPLETED_WITH_PR
     assert shop.state(broken) is RunState.QUEUED
-    assert all(not each.store.now for each in agreement.compared[-4:])
-    assert agreement.reasons() == set()
+    assert all(found.damaged == (broken,) for found in agreement.seen[:4])
+    assert all(each.store.now for each in agreement.compared[-4:])
+    assert agreement.reasons() == {"damaged run"}
 
 
 def test_a_run_record_that_does_not_load_is_reported_and_counts_as_work(

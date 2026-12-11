@@ -29,6 +29,7 @@ from relay_store.errors import (
     StoreError,
     StoreUnavailableError,
     TooLargeError,
+    UncancellableError,
     UnknownInputsError,
     UnknownQuestionError,
     UnknownRunError,
@@ -105,6 +106,14 @@ def from_store(error: Exception) -> ApiError:
             409,
             "clock",
             "The store's last pause or resume is dated after now; a clock is out of step.",
+        )
+    if isinstance(error, UncancellableError):
+        return ApiError(
+            409,
+            "damaged_records",
+            "The cancel was not recorded: a task or attempt record of that run cannot be read, "
+            "and cancelling reads them. The run goes on as it is. Repair the record or wait "
+            "for a newer release of the machine, then cancel again.",
         )
     if isinstance(error, DamagedControlError):
         return ApiError(

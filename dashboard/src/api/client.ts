@@ -8,7 +8,7 @@ import type {
   RunControl,
   RunDetail,
   RunEvent,
-  RunItem,
+  RunPage,
   StoreControl,
   WorkerStatus,
 } from "./types.ts";
@@ -171,7 +171,7 @@ export class Api {
     }
   }
 
-  runs(before: string | null, signal?: AbortSignal): Promise<Page<RunItem>> {
+  runs(before: string | null, signal?: AbortSignal): Promise<RunPage> {
     const query = new URLSearchParams({ limit: "50" });
     if (before !== null) query.set("before", before);
     return this.call(`/runs?${query.toString()}`, runPage, signal);

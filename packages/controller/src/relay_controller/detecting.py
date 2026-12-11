@@ -300,6 +300,8 @@ def parked(
     """A run the loop stopped retrying because its stored record or manifest stays damaged."""
     if version is None:
         prefix = "unread"
+    elif kind == "control":
+        prefix = "control"
     else:
         prefix = (
             ("newer" if kind == "newer" else "parked")

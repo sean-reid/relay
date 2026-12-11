@@ -29,6 +29,7 @@ from relay_store.errors import (
     NotLiveError,
     NotPausedError,
     StoreError,
+    UncancellableError,
 )
 from relay_store.local import default_root
 from relay_store.records import resolve
@@ -46,6 +47,11 @@ REFUSALS = {
     "not_paused": "the run is not paused and has no pause waiting, so there is nothing to resume",
     "clock": "the store's last pause or resume is dated after now; a clock is out of step",
     "damaged_control": "the stored control cannot be read; nothing was changed",
+    "damaged_records": (
+        "a task or attempt record of the run cannot be read, and cancelling reads them; "
+        "nothing was changed, and the run goes on. Repair the record or wait for a newer "
+        "release of the machine, then cancel again"
+    ),
 }
 LOCAL_REFUSALS: dict[type[StoreError], str] = {
     NotLiveError: "run_finished",
@@ -53,6 +59,7 @@ LOCAL_REFUSALS: dict[type[StoreError], str] = {
     NotPausedError: "not_paused",
     ControlTimeError: "clock",
     DamagedControlError: "damaged_control",
+    UncancellableError: "damaged_records",
 }
 MONTH_HOLD = ("controller", "month-limit")
 AGAIN = "the loop holds again while the month's limit is reached"

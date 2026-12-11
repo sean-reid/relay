@@ -15,7 +15,7 @@ from uuid import uuid4
 from relay_domain.control import NEVER_PAUSED, RunControl, StoreControl, Wanted
 from relay_domain.events import Actor
 from relay_store.control import Decided
-from relay_store.control_rules import decide_run, decide_store
+from relay_store.control_rules import decide_run, decide_store, ensure_cancellable
 from relay_store.dynamo_io import NOT_THERE, condition_write, pause
 from relay_store.dynamo_items import Item, n, run_pk, s
 from relay_store.errors import DamagedControlError, StoreUnavailableError
@@ -56,6 +56,8 @@ class DynamoControl:
             decided = decide_run(run_id, stored.state, held, wanted, actor, at)
             if not decided.changed:
                 return decided
+            if wanted is Wanted.CANCELLED:
+                ensure_cancellable(db, run_id)
             writes = [
                 condition_write(
                     db.table_name,

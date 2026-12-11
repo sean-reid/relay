@@ -20,10 +20,9 @@ from relay_domain.states import CARRIED, RunState, is_terminal
 from relay_domain.work import Due, Month, Why, next_work
 from relay_domain.workability import unasked_blocked, workability_of
 from relay_store.control import ControlRecords
-from relay_store.errors import StoreError, StoreUnavailableError
+from relay_store.errors import DamagedControlError, StoreError, StoreUnavailableError
 from relay_store.inputs import Inputs
 from relay_store.reading import (
-    Wish,
     list_runs,
     owes_stop,
     reached_publishing,
@@ -52,7 +51,7 @@ class _Facts(NamedTuple):
 class StoreViews:
     """Every live run's view, the month's hold, and what could not be read.
 
-    A run whose records do not load is in `damaged` and has no view. A listing that failed on a
+    A run whose records or whose request do not load is in `damaged` and has no view. A listing that failed on a
     damaged record, with no way to tell which, has `listed` false. Either way the answer over
     `views` alone is not the whole store's: use `due`. `damaged_versions` holds the version of the
     run record each damaged run was read at, None when the record itself could not be read.
@@ -130,8 +129,10 @@ def _view(
     known: dict[str, _Facts],
 ) -> RunView:
     wish = read_wish(control, run)
+    if wish is None:
+        raise DamagedControlError(f"the request for run {run.run_id} cannot be read")
     paused = holds_every_run(store)
-    decided = wish is None or wish.pending or paused
+    decided = wish.pending or paused
     workable = False
     asked, automatic = Asked.NO, False
     reached = retry = None
@@ -154,16 +155,12 @@ def _view(
         automatic=automatic,
         reached_publishing=reached,
         publish_not_before=retry,
-        wanted=None if wish is None else wish.wanted,
-        control_pending=_pending(wish),
-        control_damaged=wish is None,
+        wanted=wish.wanted,
+        control_pending=wish.pending,
+        control_damaged=False,
         store_paused=paused,
         stop_due=stop,
     )
-
-
-def _pending(wish: Wish | None) -> bool:
-    return wish is not None and wish.pending
 
 
 def _workable(records: Records, run: RunRecord) -> bool:

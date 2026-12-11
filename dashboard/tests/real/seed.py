@@ -39,7 +39,7 @@ from asking import (
 from control_fixture import damage_run_control
 from slice_support import GOOD, SLICE, init_repo, scripted
 
-from records_fixture import damage
+from records_fixture import damage, damage_run
 from relay_cli.prepare import prepare
 from relay_cli.submit import submit
 from relay_controller.local import carry
@@ -284,6 +284,10 @@ class Seeder:
         """Overwrite a stored question with text that does not load."""
         stored = [q for q in self.backend.records.questions(run_id) if q.question_id == question_id]
         damage(self.backend.records, stored[0], "{broken")
+
+    def damage_record(self, run_id: str) -> None:
+        """Overwrite a stored run record with text that does not load."""
+        damage_run(self.backend.records, run_id)
 
     def work(self, run_id: str) -> str:
         """Carry the run again with the script it was seeded with, as the controller does."""

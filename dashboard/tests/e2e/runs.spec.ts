@@ -1,5 +1,6 @@
 import {
   addFinished,
+  seedDamagedRun,
   seedDefault,
   seedEmpty,
   seedPaged,
@@ -340,4 +341,26 @@ test("a worker status that never arrives leaves no worker line after coming back
   fail();
   await quiesce(page);
   await expect(page.locator(".worker-note")).toHaveCount(0);
+});
+
+test("a damaged run shows in my list, marked as damaged, beside the runs that load @layout", async ({
+  page,
+}, info) => {
+  const ids = await seedDamagedRun();
+  await signIn(page);
+  const damaged = page.locator("section", { has: page.getByRole("heading", { name: "Damaged" }) });
+  const card = damaged.locator(`[data-key="damaged:${ids.failed}"]`);
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText(ids.failed);
+  await expect(card).toContainText("damaged");
+  await expect(card).toContainText("The API cannot read this run's record");
+  await expect(card).not.toHaveAttribute("href", /./);
+  await expect(page.locator(`[data-key="run:${ids.failed}"]`)).toHaveCount(0);
+  await expect(page.locator(".run-card")).toHaveCount(6);
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+  await shot(page, info, "runs-damaged");
+  await expectAccessible(page);
 });

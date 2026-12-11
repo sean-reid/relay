@@ -77,12 +77,22 @@ function pageOf(...items: unknown[]): unknown {
 }
 
 describe("runPage summaries", () => {
-  it("ignores a damaged key the API names, without a warning", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  it("keeps the ids of the damaged runs the API names", () => {
     const page = runPage({ ...(pageOf({ run: RUN, summary: null }) as object), damaged: ["r-9"] });
     expect(page.items).toHaveLength(1);
-    expect(Object.keys(page).sort()).toEqual(["items", "next"]);
-    expect(warn).not.toHaveBeenCalled();
+    expect(page.damaged).toEqual(["r-9"]);
+  });
+
+  it("has no damaged runs when the key is missing", () => {
+    expect(runPage(pageOf({ run: RUN, summary: null })).damaged).toEqual([]);
+  });
+
+  it("drops a damaged list that is not a list of ids, with a warning, and keeps the runs", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const page = runPage({ ...(pageOf({ run: RUN, summary: null }) as object), damaged: [5] });
+    expect(page.items).toHaveLength(1);
+    expect(page.damaged).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
   });
 

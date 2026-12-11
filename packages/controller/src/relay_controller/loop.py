@@ -302,12 +302,18 @@ class _Loop:
         try:
             run = self.backend.records.run(run.run_id)
             now = self.clock()
-            if self.damage.parked(run.run_id, run.version) is not None:
+            held = self.damage.parked(run.run_id, run.version)
+            if held is not None and held.kind is not Kind.CONTROL:
                 self._parked_visit(run, now, done)
                 return
             view = self.owner.view(
                 self.viewer.view(run, now, self._idle_until(run.run_id, now)), run
             )
+            if view.control_damaged:
+                if held is None:
+                    self.damage.seen(run.run_id, run.version, Kind.CONTROL, now, False)
+            else:
+                self.damage.clear_control(run.run_id)
             done.views[run.run_id] = (run, view)
             choice = choose(view, self.state.cutover_at, now)
             if choice.wake is not None:

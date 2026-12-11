@@ -51,6 +51,11 @@ KEPT_REASON = (
     "this run's stored records cannot be read, and cancelling it needs them, so the controller "
     f"stopped retrying it; {WAYS_BACK_KEPT}"
 )
+CONTROL_REASON = (
+    "the request you made for this run cannot be read, so the controller holds the run and "
+    "stopped retrying it; it is taken back when the loop next runs after the request reads "
+    "again, when the machine is released to a newer version, or after a day"
+)
 NEWER_REASON = (
     "this run's manifest names something this machine's release does not know, and the release "
     f"may be older than the handoff, so the controller stopped retrying it; {WAYS_BACK}"
@@ -65,6 +70,7 @@ NEWER_KEPT_REASON = (
 class Kind(StrEnum):
     UNREADABLE = "unreadable"
     NEWER = "newer"
+    CONTROL = "control"
 
 
 def damage_kind(error: BaseException) -> Kind | None:
@@ -92,6 +98,8 @@ def cancellable(error: BaseException) -> bool:
 def reason_of(kind: Kind, version: int | None, cancel: bool = True) -> str:
     if version is None:
         return RECORD_REASON
+    if kind is Kind.CONTROL:
+        return CONTROL_REASON
     if kind is Kind.NEWER:
         return NEWER_REASON if cancel else NEWER_KEPT_REASON
     return UNREADABLE_REASON if cancel else KEPT_REASON
@@ -199,6 +207,12 @@ class Damage:
 
     def cleared(self, run_id: str) -> None:
         if run_id in self._data.runs:
+            self._set(run_id, None)
+
+    def clear_control(self, run_id: str) -> None:
+        """Forget the run if it was held for a request that cannot be read."""
+        held = self._data.runs.get(run_id)
+        if held is not None and held.kind is Kind.CONTROL:
             self._set(run_id, None)
 
     def keep(self, run_ids: Collection[str]) -> None:

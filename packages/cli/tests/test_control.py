@@ -6,7 +6,7 @@ from control_fixture import damage_run_control, stored_text
 from typer.testing import CliRunner, Result
 
 import relay_cli.control as control_commands
-from records_fixture import damage_run, move
+from records_fixture import damage_run, damage_task, make_task, move
 from relay_cli.main import app
 from relay_cli.prepare import prepare
 from relay_domain.control import Wanted
@@ -146,6 +146,19 @@ def test_a_damaged_control_is_refused_and_left_as_it_was(backend: Backend, prepa
         control_commands.REFUSALS["damaged_control"],
     )
     assert stored_text(backend.records, run_id) == "{not json secret"
+
+
+def test_a_cancel_is_refused_while_a_task_record_cannot_be_read(
+    backend: Backend, prepared: Path
+) -> None:
+    run_id = queued(backend, prepared)
+    damage_task(backend.records, make_task(backend.records, run_id))
+    refused = cli(backend, "cancel", run_id, "--yes")
+    assert (refused.exit_code, refused.output.strip()) == (
+        1,
+        control_commands.REFUSALS["damaged_records"],
+    )
+    assert backend.control.control(run_id) is None
 
 
 def test_an_unknown_or_ambiguous_run_exits_2(backend: Backend, prepared: Path) -> None:

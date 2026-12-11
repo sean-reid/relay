@@ -12,6 +12,7 @@ from slice_support import OWNER
 
 from records_fixture import make_task
 from relay_controller.damage import (
+    CONTROL_REASON,
     DAMAGED,
     KEPT_REASON,
     NEWER_REASON,
@@ -52,6 +53,10 @@ def manifest_file(shop: Shop, run_id: str) -> Path:
     path = shop.backend.scratch.root / "inputs" / revision / "manifest.json"
     path.chmod(0o644)
     return path
+
+
+def control_file(shop: Shop, run_id: str) -> Path:
+    return shop.backend.scratch.run_directory(run_id) / "control.json"
 
 
 def newer(shop: Shop, run_id: str) -> str:
@@ -130,6 +135,58 @@ def test_a_repaired_record_ends_the_park_and_the_run_is_worked(shop: Shop, exit_
     path.write_text(good)
     assert unparked_work(shop.backend, left.parked, left.cutover_at, shop.wall())
     shop.until(lambda: shop.state(run_id) is not RunState.QUEUED)
+
+
+def test_a_request_that_cannot_be_read_parks_the_run_and_tells_the_owner(
+    shop: Shop, exit_: Exit
+) -> None:
+    run_id = shop.submit("one")
+    control_file(shop, run_id).write_text("{")
+    version = shop.records.run(run_id).version
+    channel = RecordingChannel()
+    assert exit_.loop(stop=lambda: elapsed(shop) >= 29 * MINUTE, channel=channel) == 0
+    assert exit_.left == []
+    assert told(shop, CONTROL_REASON) == []
+    assert exit_.loop(channel=channel) == IDLE
+    (left,) = exit_.left
+    assert left.parked == (Parked(run_id=run_id, version=version, why=Why.DAMAGED),)
+    assert told(shop, CONTROL_REASON) == [run_id]
+    assert parked_keys(channel, "control") == [f"control/{run_id}/{version}"]
+    assert shop.state(run_id) is RunState.QUEUED
+    assert not unparked_work(shop.backend, left.parked, left.cutover_at, shop.wall())
+
+
+def test_a_repaired_request_ends_the_park_and_the_run_is_worked(shop: Shop, exit_: Exit) -> None:
+    run_id = shop.submit("one")
+    path = control_file(shop, run_id)
+    path.write_text("{")
+    assert exit_.loop() == IDLE
+    assert shop.state(run_id) is RunState.QUEUED
+    path.unlink()
+    shop.until(lambda: shop.state(run_id) is not RunState.QUEUED)
+    assert not (shop.root / DAMAGED).read_text().count(run_id)
+
+
+def test_a_run_parked_for_its_request_stays_parked_when_the_loop_restarts_hours_later(
+    shop: Shop, exit_: Exit
+) -> None:
+    run_id = shop.submit("one")
+    control_file(shop, run_id).write_text("{")
+    version = shop.records.run(run_id).version
+    channel = RecordingChannel()
+    assert exit_.loop(release="v1.0.0", channel=channel) == IDLE
+    parked_at = Damage.open(shop.root, print, "v1.0.0").parked(run_id, version)
+    assert parked_at is not None
+    shop.wall.now = shop.wall.now + timedelta(hours=3)
+    again = elapsed(shop)
+    assert exit_.loop(release="v1.0.0", channel=channel) == IDLE
+    assert elapsed(shop) - again < 5 * MINUTE
+    kept = Damage.open(shop.root, print, "v1.0.0").parked(run_id, version)
+    assert kept is not None
+    assert (kept.since, kept.told) == (parked_at.since, True)
+    assert exit_.left[1].parked == exit_.left[0].parked
+    assert told(shop, CONTROL_REASON) == [run_id]
+    assert parked_keys(channel, "control") == [f"control/{run_id}/{version}"]
 
 
 def test_a_manifest_with_a_field_this_release_lacks_takes_the_same_path(
@@ -257,12 +314,12 @@ def test_damage_in_the_runs_own_records_does_not_promise_that_a_cancel_brings_it
 ) -> None:
     run_id = shop.submit("one")
     task = make_task(shop.records, run_id)
+    shop.backend.control.request(run_id, Wanted.CANCELLED, OWNER, shop.wall())
     (shop.records._run_directory(run_id) / "tasks" / task.task_id / "task.json").write_text("{")
     channel = RecordingChannel()
     assert exit_.loop(release="v1.0.0", channel=channel) == IDLE
     assert told(shop, KEPT_REASON) == [run_id]
     (message,) = [each for each in channel.sent if each.key.startswith("kept/")]
     assert "cancel" not in message.body
-    shop.backend.control.request(run_id, Wanted.CANCELLED, OWNER, shop.wall())
     assert exit_.loop(release="v1.0.0") == IDLE
     assert shop.state(run_id) is RunState.QUEUED
