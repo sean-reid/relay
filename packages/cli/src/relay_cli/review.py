@@ -352,9 +352,9 @@ def _screen(
     status = "ready"
     for need, name in (
         ("authenticate", "cannot_authenticate"),
+        ("push_branch", "no_target_branch"),
         ("allow_unproven", "unproven"),
         ("approve_ceiling", "needs_approval"),
-        ("push_branch", "no_target_branch"),
         ("open_decision", "blocked"),
     ):
         if need in settle:
