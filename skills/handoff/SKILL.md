@@ -14,9 +14,9 @@ done
 relay() { uv run --project "$RELAY" "$@"; }
 ```
 
-When they are not on the PATH, put `relay` before `agentctl` and `relay-controller` in every command below, the printed submit command included.
+When they are not on the PATH, put `relay` before `agentctl` and `relay-controller` in every command below, the printed submit command included. When each command runs in a fresh shell, put the block, or `uv run --project "$RELAY"`, in the same call as the command.
 
-If RELAY is empty and you know the folder this skill was loaded from, RELAY is two levels above it with links resolved. If RELAY is empty, stop and ask the owner where relay is.
+If RELAY is empty and you know the folder this skill was loaded from, set RELAY to the folder two levels above it, links resolved. If RELAY is empty, stop and ask the owner where relay is.
 
 Four files sit beside this one. Open each only when its condition holds. A handoff that mixes kinds opens every file whose condition holds.
 
