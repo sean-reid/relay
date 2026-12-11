@@ -60,7 +60,7 @@ def made_rust(repo: Repo, tmp_path: Path) -> Path:
 
 
 def made_node(repo: Repo, tmp_path: Path) -> Path:
-    return node_handoff(tmp_path, node_repo(repo, NODE_STUB))[0]
+    return node_handoff(tmp_path, node_repo(repo, NODE_STUB, fetched=True))[0]
 
 
 @pytest.mark.parametrize("make", [made_go, made_rust, made_node], ids=["go", "rust", "typescript"])

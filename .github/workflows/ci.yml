@@ -146,6 +146,7 @@ jobs:
     env:
       RELAY_REQUIRE_DOCKER: "1"
       RELAY_S3_ENDPOINT: http://127.0.0.1:9000
+      RELAY_TEST_CACHE: /home/runner/.cache/relay-tests
     services:
       s3:
         image: rustfs/rustfs:1.0.6
@@ -165,6 +166,10 @@ jobs:
           cache-dependency-path: dashboard/package-lock.json
       - run: npm ci
         working-directory: dashboard
+      - uses: actions/cache@v6
+        with:
+          path: /home/runner/.cache/relay-tests
+          key: node-toy-v1-${{ hashFiles('packages/controller/tests/support/node_toy/tree/package-lock.json') }}
       - run: uv run python -c "from relay_controller.container import build_image; print(build_image())"
       - env:
           IGNORE: ${{ matrix.ignore }}

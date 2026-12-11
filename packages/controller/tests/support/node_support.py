@@ -1,8 +1,10 @@
 """The Node image through its real sandbox, and a toy project whose npm cache is fetched on the host."""
 
+import atexit
 import fcntl
 import functools
 import hashlib
+import json
 import os
 import pwd
 import shutil
@@ -10,6 +12,7 @@ import stat
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 from box_support import copy_of, sandbox_for
@@ -23,11 +26,59 @@ NODE = "node@26"
 TOY = Path(__file__).parent / "node_toy"
 HELD_OUT = TOY / "heldout"
 PLATFORMS = (("linux", "arm64"), ("linux", "x64"))
+FORMAT = "1"
+MIN_NPM = (10, 4)
+failure: str | None = None
+
+
+def give_up(reason: str) -> NoReturn:
+    """Skip, or fail when the run requires Docker, and remember why so no later test refetches."""
+    global failure
+    failure = reason
+    if os.environ.get("RELAY_REQUIRE_DOCKER") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
 
 
 def cache_root() -> Path:
-    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-    return home / ".cache" / "relay-tests" / "node-toy"
+    """RELAY_TEST_CACHE, else ~/.cache/relay-tests by the account's home, else the temp dir."""
+    explicit = os.environ.get("RELAY_TEST_CACHE")
+    if explicit:
+        return Path(explicit)
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache" / "relay-tests"
+    except KeyError:
+        return Path(tempfile.gettempdir()) / "relay-tests"
+
+
+def cache_key() -> str:
+    lock = (TOY / "tree" / "package-lock.json").read_bytes()
+    parts = [FORMAT, repr(PLATFORMS)]
+    return hashlib.sha256(b"\0".join([lock, *(part.encode() for part in parts)])).hexdigest()[:16]
+
+
+def npm_version(npm: str) -> tuple[int, ...]:
+    out = subprocess.run([npm, "--version"], check=True, capture_output=True, text=True, timeout=60)
+    return tuple(int(part) for part in out.stdout.strip().split(".")[:2])
+
+
+def native_tarballs() -> list[str]:
+    """The registry URLs of the lockfile's packages built for the sandbox's platforms."""
+    lock = json.loads((TOY / "tree" / "package-lock.json").read_text())
+    cpus = {cpu for _, cpu in PLATFORMS}
+    found = []
+    for entry in lock["packages"].values():
+        native = set(entry.get("os", [])) == {"linux"} and set(entry.get("cpu", [])) <= cpus
+        if native and "musl" not in entry.get("libc", []):
+            found.append(entry["resolved"])
+    return found
+
+
+def missing_tarballs(cache: Path) -> list[str]:
+    indexed = b"".join(
+        path.read_bytes() for path in (cache / "_cacache" / "index-v5").rglob("*") if path.is_file()
+    )
+    return [url for url in native_tarballs() if url.encode() not in indexed]
 
 
 def fetch_cache(target: Path) -> None:
@@ -36,6 +87,10 @@ def fetch_cache(target: Path) -> None:
     npm = shutil.which("npm")
     if npm is None:
         raise RuntimeError("npm is not on PATH")
+    if npm_version(npm) < MIN_NPM:
+        raise RuntimeError(
+            f"npm {'.'.join(map(str, MIN_NPM))} or newer is needed for --os and --cpu"
+        )
     with tempfile.TemporaryDirectory() as work:
         project = Path(work) / "project"
         project.mkdir()
@@ -61,47 +116,54 @@ def fetch_cache(target: Path) -> None:
                 text=True,
                 timeout=900,
             )
+    missing = missing_tarballs(target)
+    if missing:
+        raise RuntimeError(f"the fetched cache lacks {', '.join(missing[:3])}")
 
 
 @functools.cache
 def toy_cache() -> Path:
-    """The toy's npm cache in a per-user directory named by the lockfile's hash, fetched once and
-    shared by every session that has the same lockfile."""
-    digest = hashlib.sha256((TOY / "tree" / "package-lock.json").read_bytes()).hexdigest()[:16]
-    root = cache_root()
-    root.mkdir(parents=True, exist_ok=True)
-    final = root / digest
-    with (root / f"{digest}.lock").open("w") as lock:
+    """The toy's npm cache in a per-user directory named by the lockfile, platforms and format,
+    fetched once and shared by every session with the same key."""
+    if failure is not None:
+        give_up(failure)
+    key = cache_key()
+    try:
+        root = cache_root() / "node-toy"
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        root = Path(tempfile.gettempdir()) / "relay-tests" / "node-toy"
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            give_up(f"the toy's npm cache has no directory to live in: {error}")
+    final = root / key
+    with (root / f"{key}.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if final.is_dir():
             return final
-        partial = root / f"{digest}.partial"
+        partial = root / f"{key}.partial"
         shutil.rmtree(partial, ignore_errors=True)
         try:
             fetch_cache(partial)
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
             shutil.rmtree(partial, ignore_errors=True)
             detail = getattr(error, "stderr", "") or str(error)
-            reason = f"the toy's npm packages could not be fetched: {detail.strip()[-400:]}"
-            if os.environ.get("RELAY_REQUIRE_DOCKER") == "1":
-                pytest.fail(reason)
-            pytest.skip(reason)
+            give_up(f"the toy's npm packages could not be fetched: {detail.strip()[-400:]}")
         partial.rename(final)
     return final
 
 
+@functools.cache
 def toy_source() -> Path:
-    """The toy project's tree with its fetched cache linked in as .npm-cache."""
-    link = TOY / "tree" / ".npm-cache"
-    target = toy_cache()
-    if link.is_symlink() and link.resolve() == target.resolve():
-        return TOY / "tree"
-    if link.is_symlink():
-        link.unlink()
-    elif link.exists():
-        shutil.rmtree(link)
-    link.symlink_to(target, target_is_directory=True)
-    return TOY / "tree"
+    """A private copy of the toy project with the fetched cache linked in as .npm-cache."""
+    cache = toy_cache()
+    root = Path(tempfile.mkdtemp(prefix="relay-node-toy-"))
+    atexit.register(shutil.rmtree, root, ignore_errors=True)
+    tree = root / "tree"
+    shutil.copytree(TOY / "tree", tree, ignore=shutil.ignore_patterns(".npm-cache"))
+    (tree / ".npm-cache").symlink_to(cache, target_is_directory=True)
+    return tree
 
 
 @pytest.fixture(scope="module")

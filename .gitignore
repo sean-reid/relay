@@ -30,6 +30,3 @@ dashboard/dist/
 dashboard/test-results/
 dashboard/playwright-report/
 dashboard/screenshots/
-
-# fetched into the toy by the tests
-packages/controller/tests/support/node_toy/tree/.npm-cache
