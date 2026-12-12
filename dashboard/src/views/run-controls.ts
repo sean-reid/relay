@@ -37,8 +37,6 @@ export interface Rendered {
 
 export interface RunControls {
   render: (detail: RunDetail, now: number) => Rendered;
-  /** Drops the error shown beside the buttons, as a poll that read the run does. */
-  settle: () => void;
 }
 
 const FOCUS_AFTER: Record<ControlView["kind"], string> = {
@@ -126,9 +124,6 @@ export function runControls(deps: RunControlsDeps): RunControls {
   };
 
   return {
-    settle() {
-      error = null;
-    },
     render(detail, now) {
       const view = controlView(detail);
       if (view.kind === "none" || view.kind === "damaged" || view.kind === "cancel-asked") {
