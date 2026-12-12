@@ -25,7 +25,7 @@ from relay_controller.deps_types import (
     Installed,
     Resolved,
 )
-from relay_controller.environments import ENVIRONMENTS, Sandboxes
+from relay_controller.environments import ENVIRONMENTS, Sandboxes, note_of
 
 NAMES = [eco.name for eco in ECOSYSTEMS]
 PROGRAMS = {
@@ -34,6 +34,7 @@ PROGRAMS = {
     "rust": "deps_crates.py",
 }
 WORDS = 140
+ENVIRONMENT_WORDS = 160
 
 
 class Image:
@@ -243,7 +244,7 @@ def test_every_ecosystem_note_is_one_short_paragraph_with_its_count(case: Case) 
 
 
 def test_every_environment_note_stays_within_the_same_cap() -> None:
-    assert all(len(env.note.split()) <= WORDS for env in ENVIRONMENTS.values())
+    assert all(len(env.note.split()) <= ENVIRONMENT_WORDS for env in ENVIRONMENTS.values())
 
 
 def fixed(case: Case, tmp_path: Path, **kwargs: Any) -> dict[str, Any]:
@@ -321,6 +322,13 @@ def test_an_install_cannot_be_given_to_another_languages_environment() -> None:
                 continue
             with pytest.raises(ValueError, match=f"the {eco.name} install is for"):
                 Sandboxes().bound({env_of(other): installed[eco.name]})
+
+
+def test_an_install_leaves_the_worker_the_tree_limits_of_its_environment(case: Case) -> None:
+    installed = Installed(case.ecosystem, "k" * 64, "d" * 64, 1, Path("/tree"))
+    for name in case.ecosystem.environments:
+        size = "2 GB" if name.startswith("lean") else "256 MB"
+        assert f"more than {size} or 20,000 entries to the tree" in note_of(name, installed)
 
 
 def test_no_two_languages_read_the_same_file() -> None:

@@ -30,6 +30,7 @@ def platform_values(
     lifecycle_schedule_enabled: bool = True,
     dashboard_domain: str = "",
     dashboard_domain_live: bool = False,
+    advice_repositories: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """The inputs of the platform, which `up` hands to infra/platform and `module` prints."""
     values: dict[str, Any] = {
@@ -49,6 +50,8 @@ def platform_values(
             "dashboard_domain": dashboard_domain,
             "dashboard_domain_live": dashboard_domain_live,
         }
+    if advice_repositories:
+        values["routing_repositories"] = list(advice_repositories)
     if worker is not None:
         values |= {
             "worker_release": worker.release,
@@ -76,6 +79,7 @@ class Run:
     worker: Worker | None = None
     dashboard_domain: str = ""
     dashboard_domain_live: bool = False
+    advice_repositories: tuple[str, ...] = ()
 
     @property
     def env_tag(self) -> str:
@@ -117,6 +121,7 @@ class Run:
             broker=broker,
             dashboard_domain=self.dashboard_domain,
             dashboard_domain_live=self.dashboard_domain_live,
+            advice_repositories=self.advice_repositories,
         )
 
     def bootstrap_variables(self) -> dict[str, Any]:

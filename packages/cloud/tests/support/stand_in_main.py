@@ -103,6 +103,8 @@ def main(argv: list[str]) -> int:
         dashboard_domain: str | None = None,
         worker_instance_type: str | None = None,
         worker_volume_gb: str | None = None,
+        advice_repository: list[str] | None = None,
+        clear_advice_repositories: bool = False,
     ) -> None:
         # Without the flag, the host name is empty unless RELAY_TEST_DASHBOARD_DOMAIN is "ask".
         asked = os.environ.get("RELAY_TEST_DASHBOARD_DOMAIN", "")
@@ -127,6 +129,8 @@ def main(argv: list[str]) -> int:
             dashboard_domain if dashboard_domain is not None else None if asked == "ask" else asked,
             worker_instance_type,
             worker_volume_gb,
+            tuple(advice_repository or ()),
+            clear_advice_repositories,
         )
         stopped(lambda: run_command(options, stand_in()))
 
@@ -204,6 +208,8 @@ def main(argv: list[str]) -> int:
         outputs: str | None = None,
         worker_instance_type: str | None = None,
         worker_volume_gb: str | None = None,
+        advice_repository: list[str] | None = None,
+        clear_advice_repositories: bool = False,
     ) -> None:
         options = UpdateOptions(
             profile,
@@ -213,6 +219,8 @@ def main(argv: list[str]) -> int:
             outputs,
             worker_instance_type,
             worker_volume_gb,
+            tuple(advice_repository or ()),
+            clear_advice_repositories,
         )
         stopped(lambda: run_update(options, stand_in()))
 

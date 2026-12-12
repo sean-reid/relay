@@ -2,7 +2,7 @@
 laptop) starts from them. It holds no secret."""
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -29,6 +29,7 @@ class Settings:
     dashboard_domain_live: bool = False
     worker_instance_type: str = ""
     worker_data_volume_gb: int = 0
+    advice_repositories: list[str] = field(default_factory=list)
     created_by: str = MARKER
     format: int = 1
 

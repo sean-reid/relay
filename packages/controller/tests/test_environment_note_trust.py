@@ -6,7 +6,8 @@ import pytest
 from slice_support import Clock, Submit, altered, write
 
 from bundle_fixture import seam
-from relay_controller.environments import ENVIRONMENTS
+from relay_controller.container import MAX_ENTRIES
+from relay_controller.environments import ENVIRONMENTS, Sandboxes
 from relay_controller.local import carry
 from relay_controller.scripted import ScriptedWorker
 from relay_controller.worker import Assignment
@@ -66,3 +67,24 @@ def test_a_manifest_task_cannot_carry_a_note_of_its_own(submit_slice: Submit, fi
     with pytest.raises(Exception, match=field) as caught:
         submit_slice(manifest=one_task("shell@project", **{field: FORGED}))
     assert "Extra inputs are not permitted" in str(caught.value)
+
+
+def stated(max_bytes: int) -> str:
+    return f"{max_bytes >> 30} GB" if max_bytes >= 1 << 30 else f"{max_bytes >> 20} MB"
+
+
+@pytest.mark.parametrize("name", sorted(ENVIRONMENTS))
+def test_the_note_states_the_limits_its_sandbox_enforces(name: str) -> None:
+    box = Sandboxes(build=lambda *_: "image").get(name)
+    note = ENVIRONMENTS[name].note
+    assert box._limits.max_entries == MAX_ENTRIES
+    assert box._limits.max_bytes == ENVIRONMENTS[name].max_output_bytes
+    assert (
+        f"more than {stated(box._limits.max_bytes)} or {box._limits.max_entries:,} entries" in note
+    )
+    assert "throws the whole attempt away" in note.split("entries", 1)[1]
+
+
+def test_the_note_of_lean_names_its_larger_byte_limit() -> None:
+    assert "more than 2 GB or 20,000 entries" in ENVIRONMENTS["lean@4.36.0"].note
+    assert "more than 256 MB or 20,000 entries" in ENVIRONMENTS["shell@project"].note

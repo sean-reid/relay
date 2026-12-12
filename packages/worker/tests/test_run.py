@@ -573,7 +573,7 @@ def test_work_run_hands_the_identity_to_carry(
         yield object()
 
     monkeypatch.setattr("relay_worker.run.serving", no_gateway)
-    monkeypatch.setattr("relay_worker.run.make_sandboxes", lambda: Sandboxes(object()))
+    monkeypatch.setattr("relay_worker.run.make_sandboxes", lambda labels: Sandboxes(object()))
     monkeypatch.setattr("relay_worker.run.carry", stop)
     monkeypatch.setattr(
         "relay_worker.run.prior_spend", lambda *a: type("Seed", (), {"seed": lambda *b: None})()
@@ -631,7 +631,7 @@ def test_work_run_hands_the_candidate_scan_to_carry(
         yield object()
 
     monkeypatch.setattr("relay_worker.run.serving", no_gateway)
-    monkeypatch.setattr("relay_worker.run.make_sandboxes", lambda: Sandboxes(object()))
+    monkeypatch.setattr("relay_worker.run.make_sandboxes", lambda labels: Sandboxes(object()))
     monkeypatch.setattr("relay_worker.run.carry", stop)
     monkeypatch.setattr(
         "relay_worker.run.prior_spend", lambda *a: type("Seed", (), {"seed": lambda *b: None})()

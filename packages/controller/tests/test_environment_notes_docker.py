@@ -19,7 +19,7 @@ from tofu_support import TOFU
 from tofu_support import tofu_box as tofu_box
 from tofu_support import toy_tree as tofu_tree
 
-from relay_controller.container import PATH, DockerSandbox, RefusedError
+from relay_controller.container import MAX_ENTRIES, PATH, DockerSandbox, RefusedError
 from relay_controller.dockerio import available
 from relay_controller.environments import ENVIRONMENTS, Sandboxes
 
@@ -198,6 +198,15 @@ def shell_box() -> DockerSandbox:
 
 def test_the_shell_note_is_true_of_its_sandbox(shell_box: DockerSandbox, tmp_path: Path) -> None:
     check(shell_box, "shell@project", SHELL_TOOLS, tmp_path)
+
+
+def test_the_tree_limit_the_note_states_is_enforced(
+    shell_box: DockerSandbox, tmp_path: Path
+) -> None:
+    assert f"{MAX_ENTRIES:,} entries" in ENVIRONMENTS["shell@project"].note
+    script = f"i=0; while [ $i -le {MAX_ENTRIES} ]; do : > n$i; i=$((i+1)); done"
+    with pytest.raises(RefusedError, match=f"holds more than {MAX_ENTRIES} entries"):
+        run(shell_box, tree_of(tmp_path, {"a.txt": "a\n"}), script, tmp_path)
 
 
 def test_the_generic_note_is_true_of_its_sandbox(
