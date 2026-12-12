@@ -64,9 +64,6 @@ def probe_daemon() -> Daemon:
     return Daemon.DOWN if down else Daemon.UP
 
 
-STDERR_LINES = 4
-
-
 def docker(*args: str, check: bool = True, timeout: float | None = 120) -> str:
     try:
         done = subprocess.run(
