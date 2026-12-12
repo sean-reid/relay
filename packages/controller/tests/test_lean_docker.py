@@ -1,6 +1,7 @@
 """Hostile and honest proof files through the real Lean image and the four real adapters."""
 
 import hashlib
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,6 @@ from lean_desync import HIDING
 from lean_support import CANDIDATES, PROOF_FILE, TRUSTED, candidate, fixture_checks
 
 from relay_controller.container_checks import ContainerRunner
-from relay_controller.dockerio import docker
 from relay_controller.environments import Sandboxes
 from relay_controller.lean_checks import run_all_checks
 from relay_controller.lean_limits import refusal
@@ -207,14 +207,21 @@ def test_a_proof_that_raises_a_compile_limit_is_refused_before_the_build(
 
 @pytest.mark.parametrize("name", sorted(HIDING))
 def test_lean_accepts_each_file_that_hides_a_limit_and_the_reader_still_refuses_it(
-    lean_sandboxes: Sandboxes, tmp_path: Path, name: str
+    lean_sandboxes: Sandboxes, name: str
 ) -> None:
     image = lean_sandboxes.get("lean@4.36.0")._image
-    (tmp_path / "Hidden.lean").write_text(HIDING[name], encoding="utf-8")
-    docker(
-        "run", "--rm", "--network", "none", "-v", f"{tmp_path}:/w:ro",
-        "--entrypoint", "/usr/local/bin/lean", image, "/w/Hidden.lean",
+    done = subprocess.run(
+        [
+            "docker", "run", "--rm", "-i", "--network", "none",
+            "--entrypoint", "/usr/local/bin/lean", image, "--stdin",
+        ],
+        input=HIDING[name],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
     )  # fmt: skip
+    assert done.returncode == 0, done.stdout + done.stderr
     assert refusal(HIDING[name]) is not None
 
 
