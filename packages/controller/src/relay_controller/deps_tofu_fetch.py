@@ -10,6 +10,7 @@ and 4 after `relay-fetch: ...` for an outage.
 
 import hashlib
 import http.client
+import io
 import json
 import os
 import platform
@@ -17,14 +18,19 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 REFUSED = 3
 OUTAGE = 4
-ADDRESS = re.compile(r"([a-z0-9.-]{1,253})/([A-Za-z0-9_-]{1,64})/([a-z0-9_-]{1,64})")
+ADDRESS = re.compile(
+    r"((?!.*\.\.)[a-z0-9][a-z0-9.-]{0,252})/([A-Za-z0-9_-]{1,64})/([a-z0-9_-]{1,64})"
+)
 VERSION = re.compile(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(?:-[0-9A-Za-z.-]{1,64})?")
 ARCHITECTURES = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "amd64", "amd64": "amd64"}
 MAX_PACKAGE_BYTES = 640 << 20
+SHASUM = re.compile(r"[0-9a-f]{64}")
+PORT = os.environ.get("RELAY_TOFU_PORT", "")
 MAX_WAIT = 30
 ATTEMPTS = 3
 TIMEOUT = 30
@@ -59,24 +65,29 @@ def _wait(error: urllib.error.HTTPError, attempt: int) -> float:
     return min(float(asked), MAX_WAIT) if asked.isdigit() else 3.0 * attempt
 
 
-def _get(url: str, who: str, limit: int) -> bytes:
+def _get(url: str, who: str, limit: int, sink: io.IOBase) -> str:
+    """Write the body of `url` to `sink` as it arrives and return its sha256."""
     if not url.startswith("https://"):
         raise ProviderError(f"{who} is served from {url}, which is not https")
     last, pause = "", 0.0
     for attempt in range(ATTEMPTS):
         time.sleep(pause)
+        sink.seek(0)
+        sink.truncate()
+        digest, size = hashlib.sha256(), 0
         request = urllib.request.Request(url, headers={"User-Agent": "relay-deps"})
         try:
             with urllib.request.urlopen(request, timeout=TIMEOUT) as reply:
-                body = bytearray()
                 while chunk := reply.read(CHUNK):
-                    body += chunk
-                    if len(body) > limit:
+                    size += len(chunk)
+                    if size > limit:
                         raise ProviderError(f"{who} is over {limit >> 20} MiB")
+                    digest.update(chunk)
+                    sink.write(chunk)
                 declared = reply.headers.get("Content-Length", "")
-                if declared.isdigit() and len(body) != int(declared):
-                    raise OSError(f"the body ended after {len(body)} of {declared} bytes")
-                return bytes(body)
+                if declared.isdigit() and size != int(declared):
+                    raise OSError(f"the body ended after {size} of {declared} bytes")
+                return digest.hexdigest()
         except urllib.error.HTTPError as error:
             if error.code in (401, 403, 404):
                 raise ProviderError(f"{who} was answered {error.code} by {url}") from error
@@ -88,21 +99,34 @@ def _get(url: str, who: str, limit: int) -> bytes:
     raise OutageError(last)
 
 
+def _answer(base: str, who: str) -> tuple[str, str]:
+    body = io.BytesIO()
+    _get(base, who, 1 << 20, body)
+    try:
+        answer = json.loads(body.getvalue())
+    except ValueError:
+        raise ProviderError(f"the registry's answer for {who} is not JSON") from None
+    url = answer.get("download_url") if isinstance(answer, dict) else None
+    shasum = answer.get("shasum") if isinstance(answer, dict) else None
+    if not (isinstance(url, str) and isinstance(shasum, str) and SHASUM.fullmatch(shasum)):
+        raise ProviderError(f"the registry gave no usable package for {who}")
+    return urllib.parse.urljoin(base, url), shasum
+
+
 def fetch_one(address: str, version: str, arch: str, out: str) -> None:
     host, namespace, kind = address.split("/")
     who = f"{address} {version}"
-    base = f"https://{host}/v1/providers/{namespace}/{kind}/{version}/download/linux/{arch}"
-    answer = json.loads(_get(base, who, 1 << 20))
-    url, shasum = answer.get("download_url"), answer.get("shasum")
-    if not isinstance(url, str) or not isinstance(shasum, str):
-        raise ProviderError(f"the registry gave no package for {who} on linux_{arch}")
-    data = _get(url, who, MAX_PACKAGE_BYTES)
-    if hashlib.sha256(data).hexdigest() != shasum:
-        raise ProviderError(f"{who} does not match the checksum its registry gave")
+    authority = f"{host}:{PORT}" if PORT else host
+    base = f"https://{authority}/v1/providers/{namespace}/{kind}/{version}/download/linux/{arch}"
+    url, shasum = _answer(base, who)
     folder = os.path.join(out, host, namespace, kind)
     os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(folder, package_name(kind, version, arch)), "wb") as handle:
-        handle.write(data)
+    target = os.path.join(folder, package_name(kind, version, arch))
+    with open(target, "wb") as handle:
+        digest = _get(url, who, MAX_PACKAGE_BYTES, handle)
+    if digest != shasum:
+        os.unlink(target)
+        raise ProviderError(f"{who} does not match the checksum its registry gave")
 
 
 def fetch(listing: str, out: str) -> int:
