@@ -27,6 +27,9 @@ from sandbox_fixtures import leftovers
 from sandbox_fixtures import net_mode as net_mode
 from scripted import agent_answers
 
+from relay_controller.dockerio import docker
+from relay_controller.orphans import sweep
+from relay_controller.sandbox_labels import INSTANCE, STORE, sandbox_labels
 from relay_domain.states import AttemptState, RunState
 from relay_store.local import LocalStore
 from relay_worker.main import main
@@ -145,4 +148,38 @@ def test_a_killed_worker_is_recovered_when_started_again_and_the_run_goes_on(
     *_, last = store.attempts(run_id, "api")
     assert last.state is AttemptState.ACCEPTED
     assert len(fake.sent()) > reached
+    assert leftovers() == []
+
+
+def test_a_killed_run_leaves_objects_the_orphan_sweep_removes(
+    provider: tuple[Holding, str],
+    workers: list[subprocess.Popen[bytes]],
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    tmp_path: Path,
+) -> None:
+    fake, api_base = provider
+    fake.message_at = 1
+    labels = sandbox_labels(store.scratch.root)
+    mine = ("--filter", f"label={STORE}={labels[STORE]}")
+    run_id = submit_one()
+    before, temp = snapshot(), own_temp()
+    try:
+        child = start_worker(workers, store, run_id, api_base, tmp_path / "worker.log", temp)
+        assert fake.arrived.wait(WAIT_SECONDS * 3), "the worker never reached the provider"
+        assert docker("ps", "--all", *mine, "--format", "{{.ID}}").split()
+        assert docker("network", "ls", *mine, "--format", "{{.ID}}").split()
+        child.kill()
+        child.wait(30)
+        fake.release.set()
+        swept = sweep(labels[STORE], labels[INSTANCE], all_states=True)
+        assert swept.containers > 0
+        assert docker("ps", "--all", *mine, "--format", "{{.ID}}").split() == []
+        assert docker("network", "ls", *mine, "--format", "{{.ID}}").split() == []
+    finally:
+        fake.release.set()
+        for process in workers:
+            process.kill()
+            process.wait(30)
+        clean_up(before, temp)
     assert leftovers() == []

@@ -172,7 +172,7 @@ def stub_run(monkeypatch: pytest.MonkeyPatch, sandbox: Any) -> dict[str, Any]:
     monkeypatch.setattr("relay_worker.run.bind_address", lambda: "172.17.0.1")
     monkeypatch.setenv("RELAY_PROVIDER_API_KEY", "sk-ant-provider-secret-for-tests")
     monkeypatch.setattr("relay_worker.run.serving", no_gateway)
-    monkeypatch.setattr("relay_worker.run.make_sandboxes", lambda: Sandboxes(sandbox))
+    monkeypatch.setattr("relay_worker.run.make_sandboxes", lambda labels: Sandboxes(sandbox))
     monkeypatch.setattr("relay_worker.run.carry", stop)
     monkeypatch.setattr(
         "relay_worker.run.prior_spend", lambda *a: type("Seed", (), {"seed": lambda *b: None})()
