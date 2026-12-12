@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Question } from "../api/types.ts";
-import { liftOptions, withLiftedOptions } from "./options.ts";
+import { liftOptions, listOptions, withLiftedOptions } from "./options.ts";
 
 interface Case {
   name: string;
@@ -72,5 +72,81 @@ describe("withLiftedOptions", () => {
   it("leaves a question without a list alone", () => {
     const question = asked("The check wants A and the brief wants B.");
     expect(withLiftedOptions(question)).toBe(question);
+  });
+});
+
+describe("listOptions", () => {
+  it("splits the text around the options, with what each says beyond its label", () => {
+    const text =
+      "Which way? (a) Keep it. It is the safe one. (b) Drop it (c) Wait, and ask again later. Which one?";
+    const listed = listOptions(withLiftedOptions(asked(text)));
+    expect(listed).toEqual({
+      lead: "Which way?",
+      notes: ["It is the safe one.", "", ""],
+      after: "Which one?",
+    });
+  });
+
+  it("gives a cut label the whole line", () => {
+    const long = "w".repeat(60);
+    const text = `Pick: (a) ${long} ${long} then more (b) Drop it`;
+    const listed = listOptions(withLiftedOptions(asked(text)));
+    expect(listed?.notes[0]).toBe(`(a) ${long} ${long} then more`);
+    expect(listed?.notes[1]).toBe("");
+  });
+
+  it("gives a label cut at a comma the rest of the line", () => {
+    const first = "Keep the existing behaviour and report the failing case to the owner, then wait";
+    const listed = listOptions(
+      withLiftedOptions(asked(`Pick: (a) ${first} for a reply (b) Drop it`)),
+    );
+    expect(listed?.notes[0]).toBe("then wait for a reply");
+  });
+
+  it("keeps a trailing question mark or exclamation mark in the label", () => {
+    const text = "Pick: (a) Keep it? Yes, the tests pass. (b) Drop it! It is unused. (c) Wait";
+    const choices = withLiftedOptions(asked(text)).choices;
+    expect(choices).toEqual(["(a) Keep it?", "(b) Drop it!", "(c) Wait"]);
+    expect(listOptions(withLiftedOptions(asked(text)))?.notes).toEqual([
+      "Yes, the tests pass.",
+      "It is unused.",
+      "",
+    ]);
+  });
+
+  it("has an empty lead when the text starts with the options", () => {
+    const listed = listOptions(withLiftedOptions(asked("(a) Keep it. Safe. (b) Drop it. Risky.")));
+    expect(listed).toEqual({ lead: "", notes: ["Safe.", "Risky."], after: "" });
+  });
+
+  it("keeps every word of every fixture across the label and its note", () => {
+    for (const item of cases.filter((found) => found.choices.length > 0)) {
+      const listed = listOptions(withLiftedOptions(asked(item.text)));
+      expect(listed).not.toBeNull();
+      const lines = liftOptions(item.text)
+        .text.split("\n")
+        .filter((line) =>
+          item.choices.some((choice) => line.startsWith(choice.replace(/\u2026$/, ""))),
+        );
+      expect(listed?.notes).toHaveLength(item.choices.length);
+      for (const [at, choice] of item.choices.entries()) {
+        const note = listed?.notes[at] ?? "";
+        const words = (choice.endsWith("\u2026") ? note : `${choice} ${note}`).replace(
+          /[.,;:]/g,
+          "",
+        );
+        expect(words.split(/\s+/).filter(Boolean)).toEqual(
+          (lines[at] ?? "")
+            .replace(/[.,;:]/g, "")
+            .split(/\s+/)
+            .filter(Boolean),
+        );
+      }
+    }
+  });
+
+  it("is null for a question with no options or with choices of its own", () => {
+    expect(listOptions(asked("The check wants A and the brief wants B."))).toBeNull();
+    expect(listOptions(asked("Pick: (a) Keep it (b) Drop it", ["Keep", "Drop"]))).toBeNull();
   });
 });
