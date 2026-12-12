@@ -26,14 +26,17 @@ NEEDS_MATHLIB = {
 }
 
 
-def lean_job() -> dict[str, Any]:
-    job: dict[str, Any] = yaml.safe_load(WORKFLOW.read_text("utf-8"))["jobs"]["lean"]
+FULL = "relay-lean-mathlib:ci"
+
+
+def lean_job(name: str = "lean") -> dict[str, Any]:
+    job: dict[str, Any] = yaml.safe_load(WORKFLOW.read_text("utf-8"))["jobs"][name]
     return job
 
 
-def pytest_step() -> tuple[str, list[str]]:
-    """The marker expression and the paths of the job's pytest command."""
-    (run,) = [step["run"] for step in lean_job()["steps"] if "pytest" in step.get("run", "")]
+def pytest_step(name: str = "lean") -> tuple[str, list[str]]:
+    """The marker expression and the paths of a job's pytest command."""
+    (run,) = [step["run"] for step in lean_job(name)["steps"] if "pytest" in step.get("run", "")]
     tokens = shlex.split(run)
     marker = tokens[tokens.index("-m") + 1]
     after = tokens[tokens.index("pytest") + 1 :]
@@ -83,6 +86,27 @@ def test_the_job_builds_the_small_image_and_fails_without_it() -> None:
     (build,) = [s["run"] for s in job["steps"] if "docker build" in s.get("run", "")]
     assert build == f"docker build --build-arg LIBS=bare -t {SLIM} images/lean"
     assert 0 < job["timeout-minutes"] <= 30
+
+
+def test_the_mathlib_job_builds_the_production_image_and_runs_the_tests_that_need_it() -> None:
+    marker, paths = pytest_step("lean-mathlib")
+    assert marker == "lean_image and lean_mathlib"
+    assert paths == []
+    job = lean_job("lean-mathlib")
+    assert job["if"] == lean_job()["if"]
+    assert job["env"] == {**lean_job()["env"], "RELAY_LEAN_BASE_IMAGE": FULL}
+    builds = [s["run"] for s in job["steps"] if "docker build" in s.get("run", "")]
+    assert [
+        line.strip() for run in builds for line in run.splitlines() if "docker build" in line
+    ] == [f"docker build -t {FULL} images/lean"]
+    assert 0 < job["timeout-minutes"] <= 45
+
+
+def test_the_two_lean_jobs_together_run_every_lean_image_test() -> None:
+    small = collected(pytest_step()[0], pytest_step()[1])
+    full = collected(pytest_step("lean-mathlib")[0], [])
+    assert small | full == collected("lean_image", [])
+    assert not small & full
 
 
 def stages() -> list[tuple[str, str, list[str]]]:

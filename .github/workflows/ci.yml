@@ -205,6 +205,44 @@ jobs:
       - run: uv sync --locked
       - run: uv run pytest -q -rs --durations=20 -m "lean_image and not lean_mathlib" packages/controller
 
+  lean-mathlib:
+    needs: changes
+    if: needs.changes.outputs.lean == 'true'
+    runs-on: ubuntu-24.04-arm # like the worker
+    timeout-minutes: 45
+    env:
+      RELAY_LEAN_IMAGE_TESTS: "1"
+      RELAY_REQUIRE_LEAN_IMAGE: "1"
+      RELAY_REQUIRE_DOCKER: "1"
+      RELAY_LEAN_BASE_IMAGE: relay-lean-mathlib:ci
+    steps:
+      - uses: actions/checkout@v7
+      - name: Free disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/share/swift
+          df -h /
+          if [ -d /mnt ] && [ "$(df --output=avail /mnt | tail -1)" -gt "$(df --output=avail / | tail -1)" ]; then
+            df -h /mnt
+            sudo systemctl stop docker docker.socket
+            sudo mkdir -p /mnt/docker
+            sudo rsync -a /var/lib/docker/ /mnt/docker/
+            echo '{"data-root": "/mnt/docker"}' | sudo tee /etc/docker/daemon.json
+            sudo systemctl start docker
+            docker info --format 'docker root: {{.DockerRootDir}}'
+            df -h /mnt
+          fi
+      - name: Build the Lean image with Mathlib
+        run: |
+          start=$(date +%s)
+          docker build -t relay-lean-mathlib:ci images/lean
+          echo "build seconds: $(( $(date +%s) - start ))"
+          docker image inspect relay-lean-mathlib:ci --format 'image bytes: {{.Size}}'
+          df -h / /mnt || df -h /
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --locked
+      - run: uv run pytest -q -rs --durations=20 -m "lean_image and lean_mathlib"
+
   agent:
     needs: changes
     if: needs.changes.outputs.heavy == 'true'
