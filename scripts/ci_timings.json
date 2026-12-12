@@ -114,7 +114,7 @@
   "packages/controller/tests/test_node_docker.py": 83.9,
   "packages/controller/tests/test_node_held_out_docker.py": 42.4,
   "packages/controller/tests/test_node_protection_docker.py": 133.5,
-  "packages/controller/tests/test_node_worker_docker.py": 25.0,
+  "packages/controller/tests/test_node_worker_docker.py": 13.0,
   "packages/controller/tests/test_ops_checks_docker.py": 60.0,
   "packages/controller/tests/test_ops_docker.py": 25.0,
   "packages/controller/tests/test_orphans_docker.py": 2.7,

@@ -1,4 +1,5 @@
-"""The Node image through its real sandbox, and a toy project whose npm cache is fetched on the host."""
+"""The Node image through its real sandbox, and test projects (the toy, the Worker) whose npm
+caches are fetched on the host."""
 
 import atexit
 import fcntl
@@ -29,13 +30,13 @@ HELD_OUT = TOY / "heldout"
 PLATFORMS = (("linux", "arm64"), ("linux", "x64"))
 FORMAT = "1"
 MIN_NPM = (10, 4)
-failure: str | None = None
+failures: dict[Path, str] = {}
 
 
-def give_up(reason: str) -> NoReturn:
-    """Skip, or fail when the run requires Docker, and remember why so no later test refetches."""
-    global failure
-    failure = reason
+def give_up(reason: str, project: Path = TOY) -> NoReturn:
+    """Skip, or fail when the run requires Docker, and remember why so no later test of that
+    project refetches."""
+    failures[project] = reason
     if os.environ.get("RELAY_REQUIRE_DOCKER") == "1":
         pytest.fail(reason)
     pytest.skip(reason)
@@ -126,10 +127,13 @@ def fetch_cache(target: Path, project_dir: Path = TOY) -> None:
 def toy_cache(project: Path = TOY) -> Path:
     """The project's npm cache in a per-user directory named by the lockfile, platforms and format,
     fetched once and shared by every session with the same key."""
-    if failure is not None:
-        give_up(failure)
-    key = cache_key(project)
+    if project in failures:
+        give_up(failures[project], project)
     name = project.name.replace("_", "-")
+    try:
+        key = cache_key(project)
+    except OSError as error:
+        give_up(f"the {name} lockfile cannot be read: {error}", project)
     try:
         root = cache_root() / name
         root.mkdir(parents=True, exist_ok=True)
@@ -138,7 +142,7 @@ def toy_cache(project: Path = TOY) -> Path:
         try:
             root.mkdir(parents=True, exist_ok=True)
         except OSError as error:
-            give_up(f"the {name} npm cache has no directory to live in: {error}")
+            give_up(f"the {name} npm cache has no directory to live in: {error}", project)
     final = root / key
     with (root / f"{key}.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -151,7 +155,9 @@ def toy_cache(project: Path = TOY) -> Path:
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
             shutil.rmtree(partial, ignore_errors=True)
             detail = getattr(error, "stderr", "") or str(error)
-            give_up(f"the {name} npm packages could not be fetched: {detail.strip()[-400:]}")
+            give_up(
+                f"the {name} npm packages could not be fetched: {detail.strip()[-400:]}", project
+            )
         partial.rename(final)
     return final
 
