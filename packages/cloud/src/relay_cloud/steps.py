@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from relay_cloud import (
+    advice,
     artifacts,
     bucket,
     build,
@@ -58,6 +59,12 @@ class Options:
     dashboard_domain: str | None = None
     worker_instance_type: str | None = None
     worker_volume_gb: str | None = None
+    advice_repository: tuple[str, ...] = ()
+    clear_advice_repositories: bool = False
+
+    @property
+    def advice_given(self) -> advice.Given:
+        return advice.given(list(self.advice_repository), self.clear_advice_repositories)
 
     @property
     def size_given(self) -> worker_size.Given:
@@ -144,6 +151,7 @@ def _apply_platform(
         ),
         worker_instance_type=worker.instance_type if worker else "",
         worker_data_volume_gb=worker.data_volume_gb if worker else 0,
+        advice_repositories=list(run.advice_repositories),
     )
     if before != stored:
         settings.write(s3, run.bucket, stored)
@@ -398,6 +406,7 @@ def without_variable(environ: Mapping[str, str], name: str | None) -> dict[str, 
 def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], base: Path) -> int:
     refuse_endpoint_variables(given)
     worker_size.validate(options.size_given)
+    advice.validate(options.advice_given)
     environ = without_variable(given, options.provider_key_env)
     plain = without_aws(environ)
     tools.require(plain)
@@ -426,6 +435,8 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     existing.refuse_if_not_ours(found, stored, platform_state, target)
     email, limit = _answers(options, stored)
     domain, live = domain_step.settle(options.dashboard_domain, stored, platform_state)
+    was = stored.advice_repositories if stored else []
+    listed = advice.settle(options.advice_given, was)
     chosen = worker_step.choose(
         connection, root, plain, stored, platform_state, stand_in, options.size_given
     )
@@ -450,6 +461,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         chosen.worker,
         domain,
         live,
+        tuple(listed),
     )
     say(
         "Building the API package, the token function's package and the dashboard. "
@@ -597,6 +609,8 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
                 republish=api_stale,
                 dashboard_domain=domain,
                 dashboard_domain_live=live,
+                advice=tuple(listed),
+                advice_was=tuple(was),
                 app_lines=github_step.screen_lines(connection.client("ssm"), options.app),
             )
         )
