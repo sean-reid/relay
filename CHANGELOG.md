@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.10.0](https://github.com/sean-reid/relay/compare/v0.9.0...v0.10.0) (2026-12-12)
+
+
+### Features
+
+* add the ops@1 environment for shell and workflow checks ([#353](https://github.com/sean-reid/relay/issues/353)) ([1deceb2](https://github.com/sean-reid/relay/commit/1deceb2607f0ddf95a6efeb35e5474109dfa648e))
+* add the tofu@1 environment for OpenTofu checks ([#363](https://github.com/sean-reid/relay/issues/363)) ([747860a](https://github.com/sean-reid/relay/commit/747860a36fb17e75860f46b1e841450f22939c22))
+* **cloud:** choose the worker's instance type and data volume size ([#333](https://github.com/sean-reid/relay/issues/333)) ([96ad226](https://github.com/sean-reid/relay/commit/96ad226f8acb8b69221bc294962d2e267d0046cd))
+* **cloud:** serve the dashboard on your own host name ([#331](https://github.com/sean-reid/relay/issues/331)) ([ceb5500](https://github.com/sean-reid/relay/commit/ceb55007858987ec9cbf9e91dbed9bb8e81f5221))
+* **cloud:** set the routing advice repositories from up and update ([#367](https://github.com/sean-reid/relay/issues/367)) ([69af813](https://github.com/sean-reid/relay/commit/69af813c5418f7e4f89d69740d03032c0f954126))
+* install locked tofu providers before a run ([#366](https://github.com/sean-reid/relay/issues/366)) ([82dd8fa](https://github.com/sean-reid/relay/commit/82dd8fac8b73b257f210dd258db68ac4d45afb6d))
+
+
+### Bug Fixes
+
+* close the handoff gaps a fresh agent hit ([#352](https://github.com/sean-reid/relay/issues/352)) ([852ed82](https://github.com/sean-reid/relay/commit/852ed8238918f6ce9810411df11094773d6b6cbd))
+* **cloud:** name the CNAME to change and check the DNS record in status ([#347](https://github.com/sean-reid/relay/issues/347)) ([4f9c8be](https://github.com/sean-reid/relay/commit/4f9c8be362f7d25d0bd467b35f335b24e07ace18))
+* **controller:** accept a reset as the end of a proxy tunnel in tests ([#357](https://github.com/sean-reid/relay/issues/357)) ([aff4166](https://github.com/sean-reid/relay/commit/aff41667a169ebe9718f1a2b5bfdf92c5240cfef))
+* **controller:** state the tree limits in the tofu note ([#369](https://github.com/sean-reid/relay/issues/369)) ([39d2fd6](https://github.com/sean-reid/relay/commit/39d2fd6ca034584f0807846ec188560398831fc6))
+* **deps:** clear the open Dependabot security alerts ([#346](https://github.com/sean-reid/relay/issues/346)) ([9723606](https://github.com/sean-reid/relay/commit/9723606a238e75774085c97d152a91a7206161eb))
+* keep a failed request's notice until the view changes ([#362](https://github.com/sean-reid/relay/issues/362)) ([eba38f2](https://github.com/sean-reid/relay/commit/eba38f298589ea27c7c5e086ca8e5483d38aabe0))
+* show damaged runs, report unreadable requests and refuse unsafe cancels ([#348](https://github.com/sean-reid/relay/issues/348)) ([b952460](https://github.com/sean-reid/relay/commit/b95246098f43fdf83dd1e9424d5a0a5fde1afae4))
+* show each lifted option's explanation beside its button ([#365](https://github.com/sean-reid/relay/issues/365)) ([4500e76](https://github.com/sean-reid/relay/commit/4500e766e654c25f1db251724d64ca622e7155ff))
+* **worker:** label the sandboxes a one-shot run builds ([#359](https://github.com/sean-reid/relay/issues/359)) ([8eb6dda](https://github.com/sean-reid/relay/commit/8eb6ddac93cc8ff987a1e74e067dd548e6de6331))
+
 ## [0.9.0](https://github.com/sean-reid/relay/compare/v0.8.0...v0.9.0) (2026-12-10)
 
 
