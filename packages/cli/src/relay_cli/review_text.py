@@ -263,6 +263,10 @@ def _questions(found: dict[str, Any]) -> list[str]:
         lines += ["", "OPEN DECISIONS", f"{INDENT}each one blocks submit"]
         for item in found["decisions"]:
             lines += _wrap(f"decision {item['id']}: {item['summary']}", INDENT, INDENT * 2)
+    if found["problems"]:
+        lines += ["", "PROBLEMS"]
+        for item in found["problems"]:
+            lines += _wrap(item, INDENT, INDENT * 2)
     if found["warnings"]:
         lines += ["", "WARNINGS"]
         for item in found["warnings"]:

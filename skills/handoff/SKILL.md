@@ -3,7 +3,7 @@ name: handoff
 description: Hand a design decided in this conversation to relay, which works it unattended in sandboxes. Writes the handoff, proves each check fails now, shows the owner the confirmation screen, and submits only after an explicit yes.
 ---
 
-Hand a decided design to relay. The commands do the mechanical parts. You do the judgment: the task split, the brief, the checks, the tier, and the owner's yes. The owner is the person you are talking to. `agentctl` and `relay-controller` come with relay. When they are not on the PATH, find the relay checkout through this skill's own folder, which links into it from the project's `.claude/skills` or from `~/.claude/skills`, and put `uv run --project "$RELAY"` before every command below, the printed submit command included:
+Hand a decided design to relay. The commands do the mechanical parts. You do the judgment: the task split, the brief, the checks, the tier, and the owner's yes. The owner is the person you are talking to. `agentctl` and `relay-controller` come with relay. The relay checkout is found through this skill's own folder, which links into it from the project's `.claude/skills` or from `~/.claude/skills`:
 
 ```
 RELAY=
@@ -11,9 +11,12 @@ for d in "$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.claude/skills/han
   r=$(cd "$(readlink -f "$d")/../.." 2>/dev/null && pwd)
   if [ -f "$r/skills/handoff/SKILL.md" ] && [ -d "$r/packages/controller" ]; then RELAY=$r; break; fi
 done
+relay() { uv run --project "$RELAY" "$@"; }
 ```
 
-If RELAY is empty, stop and ask the owner where relay is.
+When they are not on the PATH, put `relay` before `agentctl` and `relay-controller` in every command below, the printed submit command included. When each command runs in a fresh shell, put the block, or `uv run --project "$RELAY"`, in the same call as the command.
+
+If RELAY is empty and you know the folder this skill was loaded from, set RELAY to the folder two levels above it, links resolved. If RELAY is empty, stop and ask the owner where relay is.
 
 Four files sit beside this one. Open each only when its condition holds. A handoff that mixes kinds opens every file whose condition holds.
 
@@ -38,7 +41,7 @@ Steps:
 3. Split the design into tasks. One task per piece that can be checked on its own. When the pieces build on each other, read large.md first. Read lean.md before you write a task of kind `lean_proof`, which has a different shape. Each other task has an `id`, `goal`, `writable_paths` as narrow as the files it must touch, `checks`, `depends_on` for order, and `context` files. Tasks that do not depend on each other must not share writable paths; init refuses with `tasks parser and cli do not depend on each other but may both write src/kvlib/parser.py and src/kvlib/**`.
 4. Write `$WORK/brief.md`. A worker sees only the brief, the context files and the tree, never this conversation. State: the files and exact names and signatures to build, every rule and error case in plain words, which task goes first, the commands that must pass when done, that further hidden checks exist and it should build to the rules, and what is out of scope. Do not paste the held-out tests. Do not write "as we discussed". Context paths must exist at HEAD, and a secret-looking name is refused.
 5. Write the checks. Read checks.md before you write a check. A `lean_proof` task needs none. Commit a stub that fails by assertion or `NotImplementedError`, not by a missing import, or the check fails for the wrong reason.
-6. Scan `brief.md`, the context files and the held-out files for credentials: `grep -nEi 'token|secret|password|api[_-]?key|BEGIN [A-Z ]*PRIVATE' $WORK/brief.md`, and the same over each context file. Never open `.dev.vars`, `~/.relay/env`, key files or token stores. The tool refuses secret file names but cannot read what is inside a file.
+6. Scan `brief.md`, the context files and the held-out files for credentials: `grep -nEi 'token|secret|password|api[_-]?key|BEGIN [A-Z ]*PRIVATE' $WORK/brief.md`, and the same over each context file. A hit is read, not a stop: a word in prose is fine, a value is not. Never open `.dev.vars`, `~/.relay/env`, key files or token stores. The tool refuses secret file names but cannot read what is inside a file.
 7. Write `$WORK/spec.yaml`. `pull_title` says what the whole run achieves, as a Conventional Commit subject of at most 72 characters. `pull_description` says it in one to three sentences for someone who has not seen the plan. Neither lists tasks. Run init:
 
    ```
