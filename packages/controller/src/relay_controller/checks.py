@@ -16,11 +16,20 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
-from relay_controller.check_result import Executed, Fault, blamed, limit_line
+from relay_controller.check_result import (
+    Executed,
+    Fault,
+    blamed,
+    held_out_sandbox_line,
+    limit_line,
+    sandbox_failed_line,
+)
+from relay_controller.copy_room import Took, head_log
 from relay_controller.evidence import UNJUDGED_PREFIX, Mode, append_note, incomplete, mode
 from relay_controller.held_out import (
     HeldOutFiles,
     OverlayError,
+    ShortOfRoomError,
     copied,
     laid_over,
     limited_feedback,
@@ -265,6 +274,15 @@ def run_check(
     log.parent.mkdir(parents=True, exist_ok=True)
     try:
         executed = Executed(*_execute_in(definition, tree, log, runner, held_out))
+    except ShortOfRoomError as error:
+        with log.open("a", encoding="utf-8") as sink:
+            sink.write(f"relay: {str(error)[:MAX_ERROR_CHARS]}\n")
+        detail = (
+            held_out_sandbox_line(definition.id)
+            if definition.held_out
+            else sandbox_failed_line(error)
+        )
+        return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
     except OverlayError as error:
         what = (
             "the held-out files could not be laid over the tree"
@@ -321,14 +339,20 @@ def _execute_in(
     runner: CheckRunner,
     held_out: HeldOutFiles | None,
 ) -> Executed | tuple[CheckOutcome, int | None, str]:
+    took: list[Took] = []
     if definition.held_out is None:
-        with copied(tree) as copy:
-            return runner.execute(definition, copy, log)
-    files = (held_out or {}).get(definition.id)
-    if not files:
-        raise OverlayError("no held-out files were given")
-    with laid_over(tree, files) as copy:
-        return runner.execute(definition, copy, log)
+        with copied(tree, took.append) as copy:
+            executed = runner.execute(definition, copy, log)
+    else:
+        files = (held_out or {}).get(definition.id)
+        if not files:
+            raise OverlayError("no held-out files were given")
+        with laid_over(tree, files, took.append) as copy:
+            executed = runner.execute(definition, copy, log)
+    for item in took if getattr(runner, "isolated", False) else ():
+        with contextlib.suppress(OSError):
+            head_log(log, item.line())
+    return executed
 
 
 def _note_evidence(

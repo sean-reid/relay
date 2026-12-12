@@ -51,7 +51,7 @@ def check(tree: Path, tmp_path: Path, runner: ContainerRunner) -> Callable[..., 
 def test_a_passing_command_passes(check: Callable[..., CheckRecord], tmp_path: Path) -> None:
     record = check(sh("test -s present.txt && echo fine"))
     assert (record.outcome, record.exit_status, record.detail) == (CheckOutcome.PASSED, 0, "")
-    assert (tmp_path / "run" / "evidence" / "unit.log").read_text() == "fine\n"
+    assert (tmp_path / "run" / "evidence" / "unit.log").read_text().endswith("fine\n")
 
 
 def test_a_failing_command_fails(check: Callable[..., CheckRecord]) -> None:
