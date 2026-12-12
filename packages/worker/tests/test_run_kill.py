@@ -152,6 +152,7 @@ def test_a_killed_worker_is_recovered_when_started_again_and_the_run_goes_on(
 
 
 def test_a_killed_run_leaves_objects_the_orphan_sweep_removes(
+    net_mode: str,
     provider: tuple[Holding, str],
     workers: list[subprocess.Popen[bytes]],
     store: LocalStore,
@@ -168,15 +169,18 @@ def test_a_killed_run_leaves_objects_the_orphan_sweep_removes(
         child = start_worker(workers, store, run_id, api_base, tmp_path / "worker.log", temp)
         assert fake.arrived.wait(WAIT_SECONDS * 3), "the worker never reached the provider"
         assert docker("ps", "--all", *mine, "--format", "{{.ID}}").split()
-        assert docker("network", "ls", *mine, "--format", "{{.ID}}").split()
+        networked = net_mode == "internal"
+        if networked:
+            assert docker("network", "ls", *mine, "--format", "{{.ID}}").split()
         child.kill()
         child.wait(30)
         fake.release.set()
         swept = sweep(labels[STORE], labels[INSTANCE], all_states=True)
         assert swept.containers > 0
-        assert swept.networks > 0
         assert docker("ps", "--all", *mine, "--format", "{{.ID}}").split() == []
-        assert docker("network", "ls", *mine, "--format", "{{.ID}}").split() == []
+        if networked:
+            assert swept.networks > 0
+            assert docker("network", "ls", *mine, "--format", "{{.ID}}").split() == []
     finally:
         fake.release.set()
         for process in workers:
