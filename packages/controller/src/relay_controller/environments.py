@@ -145,18 +145,17 @@ OPS_NOTE = (
 )
 
 TOFU_NOTE = (
-    "OpenTofu 1.13.11, tflint 0.66.0 with the aws ruleset 0.50.0, trivy 0.77.0 and Python 3.12 "
-    "are on PATH; there is no compiler, make, git or pandoc. Run tofu init -backend=false "
-    "-input=false before tofu validate or tofu test, and use mock_provider in tofu test. There "
-    "is no network and there are no credentials, so nothing is planned or applied. Providers "
-    "come from the filesystem mirror relay builds from .terraform.lock.hcl, or the repository's "
-    ".tofu-mirror, and one they lack fails init. "
-    "NO_COLOR, TF_CLI_CONFIG_FILE, TF_DATA_DIR, TF_INPUT, TF_IN_AUTOMATION, TF_CLI_ARGS_init, "
+    "OpenTofu 1.13.11, tflint 0.66.0 (aws ruleset 0.50.0), trivy 0.77.0 and Python 3.12 are "
+    "on PATH; no compiler, make, git or pandoc. Run tofu init -backend=false -input=false "
+    "first, and use mock_provider in tofu test. No network, no credentials: nothing is planned "
+    "or applied. You cannot add providers; they come from the mirror built from "
+    ".terraform.lock.hcl or a committed .tofu-mirror, and any other fails init. NO_COLOR, "
+    "TF_CLI_CONFIG_FILE, TF_DATA_DIR, TF_INPUT, TF_IN_AUTOMATION, TF_CLI_ARGS_init, "
     "TF_CLI_ARGS_validate, TF_CLI_ARGS_test, TFLINT_PLUGIN_DIR, TRIVY_CACHE_DIR, "
-    "TRIVY_SKIP_CHECK_UPDATE and TRIVY_SKIP_VERSION_CHECK are set; leave them alone. The root filesystem is read-only. You "
-    "can write in the tree, where your task allows, and in /tmp (512 MB) and /home/sandbox "
-    "(256 MB), which are discarded when the attempt ends. Memory, counting /tmp and home, is "
-    "limited to 2 GB. The tree has no .git."
+    "TRIVY_SKIP_CHECK_UPDATE and TRIVY_SKIP_VERSION_CHECK are set; leave them alone. The root "
+    "filesystem is read-only. Write in the tree where your task allows, and in /tmp (512 MB) "
+    "and /home/sandbox (256 MB), discarded with the attempt. Memory is limited to 2 GB. The "
+    "tree has no .git."
 )
 
 ENVIRONMENTS: dict[str, Environment] = {

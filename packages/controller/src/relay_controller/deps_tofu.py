@@ -41,7 +41,9 @@ SCRIPT = Path(__file__).with_name("deps_tofu_fetch.py")
 BLOCK = re.compile(r'^provider\s+"([^"]*)"\s*\{(.*?)^\}', re.MULTILINE | re.DOTALL)
 VERSION_LINE = re.compile(r'^\s*version\s*=\s*"([^"]*)"\s*$', re.MULTILINE)
 HASHES = re.compile(r"^\s*hashes\s*=\s*\[(.*?)\]", re.MULTILINE | re.DOTALL)
-ADDRESS = re.compile(r"([a-z0-9.-]{1,253})/([A-Za-z0-9_-]{1,64})/([a-z0-9_-]{1,64})")
+ADDRESS = re.compile(
+    r"((?!.*\.\.)[a-z0-9][a-z0-9.-]{0,252})/([A-Za-z0-9_-]{1,64})/([a-z0-9_-]{1,64})"
+)
 VERSION = re.compile(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(?:-[0-9A-Za-z.-]{1,64})?")
 HASH = re.compile(r"(?:h1:[A-Za-z0-9+/]{43}=|zh:[0-9a-f]{64})")
 PACKAGE = re.compile(r"terraform-provider-([a-z0-9_-]+)_(.+)_linux_(amd64|arm64)\.zip")
@@ -154,11 +156,15 @@ def install(resolved: Resolved) -> Step:
     return _step(resolved, INSTALL)
 
 
-def package_hashes(path: Path) -> tuple[str, str]:
-    """The `zh:` and `h1:` hashes of a provider package, the second computed over the files in
-    the archive without unpacking it to disk."""
+def zh_of(path: Path) -> str:
+    """The `zh:` hash of a provider package: the sha256 of the archive."""
     with path.open("rb") as handle:
-        zh = f"zh:{hashlib.file_digest(handle, 'sha256').hexdigest()}"
+        return f"zh:{hashlib.file_digest(handle, 'sha256').hexdigest()}"
+
+
+def h1_of(path: Path) -> str:
+    """The `h1:` hash of a provider package, computed over the files in the archive without
+    unpacking it to disk."""
     lines = []
     total = 0
     with zipfile.ZipFile(path) as archive:
@@ -179,7 +185,24 @@ def package_hashes(path: Path) -> tuple[str, str]:
                     digest.update(chunk)
             lines.append(f"{digest.hexdigest()}  {info.filename}\n")
     summary = hashlib.sha256("".join(lines).encode()).digest()
-    return zh, f"h1:{base64.b64encode(summary).decode()}"
+    return f"h1:{base64.b64encode(summary).decode()}"
+
+
+def package_hashes(path: Path) -> tuple[str, str]:
+    return zh_of(path), h1_of(path)
+
+
+def _matches(path: Path, recorded: set[str]) -> bool:
+    """Whether the package has a hash the lock records; the archive is opened only when no `zh:`
+    hash matches and the lock records an `h1:`."""
+    if zh_of(path) in recorded:
+        return True
+    if not any(item.startswith("h1:") for item in recorded):
+        return False
+    try:
+        return h1_of(path) in recorded
+    except (zipfile.BadZipFile, OSError) as error:
+        raise DependencyError(f"{path.name} is not a readable archive: {error}") from error
 
 
 def verify(resolved: Resolved, fetched: Path) -> int:
@@ -204,11 +227,13 @@ def verify(resolved: Resolved, fetched: Path) -> int:
         key = (parts[0], parts[1], parts[2], named[2])
         if key not in expected or key in seen:
             raise DependencyError(f"{path.relative_to(fetched)} is not a package the lock lists")
-        try:
-            found = package_hashes(path)
-        except (zipfile.BadZipFile, OSError) as error:
-            raise DependencyError(f"{path.name} is not a readable archive: {error}") from error
-        if not set(found) & expected[key]:
+        if not _matches(path, expected[key]):
+            arch = f"linux_{named[3]}"
+            if not any(item.startswith("zh:") for item in expected[key]):
+                raise DependencyError(
+                    f"the lock records no hash for {arch}; run `tofu providers lock "
+                    "-platform=linux_amd64 -platform=linux_arm64`"
+                )
             raise DependencyError(f"{path.name} does not match any hash in {LOCK}")
         seen.add(key)
     missing = sorted(set(expected) - seen)
@@ -251,16 +276,16 @@ def oversize(fetched: Path, total: int) -> str:
 
 
 NOTE = (
-    "OpenTofu 1.13.11, tflint 0.66.0, trivy 0.77.0 and Python 3.12 are on PATH; there is no "
-    "compiler, make, git, pandoc or network. The {count} providers of the committed "
-    ".terraform.lock.hcl are in a read-only filesystem mirror at /.tofu-providers, downloaded "
-    "before your attempt and checked against the lock's hashes. Run tofu init -backend=false "
-    "-input=false before tofu validate or tofu test, and use mock_provider in tofu test. There "
-    "are no credentials, so nothing is planned or applied. You cannot add providers: changing "
-    "the lock or required_providers changes nothing installed. The variables for tofu, tflint "
-    "and trivy are set; leave them alone. The root filesystem is read-only. Write in the tree "
-    "where your task allows, and in /tmp (512 MB) and /home/sandbox (256 MB), which are "
-    "discarded with the attempt. Memory is limited to 2 GB. The tree has no .git."
+    "OpenTofu 1.13.11, tflint 0.66.0 (aws ruleset 0.50.0), trivy 0.77.0 and Python 3.12 are "
+    "on PATH; no compiler, make, git or pandoc. The {count} providers of the committed "
+    ".terraform.lock.hcl are in a read-only mirror at /.tofu-providers, checked against its "
+    "hashes. Run tofu init -backend=false -input=false first, and use mock_provider in tofu "
+    "test. No network, no credentials: nothing is planned or applied. You cannot add "
+    "providers; any other fails init, and changing the lock or required_providers changes "
+    "nothing installed. The tofu, tflint and trivy variables are set; leave them alone. The "
+    "root filesystem is read-only. Write in the tree where your task allows, and in /tmp "
+    "(512 MB) and /home/sandbox (256 MB), discarded with the attempt. Memory is limited to "
+    "2 GB. The tree has no .git."
 )
 
 TOFU = Ecosystem(

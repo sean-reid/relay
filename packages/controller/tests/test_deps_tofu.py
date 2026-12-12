@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from relay_controller import deps_tofu
+from relay_controller.deps import ECOSYSTEMS
 from relay_controller.deps_tofu import TOFU, package_hashes, parse, read_lock, resolve, verify
 from relay_controller.deps_types import DependencyError
 
@@ -166,3 +167,96 @@ def test_the_ecosystem_mounts_a_mirror_and_points_tofu_at_its_config() -> None:
     assert f'path = "{deps_tofu.MOUNT}/mirror"' in deps_tofu.RC
     assert 'exclude = ["*/*/*"]' in deps_tofu.RC
     assert set(deps_tofu.HOSTS) >= {"registry.opentofu.org", "registry.terraform.io"}
+
+
+def test_the_hosts_are_the_two_registries_and_the_hosts_they_serve_packages_from() -> None:
+    assert deps_tofu.HOSTS == (
+        "registry.opentofu.org",
+        "registry.terraform.io",
+        "releases.hashicorp.com",
+        "github.com",
+        "release-assets.githubusercontent.com",
+        "objects.githubusercontent.com",
+    )
+    others = [eco for eco in ECOSYSTEMS if eco.name != "tofu"]
+    assert others
+    assert not any("github.com" in eco.hosts for eco in others)
+
+
+def test_a_lock_made_on_a_mac_records_no_hash_for_this_platform(tmp_path: Path) -> None:
+    root, _ = site(tmp_path)
+    mac = parse(deps_tofu.listing([(ADDRESS, VERSION, ("h1:" + "A" * 43 + "=",))]))
+    with pytest.raises(DependencyError) as caught:
+        verify(mac, root)
+    assert str(caught.value) == (
+        "the lock records no hash for linux_arm64; run `tofu providers lock "
+        "-platform=linux_amd64 -platform=linux_arm64`"
+    )
+
+
+def test_a_matching_zh_hash_is_enough_without_opening_the_archive(tmp_path: Path) -> None:
+    archive = tmp_path / "fetched/registry.opentofu.org/hashicorp/null"
+    archive.mkdir(parents=True)
+    package = archive / f"terraform-provider-null_{VERSION}_linux_arm64.zip"
+    package.write_bytes(b"not an archive at all")
+    zh = "zh:" + hashlib.sha256(package.read_bytes()).hexdigest()
+    resolved = parse(deps_tofu.listing([(ADDRESS, VERSION, (zh, "h1:" + "A" * 43 + "="))]))
+    assert verify(resolved, tmp_path / "fetched") == 1
+
+
+def test_an_archive_that_cannot_be_read_is_refused_when_only_an_h1_could_vouch_for_it(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "fetched/registry.opentofu.org/hashicorp/null"
+    folder.mkdir(parents=True)
+    (folder / f"terraform-provider-null_{VERSION}_linux_arm64.zip").write_bytes(b"junk")
+    resolved = parse(
+        deps_tofu.listing([(ADDRESS, VERSION, ("zh:" + "0" * 64, "h1:" + "A" * 43 + "="))])
+    )
+    with pytest.raises(DependencyError, match="not a readable archive"):
+        verify(resolved, tmp_path / "fetched")
+
+
+def test_an_archive_with_too_many_entries_or_too_many_bytes_or_a_newline_name_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = zipped(tmp_path / "p.zip")
+    monkeypatch.setattr(deps_tofu, "MAX_ENTRIES", 1)
+    with pytest.raises(DependencyError, match="holds over 1 entries"):
+        deps_tofu.h1_of(archive)
+    monkeypatch.setattr(deps_tofu, "MAX_ENTRIES", 5000)
+    monkeypatch.setattr(deps_tofu, "MAX_UNPACKED_BYTES", 4)
+    with pytest.raises(DependencyError, match="unpacks to over"):
+        deps_tofu.h1_of(archive)
+    monkeypatch.undo()
+    named = zipped(tmp_path / "n.zip", {"a\nb": b"x"})
+    with pytest.raises(DependencyError, match="newline"):
+        deps_tofu.h1_of(named)
+
+
+def test_a_lock_with_more_providers_than_the_limit_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(deps_tofu, "MAX_PROVIDERS", 1)
+    zh = "zh:" + "a" * 64
+    two = lock_text(ADDRESS, VERSION, zh) + lock_text(
+        "registry.opentofu.org/hashicorp/random", "3.9.1", zh
+    )
+    with pytest.raises(DependencyError, match="the limit is 1"):
+        read_lock(two)
+
+
+def test_a_lock_larger_than_the_limit_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(deps_tofu, "MAX_LOCK_BYTES", 10)
+    with pytest.raises(DependencyError, match="is over"):
+        read_lock(lock_text(ADDRESS, VERSION, "zh:" + "a" * 64))
+
+
+def test_the_note_of_the_environment_and_of_the_install_say_the_same_about_adding_providers() -> (
+    None
+):
+    from relay_controller.environments import ENVIRONMENTS
+
+    for note in (ENVIRONMENTS["tofu@1"].note, TOFU.note):
+        assert "You cannot add providers" in note
+        assert "any other fails init" in note
