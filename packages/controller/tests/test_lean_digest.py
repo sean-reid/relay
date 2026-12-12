@@ -26,6 +26,8 @@ from relay_controller import (
     lean_checks,
     lean_container,
     lean_digest,
+    lean_limits,
+    lean_scan,
     lean_steps,
     sandbox_memory,
     sandbox_tree,
@@ -774,6 +776,8 @@ PINNED_MODULES = (
     lean_steps,
     lean_container,
     lean_digest,
+    lean_limits,
+    lean_scan,
     lean_checks,
     check_result,
     container,
@@ -786,6 +790,7 @@ SOURCES_PINNED = {
     1: "97f934674ad61d0ce49306b84d11214cb78aee535739d8609984ffc14e2d0c79",
     2: "300417e77edb189832cbbbc756ffdcfe40d9a29bbbb48e6301c1fc6059d8f4c3",
     3: "0e2c3218e35590dc92944b5a6b2c9adb11edf075b7ee7c5d714fd36ceb380a3e",
+    4: "8c76b7041d7a104c0fb19f99ff83a5059cfedc69b1f95a8a2909caf0406b6dbd",
 }
 
 
