@@ -203,6 +203,19 @@ def test_an_upstream_file_over_the_size_limit_ends_the_build(
     assert sandbox.calls == []
 
 
+def test_an_owned_upstream_file_that_raises_a_compile_limit_ends_the_build(
+    tmp_path: Path, tree: Path, trusted_copies: tuple[Path, ...]
+) -> None:
+    (tree / "Lib/One.lean").write_text("set_option maxRecDepth 9999999 in\ndef x := 1\n")
+    sandbox = FakeSandbox(built())
+    _, step = build(tmp_path, plan_with(), tree, trusted_copies, sandbox)
+    assert step.ended is Ended.FAILED
+    assert step.detail == (
+        "the upstream file Lib/One.lean sets maxRecDepth to 9999999, above the limit of 200000"
+    )
+    assert sandbox.calls == []
+
+
 def test_upstream_files_over_the_total_limit_end_the_build(
     tmp_path: Path, tree: Path, trusted_copies: tuple[Path, ...]
 ) -> None:

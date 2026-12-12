@@ -182,7 +182,24 @@ def test_a_proof_file_over_the_size_cap_says_it_is_too_large(
     runner: ContainerRunner, tmp_path: Path
 ) -> None:
     found = verdicts(runner, tmp_path, "-- " + "x" * (2 << 20) + "\n")
-    assert found[0] == (F, "the proof file is too large")
+    assert found[0][0] is F
+    assert found[0][1].startswith("the proof file is too large: ")
+    assert found[0][1].endswith(f"the limit is {1 << 20} bytes")
+
+
+def test_a_proof_that_raises_a_compile_limit_is_refused_before_the_build(
+    runner: ContainerRunner, tmp_path: Path
+) -> None:
+    text = (
+        candidate("honest") + "\nset_option maxHeartbeats 0 in\nset_option maxRecDepth 9999999 in\n"
+    )
+    found = verdicts(runner, tmp_path, text)
+    assert found[0] == (
+        F,
+        "the proof file sets maxRecDepth to 9999999, above the limit of 200000",
+    )
+    assert [r[0] for r in found[1:]] == [N, N, N]
+    assert not run_log(tmp_path).read_text(encoding="utf-8").strip()
 
 
 def run_log(tmp_path: Path, check: str = "proof-builds") -> Path:

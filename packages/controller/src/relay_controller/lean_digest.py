@@ -14,7 +14,9 @@ from what the containers leave; a change to either bumps it. Format 2 hashes the
 challenge names and the file that carries it into the verify container, and requires the
 verdict's theorem line exactly when it asked for it; a result recorded under format 1 never
 matches a digest of format 2. Format 3 adds the trust container, which compiles the trusted
-side once for the build and verify containers, and gives the build container no trusted file.
+side once for the build and verify containers, and gives the build container no trusted file. Format 4 refuses a candidate file that raises a
+compile limit above its ceiling, or names one outside a `set_option`, before the build container
+starts.
 """
 
 import hashlib
@@ -27,7 +29,7 @@ from typing import Any
 from relay_controller.lean_steps import Plan
 from relay_domain.acceptance import CheckDefinition
 
-FORMAT = 3
+FORMAT = 4
 DOMAIN = "relay.lean-inputs"
 PROOF = "Proof.lean"
 TRUSTED = "Trusted.lean"

@@ -185,11 +185,29 @@ def test_a_proof_file_that_is_a_link_or_missing_or_huge_is_failed_without_a_cont
     )
     (tree / "Proofs/A.lean").unlink()
     (tree / "Proofs/A.lean").write_bytes(b"x" * ((1 << 20) + 1))
-    assert (
-        build_step(sandbox, plan, tree, trusted, tmp_path)[1].detail
-        == "the proof file is too large"
+    assert build_step(sandbox, plan, tree, trusted, tmp_path)[1].detail == (
+        f"the proof file is too large: {(1 << 20) + 1} bytes, the limit is {1 << 20} bytes"
     )
     assert sandbox.calls == []
+
+
+def test_a_proof_that_raises_a_compile_limit_is_refused_before_any_container(
+    plan: Plan, tree: Path, trusted: Path, tmp_path: Path
+) -> None:
+    sandbox = FakeSandbox(built())
+    (tree / "Proofs/A.lean").write_text(
+        "set_option maxHeartbeats 99999999 in\ntheorem t : True := trivial\n"
+    )
+    export, step = build_step(sandbox, plan, tree, trusted, tmp_path)
+    assert export is None
+    assert step.ended is Ended.FAILED
+    assert (
+        step.detail == "the proof file sets maxHeartbeats to 99999999, above the limit of 10000000"
+    )
+    assert sandbox.calls == []
+    found = results(ALL, step, b"", False, None, None)
+    assert found["lean-build"].outcome is CheckOutcome.FAILED
+    assert found["lean-build"].detail == step.detail
 
 
 def verify_with(script: Script, plan: Plan, trusted: Path, tmp_path: Path) -> Any:
