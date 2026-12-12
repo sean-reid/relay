@@ -14,6 +14,7 @@ import {
   expectAccessible,
   advanceUntilRequest,
   injectApi,
+  pollRun,
   quiesce,
   shot,
   signIn,
@@ -396,6 +397,24 @@ test("a 503 with Retry-After shows the notice, and Try again reopens the prompt"
   await expect.poll(() => calls).toBe(2);
 });
 
+test("a failed publish request's notice stays through a good poll @layout", async ({
+  page,
+}, info) => {
+  await injectApi(page, "**/runs/*/publish", 503, {
+    error: { code: "store_unavailable", message: "The store did not answer in time; try again." },
+  });
+  await signIn(page, `/runs/${ids.publishing}`);
+  await publish(page).click();
+  await confirmGroup(page).getByRole("button", { name: "Confirm" }).click();
+  const heading = page.getByRole("heading", { name: "The API had an error" });
+  await expect(heading).toBeVisible();
+
+  await pollRun(page, ids.publishing);
+  await expect(heading).toBeVisible();
+  await expect(page.locator("[data-key='publish-error']")).toBeFocused();
+  await shot(page, info, "publish-notice-after-poll");
+});
+
 test("a conflict that is not about the run moving shows the error notice", async ({ page }) => {
   await injectApi(page, "**/runs/*/publish", 409, {
     error: { code: "idempotency_conflict", message: "That key queued a run with other contents." },
@@ -456,7 +475,9 @@ test("a key already held does not click Confirm again", async ({ page }) => {
   await expect(confirmGroup(page)).toBeVisible();
 });
 
-test("focus is not dropped when the error notice goes away on the next poll", async ({ page }) => {
+test("focus is not dropped when the error notice goes away as the view changes", async ({
+  page,
+}) => {
   await page.clock.install();
   await injectApi(page, "**/runs/*/publish", 503, {
     error: { code: "store_unavailable", message: "The store did not answer in time; try again." },
@@ -465,8 +486,9 @@ test("focus is not dropped when the error notice goes away on the next poll", as
   await publish(page).click();
   await confirmGroup(page).getByRole("button", { name: "Confirm" }).click();
   await expect(page.locator("[data-key='publish-error']")).toBeFocused();
+  await runMoved(ids.publishing, "paused");
   await advanceUntil(page, async () => (await page.locator(".notice").count()) === 0);
-  await expect(publish(page)).toBeFocused();
+  await expect(page.locator("[data-key='state']")).toBeFocused();
 });
 
 test("focus goes to the State card when a quiet reload leaves nothing to press", async ({

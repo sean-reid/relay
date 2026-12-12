@@ -127,25 +127,61 @@ function label(line: string): string {
   return `${cut.replace(/[ ,;:]+$/, "")}\u2026`;
 }
 
-/** The text with each inline option on its own line and a choice for each, or the text as it was. */
-export function liftOptions(text: string): Lifted {
-  const unchanged = { text, choices: [] };
+interface Parsed {
+  lead: string;
+  lines: string[];
+  after: string;
+}
+
+function parse(text: string): Parsed | null {
   const seen = text.replace(/(`+)[\s\S]*?\1/g, (code) => CODE_MASK.repeat(code.length));
   const lists = STYLES.map(([pattern, index]) => marks(pattern, index, seen)).filter(
     (found) => found.length > 0,
   );
   const [found] = lists;
-  if (lists.length !== 1 || found === undefined) return unchanged;
+  if (lists.length !== 1 || found === undefined) return null;
   const starts = found.map((match) => match.index);
   const raw = starts.map((start, at) => trim(text.slice(start, starts[at + 1] ?? text.length)));
   const [last, after] = closing(raw[raw.length - 1] ?? "");
   const lines = [...raw.slice(0, -1), last].map(norm);
-  if (!lines.every((line) => line.includes(" ") && content(bodyOf(line)))) return unchanged;
-  const lead = trimEnd(text.slice(0, starts[0]));
+  if (!lines.every((line) => line.includes(" ") && content(bodyOf(line)))) return null;
+  return { lead: trimEnd(text.slice(0, starts[0])), lines, after };
+}
+
+/** The text with each inline option on its own line and a choice for each, or the text as it was. */
+export function liftOptions(text: string): Lifted {
+  const parsed = parse(text);
+  if (parsed === null) return { text, choices: [] };
+  const { lead, lines, after } = parsed;
   const parts = [...(lead === "" ? [] : [lead]), ...lines, ...(after === "" ? [] : ["", after])];
   const lifted = parts.join("\n");
-  if (length(lifted) > MAX_TEXT) return unchanged;
+  if (length(lifted) > MAX_TEXT) return { text, choices: [] };
   return { text: lifted, choices: lines.map(label) };
+}
+
+export interface Listed {
+  lead: string;
+  /** Per option, what its line says beyond its choice's label; empty when the label says it all. */
+  notes: string[];
+  after: string;
+}
+
+const ELLIPSIS = "\u2026";
+
+/** The prose around a question's inline options and each option's own words, or null with no options. */
+export function listOptions(question: Question): Listed | null {
+  const { text } = question;
+  const lifted = liftOptions(text);
+  const parsed = lifted.choices.length === 0 ? null : parse(text);
+  if (parsed === null || lifted.choices.some((choice, at) => question.choices[at] !== choice)) {
+    return null;
+  }
+  const notes = parsed.lines.map((line, at) => {
+    const choice = lifted.choices[at] ?? "";
+    if (choice.endsWith(ELLIPSIS)) return line;
+    return line.slice(choice.length).replace(/^[ .,;:]+/, "");
+  });
+  return { lead: parsed.lead, notes, after: parsed.after };
 }
 
 /** A question as the card shows it: options listed in the text of one with no choices become choices. */
