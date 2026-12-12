@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from sandbox_fixtures import own_session as own_session
+from sandbox_fixtures import pinned_machine as pinned_machine
 from sandbox_fixtures import sandbox_image
 from slice_support import init_repo, submit_local_slice
 
