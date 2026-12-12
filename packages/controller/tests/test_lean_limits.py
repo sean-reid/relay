@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from lean_desync import HIDING
 
 from relay_controller.lean_limits import CEILINGS, refusal
 
@@ -27,6 +28,12 @@ SIZE = CEILINGS["synthInstance.maxSize"]
         'def s := "set_option maxHeartbeats 99999999 in"',
         'def s := r#"set_option maxHeartbeats 99999999"#',
         "def maxSize := 3",
+        'def s := s!"set_option maxHeartbeats 99999999 {1 + 1} in"',
+        'def s := s!"\\{set_option maxHeartbeats 99999999 in 1}"',
+        'def s := s!"{ "set_option maxHeartbeats 99999999" }"',
+        "/- set_option maxHeartbeats 99999999 in -/ def «a.b» := 1",
+        "/--/\nset_option maxHeartbeats 99999999 in\n-/\ndef x := 1",
+        "/- /--/ -/\nset_option maxRecDepth 100 in\ndef x := 1",
         "def set_options := 3",
     ],
 )
@@ -55,7 +62,10 @@ def test_options_within_the_ceilings_and_text_that_only_looks_like_one_pass(text
         ("set_option Lean.maxRecDepth 9999999 in x", "sets maxRecDepth to 9999999"),
         ("set_option maxRecDepth 0x7FFFFF in x", "sets maxRecDepth to 8388607"),
         ("set_option maxRecDepth 1_000_000 in x", "sets maxRecDepth to 1000000"),
-        ("set_option maxHeartbeats 1e9 in x", "sets maxHeartbeats to 1e9, which is not a whole"),
+        (
+            "set_option maxHeartbeats 1e9 in x",
+            "sets maxHeartbeats to something other than a number literal",
+        ),
         ("def x := 1\n  set_option\n    maxHeartbeats\n    99999999 in\n  x", "99999999"),
         (
             'macro "big" : command => `(command| set_option maxHeartbeats 99999999 in def a := 1)',
@@ -63,10 +73,16 @@ def test_options_within_the_ceilings_and_text_that_only_looks_like_one_pass(text
         ),
         (
             'elab "big" : command => do\n  let o := Lean.maxHeartbeats.set {} 0',
-            "names maxHeartbeats outside a set_option",
+            "names maxHeartbeats on line 2 outside a set_option; use set_option maxHeartbeats N in with N at or below 10000000",
         ),
-        ("open Lean in\ndef o : Name := `maxRecDepth", "names maxRecDepth outside a set_option"),
-        ('def s := "x"\ndef t := synthInstance 3', "names synthInstance outside a set_option"),
+        (
+            "open Lean in\ndef o : Name := `maxRecDepth",
+            "names maxRecDepth on line 2 outside a set_option; use set_option maxRecDepth N in with N at or below 200000",
+        ),
+        (
+            'def s := "x"\ndef t := synthInstance 3',
+            "names synthInstance on line 2 outside a set_option; use set_option synthInstance.maxHeartbeats N in",
+        ),
     ],
 )
 def test_an_option_above_its_ceiling_or_set_another_way_is_refused(text: str, said: str) -> None:
@@ -85,3 +101,24 @@ def test_every_honest_fixture_passes() -> None:
     files = list(root.glob("lean_candidates/*honest*.lean"))
     assert files
     assert [f.name for f in files if refusal(f.read_text(encoding="utf-8")) is not None] == []
+
+
+@pytest.mark.parametrize("name", sorted(HIDING))
+def test_a_file_that_hides_a_limit_from_a_careless_reader_is_still_refused(name: str) -> None:
+    found = refusal(HIDING[name])
+    assert found is not None
+    assert "maxRecDepth" in found
+
+
+@pytest.mark.parametrize("value", ["$n", "(10^9)", "n", "true", '"5"', "1e9", "", "-1"])
+def test_a_value_that_is_not_a_number_literal_is_refused(value: str) -> None:
+    found = refusal(f"def a := 1\nset_option maxRecDepth {value} in\ndef b := 2\n")
+    assert found == "sets maxRecDepth to something other than a number literal"
+
+
+def test_a_name_outside_a_set_option_is_refused_with_its_line_and_what_to_write() -> None:
+    found = refusal("def a := 1\n\n  def o := `maxRecDepth\n")
+    assert found == (
+        "names maxRecDepth on line 3 outside a set_option; "
+        "use set_option maxRecDepth N in with N at or below 200000"
+    )

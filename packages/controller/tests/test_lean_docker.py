@@ -4,11 +4,14 @@ import hashlib
 from pathlib import Path
 
 import pytest
+from lean_desync import HIDING
 from lean_support import CANDIDATES, PROOF_FILE, TRUSTED, candidate, fixture_checks
 
 from relay_controller.container_checks import ContainerRunner
+from relay_controller.dockerio import docker
 from relay_controller.environments import Sandboxes
 from relay_controller.lean_checks import run_all_checks
+from relay_controller.lean_limits import refusal
 from relay_domain.acceptance import CheckOutcome
 
 pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
@@ -200,6 +203,19 @@ def test_a_proof_that_raises_a_compile_limit_is_refused_before_the_build(
     )
     assert [r[0] for r in found[1:]] == [N, N, N]
     assert not run_log(tmp_path).read_text(encoding="utf-8").strip()
+
+
+@pytest.mark.parametrize("name", sorted(HIDING))
+def test_lean_accepts_each_file_that_hides_a_limit_and_the_reader_still_refuses_it(
+    lean_sandboxes: Sandboxes, tmp_path: Path, name: str
+) -> None:
+    image = lean_sandboxes.get("lean@4.36.0")._image
+    (tmp_path / "Hidden.lean").write_text(HIDING[name], encoding="utf-8")
+    docker(
+        "run", "--rm", "--network", "none", "-v", f"{tmp_path}:/w:ro",
+        "--entrypoint", "/usr/local/bin/lean", image, "/w/Hidden.lean",
+    )  # fmt: skip
+    assert refusal(HIDING[name]) is not None
 
 
 def run_log(tmp_path: Path, check: str = "proof-builds") -> Path:
