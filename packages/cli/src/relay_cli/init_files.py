@@ -207,6 +207,28 @@ def ops_protected(paths: frozenset[str]) -> tuple[str, ...]:
     return tuple(found)
 
 
+TOFU_FILES = (
+    "**/*.tftest.hcl",
+    "**/*.tftest.json",
+    "**/*.tfmock.hcl",
+    "**/*.tfmock.json",
+    "**/tests/**",
+    "**/.tflint.hcl",
+    "**/.tflint.json",
+    "**/.trivy.y*ml",
+    "**/trivy.y*ml",
+    "**/.trivyignore*",
+    "**/.terraform.lock.hcl",
+    "**/.tofu-mirror/**",
+)
+
+
+def tofu_protected() -> tuple[str, ...]:
+    """The tofu test and mock data files, a tests directory, the tflint and trivy configuration and
+    ignore files, the dependency lock and a committed provider mirror, at any depth."""
+    return TOFU_FILES
+
+
 FOREIGN_LOCKS = ("pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb")
 
 

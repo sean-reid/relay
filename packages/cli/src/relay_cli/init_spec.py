@@ -11,7 +11,7 @@ from pydantic import BeforeValidator, Field, field_validator, model_validator
 
 from relay_domain.acceptance import theorem_name
 from relay_domain.base import Contract
-from relay_domain.environments import GENERIC, GO, LEAN, NODE, OPS, RUST, SHELL
+from relay_domain.environments import GENERIC, GO, LEAN, NODE, OPS, RUST, SHELL, TOFU
 from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug, may_write
 from relay_domain.loading import explain, load_yaml
 from relay_domain.manifest import Publication, PullDescription, PullTitle, TaskKind
@@ -69,7 +69,7 @@ def environment(kind: TaskKind) -> str:
     return LEAN if kind is TaskKind.LEAN_PROOF else SHELL
 
 
-LANGUAGE_ENVIRONMENTS = {"go": GO, "rust": RUST, "typescript": NODE, "shell": OPS}
+LANGUAGE_ENVIRONMENTS = {"go": GO, "rust": RUST, "typescript": NODE, "shell": OPS, "tofu": TOFU}
 
 
 def task_environment(task: "TaskSpec") -> str:
@@ -208,7 +208,7 @@ class TaskSpec(Contract):
     depends_on: tuple[Slug, ...] = ()
     context: tuple[RelativePath, ...] = ()
     document: DocumentSpec | None = None
-    language: Literal["go", "rust", "typescript", "shell"] | None = None
+    language: Literal["go", "rust", "typescript", "shell", "tofu"] | None = None
 
     @field_validator("theorem")
     @classmethod

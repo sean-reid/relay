@@ -99,7 +99,7 @@ def init_handoff(
 ) -> None:
     """Write a handoff directory from a spec. Reads the checkout, writes only into --out.
 
-    A check outside a Go, Rust, TypeScript or shell task without protected_paths gets Python defaults
+    A check outside a Go, Rust, TypeScript, shell or tofu task without protected_paths gets Python defaults
     when it holds out files, or when the commit has a root pyproject.toml, setup.py, setup.cfg,
     pytest.ini, .pytest.ini, pytest.toml, .pytest.toml or tox.ini, or any .py file. The defaults
     are tests/** when the commit has a tests directory, and in a Python commit, whether or not
@@ -152,6 +152,16 @@ def init_handoff(
     .github/workflows/*.y*ml' covers both and fails only when there are none.
     zizmor runs offline, which drops its impostor-commit, ref-confusion, known-vulnerable-actions,
     stale-action-refs and ref-version-mismatch audits.
+
+    A code task with language: tofu runs in tofu@1 the same way, with OpenTofu, tflint (the
+    terraform and aws rulesets), and trivy, all offline: tofu fmt -check, tofu validate, tofu
+    test with mock_provider, tflint and trivy config. Nothing is planned or
+    applied, and no credentials exist. A check of such a task without protected_paths gets
+    *.tftest.hcl, *.tfmock.hcl and their .json forms, tests/** directories, .tflint.hcl,
+    trivy configuration and ignore files, .terraform.lock.hcl and .tofu-mirror/** at any depth,
+    whether or not the commit has them. Inline tflint-ignore and trivy:ignore comments are not
+    covered. Providers come from a filesystem mirror committed as .tofu-mirror, so run tofu init
+    -backend=false -input=false first in the check.
 
     In every language a check runs the task's own code inside the test process, so code the
     task may write can end that process early or print what it likes; hold out a check whose
