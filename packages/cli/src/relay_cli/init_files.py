@@ -188,6 +188,25 @@ def typescript_protected(paths: frozenset[str]) -> tuple[str, ...]:
     return tuple(found)
 
 
+OPS_FILES = (
+    "**/*.bats",
+    "**/test/**",
+    "**/.shellcheckrc",
+    "**/.editorconfig",
+    "**/actionlint.y*ml",
+    "**/zizmor.y*ml",
+    ".github/workflows/**",
+)
+
+
+def ops_protected(paths: frozenset[str]) -> tuple[str, ...]:
+    """The bats files, the test directories, the shellcheck, shfmt, actionlint and zizmor
+    configuration and the workflows, at any depth, and a tests directory the commit has."""
+    found = list(OPS_FILES)
+    found += ["**/tests/**"] if any("tests" in path.split("/")[:-1] for path in paths) else []
+    return tuple(found)
+
+
 FOREIGN_LOCKS = ("pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb")
 
 

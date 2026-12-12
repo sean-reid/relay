@@ -169,6 +169,7 @@ def test_the_images_command_finds_the_python_and_generic_images_present(
     monkeypatch.delitem(ENVIRONMENTS, "go@1.27")
     monkeypatch.delitem(ENVIRONMENTS, "rust@1.100")
     monkeypatch.delitem(ENVIRONMENTS, "node@26")
+    monkeypatch.delitem(ENVIRONMENTS, "ops@1")
     generic = ENVIRONMENTS["generic@1"]
     built = build_image(generic.image_dir / "Dockerfile", generic.image_name, generic.build_seconds)
     assert main(["images", "build"]) == 0

@@ -9,6 +9,9 @@ from go_support import GO, toy_files
 from go_support import go_box as go_box
 from node_support import NODE, toy_tree
 from node_support import node_box as node_box
+from ops_support import OPS
+from ops_support import ops_box as ops_box
+from ops_support import toy_tree as ops_tree
 from rust_support import RUST
 from rust_support import rust_box as rust_box
 from rust_support import toy_files as rust_files
@@ -120,6 +123,18 @@ test "$(npm config get cache)" = /tmp/npm-cache
 test "$(node -p 'process.env.NODE_OPTIONS')" = --max-old-space-size=1024
 test "$(node -p 'v8.getHeapStatistics().heap_size_limit > 1000 * 2 ** 20')" = true
 """
+OPS_TOOLS = """
+for tool in bash shellcheck shfmt bats actionlint zizmor python; do command -v $tool; done
+for tool in gcc g++ cc make git pandoc pytest relay-doc lean lake; do no command -v $tool; done
+shellcheck --version | grep -q '^version: 0.12.0$'
+shfmt --version | grep -q '^v3.15.0$'
+bats --version | grep -q '^Bats 1.14.0$'
+actionlint -version | head -1 | grep -q '^1.7.12$'
+zizmor --version | grep -q '^zizmor 1.33.1$'
+no actionlint
+actionlint .github/workflows/ci.yml
+bats test
+"""
 LEAN_TOOLS = """
 for tool in lean python pytest relay-lean-compile; do command -v $tool; done
 for tool in gcc g++ cc make git pandoc relay-doc lake leanc; do no command -v $tool; done
@@ -195,6 +210,10 @@ def test_the_rust_note_is_true_of_its_sandbox(rust_box: DockerSandbox, tmp_path:
 
 def test_the_node_note_is_true_of_its_sandbox(node_box: DockerSandbox, tmp_path: Path) -> None:
     check(node_box, NODE, NODE_TOOLS, tmp_path, toy_tree(tmp_path / "toy"))
+
+
+def test_the_ops_note_is_true_of_its_sandbox(ops_box: DockerSandbox, tmp_path: Path) -> None:
+    check(ops_box, OPS, OPS_TOOLS, tmp_path, ops_tree(tmp_path / "toy"))
 
 
 @pytest.mark.lean_image

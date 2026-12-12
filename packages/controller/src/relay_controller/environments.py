@@ -130,6 +130,20 @@ LEAN_NOTE = (
     "is limited to 10 GB. The tree has no .git."
 )
 
+OPS_NOTE = (
+    "bash, coreutils, shellcheck 0.12.0, shfmt 3.15.0, bats 1.14.0, actionlint 1.7.12, zizmor "
+    "1.33.1 and Python 3.12 are on PATH; there is no compiler, make, git or pandoc. Give "
+    "actionlint the workflow files by name, .yml and .yaml, as it finds none without a .git. "
+    "zizmor runs "
+    "offline, so its impostor-commit, ref-confusion, known-vulnerable-actions, "
+    "stale-action-refs and ref-version-mismatch audits do not run. There is no network, and "
+    "nothing can be installed or fetched. NO_COLOR and ZIZMOR_OFFLINE are set; leave them "
+    "alone. The root filesystem is read-only. You can write in the tree, where your task "
+    "allows, and in /tmp (512 MB) and /home/sandbox (256 MB), which start empty and are "
+    "discarded when the attempt ends. Memory, counting what you put in /tmp and home, is "
+    "limited to 2 GB. The tree has no .git."
+)
+
 ENVIRONMENTS: dict[str, Environment] = {
     "shell@project": declare(
         "shell@project", IMAGES / "python", "relay-python", "2g", "512m", "256m", note=SHELL_NOTE
@@ -200,6 +214,16 @@ ENVIRONMENTS: dict[str, Environment] = {
             ".npm-cache/**",
         ),
         discard=("**/node_modules/**",),
+    ),
+    "ops@1": declare(
+        "ops@1",
+        IMAGES / "ops",
+        "relay-ops",
+        "2g",
+        "512m",
+        "256m",
+        env={"NO_COLOR": "1", "ZIZMOR_OFFLINE": "true"},
+        note=OPS_NOTE,
     ),
     "lean@4.36.0": declare(
         "lean@4.36.0",
