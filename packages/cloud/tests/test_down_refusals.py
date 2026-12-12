@@ -198,7 +198,7 @@ def test_a_removal_marker_for_another_install_stops_it(installed: Installed) -> 
     installed.intact()
 
 
-def test_a_plan_that_deletes_an_account_wide_provider_is_refused_before_anything_changes(
+def test_a_state_holding_an_account_wide_provider_is_refused_before_anything_changes(
     installed: Installed,
 ) -> None:
     iam = installed.moto.client("iam")
@@ -232,7 +232,7 @@ def test_a_plan_that_deletes_an_account_wide_provider_is_refused_before_anything
         with installed.altered(
             settings.STATE_KEY, '"resources":[', f'"resources":[{json.dumps(shared)},', once=True
         ):
-            done = refused(installed, "an account-wide OIDC provider", locks=True)
+            done = refused(installed, "which this checkout's infra does not declare", locks=True)
             assert "aws_iam_openid_connect_provider.github" in done.output
         assert iam.list_open_id_connect_providers()["OpenIDConnectProviderList"]
     finally:
