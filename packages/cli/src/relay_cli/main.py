@@ -160,8 +160,10 @@ def init_handoff(
     *.tftest.hcl, *.tfmock.hcl and their .json forms, tests/** directories, .tflint.hcl,
     trivy configuration and ignore files, .terraform.lock.hcl and .tofu-mirror/** at any depth,
     whether or not the commit has them. Inline tflint-ignore and trivy:ignore comments are not
-    covered. Providers come from a filesystem mirror committed as .tofu-mirror, so run tofu init
-    -backend=false -input=false first in the check.
+    covered. Providers listed in .terraform.lock.hcl are downloaded before the run from
+    registry.opentofu.org or registry.terraform.io, checked against the lock's h1 and zh
+    hashes, and read from a filesystem mirror; a committed .tofu-mirror is used as it is
+    instead. Run tofu init -backend=false -input=false first in the check.
 
     In every language a check runs the task's own code inside the test process, so code the
     task may write can end that process early or print what it likes; hold out a check whose

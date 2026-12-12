@@ -144,5 +144,7 @@ def test_the_help_states_the_tofu_defaults_and_what_they_leave_open() -> None:
     assert "*.tftest.hcl, *.tfmock.hcl and their .json forms, tests/** directories" in plain
     assert ".terraform.lock.hcl and .tofu-mirror/** at any depth" in plain
     assert "Inline tflint-ignore and trivy:ignore comments are not covered" in plain
+    assert "checked against the lock's h1 and zh hashes" in plain
+    assert "a committed .tofu-mirror is used as it is instead" in plain
     assert "tofu init -backend=false -input=false first" in plain
     assert "A check outside a Go, Rust, TypeScript, shell or tofu task" in plain
