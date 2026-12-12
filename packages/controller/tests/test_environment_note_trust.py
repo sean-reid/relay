@@ -32,7 +32,16 @@ def checks_that_pass_anywhere(checks: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["shell@project", "generic@1", "go@1.27", "rust@1.100", "node@26", "ops@1", "lean@4.36.0"],
+    [
+        "shell@project",
+        "generic@1",
+        "go@1.27",
+        "rust@1.100",
+        "node@26",
+        "ops@1",
+        "tofu@1",
+        "lean@4.36.0",
+    ],
 )
 def test_the_assignment_carries_the_note_of_the_tasks_environment_whatever_the_task_says(
     store: LocalStore, submit_slice: Submit, clock: Clock, name: str

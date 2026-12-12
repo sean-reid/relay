@@ -144,6 +144,19 @@ OPS_NOTE = (
     "limited to 2 GB. The tree has no .git."
 )
 
+TOFU_NOTE = (
+    "OpenTofu 1.13.11, tflint 0.66.0 (terraform and aws rulesets), trivy 0.77.0 and Python 3.12 "
+    "are on PATH; there is no compiler, make, git or pandoc. Run tofu init -backend=false "
+    "-input=false before tofu validate or tofu test. There is no network and there are no "
+    "credentials, so nothing is planned or applied; use mock_provider in tofu test. Providers "
+    "come only from the repository's .tofu-mirror directory, and one it lacks fails init. trivy "
+    "config uses its built-in checks. The variables for tofu, tflint and trivy are set; leave "
+    "them alone. The root filesystem is read-only. You can write in the tree, where your task "
+    "allows, and in /tmp (512 MB) and /home/sandbox (256 MB), which start empty and are "
+    "discarded when the attempt ends. Memory, counting what you put in /tmp and home, is "
+    "limited to 2 GB. The tree has no .git."
+)
+
 ENVIRONMENTS: dict[str, Environment] = {
     "shell@project": declare(
         "shell@project", IMAGES / "python", "relay-python", "2g", "512m", "256m", note=SHELL_NOTE
@@ -224,6 +237,30 @@ ENVIRONMENTS: dict[str, Environment] = {
         "256m",
         env={"NO_COLOR": "1", "ZIZMOR_OFFLINE": "true"},
         note=OPS_NOTE,
+    ),
+    "tofu@1": declare(
+        "tofu@1",
+        IMAGES / "tofu",
+        "relay-tofu",
+        "2g",
+        "512m",
+        "256m",
+        env={
+            "NO_COLOR": "1",
+            "TF_CLI_CONFIG_FILE": "/usr/local/etc/tofu.tfrc",
+            "TF_DATA_DIR": "/tmp/tofu-data",
+            "TF_INPUT": "0",
+            "TF_IN_AUTOMATION": "1",
+            "TF_CLI_ARGS_init": "-no-color",
+            "TF_CLI_ARGS_validate": "-no-color",
+            "TF_CLI_ARGS_test": "-no-color",
+            "TFLINT_PLUGIN_DIR": "/usr/local/share/tflint/plugins",
+            "TRIVY_CACHE_DIR": "/tmp/trivy",
+            "TRIVY_SKIP_CHECK_UPDATE": "true",
+            "TRIVY_SKIP_VERSION_CHECK": "true",
+            "TRIVY_DISABLE_TELEMETRY": "true",
+        },
+        note=TOFU_NOTE,
     ),
     "lean@4.36.0": declare(
         "lean@4.36.0",
