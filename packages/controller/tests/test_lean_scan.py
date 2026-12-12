@@ -24,3 +24,8 @@ from relay_controller.lean_scan import has_live_sorry
 )
 def test_only_a_sorry_outside_comments_and_strings_counts(text: str, live: bool) -> None:
     assert has_live_sorry(text) is live
+
+
+def test_a_raw_string_hides_what_it_holds() -> None:
+    assert not has_live_sorry('def s := r#"a " sorry"#')
+    assert has_live_sorry('def s := r#"a " sorry"#\ntheorem t : True := by sorry')
