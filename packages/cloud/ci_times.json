@@ -80,7 +80,9 @@
   "test_update_worker_size.py": 255,
   "test_update_worker_size_stops.py": 325,
   "test_up_advice.py": 327,
-  "test_update_advice.py": 504
+  "test_update_advice_added.py": 313,
+  "test_update_advice_clear.py": 312,
+  "test_update_advice_edges.py": 273
   }
  },
  "newer": {
