@@ -114,7 +114,7 @@ def test_an_install_step_whose_child_the_limit_killed_goes_on() -> None:
 
 def test_a_lean_step_whose_child_the_limit_killed_keeps_the_drivers_exit() -> None:
     assert _ended(CHILD, 60, "build").ended is Ended.PASSED
-    assert _ended(Finished(20, True, None, limit=LOWERED), 60, "build").ended is Ended.FAILED
+    assert _ended(Finished(3, True, None, limit=LOWERED), 60, "build").ended is Ended.BROKEN
 
 
 def test_an_unreadable_machine_is_an_outage_and_its_detail_says_so() -> None:
