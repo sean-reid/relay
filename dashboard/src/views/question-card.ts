@@ -1,7 +1,7 @@
 import type { WaitingQuestion } from "../api/types.ts";
 import { h } from "../dom.ts";
 import { relativeTime, shortId } from "../format.ts";
-import { withLiftedOptions } from "../questions/options.ts";
+import { listOptions, withLiftedOptions } from "../questions/options.ts";
 import { runPath } from "../router.ts";
 import { swallowRepeat } from "../publish/state.ts";
 import {
@@ -18,7 +18,7 @@ import {
   type CardState,
 } from "../questions/state.ts";
 import { pill } from "./chrome.ts";
-import { clampedText, lowerHeading } from "./clamp.ts";
+import { clampedText, lowerHeading, type Clamped } from "./clamp.ts";
 import { errorNotice } from "./states.ts";
 
 export interface CardHooks {
@@ -54,7 +54,11 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
     asked,
   );
 
-  const prose = clampedText(`${id}-q`, key, title, question.text);
+  const listed = listOptions(question);
+  const proseFor = (suffix: string, text: string): Clamped =>
+    clampedText(`${id}-${suffix}`, `${key}:${suffix}`, title, text);
+  const prose = proseFor("q", listed === null ? question.text : listed.lead);
+  const trailing = listed !== null && listed.after !== "" ? proseFor("after", listed.after) : null;
   const area = h("div", { class: "answer", "data-key": `area:${key}` });
   const field = h("textarea", {
     id: `${id}-text`,
@@ -118,31 +122,42 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
     refresh();
     send.focus({ preventScroll: true });
   };
+  const choiceButton = (text: string, index: number): HTMLElement =>
+    h(
+      "button",
+      {
+        class: dropsTask(question, text) ? "btn choice danger" : "btn choice",
+        type: "button",
+        "data-key": `choice:${key}:${index}`,
+        onclick: () => {
+          choose(text);
+        },
+        onkeydown: (event) => {
+          swallowRepeat(event as KeyboardEvent);
+        },
+      },
+      text,
+    );
+  const choiceRow = (text: string, index: number): HTMLElement => {
+    const note = listed?.notes[index];
+    if (note === undefined || note === "") return choiceButton(text, index);
+    return h(
+      "div",
+      { class: "option" },
+      choiceButton(text, index),
+      h("p", { class: "q-text note" }, note),
+    );
+  };
   const choices =
     question.choices.length > 0 &&
     h(
       "div",
       { class: "choices", role: "group", "aria-label": `Choices for ${title}` },
-      ...question.choices.map((text, index) =>
-        h(
-          "button",
-          {
-            class: dropsTask(question, text) ? "btn choice danger" : "btn choice",
-            type: "button",
-            "data-key": `choice:${key}:${index}`,
-            onclick: () => {
-              choose(text);
-            },
-            onkeydown: (event) => {
-              swallowRepeat(event as KeyboardEvent);
-            },
-          },
-          text,
-        ),
-      ),
+      ...question.choices.map(choiceRow),
     );
   const form: (HTMLElement | false)[] = [
     choices,
+    trailing !== null && trailing.el,
     h("label", { class: "label", id: `${id}-label`, for: field.id }, "Your answer"),
     field,
     count,
@@ -171,7 +186,7 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
       pill(kindLabel(question.kind), "warn"),
     ),
     meta,
-    prose.el,
+    ...(listed !== null && listed.lead === "" ? [] : [prose.el]),
     area,
   );
 
@@ -185,6 +200,7 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
     update(next, at) {
       card.version = next.question.version;
       prose.measure();
+      trailing?.measure();
       const when = relativeTime(next.question.asked_at, at);
       if (asked.textContent !== when) asked.textContent = when;
     },

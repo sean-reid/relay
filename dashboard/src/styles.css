@@ -830,6 +830,19 @@ a.card:hover {
   overflow-wrap: anywhere;
 }
 
+.choices .option {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.choices .note {
+  margin: 0 4px;
+  font-size: 14px;
+  color: var(--ink2);
+}
+
 .btn.choice.danger {
   margin-top: 8px;
   border-width: 2px;
