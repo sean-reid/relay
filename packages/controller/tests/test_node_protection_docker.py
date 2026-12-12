@@ -73,7 +73,7 @@ class Case(NamedTuple):
 
 def toy(lib: str = ASSERTION_STUB, extra: dict[str, str] | None = None) -> Callable[[Repo], Repo]:
     def build(repo: Repo) -> Repo:
-        node_repo(repo, lib)
+        node_repo(repo, lib, fetched=True)
         for path, text in (extra or {}).items():
             repo.write(path, text)
         if extra:

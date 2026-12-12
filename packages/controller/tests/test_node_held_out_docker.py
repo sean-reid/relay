@@ -214,7 +214,7 @@ def verdicts(report: Report) -> dict[str, tuple[str, int | None, Strength, bool]
 def test_prove_accepts_a_stub_that_fails_an_assertion_as_a_weak_proof(
     node_box: DockerSandbox, repo: Repo, tmp_path: Path
 ) -> None:
-    report = proved(node_box, node_repo(repo, ASSERTION_STUB), tmp_path)
+    report = proved(node_box, node_repo(repo, ASSERTION_STUB, fetched=True), tmp_path)
     assert verdicts(report) == {
         "unit": ("fails", 1, Strength.WEAK, True),
         "held": ("fails", 1, Strength.WEAK, True),
@@ -230,7 +230,7 @@ def test_prove_accepts_a_stub_that_fails_an_assertion_as_a_weak_proof(
 def test_prove_refuses_a_check_whose_runner_never_got_as_far_as_a_test(
     node_box: DockerSandbox, repo: Repo, tmp_path: Path, lib: str
 ) -> None:
-    report = proved(node_box, node_repo(repo, lib), tmp_path)
+    report = proved(node_box, node_repo(repo, lib, fetched=True), tmp_path)
     assert verdicts(report) == {
         "unit": ("wrong_reason", 1, Strength.UNPROVEN, False),
         "held": ("wrong_reason", 1, Strength.UNPROVEN, False),
