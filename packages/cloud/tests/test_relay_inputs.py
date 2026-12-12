@@ -100,17 +100,16 @@ def test_every_role_gets_the_permissions_boundary_when_one_is_given(
     world: tuple[Moto, Sandbox], tmp_path: Path
 ) -> None:
     call = caller(world, tmp_path)
-    ci = {"ci_deploy_repository": "owner/name", "ci_deploy_repository_id": "123"}
     boundary = f"arn:aws:iam::{ACCOUNT}:policy/team-boundary"
 
-    free = created(call.plan(**ci))
-    bounded = created(call.plan(**ci, permissions_boundary_arn=boundary))
+    free = created(call.plan())
+    bounded = created(call.plan(permissions_boundary_arn=boundary))
     roles = [address for address in bounded if address.startswith("aws_iam_role.")]
     declared = sum(
         len(re.findall(r'^resource "aws_iam_role"', path.read_text(), re.MULTILINE))
         for path in (find() / "infra" / "relay").glob("*.tf")
     )
-    assert len(roles) == declared == 7
+    assert len(roles) == declared == 6
     for address in roles:
         assert bounded[address]["permissions_boundary"] == boundary, address
         assert free[address]["permissions_boundary"] is None, address

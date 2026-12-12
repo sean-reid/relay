@@ -257,34 +257,6 @@ resource "aws_cloudwatch_metric_alarm" "notify_dropped" {
   depends_on = [aws_cloudwatch_log_metric_filter.notify_dropped]
 }
 
-data "aws_iam_policy_document" "ci_deploy_notify" {
-  count = local.ci_deploy ? local.worker_count : 0
-
-  statement {
-    sid = "UpdateNotifyCode"
-    actions = [
-      "lambda:UpdateFunctionCode",
-      "lambda:PublishVersion",
-      "lambda:GetFunctionConfiguration",
-    ]
-    resources = [aws_lambda_function.notify[0].arn]
-  }
-
-  statement {
-    sid       = "MoveNotifyAlias"
-    actions   = ["lambda:UpdateAlias", "lambda:GetAlias"]
-    resources = [aws_lambda_function.notify[0].arn, aws_lambda_alias.notify_live[0].arn]
-  }
-}
-
-resource "aws_iam_role_policy" "ci_deploy_notify" {
-  count = local.ci_deploy ? local.worker_count : 0
-
-  name   = "ci-deploy-notify"
-  role   = aws_iam_role.ci_deploy[0].id
-  policy = data.aws_iam_policy_document.ci_deploy_notify[0].json
-}
-
 output "notify_function_name" {
   description = "Name of the function that posts owner topic messages to Pushover; null while worker_enabled is false."
   value       = one(aws_lambda_function.notify[*].function_name)

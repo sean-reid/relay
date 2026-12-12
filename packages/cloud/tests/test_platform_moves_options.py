@@ -13,7 +13,7 @@ from stand_in_world import Moto
 
 pytestmark = pytest.mark.tofu
 
-CASES = ("worker on", "every option on", "the OIDC provider already there")
+CASES = ("worker on", "every option on")
 
 
 @pytest.mark.parametrize("case", CASES)

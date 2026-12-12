@@ -183,7 +183,7 @@ def test_every_tracked_file_belongs_to_a_group_or_needs_no_job() -> None:
         path
         for path in tracked
         if path
-        and path not in {".github/workflows/ci.yml", ".github/workflows/deploy.yml"}
+        and path != ".github/workflows/ci.yml"
         and path not in ci_changes.NO_JOBS
         and not any(path.startswith(ci_changes.PREFIXES[group]) for group in ci_changes.GROUPS)
     )

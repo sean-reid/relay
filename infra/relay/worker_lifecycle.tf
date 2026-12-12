@@ -232,30 +232,3 @@ resource "aws_iam_role_policy" "api_nudge" {
   policy = data.aws_iam_policy_document.api_nudge[0].json
 }
 
-data "aws_iam_policy_document" "ci_deploy_lifecycle" {
-  count = local.ci_deploy ? local.worker_count : 0
-
-  statement {
-    sid = "UpdateLifecycleCode"
-    actions = [
-      "lambda:UpdateFunctionCode",
-      "lambda:PublishVersion",
-      "lambda:GetFunctionConfiguration",
-    ]
-    resources = [aws_lambda_function.lifecycle[0].arn]
-  }
-
-  statement {
-    sid       = "MoveLifecycleAlias"
-    actions   = ["lambda:UpdateAlias", "lambda:GetAlias"]
-    resources = [aws_lambda_function.lifecycle[0].arn, aws_lambda_alias.lifecycle_live[0].arn]
-  }
-}
-
-resource "aws_iam_role_policy" "ci_deploy_lifecycle" {
-  count = local.ci_deploy ? local.worker_count : 0
-
-  name   = "ci-deploy-lifecycle"
-  role   = aws_iam_role.ci_deploy[0].id
-  policy = data.aws_iam_policy_document.ci_deploy_lifecycle[0].json
-}

@@ -189,11 +189,6 @@ moved {
 }
 
 moved {
-  from = aws_iam_openid_connect_provider.github
-  to   = module.relay.aws_iam_openid_connect_provider.github
-}
-
-moved {
   from = aws_iam_role.api
   to   = module.relay.aws_iam_role.api
 }
@@ -201,11 +196,6 @@ moved {
 moved {
   from = aws_iam_role.broker
   to   = module.relay.aws_iam_role.broker
-}
-
-moved {
-  from = aws_iam_role.ci_deploy
-  to   = module.relay.aws_iam_role.ci_deploy
 }
 
 moved {
@@ -256,26 +246,6 @@ moved {
 moved {
   from = aws_iam_role_policy.broker_guardrails
   to   = module.relay.aws_iam_role_policy.broker_guardrails
-}
-
-moved {
-  from = aws_iam_role_policy.ci_deploy
-  to   = module.relay.aws_iam_role_policy.ci_deploy
-}
-
-moved {
-  from = aws_iam_role_policy.ci_deploy_guardrails
-  to   = module.relay.aws_iam_role_policy.ci_deploy_guardrails
-}
-
-moved {
-  from = aws_iam_role_policy.ci_deploy_lifecycle
-  to   = module.relay.aws_iam_role_policy.ci_deploy_lifecycle
-}
-
-moved {
-  from = aws_iam_role_policy.ci_deploy_notify
-  to   = module.relay.aws_iam_role_policy.ci_deploy_notify
 }
 
 moved {

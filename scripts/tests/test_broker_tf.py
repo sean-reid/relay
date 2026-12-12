@@ -8,12 +8,6 @@ WORKER_IAM = (PLATFORM / "worker_iam.tf").read_text("utf-8")
 GITHUB_PARAMETERS = ("/relay/secrets/github-app-id", "/relay/secrets/github-app-key")
 
 
-def role_text(name: str) -> str:
-    return "\n".join(
-        part for part in ALL.split("\nresource ") if f"role   = aws_iam_role.{name}" in part
-    )
-
-
 def test_the_worker_role_reads_no_github_parameter_and_names_its_one_secret() -> None:
     assert "github" not in WORKER_IAM.replace("InvokeGitHubTokenFunction", "")
     assert "secrets/github" not in WORKER_IAM
@@ -89,18 +83,6 @@ def test_the_broker_role_carries_the_guardrails() -> None:
     attachment = block("resource", "aws_iam_role_policy", "broker_guardrails")
     assert "role   = aws_iam_role.broker[0].id" in attachment
     assert "policy = data.aws_iam_policy_document.guardrails.json" in attachment
-
-
-def test_no_statement_of_the_ci_deploy_role_names_the_broker() -> None:
-    granted = role_text("ci_deploy[0]")
-    assert "ci_deploy_lifecycle" in granted
-    assert "broker" not in granted.lower()
-    assert "github_token" not in granted.lower()
-    for policy in re.findall(r'data "aws_iam_policy_document" "(ci_[a-z_]+)"', ALL):
-        text = block("data", POLICY, policy, ALL)
-        assert "broker" not in text
-        assert not re.search(r'resources\s*=\s*\["\*"\]', text) or "lambda:" not in text
-    assert "broker" not in (PLATFORM / "deploy.tf").read_text("utf-8")
 
 
 def test_the_function_holds_no_key_in_its_environment_and_has_the_settings_asked_for() -> None:

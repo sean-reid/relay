@@ -83,11 +83,6 @@ output "api_function_name" {
   value       = module.relay.api_function_name
 }
 
-output "ci_deploy_role_arn" {
-  description = "Role the production environment of ci_deploy_repository assumes to deploy; null without ci_deploy_repository."
-  value       = module.relay.ci_deploy_role_arn
-}
-
 output "lifecycle_role_arn" {
   description = "Role reserved for the lifecycle Lambda."
   value       = module.relay.lifecycle_role_arn

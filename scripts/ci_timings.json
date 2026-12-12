@@ -596,8 +596,6 @@
   "scripts/tests/test_deploy_changes.py": 0.1,
   "scripts/tests/test_deploy_dashboard.py": 0.0,
   "scripts/tests/test_deploy_dashboard_input.py": 0.3,
-  "scripts/tests/test_deploy_tf.py": 0.0,
-  "scripts/tests/test_deploy_workflow.py": 0.0,
   "scripts/tests/test_package_api.py": 0.0,
   "scripts/tests/test_package_api_modes.py": 6.9,
   "scripts/tests/test_package_broker.py": 6.2,
