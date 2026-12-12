@@ -10,13 +10,13 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
 
-from relay_controller import container, sandbox_labels, sandbox_net
+from relay_controller import container, sandbox_labels, sandbox_memory, sandbox_net
 from relay_controller.dockerio import SandboxError, available, build_image, docker
 
 Run = Callable[..., tuple[int | None, str]]
@@ -84,6 +84,23 @@ def own_session(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         monkeypatch.setattr(container, "label_options", labelled)
         monkeypatch.setattr(sandbox_net, "label_options", labelled)
         monkeypatch.setattr(tempfile, "tempdir", str(session_temp()))
+
+
+@pytest.fixture(autouse=True)
+def pinned_machine(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[None]:
+    """Where the host has no /proc/meminfo, a test that is not a docker test reads the machine's
+    memory from a file saying 64 GiB, so a stand-in for docker is never asked for it."""
+    if request.node.get_closest_marker("docker") is None and not sandbox_memory.MEMINFO.exists():
+        meminfo = tmp_path_factory.mktemp("machine") / "meminfo"
+        meminfo.write_text(f"MemTotal: {64 * 1024 * 1024} kB\n", encoding="ascii")
+        monkeypatch.setattr(sandbox_memory, "MEMINFO", meminfo)
+    sandbox_memory.forget()
+    yield
+    sandbox_memory.forget()
 
 
 def sandbox_image() -> str:

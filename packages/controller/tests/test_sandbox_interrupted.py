@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from relay_controller import container, container_start, sandbox_net
+from relay_controller import container, container_start, sandbox_memory, sandbox_net
 from relay_controller.container import DockerSandbox
 from relay_controller.dockerio import SandboxError, docker, remove
 
@@ -88,7 +88,9 @@ elif args[:1] == ["inspect"]:
 
 SCRIPT = (
     "import sys\nfrom pathlib import Path\n"
+    "from relay_controller import sandbox_memory\n"
     "from relay_controller.container import DockerSandbox\n"
+    "sandbox_memory.MEMINFO = Path(sys.argv[5])\n"
     "DockerSandbox('stand-in').run(['sleep', '300'], Path(sys.argv[1]), env={}, files={},"
     " out=Path(sys.argv[2]), gateway_port=int(sys.argv[3]) or None, timeout_seconds=300,"
     " log=Path(sys.argv[4]))\n"
@@ -134,7 +136,16 @@ def interrupted_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prefix: str,
     out.mkdir()
     (tree / "f").write_text("x")
     child = subprocess.Popen(
-        [sys.executable, "-c", SCRIPT, str(tree), str(out), str(port), str(tmp_path / "log")],
+        [
+            sys.executable,
+            "-c",
+            SCRIPT,
+            str(tree),
+            str(out),
+            str(port),
+            str(tmp_path / "log"),
+            str(sandbox_memory.MEMINFO),
+        ],
         start_new_session=True,
     )
     try:
