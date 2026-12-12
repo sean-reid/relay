@@ -101,3 +101,42 @@ def mirrored_tree(tmp_path: Path) -> Path:
         '    error_message = "the marker lost its trigger"\n  }\n}\n'
     )
     return tree
+
+
+def fetch_lock() -> bytes:
+    """The lock `tofu providers lock` writes for null on linux arm64 and amd64, with the network on."""
+    spec = ENVIRONMENTS[TOFU]
+    image = image_tag(spec.image_dir / "Dockerfile", spec.image_name)
+    with tempfile.TemporaryDirectory() as work:
+        config = Path(work)
+        (config / "main.tf").write_text(MIRROR_CONFIG)
+        config.chmod(0o777)
+        script = "tofu providers lock -platform=linux_arm64 -platform=linux_amd64"
+        subprocess.run(
+            [
+                "docker", "run", "--rm", "--user", "1000", "--workdir", "/work",
+                "--tmpfs", "/tmp:uid=1000", "--tmpfs", "/home/sandbox:uid=1000",
+                "-e", "TF_DATA_DIR=/tmp/data", "-v", f"{config}:/work",
+                "--entrypoint", "sh", image, "-c", script,
+            ],
+            check=True, capture_output=True, text=True, timeout=600,
+        )  # fmt: skip
+        return (config / ".terraform.lock.hcl").read_bytes()
+
+
+@functools.cache
+def null_lock() -> bytes:
+    """A real lock for the null provider, kept per user under the test cache."""
+    root = cache_root() / "tofu-mirror"
+    root.mkdir(parents=True, exist_ok=True)
+    final = root / f"null-{NULL_VERSION}-{MIRROR_FORMAT}.lock.hcl"
+    with (root / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not final.is_file():
+            try:
+                data = fetch_lock()
+            except (OSError, subprocess.SubprocessError) as error:
+                detail = getattr(error, "stderr", "") or str(error)
+                pytest.fail(f"the null lock could not be made: {detail.strip()[-400:]}")
+            final.write_bytes(data)
+        return final.read_bytes()
