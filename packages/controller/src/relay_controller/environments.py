@@ -173,7 +173,7 @@ TOFU_NOTE = (
     "can write in the tree, where your task allows, and in /tmp (512 MB) and /home/sandbox "
     "(256 MB), which are discarded when the attempt ends. Memory, counting /tmp and home, is "
     "limited to 2 GB. The tree has no .git."
-)
+) + tree_limits(MAX_BYTES)
 
 ENVIRONMENTS: dict[str, Environment] = {
     "shell@project": declare(
