@@ -9,8 +9,8 @@ from stand_in_world import Moto, run_with_yes, run_without_terminal
 
 pytestmark = pytest.mark.tofu
 
-NAMED = ["--advice-repository", "sean-reid/PresburgerPowers", "--advice-repository", "a/b,c.d/e-f"]
-LISTED = ["sean-reid/PresburgerPowers", "a/b", "c.d/e-f"]
+NAMED = ["--advice-repository", "octo-org/proofs", "--advice-repository", "a/b,c.d/e-f"]
+LISTED = ["octo-org/proofs", "a/b", "c.d/e-f"]
 
 
 def applied(moto: Moto) -> str:
@@ -36,7 +36,7 @@ def test_the_list_is_shown_planned_stored_applied_kept_and_cleared(
     out = clean(done.output)
     assert done.code == 0, out[-4000:]
     screen = out.split("Type yes to go ahead")[0]
-    assert "Advice repositories: sean-reid/PresburgerPowers, a/b, c.d/e-f." in screen
+    assert "Advice repositories: octo-org/proofs, a/b, c.d/e-f." in screen
     assert variables(sandbox)["routing_repositories"] == LISTED
     assert stored(moto)["advice_repositories"] == LISTED
     assert applied(moto) == ",".join(LISTED)

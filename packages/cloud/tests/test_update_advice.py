@@ -8,7 +8,7 @@ from update_support import Installed, current_of, refused, update
 
 pytestmark = pytest.mark.tofu
 
-ADD = "sean-reid/PresburgerPowers"
+ADD = "octo-org/proofs"
 
 
 @pytest.fixture
