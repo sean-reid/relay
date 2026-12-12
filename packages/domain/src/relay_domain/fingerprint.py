@@ -1,12 +1,18 @@
 """Hashes of what decides a check's verdict and what decides a task's.
 
-A fingerprint covers every field that changes what a check accepts, and for a task the goal,
-the paths it may write, its trusted target, the fingerprints of its dependencies and of its
-checks. It leaves out the model budget and the route policy, which change what a task costs and
-not what it must deliver.
+A check fingerprint covers the fields in CHECK_FIELDS and the landing path and sha256 of each of
+its held-out files. A task fingerprint covers the fields in TASK_FIELDS, the fingerprints of its
+dependencies and of its checks.
 
-FORMAT is the version of the encoding and of the field set; adding or dropping a field bumps it,
-so a fingerprint of one format never equals one of another.
+Left out on purpose: the model budget and route policy (they change what a task costs, not what
+it must deliver), the task id (identity is matched by the caller), the task environment (the worker
+image does not decide acceptance), change_type (it names the commit, not the result), and a
+check's feedback fields and regression_guard (they shape what a worker is told and how a check is
+scoped, not what it accepts).
+
+Fields left at their default are not hashed, so adding a field with a default changes nothing.
+FORMAT is the version of the encoding and of the field set; dropping a field or changing an
+existing default bumps it, so a fingerprint of one format never equals one of another.
 """
 
 import hashlib
@@ -16,14 +22,40 @@ from typing import Any
 
 from relay_domain.acceptance import AcceptanceManifest, CheckDefinition
 from relay_domain.bundle import BundleFile
+from relay_domain.held_out import landings
 from relay_domain.manifest import RunManifest, Task
-from relay_domain.proof import held_out_digests
 
 FORMAT = 1
 DOMAIN = "relay.fingerprint"
 
-UNORDERED_CHECK_FIELDS = ("allowed_axioms", "protected_paths", "required_outputs")
+CHECK_FIELDS = (
+    "id",
+    "adapter",
+    "version",
+    "environment",
+    "argv",
+    "timeout_seconds",
+    "target",
+    "target_sha256",
+    "required_outputs",
+    "allowed_axioms",
+    "protected_paths",
+    "held_out",
+    "proof_file",
+    "theorem",
+    "upstream",
+)
 NOT_DECIDING = ("feedback_pattern", "feedback_shows_output", "regression_guard")
+UNORDERED_CHECK_FIELDS = ("allowed_axioms", "protected_paths", "required_outputs")
+TASK_FIELDS = (
+    "kind",
+    "depends_on",
+    "goal",
+    "writable_paths",
+    "trusted_target",
+    "acceptance_checks",
+)
+TASK_NOT_DECIDING = ("id", "change_type", "environment", "model_budget_usd", "route_policy")
 
 
 def _digest(kind: str, content: dict[str, Any]) -> str:
@@ -31,23 +63,23 @@ def _digest(kind: str, content: dict[str, Any]) -> str:
     return hashlib.sha256(f"{DOMAIN}\n{FORMAT}\n{kind}\n{text}".encode()).hexdigest()
 
 
-def check_fingerprint(
-    check: CheckDefinition, acceptance: AcceptanceManifest, files: Sequence[BundleFile]
-) -> str:
-    """The fingerprint of `check`, with the digest of its held-out files taken from the bundle's
-    file list as the proof records it. A Lean check's trusted statement is pinned by `target_sha256`
-    and its file, held out with the rest, is part of that digest."""
-    content = check.model_dump(mode="json", exclude=set(NOT_DECIDING))
+def check_fingerprint(check: CheckDefinition, files: Sequence[BundleFile]) -> str:
+    """The fingerprint of `check` over the bundle's file list. A Lean check's trusted statement
+    is pinned by `target_sha256`, and its file is among the held-out files."""
+    content = check.model_dump(mode="json", include=set(CHECK_FIELDS), exclude_defaults=True)
     for name in UNORDERED_CHECK_FIELDS:
-        content[name] = sorted(content[name])
-    content["held_out_sha256"] = held_out_digests(acceptance, files).get(check.id)
+        if name in content:
+            content[name] = sorted(content[name])
+    held = landings(check, files)
+    if held:
+        content["held_out_files"] = sorted([path, entry.sha256] for path, entry in held.items())
     return _digest("check", content)
 
 
 def check_fingerprints(
     acceptance: AcceptanceManifest, files: Sequence[BundleFile]
 ) -> dict[str, str]:
-    return {check.id: check_fingerprint(check, acceptance, files) for check in acceptance.checks}
+    return {check.id: check_fingerprint(check, files) for check in acceptance.checks}
 
 
 def task_fingerprints(

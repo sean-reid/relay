@@ -452,6 +452,9 @@ def other_manifest(session: Combining, check_id: str, **changes: Any) -> None:
             )
         }
     )
+    session.fingerprints = check_fingerprints(
+        session.acceptance, session.inputs.index(session.revision).files
+    )
 
 
 def test_a_sandbox_with_other_settings_runs_every_group(scene: Callable[..., Run]) -> None:
@@ -488,11 +491,17 @@ def test_other_held_out_trusted_bytes_run_the_group_they_belong_to(
 def test_another_version_of_a_check_runs_its_group(scene: Callable[..., Run]) -> None:
     def newer(session: Combining) -> None:
         other_manifest(session, "two-axioms", version=2)
-        session.fingerprints = check_fingerprints(
-            session.acceptance, session.inputs.index(session.revision).files
-        )
 
     run = scene(inside=newer)
+    assert run.starts == PER_TASK + PER_GROUP
+    assert (run.reused("one"), run.reused("two"), run.reused("solo")) == (True, False, True)
+
+
+def test_a_changed_fingerprint_alone_runs_its_group(scene: Callable[..., Run]) -> None:
+    def other(session: Combining) -> None:
+        session.fingerprints = {**session.fingerprints, "two-axioms": "e" * 64}
+
+    run = scene(inside=other)
     assert run.starts == PER_TASK + PER_GROUP
     assert (run.reused("one"), run.reused("two"), run.reused("solo")) == (True, False, True)
 
