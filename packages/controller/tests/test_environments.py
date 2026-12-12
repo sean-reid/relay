@@ -296,6 +296,58 @@ def test_the_ops_image_fetches_each_tool_by_exact_url_and_checks_a_hash_for_it()
         assert version in ops
 
 
+def test_the_tofu_environment_has_its_own_image_and_reaches_no_registry() -> None:
+    tofu = environment("tofu@1")
+    assert tofu.image_dir == IMAGES / "tofu"
+    assert (tofu.memory, tofu.tmp_size, tofu.home_size) == ("2g", "512m", "256m")
+    assert tofu.env["TF_CLI_CONFIG_FILE"] == "/usr/local/etc/tofu.tfrc"
+    assert tofu.env["TF_DATA_DIR"].startswith("/tmp/")
+    assert tofu.env["TRIVY_SKIP_CHECK_UPDATE"] == "true"
+    assert environment_problem("tofu@1", "task t") is None
+    assert environment_problem("tofu@1", "task t", lean=True) == (
+        "task t needs a Lean environment, not tofu@1"
+    )
+    rc = (IMAGES / "tofu" / "tofu.tfrc").read_text()
+    assert 'path = "/work/.tofu-mirror"' in rc
+    assert 'exclude = ["*/*/*"]' in rc
+
+
+def test_the_tofu_image_pins_what_the_python_image_pins() -> None:
+    def lines(name: str, *patterns: str) -> list[str]:
+        text = (IMAGES / name / "Dockerfile").read_text()
+        return [found.group(0) for p in patterns for found in re.finditer(p, text, re.MULTILINE)]
+
+    same = (r"^FROM [^\n]*", r"claude-agent-sdk==[0-9.]+", r"useradd[^\n]*", r"^USER .*")
+    assert lines("tofu", *same) == lines("python", *same)
+    assert lines("tofu", r"^WORKDIR .*") == lines("python", r"^WORKDIR .*")
+
+
+def test_the_tofu_image_fetches_each_tool_by_exact_url_and_checks_a_hash_for_it() -> None:
+    text = (IMAGES / "tofu" / "Dockerfile").read_text()
+    urls = re.findall(r'get "(https://[^"]+)" "\$(\w+)"', text)
+    assert [url.split("/")[3] + "/" + url.split("/")[4] for url, _ in urls] == [
+        "opentofu/opentofu",
+        "terraform-linters/tflint",
+        "terraform-linters/tflint-ruleset-aws",
+        "aquasecurity/trivy",
+    ]
+    assert text.count("https://") == len(urls)
+    for pin in ("v1.13.11", "v0.66.0", "v0.50.0", "v0.77.0"):
+        assert any(f"/download/{pin}/" in url for url, _ in urls), pin
+    for _, name in urls:
+        sums = re.findall(rf"{name}=([0-9a-f]{{64}})", text)
+        assert len(sums) == 2, name
+        assert len(set(sums)) == 2, name
+    assert 'echo "$2  /tmp/tofu/$3" | sha256sum -c -' in text
+    assert "curl" not in text
+    assert not re.search(r"\|\s*(?:ba)?sh\b", text)
+    assert "apt-get" not in text
+    assert "rm -rf /tmp/tofu" in text
+    note = environment("tofu@1").note
+    for version in ("1.13.11", "0.66.0", "0.50.0", "0.77.0"):
+        assert version in note
+
+
 def test_the_generic_tag_follows_relay_doc(tmp_path: Path) -> None:
     copy = tmp_path / "generic"
     shutil.copytree(IMAGES / "generic", copy, ignore=shutil.ignore_patterns("__pycache__"))
@@ -407,6 +459,11 @@ def test_the_notes_say_where_the_tools_are_and_are_not() -> None:
     assert ".yml and .yaml" in ops
     assert "finds none without a .git" in ops
     assert "pytest" not in ops
+    tofu = environment("tofu@1").note
+    assert "tofu init -backend=false -input=false" in tofu
+    assert ".tofu-mirror" in tofu
+    assert "no credentials" in tofu.lower() or "No credentials" in tofu
+    assert "pytest" not in tofu
     assert "relay-doc" in generic
     assert "relay-doc" not in shell + lean
     assert "--to html or latex" in generic

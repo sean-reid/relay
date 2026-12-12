@@ -50,8 +50,9 @@ def test_each_build_is_announced_and_the_lean_image_warns_about_its_time(run: Ru
     assert LEAN_LINE in run.out
     assert "Building the Python image." in run.out
     assert "Building the Ops image." in run.out
-    assert sum(line.startswith("Building the ") for line in run.out) == 7
-    assert len([line for line in run.out if re.search(r" built in \d+ s$", line)]) == 7
+    assert "Building the Tofu image." in run.out
+    assert sum(line.startswith("Building the ") for line in run.out) == 8
+    assert len([line for line in run.out if re.search(r" built in \d+ s$", line)]) == 8
     assert ticks(run.out) == []
 
 
@@ -59,7 +60,7 @@ def test_a_present_image_is_not_announced_and_keeps_its_line(run: Run) -> None:
     run.run()
     run.out.clear()
     assert run.run() == 0
-    assert len(run.out) == 7
+    assert len(run.out) == 8
     assert all(line.endswith(" present") for line in run.out)
 
 
@@ -109,7 +110,7 @@ def test_the_timer_stops_after_a_success_and_after_a_failure(run: Run) -> None:
     before = threading.active_count()
     assert run.run(fail, interactive=True) == 1
     assert threading.active_count() == before
-    assert len(run.err) == 7
+    assert len(run.err) == 8
     assert all("failed: docker build failed: step 3 returned 1" in line for line in run.err)
     count = len(run.out)
     threading.Event().wait(0.05)
@@ -143,4 +144,4 @@ def test_a_closed_stdout_does_not_stop_the_builds(run: Run) -> None:
 
     assert build_images(closed, run.err.append, slow, True, 0.01) == 0
     assert run.err == []
-    assert len(run.out) == 7
+    assert len(run.out) == 8

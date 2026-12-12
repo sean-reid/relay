@@ -27,7 +27,16 @@ REPORT = {
     "proposed_decisions": [],
     "next_context": "",
 }
-NAMES = ["shell@project", "generic@1", "go@1.27", "node@26", "rust@1.100", "ops@1", "lean@4.36.0"]
+NAMES = [
+    "shell@project",
+    "generic@1",
+    "go@1.27",
+    "node@26",
+    "rust@1.100",
+    "ops@1",
+    "tofu@1",
+    "lean@4.36.0",
+]
 
 
 def built(name: str) -> str:
