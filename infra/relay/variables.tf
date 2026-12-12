@@ -171,45 +171,6 @@ variable "controller_principal_arn" {
   }
 }
 
-variable "ci_deploy_repository" {
-  description = "GitHub repository, as owner/name, allowed to deploy the dashboard and the API from CI. Empty creates nothing. The role trusts only the production environment's deploy workflow on main in this repository, matched by exact name and by ci_deploy_repository_id."
-  type        = string
-  default     = ""
-
-  validation {
-    condition     = var.ci_deploy_repository == "" || can(regex("^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$", var.ci_deploy_repository))
-    error_message = "ci_deploy_repository must look like owner/name, with no wildcard."
-  }
-}
-
-variable "ci_deploy_subject_prefix" {
-  description = "Start of the subject GitHub puts in this repository's tokens, from `gh api repos/OWNER/NAME/actions/oidc/customization/sub --jq .sub_claim_prefix`. A repository with immutable subjects reports repo:OWNER@ID/NAME@ID. Empty means repo:OWNER/NAME."
-  type        = string
-  default     = ""
-
-  validation {
-    condition     = var.ci_deploy_subject_prefix == "" || can(regex("^repo:[A-Za-z0-9-]+(@[0-9]+)?/[A-Za-z0-9._-]+(@[0-9]+)?$", var.ci_deploy_subject_prefix))
-    error_message = "ci_deploy_subject_prefix must look like repo:OWNER/NAME or repo:OWNER@ID/NAME@ID, with no wildcard."
-  }
-}
-
-variable "ci_deploy_repository_id" {
-  description = "Numeric id of ci_deploy_repository, from `gh api repos/OWNER/NAME --jq .id`. It survives a rename of the repository, so a new repository under the old name cannot assume the role."
-  type        = string
-  default     = ""
-
-  validation {
-    condition     = var.ci_deploy_repository == "" || can(regex("^[0-9]+$", var.ci_deploy_repository_id))
-    error_message = "ci_deploy_repository_id must be the numeric repository id whenever ci_deploy_repository is set."
-  }
-}
-
-variable "ci_oidc_provider_exists" {
-  description = "The account already has the GitHub Actions OIDC identity provider (token.actions.githubusercontent.com). Look it up instead of creating it; an account holds one per URL."
-  type        = bool
-  default     = false
-}
-
 variable "month_limit_usd" {
   description = "Monthly spend figure the API reports on GET /budget, as a USD decimal such as 250.00. It is never enforced. Null leaves it unset and the API reports no limit."
   type        = string

@@ -87,11 +87,6 @@ output "api_function_name" {
   value       = aws_lambda_function.api.function_name
 }
 
-output "ci_deploy_role_arn" {
-  description = "Role the production environment of ci_deploy_repository assumes to deploy; null without ci_deploy_repository."
-  value       = one(aws_iam_role.ci_deploy[*].arn)
-}
-
 output "lifecycle_role_arn" {
   description = "Role reserved for the lifecycle Lambda."
   value       = aws_iam_role.lifecycle.arn

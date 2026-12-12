@@ -21,10 +21,6 @@ module "relay" {
   dashboard_domain_live      = var.dashboard_domain_live
   log_retention_days         = var.log_retention_days
   controller_principal_arn   = var.controller_principal_arn
-  ci_deploy_repository       = var.ci_deploy_repository
-  ci_deploy_subject_prefix   = var.ci_deploy_subject_prefix
-  ci_deploy_repository_id    = var.ci_deploy_repository_id
-  ci_oidc_provider_exists    = var.ci_oidc_provider_exists
   month_limit_usd            = var.month_limit_usd
   worker_enabled             = var.worker_enabled
   worker_instance_type       = var.worker_instance_type

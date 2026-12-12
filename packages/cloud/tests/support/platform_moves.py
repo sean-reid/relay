@@ -31,14 +31,10 @@ from stand_in_world import Moto, require_programs
 
 
 def plan_no_difference_for(world: tuple[Moto, Sandbox], tmp_path: Path, case: str) -> None:
-    enabled, extra, old_names, oidc = CASES[case]
+    enabled, extra, old_names = CASES[case]
     require_programs()
     moto, sandbox = world
     stand_in = StandIn(moto.endpoint)
-    if oidc:
-        moto.client("iam").create_open_id_connect_provider(
-            Url="https://token.actions.githubusercontent.com", ClientIDList=["sts.amazonaws.com"]
-        )
     root = find()
     old_files = tmp_path / "old-source"
     base_files(root, old_files)

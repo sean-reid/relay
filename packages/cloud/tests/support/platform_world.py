@@ -25,12 +25,17 @@ RELEASE = "0123456789abcdef0123456789abcdef01234567"
 RESOURCE = re.compile(r'^resource "(\w+)" "(\w+)"', re.MULTILINE)
 MOVED = re.compile(r"^moved \{\s*from\s*=\s*(\S+)\s*to\s*=\s*(\S+)\s*\}", re.MULTILINE)
 IGNORED = shutil.ignore_patterns(".terraform*", "*.tfstate*")
+REMOVED = {
+    ("aws_iam_role", "ci_deploy"),
+    ("aws_iam_role_policy", "ci_deploy"),
+    ("aws_iam_role_policy", "ci_deploy_guardrails"),
+    ("aws_iam_role_policy", "ci_deploy_lifecycle"),
+    ("aws_iam_role_policy", "ci_deploy_notify"),
+    ("aws_iam_openid_connect_provider", "github"),
+}
 LIFECYCLE = "aws_s3_bucket_lifecycle_configuration"
 OPTIONS = {
     "dashboard_domain": "relay.example.com",
-    "ci_deploy_repository": "owner/name",
-    "ci_deploy_repository_id": "123456",
-    "ci_deploy_subject_prefix": "repo:owner@1/name@2",
     "routing_repositories": ["owner/name"],
     "broker_repositories": ["owner/name"],
     "budget_usd": 50,
@@ -188,22 +193,15 @@ def frozen_files(root: Path, destination: Path, stand_in: StandIn) -> Path:
 
 
 CASES = {
-    "worker off": (False, {}, False, False),
-    "worker on": (True, {}, False, False),
-    "every option on": (True, OPTIONS, False, False),
-    "the OIDC provider already there": (
-        True,
-        {**OPTIONS, "ci_oidc_provider_exists": True},
-        False,
-        True,
-    ),
+    "worker off": (False, {}, False),
+    "worker on": (True, {}, False),
+    "every option on": (True, OPTIONS, False),
     "the dashboard on its own domain": (
         True,
         {**OPTIONS, "dashboard_domain_live": True},
         False,
-        False,
     ),
-    "the old lifecycle names": (False, {}, True, False),
+    "the old lifecycle names": (False, {}, True),
 }
 
 
@@ -216,4 +214,4 @@ def old_resources(root: Path, destination: Path) -> set[tuple[str, str]]:
     found: set[tuple[str, str]] = set()
     for path in (destination / "infra" / "platform").glob("*.tf"):
         found |= set(RESOURCE.findall(path.read_text()))
-    return found
+    return found - REMOVED
