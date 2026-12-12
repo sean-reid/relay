@@ -24,6 +24,7 @@ from relay_controller.environments import ENVIRONMENTS
 
 NODE = "node@26"
 TOY = Path(__file__).parent / "node_toy"
+WORKER = Path(__file__).parent / "node_worker"
 HELD_OUT = TOY / "heldout"
 PLATFORMS = (("linux", "arm64"), ("linux", "x64"))
 FORMAT = "1"
@@ -51,8 +52,8 @@ def cache_root() -> Path:
         return Path(tempfile.gettempdir()) / "relay-tests"
 
 
-def cache_key() -> str:
-    lock = (TOY / "tree" / "package-lock.json").read_bytes()
+def cache_key(project: Path = TOY) -> str:
+    lock = (project / "tree" / "package-lock.json").read_bytes()
     parts = [FORMAT, repr(PLATFORMS)]
     return hashlib.sha256(b"\0".join([lock, *(part.encode() for part in parts)])).hexdigest()[:16]
 
@@ -62,9 +63,9 @@ def npm_version(npm: str) -> tuple[int, ...]:
     return tuple(int(part) for part in out.stdout.strip().split(".")[:2])
 
 
-def native_tarballs() -> list[str]:
+def native_tarballs(project: Path = TOY) -> list[str]:
     """The registry URLs of the lockfile's packages built for the sandbox's platforms."""
-    lock = json.loads((TOY / "tree" / "package-lock.json").read_text())
+    lock = json.loads((project / "tree" / "package-lock.json").read_text())
     cpus = {cpu for _, cpu in PLATFORMS}
     found = []
     for entry in lock["packages"].values():
@@ -74,15 +75,15 @@ def native_tarballs() -> list[str]:
     return found
 
 
-def missing_tarballs(cache: Path) -> list[str]:
+def missing_tarballs(cache: Path, project: Path = TOY) -> list[str]:
     indexed = b"".join(
         path.read_bytes() for path in (cache / "_cacache" / "index-v5").rglob("*") if path.is_file()
     )
-    return [url for url in native_tarballs() if url.encode() not in indexed]
+    return [url for url in native_tarballs(project) if url.encode() not in indexed]
 
 
-def fetch_cache(target: Path) -> None:
-    """Fill `target` with the toy's locked packages for the sandbox's platforms, checked by npm
+def fetch_cache(target: Path, project_dir: Path = TOY) -> None:
+    """Fill `target` with the project's locked packages for the sandbox's platforms, checked by npm
     against the lockfile's integrity values."""
     npm = shutil.which("npm")
     if npm is None:
@@ -95,7 +96,7 @@ def fetch_cache(target: Path) -> None:
         project = Path(work) / "project"
         project.mkdir()
         for name in ("package.json", "package-lock.json"):
-            shutil.copyfile(TOY / "tree" / name, project / name)
+            shutil.copyfile(project_dir / "tree" / name, project / name)
         for system, cpu in PLATFORMS:
             subprocess.run(
                 [
@@ -116,27 +117,28 @@ def fetch_cache(target: Path) -> None:
                 text=True,
                 timeout=900,
             )
-    missing = missing_tarballs(target)
+    missing = missing_tarballs(target, project_dir)
     if missing:
         raise RuntimeError(f"the fetched cache lacks {', '.join(missing[:3])}")
 
 
 @functools.cache
-def toy_cache() -> Path:
-    """The toy's npm cache in a per-user directory named by the lockfile, platforms and format,
+def toy_cache(project: Path = TOY) -> Path:
+    """The project's npm cache in a per-user directory named by the lockfile, platforms and format,
     fetched once and shared by every session with the same key."""
     if failure is not None:
         give_up(failure)
-    key = cache_key()
+    key = cache_key(project)
+    name = project.name.replace("_", "-")
     try:
-        root = cache_root() / "node-toy"
+        root = cache_root() / name
         root.mkdir(parents=True, exist_ok=True)
     except OSError:
-        root = Path(tempfile.gettempdir()) / "relay-tests" / "node-toy"
+        root = Path(tempfile.gettempdir()) / "relay-tests" / name
         try:
             root.mkdir(parents=True, exist_ok=True)
         except OSError as error:
-            give_up(f"the toy's npm cache has no directory to live in: {error}")
+            give_up(f"the {name} npm cache has no directory to live in: {error}")
     final = root / key
     with (root / f"{key}.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -145,23 +147,23 @@ def toy_cache() -> Path:
         partial = root / f"{key}.partial"
         shutil.rmtree(partial, ignore_errors=True)
         try:
-            fetch_cache(partial)
+            fetch_cache(partial, project)
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
             shutil.rmtree(partial, ignore_errors=True)
             detail = getattr(error, "stderr", "") or str(error)
-            give_up(f"the toy's npm packages could not be fetched: {detail.strip()[-400:]}")
+            give_up(f"the {name} npm packages could not be fetched: {detail.strip()[-400:]}")
         partial.rename(final)
     return final
 
 
 @functools.cache
-def toy_source() -> Path:
-    """A private copy of the toy project with the fetched cache linked in as .npm-cache."""
-    cache = toy_cache()
+def toy_source(project: Path = TOY) -> Path:
+    """A private copy of the project with the fetched cache linked in as .npm-cache."""
+    cache = toy_cache(project)
     root = Path(tempfile.mkdtemp(prefix="relay-node-toy-"))
     atexit.register(shutil.rmtree, root, ignore_errors=True)
     tree = root / "tree"
-    shutil.copytree(TOY / "tree", tree, ignore=shutil.ignore_patterns(".npm-cache"))
+    shutil.copytree(project / "tree", tree, ignore=shutil.ignore_patterns(".npm-cache"))
     (tree / ".npm-cache").symlink_to(cache, target_is_directory=True)
     return tree
 
