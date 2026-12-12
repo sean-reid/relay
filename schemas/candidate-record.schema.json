@@ -26,7 +26,7 @@
     },
     "CheckRecord": {
       "additionalProperties": false,
-      "description": "One check as the verifier ran it. `output` is an evidence path inside the run.\n\n`input_digest` is set by the controller on a Lean check whose inputs it could all account\nfor: one sha256 over everything the verification read.",
+      "description": "One check as the verifier ran it. `output` is an evidence path inside the run.\n\n`input_digest` is set by the controller on a Lean check whose inputs it could all account\nfor: one sha256 over everything the verification read. `fingerprint` is the check's\nfingerprint in the bundle the run was submitted with.",
       "properties": {
         "adapter": {
           "$ref": "#/$defs/CheckAdapter"
@@ -65,6 +65,19 @@
           ],
           "default": null,
           "title": "Exit Status"
+        },
+        "fingerprint": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fingerprint"
         },
         "held_out": {
           "default": false,

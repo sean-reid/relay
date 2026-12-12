@@ -1,6 +1,6 @@
 """The step that checks the run's combined candidate once every task is accepted."""
 
-from relay_controller.lean_reuse import Reuse, earlier_passes
+from relay_controller.lean_reuse import Reuse, earlier_passes, stamped
 from relay_controller.session import ControllerError, Session
 from relay_controller.verify import (
     Verdict,
@@ -46,7 +46,7 @@ class Combining(Session):
                 self.run_id,
                 self.revision,
             )
-            return Reuse(earlier, self._owners())
+            return Reuse(earlier, self._owners(), self.fingerprints)
         except Exception:
             return None
 
@@ -79,17 +79,20 @@ class Combining(Session):
                 RunState.FAILED,
                 f"the combined candidate changed protected paths: {'; '.join(violations)}",
             )
-        checks = checked(
-            self.workspace,
-            definitions,
-            candidate.head,
-            "combined",
-            self.directory,
-            "combined",
-            self.runner,
-            self.held_out,
-            owners=self._owners(),
-            reuse=self._reuse(candidate),
+        checks = stamped(
+            self.fingerprints,
+            checked(
+                self.workspace,
+                definitions,
+                candidate.head,
+                "combined",
+                self.directory,
+                "combined",
+                self.runner,
+                self.held_out,
+                owners=self._owners(),
+                reuse=self._reuse(candidate),
+            ),
         )
         self.records.save_candidate(candidate.model_copy(update={"checks": checks}))
         if all_passed(checks):

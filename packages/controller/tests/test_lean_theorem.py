@@ -20,7 +20,8 @@ from relay_controller.container_start import Finished
 from relay_controller.lean_container import LeanContainers
 from relay_controller.lean_reuse import Earlier, Reuse
 from relay_controller.lean_steps import UNKNOWN_THEOREM_CHECK, Plan, shared_steps
-from relay_domain.acceptance import CheckDefinition, CheckOutcome
+from relay_domain.acceptance import AcceptanceManifest, CheckDefinition, CheckOutcome
+from relay_domain.fingerprint import check_fingerprints
 from relay_domain.tasks import CheckRecord
 
 REAL = Path(__file__).parent / "lean_exports" / "add_comm.ndjson"
@@ -302,6 +303,9 @@ def test_a_result_saved_before_the_theorem_check_does_not_stand(
         earlier.setattr(lean_digest, "FORMAT", 1)
         old = digest_of(sandbox, tmp_path, None)
     checks = definitions(None)
+    fingerprints = check_fingerprints(
+        AcceptanceManifest(schema_version="1.0", checks=tuple(checks)), []
+    )
     records = {
         item.id: CheckRecord(
             check_id=item.id,
@@ -312,10 +316,13 @@ def test_a_result_saved_before_the_theorem_check_does_not_stand(
             exit_status=0,
             detail="",
             input_digest=old,
+            fingerprint=fingerprints[item.id],
         )
         for item in checks
     }
-    reuse = Reuse({"t": Earlier("attempt", records)}, {item.id: "t" for item in checks})
+    reuse = Reuse(
+        {"t": Earlier("attempt", records)}, {item.id: "t" for item in checks}, fingerprints
+    )
     asked = reuse.for_group(checks)
     assert asked(old) is not None
     assert asked(digest_of(sandbox, tmp_path, None)) is None

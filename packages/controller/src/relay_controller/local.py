@@ -20,6 +20,7 @@ from relay_controller.held import read_store
 from relay_controller.holds import owes_stop
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.kept import awaiting_checks
+from relay_controller.lean_reuse import stamped
 from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.questioning import Questioning
 from relay_controller.questions import classified, gave_up, heal, workability
@@ -615,7 +616,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             "every check passed and it merged into the run branch",
             VERIFIER,
             (f"candidate:{merged.head}",),
-            checks=verdict.checks,
+            checks=stamped(self.fingerprints, verdict.checks),
         )
         self._integrate(attempt, candidate, merged)
         self._accept_task(record, candidate)

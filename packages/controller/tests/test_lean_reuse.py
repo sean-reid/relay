@@ -30,7 +30,8 @@ from relay_controller.lean_checks import _record
 from relay_controller.lean_reuse import Earlier, Reuse, earlier_passes
 from relay_controller.session import ControllerError
 from relay_controller.workspace import Workspace
-from relay_domain.acceptance import CheckAdapter, CheckOutcome
+from relay_domain.acceptance import AcceptanceManifest, CheckAdapter, CheckDefinition, CheckOutcome
+from relay_domain.fingerprint import check_fingerprints
 from relay_domain.states import RunState
 from relay_domain.tasks import REUSED_FROM, CandidateRecord, CheckRecord
 from relay_publish.pulltext import body as pull_body
@@ -374,8 +375,14 @@ def test_a_record_that_names_another_task_is_not_taken(scene: Callable[..., Run]
     assert "one" not in taken
 
 
+def prints(*group: CheckDefinition) -> dict[str, str]:
+    return check_fingerprints(AcceptanceManifest(schema_version="1.0", checks=group), [])
+
+
 def test_none_matches_nothing_not_even_none() -> None:
     group = [lean("lean_build", 600, id="x-build"), lean("lean_challenge", 700, id="x-challenge")]
+    owners = {"x-build": "x", "x-challenge": "x"}
+    now = prints(*group)
     records = {
         item.id: CheckRecord(
             check_id=item.id,
@@ -384,23 +391,36 @@ def test_none_matches_nothing_not_even_none() -> None:
             outcome=CheckOutcome.PASSED,
             commit="1" * 40,
             input_digest=None,
+            fingerprint=now[item.id],
         )
         for item in group
     }
-    standing = Reuse({"x": Earlier("x-1", records)}, {"x-build": "x", "x-challenge": "x"})
+    standing = Reuse({"x": Earlier("x-1", records)}, owners, now)
     asked = standing.for_group(group)
     assert asked(None) is None
     assert asked("a" * 64) is None
     stamped = {k: v.model_copy(update={"input_digest": "a" * 64}) for k, v in records.items()}
-    asked = Reuse({"x": Earlier("x-1", stamped)}, {"x-build": "x", "x-challenge": "x"}).for_group(
-        group
-    )
+    asked = Reuse({"x": Earlier("x-1", stamped)}, owners, now).for_group(group)
     assert asked(None) is None
     assert asked("b" * 64) is None
     assert asked("a" * 64) is not None
     half = {**stamped, "x-challenge": records["x-challenge"]}
-    mixed = Reuse({"x": Earlier("x-1", half)}, {"x-build": "x", "x-challenge": "x"})
+    mixed = Reuse({"x": Earlier("x-1", half)}, owners, now)
     assert mixed.for_group(group)("a" * 64) is None
+
+
+def test_a_record_without_a_fingerprint_is_never_reused() -> None:
+    group = [lean("lean_build", 600, id="x-build")]
+    unmarked = CheckRecord(
+        check_id="x-build",
+        version=1,
+        adapter=group[0].adapter,
+        outcome=CheckOutcome.PASSED,
+        commit="1" * 40,
+        input_digest="a" * 64,
+    )
+    reuse = Reuse({"x": Earlier("x-1", {"x-build": unmarked})}, {"x-build": "x"}, prints(*group))
+    assert reuse.for_group(group)("a" * 64) is None
 
 
 def test_a_record_of_another_adapter_or_version_is_not_taken() -> None:
@@ -413,17 +433,14 @@ def test_a_record_of_another_adapter_or_version_is_not_taken() -> None:
         outcome=CheckOutcome.PASSED,
         commit="1" * 40,
         input_digest="a" * 64,
+        fingerprint=prints(*group)["x-build"],
     )
-    same = Reuse({"x": Earlier("x-1", {"x-build": base})}, names).for_group(group)
-    assert same("a" * 64) is not None
-    other = base.model_copy(update={"adapter": CheckAdapter.LEAN_RECHECK})
-    assert (
-        Reuse({"x": Earlier("x-1", {"x-build": other})}, names).for_group(group)("a" * 64) is None
-    )
-    newer = base.model_copy(update={"version": 2})
-    assert (
-        Reuse({"x": Earlier("x-1", {"x-build": newer})}, names).for_group(group)("a" * 64) is None
-    )
+    same = Reuse({"x": Earlier("x-1", {"x-build": base})}, names, prints(*group))
+    assert same.for_group(group)("a" * 64) is not None
+    for change in ({"adapter": CheckAdapter.LEAN_RECHECK}, {"version": 2}):
+        now = [group[0].model_copy(update=change)]
+        other = Reuse({"x": Earlier("x-1", {"x-build": base})}, names, prints(*now))
+        assert other.for_group(now)("a" * 64) is None
 
 
 def other_manifest(session: Combining, check_id: str, **changes: Any) -> None:
@@ -466,6 +483,18 @@ def test_other_held_out_trusted_bytes_run_the_group_they_belong_to(
     run = scene(inside=swap)
     assert run.starts == PER_TASK + PER_GROUP
     assert (run.reused("one"), run.reused("two"), run.reused("solo")) == (True, True, False)
+
+
+def test_another_version_of_a_check_runs_its_group(scene: Callable[..., Run]) -> None:
+    def newer(session: Combining) -> None:
+        other_manifest(session, "two-axioms", version=2)
+        session.fingerprints = check_fingerprints(
+            session.acceptance, session.inputs.index(session.revision).files
+        )
+
+    run = scene(inside=newer)
+    assert run.starts == PER_TASK + PER_GROUP
+    assert (run.reused("one"), run.reused("two"), run.reused("solo")) == (True, False, True)
 
 
 def test_another_timeout_on_a_check_runs_its_group(scene: Callable[..., Run]) -> None:
