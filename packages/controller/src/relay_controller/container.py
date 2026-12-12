@@ -52,6 +52,7 @@ __all__ = [
 
 HOME = "/home/sandbox"
 PATH = "/usr/local/bin:/usr/bin:/bin"
+MAX_ENTRIES = 20_000
 FILE_NAME = re.compile(r"[A-Za-z0-9._-]+")
 RESOLVE = (
     'ex() { [ -f "$1" ] && [ $((0$(stat -L -c %a "$1") & 0111)) -ne 0 ]; };'
@@ -154,7 +155,7 @@ class DockerSandbox:
         home_size: str = "256m",
         pids_limit: int = 512,
         max_bytes: int = 256 << 20,
-        max_entries: int = 20_000,
+        max_entries: int = MAX_ENTRIES,
         max_log_bytes: int = 16 << 20,
         labels: Mapping[str, str] | None = None,
         variables: Mapping[str, str] | None = None,

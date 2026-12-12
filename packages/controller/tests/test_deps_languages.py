@@ -33,7 +33,7 @@ PROGRAMS = {
     "go": "deps_go_fetch.py",
     "rust": "deps_crates.py",
 }
-WORDS = 140
+WORDS = 160
 
 
 class Image:
