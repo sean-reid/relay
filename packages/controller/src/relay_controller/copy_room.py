@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 MARGIN = 64 << 20
-PREFIX = "relay-copy: "
+SUFFIX = ".copy"
 
 
 @dataclass(frozen=True)
@@ -61,9 +61,9 @@ def needed(size: Size) -> int:
     return max(size.bytes, size.allocated) + MARGIN
 
 
-def head_log(log: Path, line: str) -> None:
-    """Put the copy's line at the top of `log`, where a container's own preface goes."""
-    log.write_bytes(f"{PREFIX}{line}\n".encode() + log.read_bytes())
+def keep(log: Path, line: str) -> None:
+    """Write the copy's line beside `log`, in a file nothing that reads a check's log opens."""
+    log.with_suffix(SUFFIX).write_text(f"{line}\n", encoding="utf-8")
 
 
 def shortage(directory: Path, available: int, wanted: int) -> str:

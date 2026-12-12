@@ -101,9 +101,10 @@ def test_a_normal_copy_is_unchanged_and_its_measure_reaches_the_log(
     )
     assert (record.outcome, record.detail) == (CheckOutcome.PASSED, "")
     assert record.output is not None
-    log = (tmp_path / "run" / record.output).read_text()
+    assert (tmp_path / "run" / record.output).read_text().strip() == "1000"
+    log = (tmp_path / "run" / "e" / "unit.copy").read_text()
     found = re.search(
-        r"^relay-copy: (\d+\.\d\d)s entries (\d+) bytes (\d+) free_before (\d+) "
+        r"^(\d+\.\d\d)s entries (\d+) bytes (\d+) free_before (\d+) "
         r"free_after (\d+) directory (.+)$",
         log,
         re.MULTILINE,
@@ -130,3 +131,4 @@ def test_a_local_run_leaves_its_log_as_the_check_wrote_it(tree: Path, tmp_path: 
     record = run_check(sh("echo hello"), tree, COMMIT, tmp_path / "run", "e")
     assert record.output is not None
     assert (tmp_path / "run" / record.output).read_text() == "hello\n"
+    assert not (tmp_path / "run" / "e" / "unit.copy").exists()

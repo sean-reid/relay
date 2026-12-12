@@ -29,10 +29,10 @@ def test_a_check_in_a_container_leaves_the_copy_measure_in_its_log(
     )
     assert (record.outcome, record.detail) == (CheckOutcome.PASSED, "")
     assert record.output is not None
-    log = (tmp_path / "run" / record.output).read_text()
-    assert log.endswith("fine\n")
+    assert (tmp_path / "run" / record.output).read_text() == "fine\n"
+    log = (tmp_path / "run" / "evidence" / "unit.copy").read_text()
     found = re.search(
-        r"^relay-copy: \d+\.\d\ds entries 51 bytes 51200 free_before \d+ free_after \d+ directory ",
+        r"^\d+\.\d\ds entries 51 bytes 51200 free_before \d+ free_after \d+ directory ",
         log,
         re.MULTILINE,
     )

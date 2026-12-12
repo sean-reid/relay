@@ -24,7 +24,7 @@ from relay_controller.check_result import (
     limit_line,
     sandbox_failed_line,
 )
-from relay_controller.copy_room import Took, head_log
+from relay_controller.copy_room import Took, keep
 from relay_controller.evidence import UNJUDGED_PREFIX, Mode, append_note, incomplete, mode
 from relay_controller.held_out import (
     HeldOutFiles,
@@ -351,7 +351,7 @@ def _execute_in(
             executed = runner.execute(definition, copy, log)
     for item in took if getattr(runner, "isolated", False) else ():
         with contextlib.suppress(OSError):
-            head_log(log, item.line())
+            keep(log, item.line())
     return executed
 
 
