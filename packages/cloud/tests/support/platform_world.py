@@ -25,7 +25,14 @@ RELEASE = "0123456789abcdef0123456789abcdef01234567"
 RESOURCE = re.compile(r'^resource "(\w+)" "(\w+)"', re.MULTILINE)
 MOVED = re.compile(r"^moved \{\s*from\s*=\s*(\S+)\s*to\s*=\s*(\S+)\s*\}", re.MULTILINE)
 IGNORED = shutil.ignore_patterns(".terraform*", "*.tfstate*")
-GITHUB_OIDC = ("aws_iam_openid_connect_provider", "github")
+REMOVED = {
+    ("aws_iam_role", "ci_deploy"),
+    ("aws_iam_role_policy", "ci_deploy"),
+    ("aws_iam_role_policy", "ci_deploy_guardrails"),
+    ("aws_iam_role_policy", "ci_deploy_lifecycle"),
+    ("aws_iam_role_policy", "ci_deploy_notify"),
+    ("aws_iam_openid_connect_provider", "github"),
+}
 LIFECYCLE = "aws_s3_bucket_lifecycle_configuration"
 OPTIONS = {
     "dashboard_domain": "relay.example.com",
@@ -207,4 +214,4 @@ def old_resources(root: Path, destination: Path) -> set[tuple[str, str]]:
     found: set[tuple[str, str]] = set()
     for path in (destination / "infra" / "platform").glob("*.tf"):
         found |= set(RESOURCE.findall(path.read_text()))
-    return {pair for pair in found if not pair[1].startswith("ci_deploy") and pair != GITHUB_OIDC}
+    return found - REMOVED

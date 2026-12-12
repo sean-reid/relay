@@ -231,4 +231,3 @@ resource "aws_iam_role_policy" "api_nudge" {
   role   = aws_iam_role.api.id
   policy = data.aws_iam_policy_document.api_nudge[0].json
 }
-
