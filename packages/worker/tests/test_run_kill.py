@@ -174,6 +174,7 @@ def test_a_killed_run_leaves_objects_the_orphan_sweep_removes(
         fake.release.set()
         swept = sweep(labels[STORE], labels[INSTANCE], all_states=True)
         assert swept.containers > 0
+        assert swept.networks > 0
         assert docker("ps", "--all", *mine, "--format", "{{.ID}}").split() == []
         assert docker("network", "ls", *mine, "--format", "{{.ID}}").split() == []
     finally:

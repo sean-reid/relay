@@ -15,6 +15,7 @@ from scripted import ScriptedSandbox, writes
 
 from bundle_fixture import file_evidence, seam
 from relay_controller.environments import ENVIRONMENTS, Sandboxes, note_of, sandbox_of
+from relay_controller.sandbox_labels import sandbox_labels
 from relay_controller.worker import Assignment
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.manifest import TaskKind
@@ -172,7 +173,12 @@ def stub_run(monkeypatch: pytest.MonkeyPatch, sandbox: Any) -> dict[str, Any]:
     monkeypatch.setattr("relay_worker.run.bind_address", lambda: "172.17.0.1")
     monkeypatch.setenv("RELAY_PROVIDER_API_KEY", "sk-ant-provider-secret-for-tests")
     monkeypatch.setattr("relay_worker.run.serving", no_gateway)
-    monkeypatch.setattr("relay_worker.run.make_sandboxes", lambda labels: Sandboxes(sandbox))
+
+    def make(labels: dict[str, str]) -> Sandboxes:
+        seen["labels"] = labels
+        return Sandboxes(sandbox)
+
+    monkeypatch.setattr("relay_worker.run.make_sandboxes", make)
     monkeypatch.setattr("relay_worker.run.carry", stop)
     monkeypatch.setattr(
         "relay_worker.run.prior_spend", lambda *a: type("Seed", (), {"seed": lambda *b: None})()
@@ -194,6 +200,22 @@ def test_an_explicit_falsy_default_sandbox_is_never_replaced_by_a_build(
             month_limit_usd=Decimal("5"),
         )
     assert seen["runner"]._sandboxes.get("shell@project") is None
+
+
+def test_a_run_builds_its_sandboxes_with_the_labels_of_its_store(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = stub_run(monkeypatch, None)
+    with pytest.raises(KeyboardInterrupt):
+        work_run(
+            *seam(store),
+            submit_one(),
+            evidence=file_evidence(store),
+            month_limit_usd=Decimal("5"),
+        )
+    assert seen["labels"] == sandbox_labels(store.scratch.root)
 
 
 def test_a_run_naming_an_environment_the_controller_lacks_is_refused_before_it_starts(
