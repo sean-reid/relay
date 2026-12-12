@@ -26,6 +26,8 @@ import {
   bearerOf,
   expect,
   expectAccessible,
+  injectApi,
+  pollRun,
   quiesce,
   shot,
   signIn,
@@ -237,6 +239,29 @@ test("with the API stopped the error shows beside the buttons, and they work onc
   await expect(status(page)).toContainText("Pause requested");
   await expect(page.getByRole("heading", { name: "Cannot reach the API" })).toHaveCount(0);
   expect(sent).toHaveLength(2);
+});
+
+test("a failed Pause keeps its notice through a good poll, and the next request clears it @layout", async ({
+  page,
+}, info) => {
+  await injectApi(page, "**/runs/*/pause", 503, {
+    error: { code: "store_unavailable", message: "The store did not answer in time; try again." },
+  });
+  await open(page, ids.running);
+  await control(page, "Pause").click();
+  const heading = page.getByRole("heading", { name: "The API had an error" });
+  await expect(heading).toBeVisible();
+
+  await pollRun(page, ids.running);
+  await expect(heading).toBeVisible();
+  await expect(page.locator("[data-key='control-error']")).toBeFocused();
+  await expect(control(page, "Pause")).toBeVisible();
+  await shot(page, info, "control-notice-after-poll");
+
+  await page.unroute("**/runs/*/pause");
+  await control(page, "Pause").click();
+  await expect(status(page)).toContainText("Pause requested");
+  await expect(heading).toHaveCount(0);
 });
 
 test("a double tap on Pause sends one request", async ({ page }) => {
