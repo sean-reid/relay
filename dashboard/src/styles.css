@@ -834,7 +834,6 @@ a.card:hover {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  margin-bottom: 6px;
 }
 
 .choices .note {

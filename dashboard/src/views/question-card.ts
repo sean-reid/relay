@@ -122,13 +122,14 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
     refresh();
     send.focus({ preventScroll: true });
   };
-  const choiceButton = (text: string, index: number): HTMLElement =>
+  const choiceButton = (text: string, index: number, describedBy?: string): HTMLElement =>
     h(
       "button",
       {
         class: dropsTask(question, text) ? "btn choice danger" : "btn choice",
         type: "button",
         "data-key": `choice:${key}:${index}`,
+        "aria-describedby": describedBy,
         onclick: () => {
           choose(text);
         },
@@ -141,11 +142,12 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
   const choiceRow = (text: string, index: number): HTMLElement => {
     const note = listed?.notes[index];
     if (note === undefined || note === "") return choiceButton(text, index);
+    const noteId = `${id}-note-${index}`;
     return h(
       "div",
       { class: "option" },
-      choiceButton(text, index),
-      h("p", { class: "q-text note" }, note),
+      choiceButton(text, index, noteId),
+      h("p", { class: "q-text note", id: noteId }, note),
     );
   };
   const choices =

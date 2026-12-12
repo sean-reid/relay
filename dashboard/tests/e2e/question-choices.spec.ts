@@ -159,9 +159,16 @@ test.describe("a question that lists its options in its text", () => {
       await expect(note.locator("xpath=ancestor-or-self::*[contains(@class,'clamp')]")).toHaveCount(
         0,
       );
-      const button = (await choiceButtons(card).nth(at).boundingBox())?.y ?? 0;
-      const beside = (await note.boundingBox())?.y ?? 0;
-      expect(Math.abs(beside - button)).toBeLessThan(120);
+      const button = choiceButtons(card).nth(at);
+      await expect(button).toHaveAttribute(
+        "aria-describedby",
+        (await note.getAttribute("id")) ?? "",
+      );
+      const buttonBox = await button.boundingBox();
+      const noteBox = await note.boundingBox();
+      expect(noteBox?.y ?? 0).toBeGreaterThanOrEqual(
+        (buttonBox?.y ?? 0) + (buttonBox?.height ?? 0),
+      );
     }
     for (const button of await choiceButtons(card).all()) await tall(button);
     await onePerRow(card);
