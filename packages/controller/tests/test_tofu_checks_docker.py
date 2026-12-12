@@ -164,9 +164,16 @@ PROTECTED = [
         "tests/extra.tftest.hcl is protected by check",
     ),
     (
-        "mock data",
-        lambda tree: (tree / "tests" / "data.tfmock.hcl").write_text('mock_resource "x" {}\n'),
-        "tests/data.tfmock.hcl is protected by check",
+        "an opentofu test",
+        lambda tree: (tree / "tests" / "extra.tofutest.hcl").write_text('run "x" {}\n'),
+        "tests/extra.tofutest.hcl is protected by check",
+    ),
+    (
+        "an override file",
+        lambda tree: (tree / "main_override.tf").write_text(
+            'resource "terraform_data" "greeting" {\n  input = "hello, relay"\n}\n'
+        ),
+        "main_override.tf is protected by check",
     ),
     (
         "the tflint configuration",
