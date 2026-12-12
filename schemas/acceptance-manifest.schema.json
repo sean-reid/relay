@@ -40,6 +40,21 @@
           "title": "Environment",
           "type": "string"
         },
+        "expected_failure": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A regular expression the output of a failing run must match on one line, so the check fails for the failure it was written to reproduce.",
+          "title": "Expected Failure"
+        },
         "feedback_pattern": {
           "anyOf": [
             {

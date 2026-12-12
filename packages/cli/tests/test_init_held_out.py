@@ -701,3 +701,17 @@ def test_a_go_repo_with_one_script_and_a_task_without_a_language_gets_the_python
     assert result.warnings == [
         f"check has-reach gave no protected_paths, so init used {', '.join(PYTEST_DEFAULTS)}"
     ]
+
+
+def test_an_expected_failure_that_does_not_compile_is_refused(origin: Repo, tmp_path: Path) -> None:
+    fields = {"checks": [CHECK | {"expected_failure": "(unclosed"}]}
+    out, result = run_init(tmp_path, origin, **fields)
+    assert any("check has-reach: expected_failure does not compile" in p for p in result.problems)
+    assert not out.exists()
+
+
+def test_an_expected_failure_reaches_the_manifest(origin: Repo, tmp_path: Path) -> None:
+    fields = {"checks": [CHECK | {"expected_failure": "KeyError: sink"}]}
+    out, result = run_init(tmp_path, origin, **fields)
+    assert not result.problems
+    assert acceptance_of(out)["has-reach"]["expected_failure"] == "KeyError: sink"

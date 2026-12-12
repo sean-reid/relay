@@ -104,6 +104,7 @@ class CheckSpec(Contract):
         ),
     )
     regression_guard: bool = False
+    expected_failure: str | None = Field(default=None, min_length=1, max_length=500)
 
     @model_validator(mode="after")
     def _supported(self) -> Self:
@@ -123,6 +124,13 @@ class CheckSpec(Contract):
             except re.error as error:
                 raise ValueError(
                     f"check {self.id}: the feedback pattern does not compile: {error}"
+                ) from error
+        if self.expected_failure is not None:
+            try:
+                re.compile(self.expected_failure)
+            except re.error as error:
+                raise ValueError(
+                    f"check {self.id}: expected_failure does not compile: {error}"
                 ) from error
         return self
 
