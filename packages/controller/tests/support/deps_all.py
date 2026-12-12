@@ -89,4 +89,15 @@ def cases() -> dict[str, Case]:
             },
             strict=("Cargo.lock",),
         ),
+        "tofu": Case(
+            by_name["tofu"],
+            {
+                ".terraform.lock.hcl": (
+                    'provider "registry.opentofu.org/hashicorp/null" {\n'
+                    '  version = "3.3.2"\n  hashes = [\n    "zh:' + H + '",\n  ]\n}\n'
+                ).encode()
+            },
+            committed={".tofu-mirror/registry.opentofu.org/index.json": b"x"},
+            strict=(".terraform.lock.hcl",),
+        ),
     }
