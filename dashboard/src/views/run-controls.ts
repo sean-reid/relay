@@ -105,6 +105,7 @@ export function runControls(deps: RunControlsDeps): RunControls {
 
   const ask = (): void => {
     if (sending) return;
+    error = null;
     confirming = true;
     deps.focus("cancel-text");
     deps.render();

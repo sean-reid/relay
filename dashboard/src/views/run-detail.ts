@@ -121,6 +121,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
   };
   const ask = (): void => {
     if (sending) return;
+    publishError = null;
     confirming = true;
     focusKey = "confirm-text";
     safeRender();
