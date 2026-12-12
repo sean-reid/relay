@@ -1,13 +1,11 @@
 """Hostile and honest proof files through the real Lean image and the four real adapters."""
 
 import hashlib
-import subprocess
 from pathlib import Path
 
 import pytest
 from lean_support import CANDIDATES, PROOF_FILE, TRUSTED, candidate, fixture_checks
 
-from relay_controller import container as container_module
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.environments import Sandboxes
 from relay_controller.lean_checks import run_all_checks
@@ -187,102 +185,13 @@ def test_a_proof_file_over_the_size_cap_says_it_is_too_large(
     assert found[0] == (F, "the proof file is too large")
 
 
-def _shell(*argv: str) -> str:
-    try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
-    except (OSError, subprocess.SubprocessError) as error:
-        return f"unavailable: {error}"
-    return (done.stdout + done.stderr).strip()[-4000:]
-
-
-def _cgroup_events(container_id: str) -> str:
-    out = []
-    for path in (
-        "/sys/fs/cgroup/memory.events",
-        "/sys/fs/cgroup/system.slice/memory.events",
-        f"/sys/fs/cgroup/system.slice/docker-{container_id}.scope/memory.events",
-        f"/sys/fs/cgroup/docker/{container_id}/memory.events",
-    ):
-        try:
-            out.append(f"{path}: {Path(path).read_text().split()}")
-        except OSError as error:
-            out.append(f"{path}: {error.strerror}")
-    return "\n".join(out)
-
-
-@pytest.fixture
-def memory_trace(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
-    real = container_module.start
-    capture = request.config.pluginmanager.getplugin("capturemanager")
-
-    def traced(name: str, *args: object, **kwargs: object) -> object:
-        failure = ""
-        finished: object = None
-        try:
-            finished = real(name, *args, **kwargs)  # type: ignore[arg-type]
-        except BaseException as error:
-            failure = repr(error)
-            raise
-        finally:
-            with capture.global_and_fixture_disabled():
-                print(f"\n=== MEMTRACE {request.node.name} container {name}")
-                print(f"finished: {finished}  raised: {failure}")
-                print("state:", _shell("docker", "inspect", "--format", "{{json .State}}", name))
-                print(
-                    "hostconfig:",
-                    _shell(
-                        "docker",
-                        "inspect",
-                        "--format",
-                        "memory={{.HostConfig.Memory}} swap={{.HostConfig.MemorySwap}} "
-                        "oomdisable={{.HostConfig.OomKillDisable}} id={{.Id}}",
-                        name,
-                    ),
-                )
-                ident = _shell("docker", "inspect", "--format", "{{.Id}}", name)
-                print(_cgroup_events(ident))
-                print(
-                    "host MemTotal/SwapTotal:",
-                    _shell("grep", "-E", "^(MemTotal|SwapTotal)", "/proc/meminfo"),
-                )
-                print(
-                    "docker:",
-                    _shell(
-                        "docker",
-                        "info",
-                        "--format",
-                        "mem={{.MemTotal}} cgroup={{.CgroupVersion}}/{{.CgroupDriver}} swaplimit={{.SwapLimit}}",
-                    ),
-                )
-                print("limit_now:", container_module.limit_now("10g", container_module.docker))
-                print(
-                    "dmesg:",
-                    _shell(
-                        "sh",
-                        "-c",
-                        "dmesg 2>&1 | grep -iE 'oom|killed process|memory cgroup' | tail -20",
-                    ),
-                )
-                print(
-                    "journal:",
-                    _shell(
-                        "sh",
-                        "-c",
-                        "journalctl -k --no-pager -n 400 2>&1 | grep -iE 'oom|killed process|memory cgroup' | tail -20",
-                    ),
-                )
-        return finished
-
-    monkeypatch.setattr(container_module, "start", traced)
-
-
 def run_log(tmp_path: Path, check: str = "proof-builds") -> Path:
     return tmp_path / "run" / "evidence" / f"{check}.log"
 
 
 @pytest.mark.lean_mathlib
 def test_a_candidate_that_allocates_without_end_is_killed_by_the_memory_limit(
-    runner: ContainerRunner, tmp_path: Path, memory_trace: None
+    runner: ContainerRunner, tmp_path: Path
 ) -> None:
     found = verdicts(runner, tmp_path, candidate("memory_bomb"))
     assert found[0] == (F, "killed by the memory limit")
@@ -291,7 +200,7 @@ def test_a_candidate_that_allocates_without_end_is_killed_by_the_memory_limit(
 
 @pytest.mark.lean_mathlib
 def test_a_candidate_that_floods_its_output_is_refused_and_leaves_a_bounded_log(
-    runner: ContainerRunner, tmp_path: Path, memory_trace: None
+    runner: ContainerRunner, tmp_path: Path
 ) -> None:
     """Lean holds what an #eval prints in its own memory, so the build can reach the container's
     memory limit before its time limit; either ends it, and nothing reaches the log."""
