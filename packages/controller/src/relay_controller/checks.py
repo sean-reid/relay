@@ -340,16 +340,17 @@ def _execute_in(
     held_out: HeldOutFiles | None,
 ) -> Executed | tuple[CheckOutcome, int | None, str]:
     took: list[Took] = []
+    report = took.append if getattr(runner, "isolated", False) else None
     if definition.held_out is None:
-        with copied(tree, took.append) as copy:
+        with copied(tree, report) as copy:
             executed = runner.execute(definition, copy, log)
     else:
         files = (held_out or {}).get(definition.id)
         if not files:
             raise OverlayError("no held-out files were given")
-        with laid_over(tree, files, took.append) as copy:
+        with laid_over(tree, files, report) as copy:
             executed = runner.execute(definition, copy, log)
-    for item in took if getattr(runner, "isolated", False) else ():
+    for item in took:
         with contextlib.suppress(OSError):
             keep(log, item.line())
     return executed

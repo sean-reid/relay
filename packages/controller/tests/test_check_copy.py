@@ -87,7 +87,7 @@ def test_a_disk_that_fills_during_the_copy_is_the_same_refusal(
     def full(*_args: object, **_kwargs: object) -> None:
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr(shutil, "copytree", full)
+    monkeypatch.setattr(shutil, "copy2", full)
     with pytest.raises(ShortOfRoomError, match="the copy ran out of room in"):
         copied(tree).__enter__()
     assert only_entries(tree.parent) == ["relay-candidate-tree"]
@@ -141,7 +141,7 @@ def test_a_copy_that_runs_out_of_room_is_the_same_refusal_whatever_the_cause(
     def full(*_args: object, **_kwargs: object) -> None:
         raise OSError(code, "out of room")
 
-    monkeypatch.setattr(shutil, "copytree", full)
+    monkeypatch.setattr(shutil, "copy2", full)
     with pytest.raises(ShortOfRoomError, match=f"the copy ran out of room in {tree.parent}"):
         copied(tree).__enter__()
 
@@ -161,7 +161,7 @@ def test_a_free_count_that_cannot_be_read_still_names_the_directory(
         raise OSError(errno.ENOSPC, "No space left on device")
 
     monkeypatch.setattr(shutil, "disk_usage", usage)
-    monkeypatch.setattr(shutil, "copytree", full)
+    monkeypatch.setattr(shutil, "copy2", full)
     with pytest.raises(ShortOfRoomError, match=f"the copy ran out of room in {tree.parent}"):
         copied(tree).__enter__()
 
@@ -204,3 +204,35 @@ def test_a_held_out_container_check_never_shows_the_copy_figures(
     log = (tmp_path / "run" / record.output).read_text()
     assert "free_before" not in log
     assert (tmp_path / "run" / "e" / "unit.copy").read_text().count("free_before") == 1
+
+
+def test_a_failed_free_count_after_the_copy_does_not_discard_the_check(
+    tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = {"count": 0}
+
+    def usage(_path: Path) -> Usage:
+        calls["count"] += 1
+        if calls["count"] > 1:
+            raise OSError(errno.EIO, "unreadable")
+        return Usage(10 << 30, 0, 10 << 30)
+
+    monkeypatch.setattr(shutil, "disk_usage", usage)
+    record = run_check(sh("echo fine"), tree, COMMIT, tmp_path / "run", "e", Boxed())
+    assert (record.outcome, record.detail) == (CheckOutcome.PASSED, "")
+    kept = (tmp_path / "run" / "e" / "unit.copy").read_text()
+    assert "free_after unknown" in kept
+
+
+def test_a_non_container_run_reads_the_free_count_once(
+    tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = {"count": 0}
+
+    def usage(_path: Path) -> Usage:
+        calls["count"] += 1
+        return Usage(10 << 30, 0, 10 << 30)
+
+    monkeypatch.setattr(shutil, "disk_usage", usage)
+    run_check(sh("true"), tree, COMMIT, tmp_path / "run", "e")
+    assert calls["count"] == 1

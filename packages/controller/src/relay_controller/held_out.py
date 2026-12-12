@@ -155,6 +155,13 @@ class OverlayError(Exception):
 OUT_OF_ROOM = (errno.ENOSPC, errno.EDQUOT)
 
 
+def _free_after(directory: Path) -> int | None:
+    try:
+        return copy_room.free(directory)
+    except OSError:
+        return None
+
+
 def _ran_out(directory: Path, size: copy_room.Size) -> str:
     try:
         return copy_room.ran_out(directory, copy_room.free(directory), copy_room.needed(size))
@@ -216,6 +223,16 @@ def _scratch_copy(
     copy: Path | None = None
     directory = tree.parent
     size: copy_room.Size | None = None
+    full: list[OSError] = []
+
+    def copy_file(source: Any, target: Any, **options: Any) -> Any:
+        try:
+            return shutil.copy2(source, target, **options)
+        except OSError as error:
+            if error.errno in OUT_OF_ROOM:
+                full.append(error)
+            raise
+
     try:
         try:
             size = copy_room.measure(tree)
@@ -226,13 +243,13 @@ def _scratch_copy(
             # Beside the tree and no longer than its name, so no path fits in the tree but not here.
             copy = Path(tempfile.mkdtemp(prefix=tree.name[:-8], dir=directory))
             started = time.monotonic()
-            shutil.copytree(tree, copy, symlinks=True, dirs_exist_ok=True)
+            shutil.copytree(tree, copy, symlinks=True, dirs_exist_ok=True, copy_function=copy_file)
             seconds = time.monotonic() - started
             _lay(copy, files)
             if report is not None:
-                report(copy_room.Took(size, seconds, before, copy_room.free(directory), directory))
+                report(copy_room.Took(size, seconds, before, _free_after(directory), directory))
         except OSError as error:
-            if error.errno in OUT_OF_ROOM and size is not None:
+            if (error.errno in OUT_OF_ROOM or full) and size is not None:
                 raise ShortOfRoomError(_ran_out(directory, size)) from error
             raise OverlayError(error.strerror or str(error)) from error
         yield copy

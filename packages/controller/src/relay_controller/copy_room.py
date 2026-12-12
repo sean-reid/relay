@@ -25,13 +25,13 @@ class Took:
     size: Size
     seconds: float
     free_before: int
-    free_after: int
+    free_after: int | None
     directory: Path
 
     def line(self) -> str:
         return (
             f"{self.seconds:.2f}s entries {self.size.entries} bytes {self.size.bytes} "
-            f"free_before {self.free_before} free_after {self.free_after} "
+            f"free_before {self.free_before} free_after {'unknown' if self.free_after is None else self.free_after} "
             f"directory {self.directory}"
         )
 
