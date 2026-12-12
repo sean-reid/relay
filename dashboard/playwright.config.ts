@@ -1,8 +1,28 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { defineConfig } from "@playwright/test";
 
-const dashboardPort = process.env["E2E_DASHBOARD_PORT"] ?? "47173";
-const controlPort = process.env["E2E_CONTROL_PORT"] ?? "47176";
+// Each port is asked of the OS once, in the process that loads this config first. The variables
+// carry it to the harness and to the workers, which load this file again.
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+for (const name of ["DASHBOARD", "API", "IDP", "CONTROL"]) {
+  const variable = `E2E_${name}_PORT`;
+  process.env[variable] ??= String(await freePort());
+}
+
+const dashboardPort = process.env["E2E_DASHBOARD_PORT"];
+const controlPort = process.env["E2E_CONTROL_PORT"];
 
 // Widths the dashboard is held to. One worker: every test seeds the one stack. A test runs at
 // w375 only unless its title carries LAYOUT_TAG, which puts it in every width: tag a test that

@@ -2,10 +2,10 @@
 // RustFS, the local identity provider, and a static server for the built dashboard. The control
 // server seeds runs through the real code paths and adjusts the identity provider.
 const ports = {
-  dashboard: process.env["E2E_DASHBOARD_PORT"] ?? "47173",
-  api: process.env["E2E_API_PORT"] ?? "47174",
-  auth: process.env["E2E_IDP_PORT"] ?? "47175",
-  control: process.env["E2E_CONTROL_PORT"] ?? "47176",
+  dashboard: process.env["E2E_DASHBOARD_PORT"],
+  api: process.env["E2E_API_PORT"],
+  auth: process.env["E2E_IDP_PORT"],
+  control: process.env["E2E_CONTROL_PORT"],
 };
 
 export const urls = {
