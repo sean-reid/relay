@@ -26,6 +26,7 @@ from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.local import CARRIED, carry
 from relay_controller.notices import FileNotifier, Notice
 from relay_controller.questions import heal, workability
+from relay_controller.sandbox_labels import sandbox_labels
 from relay_controller.scripted import Script
 from relay_controller.worker import Assignment, AttemptHeldError, Worker
 from relay_controller.workspace import Workspace
@@ -60,9 +61,9 @@ from relay_worker.sdk_worker import (
 from relay_worker.spend import prior_spend
 
 
-def make_sandboxes() -> Sandboxes:
-    """Sandboxes built from each environment's spec; images build when first needed."""
-    return container_sandboxes(build=build_image)
+def make_sandboxes(labels: Mapping[str, str]) -> Sandboxes:
+    """Sandboxes whose containers and networks carry `labels`; images build when first needed."""
+    return container_sandboxes(labels, build_image)
 
 
 def _stderr(message: str) -> None:
@@ -305,7 +306,7 @@ def work_run(
             ignore_damaged_evidence,
             behind,
         )
-        sandboxes = make_sandboxes()
+        sandboxes = make_sandboxes(sandbox_labels(scratch.root))
         checks = inputs.input_file(record.input_revision, manifest.acceptance.checks_manifest)
         acceptance = AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8")))
         try:

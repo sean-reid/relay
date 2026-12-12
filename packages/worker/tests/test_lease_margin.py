@@ -77,7 +77,7 @@ def test_relay_worker_run_gives_its_attempts_the_same_margin(
     sandbox = ScriptedSandbox(stop)
     monkeypatch.setattr(run_module, "available", lambda: True)
     monkeypatch.setattr(run_module, "bind_address", lambda: "127.0.0.1")
-    monkeypatch.setattr(run_module, "make_sandboxes", lambda: Sandboxes(sandbox))
+    monkeypatch.setattr(run_module, "make_sandboxes", lambda labels: Sandboxes(sandbox))
     monkeypatch.setenv("RELAY_PROVIDER_API_KEY", "sk-ant-provider-secret-for-tests")
     run_id = submit_one(manifest=lambda run: run["execution"].update(max_attempt_hours=2))
     with pytest.raises(KeyboardInterrupt):

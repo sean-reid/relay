@@ -56,7 +56,7 @@ def test_work_run_stops_after_a_kept_candidate_beside_the_months_limit_and_says_
     box.append(sandbox)
     monkeypatch.setattr(run_module, "available", lambda: True)
     monkeypatch.setattr(run_module, "bind_address", lambda: "127.0.0.1")
-    monkeypatch.setattr(run_module, "make_sandboxes", lambda: Sandboxes(sandbox))
+    monkeypatch.setattr(run_module, "make_sandboxes", lambda labels: Sandboxes(sandbox))
     monkeypatch.setattr(run_module, "ContainerRunner", lambda sandboxes: LOCAL)
     monkeypatch.setenv("RELAY_PROVIDER_API_KEY", "sk-ant-provider-secret-for-tests")
     run_id = submit_one()
