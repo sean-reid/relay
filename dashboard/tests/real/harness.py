@@ -51,24 +51,35 @@ from relay_store.backend import cloud_backend  # noqa: E402
 DIST = Path(os.environ.get("DASHBOARD_DIST", ROOT / "dashboard" / "dist"))
 
 
-def free_port() -> int:
-    """A port the OS has free on loopback right now."""
-    with socket.socket() as probe:
-        probe.bind((LOOPBACK, 0))
-        return int(probe.getsockname()[1])
+def free_ports(count: int) -> list[int]:
+    """`count` distinct ports the OS has free on loopback right now."""
+    probes = [socket.socket() for _ in range(count)]
+    try:
+        for probe in probes:
+            probe.bind((LOOPBACK, 0))
+        return [int(probe.getsockname()[1]) for probe in probes]
+    finally:
+        for probe in probes:
+            probe.close()
 
 
-def port_from(variable: str) -> int:
-    """The port named by the environment variable, else a free one."""
-    value = os.environ.get(variable)
-    return int(value) if value else free_port()
+def ports_from(*variables: str) -> list[int]:
+    """The port each environment variable names; an unset or empty one gets a free port."""
+    missing = [name for name in variables if not os.environ.get(name)]
+    found = dict(zip(missing, free_ports(len(missing)), strict=True))
+    if found:
+        print(
+            "ports taken from the OS: "
+            + " ".join(f"{name}={port}" for name, port in found.items()),
+            flush=True,
+        )
+    return [found[name] if name in found else int(os.environ[name]) for name in variables]
 
 
 LOOPBACK = "127.0.0.1"
-DASHBOARD_PORT = port_from("E2E_DASHBOARD_PORT")
-API_PORT = port_from("E2E_API_PORT")
-IDP_PORT = port_from("E2E_IDP_PORT")
-CONTROL_PORT = port_from("E2E_CONTROL_PORT")
+DASHBOARD_PORT, API_PORT, IDP_PORT, CONTROL_PORT = ports_from(
+    "E2E_DASHBOARD_PORT", "E2E_API_PORT", "E2E_IDP_PORT", "E2E_CONTROL_PORT"
+)
 DASHBOARD_URL = f"http://localhost:{DASHBOARD_PORT}"
 API_URL = f"http://localhost:{API_PORT}"
 MONTH_LIMIT = "5.00"

@@ -1,11 +1,17 @@
 // The real stack, started by tests/real/harness.py: the API under uvicorn over DynamoDB Local and
 // RustFS, the local identity provider, and a static server for the built dashboard. The control
 // server seeds runs through the real code paths and adjusts the identity provider.
+function port(variable: string): string {
+  const value = process.env[variable];
+  if (!value) throw new Error(`${variable} is not set; playwright.config.ts sets it`);
+  return value;
+}
+
 const ports = {
-  dashboard: process.env["E2E_DASHBOARD_PORT"],
-  api: process.env["E2E_API_PORT"],
-  auth: process.env["E2E_IDP_PORT"],
-  control: process.env["E2E_CONTROL_PORT"],
+  dashboard: port("E2E_DASHBOARD_PORT"),
+  api: port("E2E_API_PORT"),
+  auth: port("E2E_IDP_PORT"),
+  control: port("E2E_CONTROL_PORT"),
 };
 
 export const urls = {

@@ -1,25 +1,35 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { createServer, type AddressInfo, type Server } from "node:net";
 import { defineConfig } from "@playwright/test";
 
-// Each port is asked of the OS once, in the process that loads this config first. The variables
-// carry it to the harness and to the workers, which load this file again.
-function freePort(): Promise<number> {
+// Four ports are asked of the OS together, each probe held open until all are read so none comes
+// back twice. The variables carry them to the harness and to the workers, which load this file
+// again; an empty variable counts as unset.
+function listening(): Promise<Server> {
   return new Promise((resolve, reject) => {
     const probe = createServer();
     probe.once("error", reject);
     probe.listen(0, "127.0.0.1", () => {
-      const address = probe.address();
-      const port = typeof address === "object" && address ? address.port : 0;
-      probe.close(() => resolve(port));
+      resolve(probe);
     });
   });
 }
 
-for (const name of ["DASHBOARD", "API", "IDP", "CONTROL"]) {
-  const variable = `E2E_${name}_PORT`;
-  process.env[variable] ??= String(await freePort());
+const closed = (probe: Server): Promise<void> =>
+  new Promise((resolve) => {
+    probe.close(() => {
+      resolve();
+    });
+  });
+
+const PORT_VARIABLES = ["E2E_DASHBOARD_PORT", "E2E_API_PORT", "E2E_IDP_PORT", "E2E_CONTROL_PORT"];
+const unset = PORT_VARIABLES.filter((variable) => !process.env[variable]);
+const probes = await Promise.all(unset.map(listening));
+for (const [at, variable] of unset.entries()) {
+  const address = probes[at]?.address();
+  process.env[variable] = String((address as AddressInfo).port);
 }
+await Promise.all(probes.map(closed));
 
 const dashboardPort = process.env["E2E_DASHBOARD_PORT"];
 const controlPort = process.env["E2E_CONTROL_PORT"];
