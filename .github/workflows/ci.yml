@@ -170,6 +170,10 @@ jobs:
         with:
           path: /home/runner/.cache/relay-tests
           key: node-toy-v1-${{ hashFiles('packages/controller/tests/support/node_toy/tree/package-lock.json') }}
+      - uses: actions/cache@v6
+        with:
+          path: /home/runner/.cache/relay-tests/node-worker
+          key: node-worker-v1-${{ hashFiles('packages/controller/tests/support/node_worker/tree/package-lock.json') }}
       - run: uv run python -c "from relay_controller.container import build_image; print(build_image())"
       - env:
           IGNORE: ${{ matrix.ignore }}
