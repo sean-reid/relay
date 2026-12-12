@@ -19,6 +19,7 @@ from relay_controller.deps_node import NODE
 from relay_controller.deps_proxy import Egress
 from relay_controller.deps_python import PYTHON
 from relay_controller.deps_rust import RUST
+from relay_controller.deps_tofu import TOFU
 from relay_controller.deps_types import (
     MAX_MORE,
     MAX_READ_BYTES,
@@ -40,7 +41,7 @@ from relay_controller.sandbox_memory import MEMORY_KILLED
 
 __all__ = ["Dependencies", "DependencyError", "DependencyOutageError", "Installed"]
 
-ECOSYSTEMS = (PYTHON, NODE, GO, RUST)
+ECOSYSTEMS = (PYTHON, NODE, GO, RUST, TOFU)
 CACHE_BYTES = 4 << 30
 TIMEOUT_LIMIT = 3
 WORKER_PLATFORM = "linux/aarch64"

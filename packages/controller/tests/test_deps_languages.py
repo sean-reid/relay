@@ -32,6 +32,7 @@ PROGRAMS = {
     "node": "deps_node_run.py",
     "go": "deps_go_fetch.py",
     "rust": "deps_crates.py",
+    "tofu": "deps_tofu_fetch.py",
 }
 WORDS = 140
 ENVIRONMENT_WORDS = 160
