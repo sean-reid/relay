@@ -3,13 +3,14 @@ and changes nothing in AWS before the owner types yes."""
 
 import os
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError, WaiterError
 
 from relay_cloud import (
+    advice,
     ancestry,
     artifacts,
     build,
@@ -67,6 +68,12 @@ class Options:
     outputs: str | None = None
     worker_instance_type: str | None = None
     worker_volume_gb: str | None = None
+    advice_repository: tuple[str, ...] = ()
+    clear_advice_repositories: bool = False
+
+    @property
+    def advice_given(self) -> advice.Given:
+        return advice.given(list(self.advice_repository), self.clear_advice_repositories)
 
     @property
     def size_given(self) -> worker_size.Given:
@@ -90,6 +97,7 @@ class Basis:
     dashboard_domain: str = ""
     dashboard_domain_live: bool = False
     resize: worker_size.Resize | None = None
+    advice_repositories: list[str] = field(default_factory=list)
 
 
 STACK_FUNCTIONS = {
@@ -128,6 +136,7 @@ def _of_state(
         stored.dashboard_domain,
         domain_step.is_live(stored, seen.state),
         resize,
+        list(stored.advice_repositories),
     )
 
 
@@ -498,6 +507,15 @@ def _store_size(
     return wanted
 
 
+def _store_advice(connection: Connection, run: Run, stored: settings.Settings) -> settings.Settings:
+    """The list goes into the stored answers before the apply, so a run that fails partway and
+    is repeated without the flag applies it again."""
+    wanted = replace(stored, advice_repositories=list(run.advice_repositories))
+    if wanted != stored:
+        settings.write(connection.client("s3"), run.bucket, wanted)
+    return wanted
+
+
 def _upload(
     run: Run,
     packages: Mapping[str, Path],
@@ -713,6 +731,7 @@ def _update(
 ) -> int:
     refuse_endpoint_variables(environ)
     worker_size.validate(options.size_given)
+    advice.validate(options.advice_given)
     plain = without_aws(environ)
     tools.require(plain)
     root = checkout.find()
@@ -743,6 +762,11 @@ def _update(
             "block. Edit worker_instance_type or worker_data_volume_gb there and apply it. I "
             "changed nothing."
         )
+    if by_stack and options.advice_given.any:
+        raise CloudError(
+            "This install is looked after by your own stack, so its advice repositories are set "
+            "in your block as routing_repositories. Edit it there and apply it. I changed nothing."
+        )
     if not by_stack:
         ownership.require_bucket(seen)
         if options.outputs is not None:
@@ -770,6 +794,7 @@ def _update(
     )
     layout = Layout.for_target(base, seen.account, connection.region, prefix)
     layout.create()
+    listed = advice.settle(options.advice_given, basis.advice_repositories)
     run = Run(
         root,
         base,
@@ -784,6 +809,7 @@ def _update(
         basis.worker,
         basis.dashboard_domain,
         basis.dashboard_domain_live,
+        tuple(listed),
     )
     say("Building and planning. This changes nothing in AWS.")
     reuse = bool(stand_in and stand_in.reuse_build)
@@ -825,6 +851,8 @@ def _update(
         basis.dashboard_domain,
         basis.dashboard_domain_live,
         basis.resize,
+        tuple(basis.advice_repositories),
+        tuple(listed),
     )
     if not update_screen.changes(facts):
         _note_current(connection, run, before, packages, root, plain, head)
@@ -864,6 +892,10 @@ def _update(
             plain,
             {f.served.sha for f in before.functions},
         )
+        if not basis.stack:
+            assert answers is not None
+            answers = _store_advice(connection, run, answers)
+        _stop(run, "advice")
         unstopped: str | None = None
         if not plan.empty:
             assert basis.state is not None

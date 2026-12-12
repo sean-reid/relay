@@ -103,7 +103,9 @@ def test_an_unscripted_run_starts_exactly_one_gateway(
         (out / "result.json").write_text(json.dumps(REPORT))
         return 0
 
-    monkeypatch.setattr(run_module, "make_sandboxes", lambda: Sandboxes(ScriptedSandbox(writes)))
+    monkeypatch.setattr(
+        run_module, "make_sandboxes", lambda labels: Sandboxes(ScriptedSandbox(writes))
+    )
     run_id = submit("live", at=datetime.now(UTC))
     status = main(argv(machine, "run", "--provider-base", machine.api_base, target=run_id))
     assert status == 0

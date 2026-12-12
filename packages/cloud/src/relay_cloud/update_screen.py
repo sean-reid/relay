@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from relay_cloud.advice import text as advice_text
 from relay_cloud.costs import KNOWN, cost_lines
 from relay_cloud.plans import Plan, moves_text
 from relay_cloud.survey import Function, Site, Survey
@@ -26,6 +27,8 @@ class Facts:
     dashboard_domain: str = ""
     dashboard_domain_live: bool = False
     resize: Resize | None = None
+    advice_was: tuple[str, ...] = ()
+    advice: tuple[str, ...] = ()
 
 
 def moves_row(count: int) -> str:
@@ -73,6 +76,13 @@ def rows(facts: Facts) -> list[str]:
         found += _infrastructure(facts.plan)
     if facts.resize is not None:
         found += [_row(label, text) for label, text in resize_rows(facts.resize)]
+    if facts.advice != facts.advice_was:
+        found.append(
+            _row(
+                "Advice repositories",
+                f"{advice_text(facts.advice_was)} -> {advice_text(facts.advice)}",
+            )
+        )
     machine = facts.survey.machine
     for item in facts.survey.functions:
         if item.part.resource == "api" and machine.next_start != facts.head:

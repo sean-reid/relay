@@ -78,7 +78,9 @@
    "test_update_stack.py": 280,
    "test_update_unfinished.py": 276,
   "test_update_worker_size.py": 255,
-  "test_update_worker_size_stops.py": 325
+  "test_update_worker_size_stops.py": 325,
+  "test_up_advice.py": 130,
+  "test_update_advice.py": 330
   }
  },
  "newer": {

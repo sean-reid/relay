@@ -7,12 +7,29 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from relay_controller.container import DockerSandbox, build_image, check_variables
+from relay_controller.container import (
+    MAX_BYTES,
+    MAX_ENTRIES,
+    DockerSandbox,
+    build_image,
+    check_variables,
+)
 from relay_controller.deps_types import Installed
 from relay_controller.dockerio import IMAGES, docker
 from relay_controller.sandbox_memory import MemoryUnreadableError, limit_now, shown
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.manifest import RunManifest
+
+LEAN_OUTPUT_BYTES = 2 << 30
+
+
+def tree_limits(max_bytes: int) -> str:
+    """The sentence that tells a worker how much it may add to the tree."""
+    amount = f"{max_bytes >> 30} GB" if max_bytes % (1 << 30) == 0 else f"{max_bytes >> 20} MB"
+    return (
+        f" Adding more than {amount} or {MAX_ENTRIES:,} entries to the tree throws the whole "
+        "attempt away."
+    )
 
 
 class UnknownEnvironmentError(ValueError):
@@ -26,7 +43,7 @@ class Environment:
     memory: str
     tmp_size: str
     home_size: str
-    max_output_bytes: int = 256 << 20
+    max_output_bytes: int = MAX_BYTES
     build_seconds: int = 1800
     env: Mapping[str, str] = field(default_factory=dict)
     note: str = ""
@@ -55,7 +72,7 @@ SHELL_NOTE = (
     "allows, and in /tmp (512 MB) and /home/sandbox (256 MB), which start empty and are "
     "discarded when the attempt ends. Memory, counting what you put in /tmp and home, is "
     "limited to 2 GB. The tree has no .git."
-)
+) + tree_limits(MAX_BYTES)
 
 GENERIC_NOTE = (
     "You have Python 3.12, pytest, gcc, g++, make, git and pandoc on PATH, and relay-doc for "
@@ -67,7 +84,7 @@ GENERIC_NOTE = (
     "start empty and are discarded when the attempt ends. Memory, counting what you put in "
     "/tmp and home, is limited to 2 GB. The tree has no .git. Use git only on a scratch "
     "repository in /tmp: a .git created in the tree throws the whole attempt away."
-)
+) + tree_limits(MAX_BYTES)
 
 GO_NOTE = (
     "Go 1.27.4 and Python 3.12 are on PATH. Build with go build ./... and test with go test "
@@ -79,7 +96,7 @@ GO_NOTE = (
     "/tmp (1 GB) and /home/sandbox (256 MB), which start empty and are discarded when the "
     "attempt ends; the build cache goes in /tmp. Memory, counting what you put in /tmp and "
     "home, is limited to 3 GB. The tree has no .git."
-)
+) + tree_limits(MAX_BYTES)
 
 RUST_NOTE = (
     "Rust 1.100.1 (cargo, clippy, rustfmt), cc and Python 3.12 are on PATH; "
@@ -94,7 +111,7 @@ RUST_NOTE = (
     "attempt ends; target goes in /tmp/target, and building into target/ in the tree throws the "
     "whole attempt away. Memory, counting /tmp and home, is limited to 3 GB. "
     "The tree has no .git."
-)
+) + tree_limits(MAX_BYTES)
 
 NODE_NOTE = (
     "Node 26.14.0 (node, npm, npx) and Python 3.12 are on PATH; there is no compiler, make, git "
@@ -108,7 +125,7 @@ NODE_NOTE = (
     "where your task allows, and in /tmp (512 MB) and /home/sandbox (256 MB), which start empty "
     "and are discarded when the attempt ends. Memory, counting what you put in /tmp and home, is "
     "limited to 2 GB. The tree has no .git."
-)
+) + tree_limits(MAX_BYTES)
 
 NODE_SETUP = (
     "sh",
@@ -128,7 +145,7 @@ LEAN_NOTE = (
     "where your task allows, and in /tmp (3 GB) and /home/sandbox (256 MB), which start empty "
     "and are discarded when the attempt ends. Memory, counting what you put in /tmp and home, "
     "is limited to 10 GB. The tree has no .git."
-)
+) + tree_limits(LEAN_OUTPUT_BYTES)
 
 OPS_NOTE = (
     "bash, coreutils, shellcheck 0.12.0, shfmt 3.15.0, bats 1.14.0, actionlint 1.7.12, zizmor "
@@ -142,7 +159,7 @@ OPS_NOTE = (
     "allows, and in /tmp (512 MB) and /home/sandbox (256 MB), which start empty and are "
     "discarded when the attempt ends. Memory, counting what you put in /tmp and home, is "
     "limited to 2 GB. The tree has no .git."
-)
+) + tree_limits(MAX_BYTES)
 
 TOFU_NOTE = (
     "OpenTofu 1.13.11, tflint 0.66.0 (aws ruleset 0.50.0), trivy 0.77.0 and Python 3.12 are "
@@ -269,7 +286,7 @@ ENVIRONMENTS: dict[str, Environment] = {
         "10g",
         "3g",
         "256m",
-        max_output_bytes=2 << 30,
+        max_output_bytes=LEAN_OUTPUT_BYTES,
         build_seconds=3 * 3600,
         note=LEAN_NOTE,
     ),
@@ -296,6 +313,8 @@ def note_of(name: str, installed: Installed | None = None) -> str:
         note = spec.note if spec else ""
     if spec is None:
         return note
+    if installed is not None:
+        note += tree_limits(spec.max_output_bytes)
     try:
         limit = limit_now(spec.memory, docker)
     except MemoryUnreadableError:
