@@ -151,6 +151,11 @@ def _landing_problems(held: Sequence[CheckDefinition], files: Sequence[BundleFil
 def held_out_warnings(acceptance: AcceptanceManifest) -> list[str]:
     warnings: list[str] = []
     for check in acceptance.checks:
+        if check.expected_failure is not None and _loose(check.expected_failure):
+            warnings.append(
+                f"check {check.id} has an expected failure that matches the empty string or has "
+                "no literal character, so almost any failure matches it"
+            )
         if check.held_out is None or check.adapter is not CheckAdapter.COMMAND:
             continue
         if not check.protected_paths:

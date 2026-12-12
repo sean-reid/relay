@@ -106,6 +106,15 @@ class CheckDefinition(Contract):
         ),
     )
     regression_guard: bool = False
+    expected_failure: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=500,
+        description=(
+            "A regular expression the output of a failing run must match on one line, "
+            "so the check fails for the failure it was written to reproduce."
+        ),
+    )
 
     @field_validator("theorem")
     @classmethod
@@ -135,6 +144,20 @@ class CheckDefinition(Contract):
                 ) from error
         if self.feedback_shows_output and self.feedback_pattern is None:
             raise ValueError(f"check {self.id} shows feedback output without a feedback pattern")
+        if self.expected_failure is not None:
+            if self.adapter is not CheckAdapter.COMMAND:
+                raise ValueError(f"check {self.id} expects a failure but is not a command check")
+            if self.regression_guard:
+                raise ValueError(
+                    f"check {self.id} is a regression guard, which passes now, so it cannot "
+                    "expect a failure"
+                )
+            try:
+                re.compile(self.expected_failure)
+            except re.error as error:
+                raise ValueError(
+                    f"check {self.id} has an expected failure that does not compile: {error}"
+                ) from error
         if self.allowed_axioms and self.adapter is not CheckAdapter.LEAN_AXIOMS:
             raise ValueError(f"check {self.id} lists allowed axioms but is not an axioms check")
         if forbidden := sorted(set(self.allowed_axioms) & set(FORBIDDEN_AXIOMS)):

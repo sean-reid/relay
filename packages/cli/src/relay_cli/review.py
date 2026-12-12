@@ -120,6 +120,12 @@ def _tier(task: Task) -> dict[str, Any] | None:
     return None
 
 
+def _reported_failure(found: CheckDefinition | None, item: Any) -> str | None:
+    if not (found and found.expected_failure):
+        return None
+    return "reproduced" if item and item.classification == "fails" else "not proven"
+
+
 def _check(check_id: str, kinds: dict[str, CheckDefinition], item: Any) -> dict[str, Any]:
     found = kinds.get(check_id)
     argv = [shown(part) for part in found.argv] if found else []
@@ -132,6 +138,7 @@ def _check(check_id: str, kinds: dict[str, CheckDefinition], item: Any) -> dict[
         "command": shlex.join(argv) if argv else None,
         "held_out": bool(found and found.held_out),
         "feedback_shows_output": bool(found and found.feedback_shows_output),
+        "reported_failure": _reported_failure(found, item),
         "timeout_seconds": found.timeout_seconds if found else None,
     }
 
