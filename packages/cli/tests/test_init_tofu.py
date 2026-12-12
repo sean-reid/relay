@@ -11,7 +11,7 @@ from tofu_handoff import SPEC, tofu_repo, write_spec
 from typer.testing import CliRunner
 
 from relay_cli.init import initialize
-from relay_cli.init_files import TOFU_FILES, tofu_protected
+from relay_cli.init_files import tofu_protected
 from relay_cli.main import app
 from relay_cli.prepare import prepare
 from relay_domain.identifiers import RelativeGlob, glob_covers
@@ -19,6 +19,28 @@ from relay_domain.loading import load_json
 from repo_fixture import Repo
 
 TOFU = "tofu@1"
+DEFAULTS = [
+    "**/*.tftest.hcl",
+    "**/*.tftest.json",
+    "**/*.tofutest.hcl",
+    "**/*.tofutest.json",
+    "**/tests/**",
+    "**/override.tf",
+    "**/override.tf.json",
+    "**/override.tofu",
+    "**/override.tofu.json",
+    "**/*_override.tf",
+    "**/*_override.tf.json",
+    "**/*_override.tofu",
+    "**/*_override.tofu.json",
+    "**/.tflint.hcl",
+    "**/.tflint.json",
+    "**/.trivy.y*ml",
+    "**/trivy.y*ml",
+    "**/.trivyignore*",
+    "**/.terraform.lock.hcl",
+    "**/.tofu-mirror/**",
+]
 
 
 def checks_of(out: Path) -> dict[str, dict[str, Any]]:
@@ -49,8 +71,7 @@ def test_the_defaults_cover_the_tests_the_tool_configuration_and_the_lock(
 ) -> None:
     out = tmp_path / "handoff"
     made = initialize(write_spec(tmp_path / "spec"), out, tofu.root)
-    wanted = list(TOFU_FILES)
-    assert all(item["protected_paths"] == wanted for item in checks_of(out).values())
+    assert all(item["protected_paths"] == DEFAULTS for item in checks_of(out).values())
     assert any("init used" in warning and "**/*.tftest.hcl" in warning for warning in made.warnings)
 
 
@@ -85,7 +106,7 @@ def test_stated_protected_paths_replace_the_defaults(tofu: Repo, tmp_path: Path)
     assert initialize(write_spec(tmp_path / "spec", state), out, tofu.root).problems == []
     checks = checks_of(out)
     assert checks["unit"]["protected_paths"] == ["**/*.tftest.hcl"]
-    assert checks["lint"]["protected_paths"] == list(TOFU_FILES)
+    assert checks["lint"]["protected_paths"] == DEFAULTS
 
 
 def test_without_language_the_same_spec_runs_in_the_shell_environment(
@@ -117,8 +138,13 @@ def test_the_default_patterns_cover_what_the_checks_are_judged_by_and_no_module_
         "tests/a.tftest.hcl",
         "main.tftest.hcl",
         "modules/net/tests/setup/main.tf",
-        "tests/data.tfmock.hcl",
-        "mocks/aws.tfmock.json",
+        "a.tofutest.hcl",
+        "tests/b.tofutest.json",
+        "x.tftest.json",
+        "override.tf",
+        "modules/net/override.tofu.json",
+        "net_override.tf",
+        "modules/net/db_override.tofu",
         ".tflint.hcl",
         "modules/net/.tflint.hcl",
         ".trivy.yaml",
@@ -130,7 +156,14 @@ def test_the_default_patterns_cover_what_the_checks_are_judged_by_and_no_module_
         ".tofu-mirror/registry.opentofu.org/hashicorp/null/index.json",
     ):
         assert any(glob_covers(pattern, path) for pattern in patterns), path
-    for path in ("main.tf", "modules/net/vpc.tf", "variables.tf", "outputs.tf", "README.md"):
+    for path in (
+        "main.tf",
+        "modules/net/vpc.tf",
+        "variables.tf",
+        "outputs.tf",
+        "overrides.tf",
+        "README.md",
+    ):
         assert not any(glob_covers(pattern, path) for pattern in patterns), path
     for pattern in patterns:
         TypeAdapter(RelativeGlob).validate_python(pattern)
@@ -141,10 +174,11 @@ def test_the_help_states_the_tofu_defaults_and_what_they_leave_open() -> None:
         re.sub(r"\x1b\[[0-9;]*m", "", CliRunner().invoke(app, ["init", "--help"]).output).split()
     )
     assert "A code task with language: tofu runs in tofu@1" in plain
-    assert "*.tftest.hcl, *.tfmock.hcl and their .json forms, tests/** directories" in plain
+    assert "*.tftest.hcl and *.tofutest.hcl with their .json forms, tests/** directories" in plain
     assert ".terraform.lock.hcl and .tofu-mirror/** at any depth" in plain
     assert "Inline tflint-ignore and trivy:ignore comments are not covered" in plain
     assert "checked against the lock's h1 and zh hashes" in plain
     assert "a committed .tofu-mirror is used as it is instead" in plain
+    assert "override and *_override files in .tf and .tofu" in plain
     assert "tofu init -backend=false -input=false first" in plain
     assert "A check outside a Go, Rust, TypeScript, shell or tofu task" in plain

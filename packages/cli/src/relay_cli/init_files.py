@@ -210,9 +210,17 @@ def ops_protected(paths: frozenset[str]) -> tuple[str, ...]:
 TOFU_FILES = (
     "**/*.tftest.hcl",
     "**/*.tftest.json",
-    "**/*.tfmock.hcl",
-    "**/*.tfmock.json",
+    "**/*.tofutest.hcl",
+    "**/*.tofutest.json",
     "**/tests/**",
+    "**/override.tf",
+    "**/override.tf.json",
+    "**/override.tofu",
+    "**/override.tofu.json",
+    "**/*_override.tf",
+    "**/*_override.tf.json",
+    "**/*_override.tofu",
+    "**/*_override.tofu.json",
     "**/.tflint.hcl",
     "**/.tflint.json",
     "**/.trivy.y*ml",
@@ -224,8 +232,9 @@ TOFU_FILES = (
 
 
 def tofu_protected() -> tuple[str, ...]:
-    """The tofu test and mock data files, a tests directory, the tflint and trivy configuration and
-    ignore files, the dependency lock and a committed provider mirror, at any depth."""
+    """The tofu test files, a tests directory, the override files that can replace a resource under
+    test, the tflint and trivy configuration and ignore files, the dependency lock and a committed
+    provider mirror, at any depth."""
     return TOFU_FILES
 
 

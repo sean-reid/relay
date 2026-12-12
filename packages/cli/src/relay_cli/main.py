@@ -157,8 +157,8 @@ def init_handoff(
     terraform and aws rulesets), and trivy, all offline: tofu fmt -check, tofu validate, tofu
     test with mock_provider, tflint and trivy config. Nothing is planned or
     applied, and no credentials exist. A check of such a task without protected_paths gets
-    *.tftest.hcl, *.tfmock.hcl and their .json forms, tests/** directories, .tflint.hcl,
-    trivy configuration and ignore files, .terraform.lock.hcl and .tofu-mirror/** at any depth,
+    *.tftest.hcl and *.tofutest.hcl with their .json forms, tests/** directories, override
+    and *_override files in .tf and .tofu, .tflint.hcl, trivy configuration and ignore files, .terraform.lock.hcl and .tofu-mirror/** at any depth,
     whether or not the commit has them. Inline tflint-ignore and trivy:ignore comments are not
     covered. Providers listed in .terraform.lock.hcl are downloaded before the run from
     registry.opentofu.org or registry.terraform.io, checked against the lock's h1 and zh

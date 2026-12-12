@@ -152,8 +152,8 @@ TOFU_NOTE = (
     "come from the filesystem mirror relay builds from .terraform.lock.hcl, or the repository's "
     ".tofu-mirror, and one they lack fails init. "
     "NO_COLOR, TF_CLI_CONFIG_FILE, TF_DATA_DIR, TF_INPUT, TF_IN_AUTOMATION, TF_CLI_ARGS_init, "
-    "TF_CLI_ARGS_validate, TF_CLI_ARGS_test, TFLINT_PLUGIN_DIR, TRIVY_CACHE_DIR and "
-    "TRIVY_SKIP_CHECK_UPDATE are set; leave them alone. The root filesystem is read-only. You "
+    "TF_CLI_ARGS_validate, TF_CLI_ARGS_test, TFLINT_PLUGIN_DIR, TRIVY_CACHE_DIR, "
+    "TRIVY_SKIP_CHECK_UPDATE and TRIVY_SKIP_VERSION_CHECK are set; leave them alone. The root filesystem is read-only. You "
     "can write in the tree, where your task allows, and in /tmp (512 MB) and /home/sandbox "
     "(256 MB), which are discarded when the attempt ends. Memory, counting /tmp and home, is "
     "limited to 2 GB. The tree has no .git."
@@ -259,6 +259,7 @@ ENVIRONMENTS: dict[str, Environment] = {
             "TFLINT_PLUGIN_DIR": "/usr/local/share/tflint/plugins",
             "TRIVY_CACHE_DIR": "/tmp/trivy",
             "TRIVY_SKIP_CHECK_UPDATE": "true",
+            "TRIVY_SKIP_VERSION_CHECK": "true",
         },
         note=TOFU_NOTE,
     ),
