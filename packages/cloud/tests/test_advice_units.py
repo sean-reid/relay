@@ -1,5 +1,7 @@
 """The advice repositories list: what the flags make of it and which names are refused."""
 
+import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,6 +19,22 @@ def flags(*values: str, clear: bool = False) -> advice.Given:
 def test_repeated_and_comma_separated_names_are_added_once_to_what_is_stored() -> None:
     given = flags("a/one,b/two", "A/ONE", " c/three ")
     assert advice.settle(given, ["b/two"]) == ["b/two", "a/one", "c/three"]
+
+
+def test_case_differing_names_match_the_stored_one() -> None:
+    assert advice.settle(flags("A/ONE", "a/one"), ["a/one"]) == ["a/one"]
+
+
+@pytest.mark.parametrize("name", ["a_b/c.d-e", "A/b", "0/1", "x.y/_z", "-/."])
+def test_names_with_the_allowed_characters_are_accepted(name: str) -> None:
+    advice.validate(flags(name))
+
+
+def test_the_name_pattern_is_the_one_the_infrastructure_checks() -> None:
+    text = (Path(__file__).parents[3] / "infra" / "relay" / "variables.tf").read_text()
+    found = re.search(r'can\(regex\("(\^[^"]+\$)", name\)\)', text)
+    assert found is not None
+    assert found.group(1) == f"^{advice.NAME.pattern}$"
 
 
 def test_no_flag_keeps_the_stored_list() -> None:

@@ -508,7 +508,8 @@ def _store_size(
 
 
 def _store_advice(connection: Connection, run: Run, stored: settings.Settings) -> settings.Settings:
-    """The list goes into the stored answers once the apply has made it."""
+    """The list goes into the stored answers before the apply, so a run that fails partway and
+    is repeated without the flag applies it again."""
     wanted = replace(stored, advice_repositories=list(run.advice_repositories))
     if wanted != stored:
         settings.write(connection.client("s3"), run.bucket, wanted)
@@ -891,6 +892,10 @@ def _update(
             plain,
             {f.served.sha for f in before.functions},
         )
+        if not basis.stack:
+            assert answers is not None
+            answers = _store_advice(connection, run, answers)
+        _stop(run, "advice")
         unstopped: str | None = None
         if not plan.empty:
             assert basis.state is not None
@@ -907,7 +912,6 @@ def _update(
             answers = _store_size(
                 connection, run, answers, asked=options.size_given.any or basis.resize is not None
             )
-            answers = _store_advice(connection, run, answers)
         if unstopped:
             raise CloudError(f"The apply worked. {unstopped} Run `{AGAIN}` again.")
         _stop(run, "infra")
