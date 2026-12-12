@@ -156,6 +156,17 @@ def up_command(
             "uses 64. A volume can only grow, and `update` grows one that is there."
         ),
     ] = None,
+    advice_repository: Annotated[
+        list[str] | None,
+        typer.Option(
+            help="A repository, as owner/name, whose runs are sent to the classification service "
+            "for advice when they are submitted. Repeat the flag or separate names with commas. "
+            "Names already stored are kept."
+        ),
+    ] = None,
+    clear_advice_repositories: Annotated[
+        bool, typer.Option(help="Empty the stored list before adding any --advice-repository.")
+    ] = False,
 ) -> None:
     code = run_command(
         Options(
@@ -179,6 +190,8 @@ def up_command(
             dashboard_domain,
             worker_instance_type,
             worker_volume_gb,
+            tuple(advice_repository or ()),
+            clear_advice_repositories,
         )
     )
     raise typer.Exit(code)
@@ -228,6 +241,17 @@ def update_command(
             "grow. Without it the size stays as it is."
         ),
     ] = None,
+    advice_repository: Annotated[
+        list[str] | None,
+        typer.Option(
+            help="Add a repository, as owner/name, whose runs are sent to the classification "
+            "service for advice when they are submitted. Repeat the flag or separate names with "
+            "commas. Without it the stored list stays as it is."
+        ),
+    ] = None,
+    clear_advice_repositories: Annotated[
+        bool, typer.Option(help="Empty the stored list before adding any --advice-repository.")
+    ] = False,
 ) -> None:
     raise typer.Exit(
         run_update(
@@ -239,6 +263,8 @@ def update_command(
                 outputs,
                 worker_instance_type,
                 worker_volume_gb,
+                tuple(advice_repository or ()),
+                clear_advice_repositories,
             )
         )
     )

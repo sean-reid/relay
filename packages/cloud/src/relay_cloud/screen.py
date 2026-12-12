@@ -4,7 +4,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from relay_cloud import plans, worker_screen
+from relay_cloud import advice, plans, worker_screen
 from relay_cloud.costs import cost_lines
 from relay_cloud.plans import Plan
 from relay_cloud.worker_screen import WorkerFacts
@@ -91,6 +91,8 @@ class Facts:
     republish: bool = False
     dashboard_domain: str = ""
     dashboard_domain_live: bool = False
+    advice: tuple[str, ...] = ()
+    advice_was: tuple[str, ...] = ()
     app_lines: list[str] = field(default_factory=list)
 
 
@@ -248,6 +250,16 @@ def render(facts: Facts) -> str:
         lines.append(f"  Dashboard: upload {_count(facts.dashboard_files, 'file')}.")
     if facts.dashboard_domain and not facts.dashboard_domain_live:
         lines.append(_domain_line(facts.dashboard_domain))
+    if facts.advice or facts.advice_was:
+        lines.append(
+            f"  Advice repositories: {advice.text(facts.advice)}"
+            + (
+                f", from {advice.text(facts.advice_was)}"
+                if facts.advice_was and facts.advice != facts.advice_was
+                else ""
+            )
+            + "."
+        )
     if any(
         facts.plan.types[a] == "aws_acm_certificate" and "delete" in actions
         for a, actions in facts.plan.changes.items()
