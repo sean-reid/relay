@@ -77,11 +77,21 @@ def _verdict(
     found: int | None = None,
     caution: str | None = None,
     note: str | None = None,
+    reproduced: bool | None = None,
 ) -> Verdict:
-    """`reason` for an ordinary check; for a held-out one only the status and the match count."""
+    """`reason` for an ordinary check; for a held-out one only the status, the match count and
+    whether the reported failure was matched."""
     if definition.held_out is not None:
         reason = _held_out_reason(status, found)
+        if reproduced is not None:
+            reason += f", matches the reported failure: {'yes' if reproduced else 'no'}"
     return Verdict(kind, status, clipped(reason), caution, note)
+
+
+def _reproduces(pattern: str, output: bytes) -> bool | None:
+    """Whether a line of the output matches `pattern`; None when the matcher gave no answer."""
+    counted = try_matches(pattern, output)
+    return None if counted is None else bool(counted[0]) or counted[1] > 0
 
 
 def _cargo_failure(definition: CheckDefinition, status: int | None) -> bool:
@@ -168,6 +178,23 @@ def classify(
         wrong = "the runner did not get as far as running a test"
     if wrong is not None:
         return _verdict(Kind.WRONG_REASON, definition, status, wrong, found)
+    reproduced = None
+    if definition.expected_failure is not None:
+        reproduced = _reproduces(definition.expected_failure, output)
+        if reproduced is None:
+            return _verdict(
+                Kind.WRONG_REASON, definition, status, "the pattern matcher gave no answer", found
+            )
+        if not reproduced:
+            said = clipped(output.decode(errors="replace"))
+            return _verdict(
+                Kind.WRONG_REASON,
+                definition,
+                status,
+                f"it failed but not for the reported reason: {said}",
+                found,
+                reproduced=False,
+            )
     caution = None
     if status != 1 and not pytest and not _cargo_failure(definition, status):
         caution = f"exit status {status} is not 1, so read the output"
@@ -178,4 +205,6 @@ def classify(
         and invocation(definition).runner is Runner.UNKNOWN
     ):
         note = "the worker is never shown what the pattern matches; feedback_shows_output allows it"
-    return _verdict(Kind.FAILS, definition, status, executed.detail, found, caution, note)
+    return _verdict(
+        Kind.FAILS, definition, status, executed.detail, found, caution, note, reproduced
+    )

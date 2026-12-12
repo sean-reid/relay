@@ -206,6 +206,7 @@ POINTERS = [
     (3, "large.md"),
     (3, "lean.md"),
     (5, "checks.md"),
+    (5, "bugfix.md"),
     (8, "problems.md"),
     (12, "problems.md"),
 ]

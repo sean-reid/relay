@@ -9,6 +9,7 @@ from relay_domain.acceptance import (
     bundle_problems,
     bundle_warnings,
 )
+from relay_domain.held_out import held_out_warnings
 from relay_domain.manifest import RunManifest
 from relay_domain.results import TaskResult
 
@@ -282,3 +283,26 @@ def test_a_guard_beside_another_check_is_accepted(
     manifest = RunManifest.model_validate(run_data)
     acceptance = AcceptanceManifest.model_validate(acceptance_data)
     assert not [p for p in bundle_problems(manifest, acceptance) if "regression" in p]
+
+
+def test_only_a_command_check_may_expect_a_failure(acceptance_data: dict[str, Any]) -> None:
+    acceptance_data["checks"][1]["expected_failure"] = "KeyError"
+    with pytest.raises(ValidationError, match="expects a failure but is not a command check"):
+        AcceptanceManifest.model_validate(acceptance_data)
+
+
+def test_a_regression_guard_cannot_expect_a_failure(acceptance_data: dict[str, Any]) -> None:
+    acceptance_data["checks"][0] |= {"regression_guard": True, "expected_failure": "KeyError"}
+    with pytest.raises(ValidationError, match="cannot expect a failure"):
+        AcceptanceManifest.model_validate(acceptance_data)
+
+
+@pytest.mark.parametrize("pattern", [".*", "a*", r"\d+"])
+def test_a_loose_expected_failure_gets_a_warning(
+    acceptance_data: dict[str, Any], pattern: str
+) -> None:
+    acceptance_data["checks"][0]["expected_failure"] = pattern
+    found = held_out_warnings(AcceptanceManifest.model_validate(acceptance_data))
+    assert any("expected failure that matches the empty string" in w for w in found)
+    acceptance_data["checks"][0]["expected_failure"] = "KeyError: sink"
+    assert held_out_warnings(AcceptanceManifest.model_validate(acceptance_data)) == []

@@ -481,6 +481,8 @@ def _acceptance(
             item["feedback_shows_output"] = True
         if check.regression_guard:
             item["regression_guard"] = True
+        if check.expected_failure is not None:
+            item["expected_failure"] = check.expected_failure
         checks.append(item)
     for task in spec.tasks:
         if task.id in statements:
