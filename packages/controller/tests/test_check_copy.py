@@ -10,7 +10,7 @@ from check_support import sh
 from relay_controller import copy_room
 from relay_controller.check_result import held_out_sandbox_line, is_sandbox_failure
 from relay_controller.checks import LocalRunner, run_check
-from relay_controller.held_out import ShortOfRoomError, copied, laid_over
+from relay_controller.held_out import OverlayError, ShortOfRoomError, copied, laid_over
 from relay_domain.acceptance import CheckOutcome
 
 COMMIT = "a" * 40
@@ -88,7 +88,7 @@ def test_a_disk_that_fills_during_the_copy_is_the_same_refusal(
         raise OSError(errno.ENOSPC, "No space left on device")
 
     monkeypatch.setattr(shutil, "copytree", full)
-    with pytest.raises(ShortOfRoomError, match="bytes free and the copy of the tree needs"):
+    with pytest.raises(ShortOfRoomError, match="the copy ran out of room in"):
         copied(tree).__enter__()
     assert only_entries(tree.parent) == ["relay-candidate-tree"]
 
@@ -132,3 +132,75 @@ def test_a_local_run_leaves_its_log_as_the_check_wrote_it(tree: Path, tmp_path: 
     assert record.output is not None
     assert (tmp_path / "run" / record.output).read_text() == "hello\n"
     assert not (tmp_path / "run" / "e" / "unit.copy").exists()
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT])
+def test_a_copy_that_runs_out_of_room_is_the_same_refusal_whatever_the_cause(
+    tree: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    def full(*_args: object, **_kwargs: object) -> None:
+        raise OSError(code, "out of room")
+
+    monkeypatch.setattr(shutil, "copytree", full)
+    with pytest.raises(ShortOfRoomError, match=f"the copy ran out of room in {tree.parent}"):
+        copied(tree).__enter__()
+
+
+def test_a_free_count_that_cannot_be_read_still_names_the_directory(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = {"count": 0}
+
+    def usage(_path: Path) -> Usage:
+        calls["count"] += 1
+        if calls["count"] > 1:
+            raise OSError(errno.EIO, "unreadable")
+        return Usage(10 << 30, 0, 10 << 30)
+
+    def full(*_args: object, **_kwargs: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(shutil, "disk_usage", usage)
+    monkeypatch.setattr(shutil, "copytree", full)
+    with pytest.raises(ShortOfRoomError, match=f"the copy ran out of room in {tree.parent}"):
+        copied(tree).__enter__()
+
+
+def test_an_unreadable_free_count_before_the_copy_is_an_overlay_error(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(_path: Path) -> None:
+        raise OSError(errno.EIO, "unreadable")
+
+    monkeypatch.setattr(shutil, "disk_usage", broken)
+    with pytest.raises(OverlayError) as raised:
+        copied(tree).__enter__()
+    assert not isinstance(raised.value, ShortOfRoomError)
+
+
+def test_a_held_out_container_check_never_shows_the_copy_figures(
+    tree: Path, tmp_path: Path
+) -> None:
+    stored = tmp_path / "stored.sh"
+    stored.write_text("echo case-7 expected\nexit 1\n")
+    record = run_check(
+        sh(
+            "sh checks/hidden.sh",
+            held_out="heldout",
+            feedback_pattern=".*",
+            feedback_shows_output=True,
+        ),
+        tree,
+        COMMIT,
+        tmp_path / "run",
+        "e",
+        Boxed(),
+        {"unit": {"checks/hidden.sh": stored}},
+    )
+    assert record.outcome is CheckOutcome.FAILED
+    assert "relay-candidate-tree" not in record.detail
+    assert "free_before" not in record.detail
+    assert record.output is not None
+    log = (tmp_path / "run" / record.output).read_text()
+    assert "free_before" not in log
+    assert (tmp_path / "run" / "e" / "unit.copy").read_text().count("free_before") == 1

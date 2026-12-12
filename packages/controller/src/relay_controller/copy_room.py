@@ -68,3 +68,10 @@ def keep(log: Path, line: str) -> None:
 
 def shortage(directory: Path, available: int, wanted: int) -> str:
     return f"{directory} has {available} bytes free and the copy of the tree needs {wanted} bytes"
+
+
+def ran_out(directory: Path, available: int, wanted: int) -> str:
+    return (
+        f"the copy ran out of room in {directory}: {available} bytes free, "
+        f"{wanted} bytes estimated, and the entries may have run out too"
+    )

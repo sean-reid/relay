@@ -152,6 +152,16 @@ class OverlayError(Exception):
     pass
 
 
+OUT_OF_ROOM = (errno.ENOSPC, errno.EDQUOT)
+
+
+def _ran_out(directory: Path, size: copy_room.Size) -> str:
+    try:
+        return copy_room.ran_out(directory, copy_room.free(directory), copy_room.needed(size))
+    except OSError:
+        return f"the copy ran out of room in {directory}"
+
+
 class ShortOfRoomError(OverlayError):
     """The directory the copy lands in has less room than the copy needs: the machine's fault."""
 
@@ -204,9 +214,10 @@ def _scratch_copy(
     report: Callable[[copy_room.Took], None] | None = None,
 ) -> Iterator[Path]:
     copy: Path | None = None
+    directory = tree.parent
+    size: copy_room.Size | None = None
     try:
         try:
-            directory = tree.parent
             size = copy_room.measure(tree)
             before = copy_room.free(directory)
             wanted = copy_room.needed(size)
@@ -221,11 +232,8 @@ def _scratch_copy(
             if report is not None:
                 report(copy_room.Took(size, seconds, before, copy_room.free(directory), directory))
         except OSError as error:
-            if error.errno == errno.ENOSPC:
-                left = copy_room.free(tree.parent)
-                raise ShortOfRoomError(
-                    copy_room.shortage(tree.parent, left, copy_room.needed(size))
-                ) from error
+            if error.errno in OUT_OF_ROOM and size is not None:
+                raise ShortOfRoomError(_ran_out(directory, size)) from error
             raise OverlayError(error.strerror or str(error)) from error
         yield copy
     except BaseException:
