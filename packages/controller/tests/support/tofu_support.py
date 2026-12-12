@@ -1,10 +1,14 @@
 """The tofu image through its real sandbox, a toy module to check in it, and a provider mirror."""
 
+import base64
 import fcntl
 import functools
+import hashlib
+import os
 import shutil
 import subprocess
 import tempfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -83,18 +87,79 @@ def null_mirror() -> Path:
         except (OSError, subprocess.SubprocessError) as error:
             shutil.rmtree(partial, ignore_errors=True)
             detail = getattr(error, "stderr", "") or str(error)
-            pytest.fail(f"the null provider could not be fetched: {detail.strip()[-400:]}")
+            pytest.skip(f"the null provider could not be fetched: {detail.strip()[-400:]}")
         partial.rename(final)
     return final
 
 
-def mirrored_tree(tmp_path: Path) -> Path:
-    """The toy project with a committed .tofu-mirror holding null, and a module that uses it."""
-    tree = toy_tree(tmp_path)
-    shutil.copytree(null_mirror(), tree / ".tofu-mirror")
-    (tree / "null.tf").write_text(
-        MIRROR_CONFIG + 'resource "null_resource" "marker" {\n  triggers = {\n    a = "b"\n  }\n}\n'
+REAL = pytest.mark.skipif(
+    os.environ.get("RELAY_REAL_TOFU_REGISTRY") != "1", reason="set RELAY_REAL_TOFU_REGISTRY=1"
+)
+PACKAGE_FILES = {
+    "terraform-provider-null_v3.3.2_x5": b"not a real provider\n",
+    "LICENSE.txt": b"x\n",
+}
+NULL_RESOURCE = 'resource "null_resource" "marker" {\n  triggers = {\n    a = "b"\n  }\n}\n'
+
+
+def fake_package(files: dict[str, bytes] = PACKAGE_FILES) -> bytes:
+    """A provider archive with fixed timestamps, so the same files give the same bytes."""
+    path = Path(tempfile.mkdtemp()) / "p.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in sorted(files.items()):
+            info = zipfile.ZipInfo(name, (2020, 1, 1, 0, 0, 0))
+            archive.writestr(info, data)
+    data = path.read_bytes()
+    shutil.rmtree(path.parent)
+    return data
+
+
+def h1_of(files: dict[str, bytes]) -> str:
+    lines = "".join(
+        f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in sorted(files.items())
     )
+    return "h1:" + base64.b64encode(hashlib.sha256(lines.encode()).digest()).decode()
+
+
+def fake_lock(package: bytes | None = None) -> bytes:
+    """A lock that records the h1 and zh hashes of the fake package."""
+    data = fake_package() if package is None else package
+    zh = hashlib.sha256(data).hexdigest()
+    return (
+        'provider "registry.opentofu.org/hashicorp/null" {\n'
+        f'  version     = "{NULL_VERSION}"\n  constraints = "{NULL_VERSION}"\n  hashes = [\n'
+        f'    "{h1_of(PACKAGE_FILES)}",\n    "zh:{zh}",\n  ]\n}}\n'
+    ).encode()
+
+
+def fake_mirror(root: Path, package: bytes | None = None) -> Path:
+    """A packed mirror holding the fake package for both platforms."""
+    data = fake_package() if package is None else package
+    folder = root / "registry.opentofu.org" / "hashicorp" / "null"
+    folder.mkdir(parents=True)
+    for arch in ("arm64", "amd64"):
+        (folder / f"terraform-provider-null_{NULL_VERSION}_linux_{arch}.zip").write_bytes(data)
+    return root
+
+
+def with_null(tree: Path, mirror: Path) -> Path:
+    """`tree` with `mirror` as .tofu-mirror and a module that needs null."""
+    shutil.copytree(mirror, tree / ".tofu-mirror")
+    (tree / "null.tf").write_text(MIRROR_CONFIG + NULL_RESOURCE)
+    return tree
+
+
+def fake_tree(tmp_path: Path) -> Path:
+    """The toy project with a committed mirror and lock for the fake null provider."""
+    tree = with_null(toy_tree(tmp_path), fake_mirror(tmp_path / "mirror"))
+    (tree / ".terraform.lock.hcl").write_bytes(fake_lock())
+    return tree
+
+
+def real_tree(tmp_path: Path) -> Path:
+    """The toy project with a committed mirror holding the real null provider, and a test that
+    mocks it."""
+    tree = with_null(toy_tree(tmp_path), null_mirror())
     (tree / "tests" / "null.tftest.hcl").write_text(
         'mock_provider "null" {}\n\nrun "marker" {\n  command = plan\n\n'
         '  assert {\n    condition     = null_resource.marker.triggers.a == "b"\n'

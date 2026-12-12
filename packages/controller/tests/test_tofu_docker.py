@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 import pytest
-from tofu_support import mirrored_tree, run, toy_tree
+from tofu_support import REAL, fake_mirror, fake_package, fake_tree, real_tree, run, toy_tree
 from tofu_support import tofu_box as tofu_box
 
 from relay_controller.container import PATH, DockerSandbox
@@ -21,6 +21,7 @@ tofu version | head -1 | grep -q '^OpenTofu v1.13.11$'
 tflint --version | head -1 | grep -q '^TFLint version 0.66.0$'
 tflint --version | grep -q 'ruleset.aws (0.50.0)'
 trivy --version | head -1 | grep -q '^Version: 0.77.0$'
+! command -v curl && ! command -v wget
 tofu fmt -check -recursive
 {INIT}
 tofu validate
@@ -119,34 +120,58 @@ def test_tflint_loads_the_aws_ruleset_from_the_image_and_has_no_other_plugin(
 def test_a_committed_mirror_gives_init_its_provider_with_no_network(
     tofu_box: DockerSandbox, tmp_path: Path
 ) -> None:
-    tree = mirrored_tree(tmp_path)
-    script = f"{INIT} && tofu validate && tofu test && ls /tmp/tofu-data/providers/*/hashicorp"
-    status, log = run(tofu_box, tree, script, tmp_path, seconds=240)
+    tree = fake_tree(tmp_path)
+    script = f"cp .terraform.lock.hcl /tmp/before; {INIT} && cmp .terraform.lock.hcl /tmp/before"
+    status, log = run(
+        tofu_box, tree, f"{script} && ls /tmp/tofu-data/providers/*/hashicorp", tmp_path
+    )
     assert status == 0, log
     assert "null" in log
-    assert "2 passed, 0 failed" in log
+
+
+def test_a_mirror_package_that_is_not_the_one_the_lock_records_fails_init(
+    tofu_box: DockerSandbox, tmp_path: Path
+) -> None:
+    tree = fake_tree(tmp_path)
+    other = fake_package({"terraform-provider-null_v3.3.2_x5": b"changed\n"})
+    fake_mirror(tmp_path / "other", other)
+    (tree / ".tofu-mirror").rename(tmp_path / "old")
+    (tmp_path / "other").rename(tree / ".tofu-mirror")
+    status, log = run(tofu_box, tree, INIT, tmp_path)
+    assert status == 1, log
+    assert "checksum" in log.lower() or "hash" in log.lower()
 
 
 def test_a_provider_the_mirror_lacks_fails_init_and_never_goes_to_a_registry(
     tofu_box: DockerSandbox, tmp_path: Path
 ) -> None:
-    tree = mirrored_tree(tmp_path)
+    tree = fake_tree(tmp_path)
     (tree / "random.tf").write_text('resource "random_pet" "p" {}\n')
     started = time.monotonic()
     status, log = run(tofu_box, tree, INIT, tmp_path)
     assert time.monotonic() - started < 60
     assert status == 1, log
     assert "hashicorp/random" in log
-    assert "filesystem mirror" in log.lower() or "mirror" in log.lower()
+    assert "mirror" in log.lower()
 
 
 def test_without_a_mirror_a_provider_fails_init_instead_of_downloading(
     tofu_box: DockerSandbox, tmp_path: Path
 ) -> None:
-    tree = mirrored_tree(tmp_path)
+    tree = fake_tree(tmp_path)
     status, log = run(tofu_box, tree, f"rm -rf .tofu-mirror && {INIT}", tmp_path)
     assert status == 1, log
     assert "hashicorp/null" in log
+
+
+@REAL
+def test_a_real_provider_in_a_committed_mirror_validates_and_tests_with_a_mock(
+    tofu_box: DockerSandbox, tmp_path: Path
+) -> None:
+    script = f"{INIT} && tofu validate && tofu test && ls /tmp/tofu-data/providers/*/hashicorp"
+    status, log = run(tofu_box, real_tree(tmp_path), script, tmp_path, seconds=240)
+    assert status == 0, log
+    assert "2 passed, 0 failed" in log
 
 
 def test_the_sandbox_has_no_network(tofu_box: DockerSandbox, tmp_path: Path) -> None:
