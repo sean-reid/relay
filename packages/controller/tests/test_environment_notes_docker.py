@@ -15,6 +15,9 @@ from ops_support import toy_tree as ops_tree
 from rust_support import RUST
 from rust_support import rust_box as rust_box
 from rust_support import toy_files as rust_files
+from tofu_support import TOFU
+from tofu_support import tofu_box as tofu_box
+from tofu_support import toy_tree as tofu_tree
 
 from relay_controller.container import PATH, DockerSandbox, RefusedError
 from relay_controller.dockerio import available
@@ -135,6 +138,16 @@ no actionlint
 actionlint .github/workflows/ci.yml
 bats test
 """
+TOFU_TOOLS = """
+for tool in bash tofu tflint trivy python; do command -v $tool; done
+for tool in gcc g++ cc make git pandoc pytest relay-doc lean lake terraform; do no command -v $tool; done
+tofu version | head -1 | grep -q '^OpenTofu v1.13.11$'
+tflint --version | head -1 | grep -q '^TFLint version 0.66.0$'
+trivy --version | head -1 | grep -q '^Version: 0.77.0$'
+tofu init -backend=false -input=false
+tofu test
+test "$(env | grep -c '^AWS_')" = 0
+"""
 LEAN_TOOLS = """
 for tool in lean python pytest relay-lean-compile; do command -v $tool; done
 for tool in gcc g++ cc make git pandoc relay-doc lake leanc; do no command -v $tool; done
@@ -214,6 +227,10 @@ def test_the_node_note_is_true_of_its_sandbox(node_box: DockerSandbox, tmp_path:
 
 def test_the_ops_note_is_true_of_its_sandbox(ops_box: DockerSandbox, tmp_path: Path) -> None:
     check(ops_box, OPS, OPS_TOOLS, tmp_path, ops_tree(tmp_path / "toy"))
+
+
+def test_the_tofu_note_is_true_of_its_sandbox(tofu_box: DockerSandbox, tmp_path: Path) -> None:
+    check(tofu_box, TOFU, TOFU_TOOLS, tmp_path, tofu_tree(tmp_path / "toy"))
 
 
 @pytest.mark.lean_image

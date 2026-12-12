@@ -1,0 +1,132 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError, type Api } from "../api/client.ts";
+import type { RunDetail } from "../api/types.ts";
+import type { Ctx } from "../ctx.ts";
+import { FakeNode, page, stubDom } from "../testing/fake-dom.ts";
+import { runDetailScreen } from "./run-detail.ts";
+
+beforeEach(stubDom);
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+function detail(state: "running" | "publishing", updated = "2026-11-27T09:10:00Z"): RunDetail {
+  return {
+    run: {
+      run_id: "0194f5a0-0000-7000-8000-000000000001",
+      project_id: "p",
+      repository: "o/r",
+      source_commit: "a".repeat(40),
+      target_branch: "main",
+      budget_total_usd: "1.00",
+      state,
+      version: 4,
+      submitted_at: "2026-11-27T09:00:00Z",
+      updated_at: updated,
+      deadline_at: "2026-11-27T20:00:00Z",
+    },
+    tasks: [],
+    candidate: null,
+    pull_request: null,
+    publish_request: null,
+    control: null,
+    control_damaged: false,
+    questions: [],
+    escalation: null,
+    damaged: [],
+  };
+}
+
+const offline = (): Promise<never> => Promise.reject(new ApiError("network", 0, "offline"));
+
+async function flush(): Promise<void> {
+  for (let turn = 0; turn < 10; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/** A run page over a fake API whose polls answer with a fresh copy of the run each time. */
+async function open(state: "running" | "publishing") {
+  let polls = 0;
+  const timers: (() => void)[] = [];
+  const api = {
+    run: () => Promise.resolve(detail(state, `2026-11-27T09:${String(10 + polls++)}:00Z`)),
+    storeControl: () => Promise.reject(new Error("none")),
+    events: () => Promise.resolve({ items: [], next: null }),
+    pauseRun: offline,
+    cancelRun: offline,
+    publish: offline,
+  } as unknown as Api;
+  const ctx = {
+    api,
+    session: { signIn: () => Promise.resolve() },
+    visibility: { hidden: () => false, subscribe: () => () => {} },
+    timers: {
+      setTimeout: (fn: () => void) => timers.push(fn),
+      clearTimeout: () => {},
+    },
+    now: () => Date.parse("2026-11-27T10:00:00Z"),
+  } as unknown as Ctx;
+  const screen = runDetailScreen(ctx, "0194f5a0-0000-7000-8000-000000000001");
+  await flush();
+  const body = screen.el as unknown as FakeNode;
+  return {
+    press: async (key: string) => {
+      body.querySelector(key)?.click();
+      await flush();
+    },
+    poll: async () => {
+      timers.pop()?.();
+      await flush();
+    },
+    notice: () => body.find((node) => node.className === "notice"),
+    has: (key: string) => body.querySelector(key) !== null,
+    focused: () => page.active?.attributes["data-key"],
+    dispose: () => {
+      screen.dispose();
+    },
+  };
+}
+
+const key = (name: string): string => `[data-key="${name}"]`;
+
+describe("the run page's notices", () => {
+  it("keeps a failed Pause's notice through a poll that reads the run again", async () => {
+    const run = await open("running");
+    await run.press(key("pause"));
+    expect(run.notice()).not.toBeNull();
+    await run.poll();
+    await run.poll();
+    expect(run.notice()).not.toBeNull();
+    run.dispose();
+  });
+
+  it("keeps a failed publish's notice through a poll", async () => {
+    const run = await open("publishing");
+    await run.press(key("publish"));
+    await run.press(key("confirm"));
+    expect(run.notice()).not.toBeNull();
+    await run.poll();
+    expect(run.notice()).not.toBeNull();
+    run.dispose();
+  });
+
+  it("drops a failed Pause's notice when Cancel run is asked", async () => {
+    const run = await open("running");
+    await run.press(key("pause"));
+    expect(run.notice()).not.toBeNull();
+    await run.press(key("cancel-run"));
+    expect(run.has(key("cancel-group"))).toBe(true);
+    expect(run.notice()).toBeNull();
+    run.dispose();
+  });
+
+  it("drops a failed publish's notice when Publish is asked again", async () => {
+    const run = await open("publishing");
+    await run.press(key("publish"));
+    await run.press(key("confirm"));
+    expect(run.notice()).not.toBeNull();
+    await run.press(key("publish"));
+    expect(run.has(key("confirm-text"))).toBe(true);
+    expect(run.notice()).toBeNull();
+    run.dispose();
+  });
+});

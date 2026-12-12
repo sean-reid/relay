@@ -149,4 +149,4 @@ def test_the_help_states_the_shell_defaults_and_what_they_leave_open() -> None:
     assert "actionlint .github/workflows/*.y*ml" in plain
     assert "Inline shellcheck directives are not covered" in plain
     assert "impostor-commit, ref-confusion, known-vulnerable-actions" in plain
-    assert "A check outside a Go, Rust, TypeScript or shell task" in plain
+    assert "A check outside a Go, Rust, TypeScript, shell or tofu task" in plain

@@ -7,7 +7,8 @@ GO = "go@1.27"
 RUST = "rust@1.100"
 NODE = "node@26"
 OPS = "ops@1"
-ENVIRONMENT_NAMES = (SHELL, LEAN, GENERIC, GO, RUST, NODE, OPS)
+TOFU = "tofu@1"
+ENVIRONMENT_NAMES = (SHELL, LEAN, GENERIC, GO, RUST, NODE, OPS, TOFU)
 LEAN_ENVIRONMENTS = (LEAN,)
 FORBIDDEN_AXIOMS = ("sorryAx", "Lean.ofReduceBool", "Lean.trustCompiler")
 

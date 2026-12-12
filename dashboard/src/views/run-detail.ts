@@ -121,6 +121,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
   };
   const ask = (): void => {
     if (sending) return;
+    publishError = null;
     confirming = true;
     focusKey = "confirm-text";
     safeRender();
@@ -334,8 +335,6 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       detail = fresh;
       if (switched !== undefined) store = switched;
       error = null;
-      publishError = null;
-      controls.settle();
     } catch (failure) {
       if (disposed || mine <= floor) return;
       if (failure instanceof ApiError && failure.kind === "not_found") {

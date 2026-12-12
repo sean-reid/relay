@@ -207,6 +207,37 @@ def ops_protected(paths: frozenset[str]) -> tuple[str, ...]:
     return tuple(found)
 
 
+TOFU_FILES = (
+    "**/*.tftest.hcl",
+    "**/*.tftest.json",
+    "**/*.tofutest.hcl",
+    "**/*.tofutest.json",
+    "**/tests/**",
+    "**/override.tf",
+    "**/override.tf.json",
+    "**/override.tofu",
+    "**/override.tofu.json",
+    "**/*_override.tf",
+    "**/*_override.tf.json",
+    "**/*_override.tofu",
+    "**/*_override.tofu.json",
+    "**/.tflint.hcl",
+    "**/.tflint.json",
+    "**/.trivy.y*ml",
+    "**/trivy.y*ml",
+    "**/.trivyignore*",
+    "**/.terraform.lock.hcl",
+    "**/.tofu-mirror/**",
+)
+
+
+def tofu_protected() -> tuple[str, ...]:
+    """The tofu test files, a tests directory, the override files that can replace a resource under
+    test, the tflint and trivy configuration and ignore files, the dependency lock and a committed
+    provider mirror, at any depth."""
+    return TOFU_FILES
+
+
 FOREIGN_LOCKS = ("pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb")
 
 
