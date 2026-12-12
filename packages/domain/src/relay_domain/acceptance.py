@@ -147,6 +147,11 @@ class CheckDefinition(Contract):
         if self.expected_failure is not None:
             if self.adapter is not CheckAdapter.COMMAND:
                 raise ValueError(f"check {self.id} expects a failure but is not a command check")
+            if self.regression_guard:
+                raise ValueError(
+                    f"check {self.id} is a regression guard, which passes now, so it cannot "
+                    "expect a failure"
+                )
             try:
                 re.compile(self.expected_failure)
             except re.error as error:

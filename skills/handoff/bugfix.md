@@ -15,6 +15,6 @@ The check for a bug fix is a test that reproduces the report. It fails now, and 
     expected_failure: "KeyError: 'sink'"
 ```
 
-5. Prove. A check that fails now with another error is `wrong_reason`: `it failed but not for the reported reason`, with the start of its output. For a held-out check prove prints only `matches the reported failure: no`, so fix it by running its file yourself. Review shows `reproduces the reported failure` beside each check that matches.
+5. Prove. A check that fails now with another error is `wrong_reason`: `it failed but not for the reported reason`, with the start of its output. For a held-out check prove prints only the exit status, the match count and `matches the reported failure: yes|no`, so fix it by running its file yourself. Review shows `reproduces the reported failure` beside each check that matches.
 
 The worker never sees `expected_failure`. Add a guard (`regression_guard: true`) for the behaviour next to the bug that works today.

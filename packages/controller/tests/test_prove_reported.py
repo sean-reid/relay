@@ -1,4 +1,5 @@
 import json
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -6,6 +7,7 @@ from typing import Any
 import pytest
 from prove_support import prepared, replace
 
+from relay_controller.held_out import MATCH_TIMEOUT_SECONDS
 from relay_controller.main import main
 from repo_fixture import Repo
 
@@ -26,9 +28,11 @@ def check(document: dict[str, Any], name: str) -> dict[str, Any]:
     return found[name]
 
 
-def reported(script: str) -> Callable[[dict[str, Any]], None]:
+def reported(
+    script: str, pattern: str = "AssertionError: reach"
+) -> Callable[[dict[str, Any]], None]:
     return lambda c: replace(
-        c, "api-has-reach", argv=["sh", "-c", script], expected_failure="AssertionError: reach"
+        c, "api-has-reach", argv=["sh", "-c", script], expected_failure=pattern
     )
 
 
@@ -69,5 +73,26 @@ def test_a_held_out_check_says_only_whether_it_matched(
     found = check(document, "api-held-out")
     assert found["classification"] == kind
     assert found["reason"].endswith(f"matches the reported failure: {said}")
-    for leaked in ("the hidden answer", "case-1", "expected 1"):
+    for leaked in ("the hidden answer", "case-1", "expected 1", pattern):
         assert leaked not in text
+
+
+def test_a_pattern_that_backtracks_forever_is_the_wrong_reason(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = 'echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!"; exit 1'
+    started = time.monotonic()
+    code, document, _ = prove(prepared(repo, acceptance=reported(script, "(a+)+$")), capsys)
+    found = check(document, "api-has-reach")
+    assert code == 1
+    assert found["classification"] == "wrong_reason"
+    assert found["reason"] == "the pattern matcher gave no answer"
+    assert time.monotonic() - started < MATCH_TIMEOUT_SECONDS + 10
+
+
+def test_a_pattern_cannot_span_two_lines(repo: Repo, capsys: pytest.CaptureFixture[str]) -> None:
+    script = 'echo "AssertionError:"; echo "reach is missing"; exit 1'
+    acceptance = reported(script, r"AssertionError:\nreach")
+    code, document, _ = prove(prepared(repo, acceptance=acceptance), capsys)
+    assert code == 1
+    assert check(document, "api-has-reach")["classification"] == "wrong_reason"

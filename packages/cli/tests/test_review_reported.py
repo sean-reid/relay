@@ -44,3 +44,17 @@ def test_a_check_that_failed_for_another_reason_does_not(
     _, output = agentctl("review", str(out))
     assert LINE not in output
     assert "has not shown that it does" in " ".join(output.split())
+
+
+def test_changing_the_expected_failure_after_proving_makes_the_handoff_stale(
+    repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = reported(repo, tmp_path, 'echo "AssertionError: reach is missing"; exit 1')
+    proved(repo, out, tmp_path, capsys)
+    assert agentctl("review", str(out))[0] == 0
+    path = out / "acceptance.json"
+    path.write_text(path.read_text().replace("AssertionError: reach", "Anything"))
+    code, output = agentctl("review", str(out))
+    assert code == 2
+    assert "acceptance.json changed since prepare" in output
+    assert LINE not in output

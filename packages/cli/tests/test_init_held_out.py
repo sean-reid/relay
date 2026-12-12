@@ -715,3 +715,16 @@ def test_an_expected_failure_reaches_the_manifest(origin: Repo, tmp_path: Path) 
     out, result = run_init(tmp_path, origin, **fields)
     assert not result.problems
     assert acceptance_of(out)["has-reach"]["expected_failure"] == "KeyError: sink"
+
+
+def test_an_expected_failure_on_a_regression_guard_is_refused(origin: Repo, tmp_path: Path) -> None:
+    fields = {
+        "checks": [
+            dict(CHECK),
+            CHECK
+            | {"id": "guard", "argv": ["true"], "regression_guard": True, "expected_failure": "x"},
+        ]
+    }
+    out, result = run_init(tmp_path, origin, **fields)
+    assert any("check guard: a regression guard passes now" in p for p in result.problems)
+    assert not out.exists()
