@@ -173,6 +173,17 @@ def test_the_proxy_connects_to_the_address_it_checked() -> None:
     assert calls == ["127.0.0.1"]
 
 
+def drain(peer: socket.socket) -> bytes:
+    """Read until the tunnel ends, by a clean close or a reset."""
+    got = b""
+    try:
+        while chunk := peer.recv(4096):
+            got += chunk
+    except ConnectionResetError:
+        pass
+    return got
+
+
 def test_a_tunnel_ends_when_the_byte_cap_is_passed() -> None:
     with echo() as port:
         egress = Egress(("pypi.org",), port, _resolver("127.0.0.1"), lambda _: True, max_bytes=100)
@@ -181,10 +192,7 @@ def test_a_tunnel_ends_when_the_byte_cap_is_passed() -> None:
             assert peer.recv(4096).startswith(b"HTTP/1.1 200")
             peer.sendall(b"x" * 500)
             peer.settimeout(5)
-            got = b""
-            while chunk := peer.recv(4096):
-                got += chunk
-            assert len(got) < 500
+            assert len(drain(peer)) < 500
         assert running.tally.stopped == ["bytes"]
 
 
@@ -199,7 +207,7 @@ def test_a_tunnel_ends_when_the_time_is_up() -> None:
             time.sleep(0.8)
             peer.sendall(b"late")
             peer.settimeout(5)
-            assert peer.recv(4096) == b""
+            assert drain(peer) == b""
         assert "time" in running.tally.stopped
 
 
