@@ -40,7 +40,8 @@ def pytest_step(name: str = "lean") -> tuple[str, list[str]]:
     tokens = shlex.split(run)
     marker = tokens[tokens.index("-m") + 1]
     after = tokens[tokens.index("pytest") + 1 :]
-    paths = [t for t in after if t.startswith("packages/")]
+    paths = [t for t in after[after.index(marker) + 1 :] if not t.startswith("-")]
+    assert all(t.startswith("packages/") for t in paths), paths
     return marker, paths
 
 
@@ -99,7 +100,12 @@ def test_the_mathlib_job_builds_the_production_image_and_runs_the_tests_that_nee
     assert [
         line.strip() for run in builds for line in run.splitlines() if "docker build" in line
     ] == [f"docker build -t {FULL} images/lean"]
+    assert job["runs-on"] == "ubuntu-24.04-arm"
     assert 0 < job["timeout-minutes"] <= 45
+    runs = [step.get("run", "") for step in job["steps"]]
+    built = next(i for i, run in enumerate(runs) if "docker build" in run)
+    tested = next(i for i, run in enumerate(runs) if "pytest" in run)
+    assert built < tested
 
 
 def test_the_two_lean_jobs_together_run_every_lean_image_test() -> None:

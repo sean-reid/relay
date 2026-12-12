@@ -227,10 +227,16 @@ jobs:
             sudo systemctl stop docker docker.socket
             sudo mkdir -p /mnt/docker
             sudo rsync -a /var/lib/docker/ /mnt/docker/
-            echo '{"data-root": "/mnt/docker"}' | sudo tee /etc/docker/daemon.json
+            [ -f /etc/docker/daemon.json ] || echo '{}' | sudo tee /etc/docker/daemon.json >/dev/null
+            sudo jq '. + {"data-root": "/mnt/docker"}' /etc/docker/daemon.json | sudo tee /etc/docker/daemon.json.new >/dev/null
+            sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json
             sudo systemctl start docker
-            docker info --format 'docker root: {{.DockerRootDir}}'
+            root=$(docker info --format '{{.DockerRootDir}}')
+            echo "docker root: $root"
+            [ "$root" = /mnt/docker ] || { echo "docker ignored the data-root setting" >&2; exit 1; }
             df -h /mnt
+          else
+            echo "docker stays on / ($(df --output=avail / | tail -1) KiB free); /mnt is missing or smaller"
           fi
       - name: Build the Lean image with Mathlib
         run: |
