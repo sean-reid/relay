@@ -82,6 +82,29 @@ export async function quiesce(page: Page): Promise<void> {
   }
 }
 
+/** Advances the clock to the next poll of a run and returns once the page has applied its answers. */
+export async function pollRun(page: Page, id: string): Promise<void> {
+  const answered = ["", "/events"].map((tail) =>
+    page.waitForResponse(
+      (r) => r.request().method() === "GET" && new URL(r.url()).pathname === `/runs/${id}${tail}`,
+    ),
+  );
+  await advanceUntilRequest(page, (url) => url.pathname === `/runs/${id}`);
+  await Promise.all(answered.map((response) => response.then((done) => done.finished())));
+  for (let turn = 0; turn < 3; turn += 1) {
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) => {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = () => {
+            done();
+          };
+          channel.port2.postMessage(0);
+        }),
+    );
+  }
+}
+
 /** The bearer token the page sends to the API, read off its first request. */
 export async function bearerOf(page: Page, apiUrl: string): Promise<string> {
   const request = await page.waitForRequest(
