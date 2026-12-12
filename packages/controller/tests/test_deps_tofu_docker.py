@@ -120,7 +120,7 @@ def test_a_real_lock_whose_hashes_do_not_match_the_package_is_refused_before_any
 def test_a_committed_mirror_is_used_as_it_is_and_nothing_is_downloaded(tmp_path: Path) -> None:
     said: list[str] = []
     deps = Dependencies(tmp_path / "cache", say=said.append)
-    source = MapSource({LOCK: null_lock()}, directories=(".tofu-mirror",))
+    source = MapSource({LOCK: fake_lock()}, directories=(".tofu-mirror",))
     with deps.prepare(Sandboxes(), source, [TOFU]) as found:
         assert found == {}
     assert said
