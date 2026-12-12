@@ -16,9 +16,20 @@ from relay_controller.crashes import CUT_OFF, crash_detail, is_outage
 from relay_controller.deps_build import Builder
 from relay_controller.deps_python import PYTHON
 from relay_controller.deps_types import DependencyOutageError, DependencyTimeoutError, Step
-from relay_controller.lean_container import _ended
-from relay_controller.lean_steps import Ended
-from relay_controller.sandbox_memory import GIB, MemoryUnreadableError, limit_for
+from relay_controller.lean_container import _by_phase, _ended
+from relay_controller.lean_steps import (
+    EXIT_CHECKER_KILLED,
+    EXIT_COMPILE_FAILED,
+    EXIT_EXPORT_FAILED,
+    EXIT_TRUSTED_UNUSABLE,
+    Ended,
+)
+from relay_controller.sandbox_memory import (
+    GIB,
+    MEMORY_KILLED,
+    MemoryUnreadableError,
+    limit_for,
+)
 from relay_domain.acceptance import CheckOutcome
 
 LOWERED = limit_for("10g", 8 * GIB)
@@ -114,7 +125,29 @@ def test_an_install_step_whose_child_the_limit_killed_goes_on() -> None:
 
 def test_a_lean_step_whose_child_the_limit_killed_keeps_the_drivers_exit() -> None:
     assert _ended(CHILD, 60, "build").ended is Ended.PASSED
-    assert _ended(Finished(3, True, None, limit=LOWERED), 60, "build").ended is Ended.BROKEN
+    export = _ended(Finished(EXIT_EXPORT_FAILED, True, None, limit=LOWERED), 60, "build")
+    assert export.ended is Ended.FAILED
+    trusted = _ended(Finished(EXIT_TRUSTED_UNUSABLE, True, None, limit=LOWERED), 60, "build")
+    assert (trusted.ended, trusted.detail) == (Ended.BROKEN, "the trusted file is not usable")
+    checker = _ended(Finished(EXIT_CHECKER_KILLED, True, None, limit=LOWERED), 60, "build")
+    assert checker.detail == "the proof checker was killed by the machine"
+
+
+def test_a_lean_build_the_driver_ended_as_compile_failed_after_a_kill_is_a_memory_kill() -> None:
+    lowered = _ended(Finished(EXIT_COMPILE_FAILED, True, None, limit=LOWERED), 60, "build")
+    assert lowered.ended is Ended.BROKEN
+    assert lowered.detail == LOWERED.killed()
+    assert lowered.detail.startswith(MEMORY_KILLED)
+    standing = _ended(Finished(EXIT_COMPILE_FAILED, True), 60, "build")
+    assert (standing.ended, standing.detail) == (Ended.OUT_OF_MEMORY, MEMORY_KILLED)
+    assert _ended(Finished(EXIT_COMPILE_FAILED, False), 60, "build").ended is Ended.FAILED
+
+
+def test_a_compile_failed_exit_after_a_kill_is_the_candidates_once_its_code_ran() -> None:
+    step = _ended(Finished(EXIT_COMPILE_FAILED, True), 60, "build")
+    assert _by_phase(step, True) == step
+    early = _by_phase(step, False)
+    assert early.detail == "the build was killed by the memory limit before the proof compiled"
 
 
 def test_an_unreadable_machine_is_an_outage_and_its_detail_says_so() -> None:

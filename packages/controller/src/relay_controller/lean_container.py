@@ -182,8 +182,9 @@ def _candidate_inputs(
 
 
 def _memory_ended(finished: Finished) -> bool:
-    """Whether the memory limit ended the container. The driver outlives a compiler the limit
-    killed and exits with the compile-failed status, so that status with the flag counts."""
+    """Whether the memory limit ended the container. In the compile phase the driver outlives a
+    compiler the limit killed and exits with the compile-failed status, so that status with the
+    flag counts."""
     return finished.memory_killed or (
         finished.oom_killed and finished.status == EXIT_COMPILE_FAILED
     )
