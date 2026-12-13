@@ -21,6 +21,7 @@ def test_source_and_closes_are_written_and_prepare_keeps_them(origin: Repo, tmp_
     assert result.problems == []
     manifest = manifest_of(out)
     assert (manifest.work_source, manifest.closes) == (ISSUE, (384, 385))
+    assert manifest.schema_version == "1.2"
     prepared = prepare(out, origin.root)
     assert prepared.problems == []
     assert prepared.manifest is not None
@@ -35,13 +36,18 @@ def test_a_handoff_without_them_is_byte_identical_to_one_with_empty_values(
     assert first.problems == second.problems == []
     assert (none / "run.yaml").read_bytes() == (empty / "run.yaml").read_bytes()
     text = (none / "run.yaml").read_text()
+    assert (
+        'schema_version: "1.0"' in text
+        or "schema_version: '1.0'" in text
+        or "schema_version: 1.0" in text
+    )
     assert "work_source" not in text
     assert "closes" not in text
 
 
 def test_the_source_changes_the_content_hash(origin: Repo, tmp_path: Path) -> None:
     plain, _ = run_init(tmp_path / "plain", origin)
-    sourced, _ = run_init(tmp_path / "sourced", origin, source="paper/main.tex#sec:intro")
+    sourced, _ = run_init(tmp_path / "sourced", origin, source=ISSUE)
     hashes = []
     for path in (plain, sourced):
         index = prepare(path, origin.root).index
@@ -114,3 +120,45 @@ def _base() -> dict[str, object]:
     data = load_yaml(fixture.read_text())
     assert isinstance(data, dict)
     return dict(data)
+
+
+def test_a_paper_section_of_a_file_at_head_is_accepted(origin: Repo, tmp_path: Path) -> None:
+    origin.write("paper/main.tex", "\\section{Intro}\\label{sec:intro}\n")
+    origin.commit("add the paper")
+    out, result = run_init(tmp_path, origin, source="paper/main.tex#sec:intro")
+    assert result.problems == []
+    assert manifest_of(out).work_source == "paper/main.tex#sec:intro"
+
+
+def test_a_paper_file_that_is_not_at_head_is_refused(origin: Repo, tmp_path: Path) -> None:
+    _, result = run_init(tmp_path, origin, source="paper/missing.tex#sec:intro")
+    assert any(
+        "paper/missing.tex, which does not exist at HEAD" in item for item in result.problems
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["/etc/paper.tex#sec:a", "../paper.tex#sec:a", "paper/../x.tex#sec:a", "paper//x.tex#sec:a"],
+)
+def test_a_paper_path_that_leaves_the_repository_or_has_an_empty_segment_is_refused(
+    source: str,
+) -> None:
+    with pytest.raises(ValueError, match="outside the repository or with an empty path segment"):
+        HandoffSpec.model_validate({"brief": "b.md", "tasks": [task()], "source": source})
+
+
+def test_a_hand_edited_closes_is_refused_by_prepare(origin: Repo, tmp_path: Path) -> None:
+    out, result = run_init(tmp_path, origin, closes=[5])
+    assert result.problems == []
+    path = out / "run.yaml"
+    path.write_text(path.read_text().replace("- 5", "- 5\n- 5"))
+    prepared = prepare(out, origin.root)
+    assert not prepared.ready
+    assert any("closes lists an issue twice" in item for item in prepared.problems)
+    path.write_text(
+        path.read_text()
+        .replace("schema_version: '1.2'", "schema_version: '1.0'")
+        .replace('schema_version: "1.2"', 'schema_version: "1.0"')
+    )
+    assert not prepare(out, origin.root).ready

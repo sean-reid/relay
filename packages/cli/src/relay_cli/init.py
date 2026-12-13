@@ -65,6 +65,7 @@ from relay_domain.identifiers import fold, glob_covers, glob_matches, may_write
 from relay_domain.loading import load_yaml
 from relay_domain.manifest import PROJECT_PROFILE, Execution, TaskKind
 from relay_domain.money import format_usd
+from relay_domain.worksource import paper_file
 from relay_store.gitio import GitError, git, text
 
 ACCEPTANCE_FILE = "acceptance.json"
@@ -177,6 +178,12 @@ def _context(repo: Path, spec: HandoffSpec) -> tuple[dict[str, list[dict[str, st
     return entries, problems
 
 
+def _version(spec: HandoffSpec, closed: tuple[int, ...]) -> str:
+    if spec.source or closed:
+        return "1.2"
+    return "1.1" if any(task.refactor for task in spec.tasks) else "1.0"
+
+
 def _manifest(
     spec: HandoffSpec,
     repository: str,
@@ -225,7 +232,7 @@ def _manifest(
         if value is not None
     }
     return {
-        "schema_version": "1.1" if any(task.refactor for task in spec.tasks) else "1.0",
+        "schema_version": _version(spec, closed),
         "project_id": project,
         "source": {"repository": repository, "commit": commit, "target_branch": branch},
         "brief": BRIEF_FILE,
@@ -643,6 +650,9 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
     documents, problems, notes = document_plans(repo, spec)
     result.problems += problems
     result.warnings += notes
+    paper = paper_file(spec.source) if spec.source else None
+    if paper is not None and tracked_file(repo, paper) is None:
+        result.problems.append(f"source names {paper}, which does not exist at HEAD")
     if repository is None:
         closed: tuple[int, ...] = ()
     else:

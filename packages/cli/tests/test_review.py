@@ -561,6 +561,7 @@ def test_the_pull_request_text_is_on_the_screen_as_the_pull_request_will_have_it
 def test_the_source_and_the_closed_issues_are_on_the_screen(repo: Repo, tmp_path: Path) -> None:
     slice_repo(repo)
     out = make(repo, tmp_path)
+    edit_run(out, 'schema_version: "1.0"', 'schema_version: "1.2"')
     edit_run(
         out,
         "brief: brief.md\n",
