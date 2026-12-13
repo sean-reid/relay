@@ -53,7 +53,13 @@ def test_a_split_task_is_accepted_only_with_its_join_and_commit() -> None:
 
 
 def test_a_blocked_task_whose_plan_was_allowed_may_split() -> None:
-    assert move(record(TaskState.BLOCKED), TaskState.SPLITTING).state is TaskState.SPLITTING
+    allowed = record(TaskState.BLOCKED, allowed_plan="api-2")
+    assert move(allowed, TaskState.SPLITTING).state is TaskState.SPLITTING
+
+
+def test_a_bare_blocked_task_may_not_split() -> None:
+    with pytest.raises(IllegalTransitionError):
+        move(record(TaskState.BLOCKED), TaskState.SPLITTING)
 
 
 @pytest.mark.parametrize("state", [TaskState.PENDING, TaskState.READY])

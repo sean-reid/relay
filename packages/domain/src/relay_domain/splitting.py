@@ -195,6 +195,7 @@ def sub_tasks(parent: Task, plan: SplitPlan) -> tuple[Task, ...]:
             depends_on=tuple(names[name] for name in sub.depends_on) or parent.depends_on,
             environment=parent.environment,
             goal=sub.goal,
+            refactor=parent.refactor,
             writable_paths=sub.writable_paths,
             model_budget_usd=share,
             route_policy=parent.route_policy,

@@ -488,3 +488,61 @@ def test_the_report_and_the_history_count_the_sub_tasks_of_an_accepted_plan(
     assert "split into api-reach, api-state, api-join, joined by api-join" in status(report)
     rows = run_rows(store, store, file_evidence(store), run_id) or []
     assert [row.task_id for row in rows] == names
+
+
+def test_a_task_left_splitting_with_a_submitted_plan_judges_it_again(
+    repo: Repo, store: LocalStore, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = planned(approvable)
+    worker = metered(file_evidence(store), script)
+    run_id = submit(repo, store)
+    carry(*seam(store), run_id, worker, clock)
+    answer(store, run_id, clock, RUN_PLAN)
+    with monkeypatch.context() as stopped:
+        stop_at(stopped, "_judge_plan")
+        with pytest.raises(KeyboardInterrupt):
+            carry(*seam(store), run_id, worker, clock)
+    assert states(store, run_id)["api"] is TaskState.SPLITTING
+    assert store.attempts(run_id, "api")[-1].state is AttemptState.SUBMITTED
+    run = carry(*seam(store), run_id, worker, clock)
+    assert run.state is RunState.PUBLISHING
+    assert states(store, run_id)["api-join"] is TaskState.ACCEPTED
+
+
+def test_a_plan_the_owner_allowed_that_became_hard_asks_again_without_the_answer(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    script = planned(approvable)
+    worker = metered(file_evidence(store), script)
+    run_id = submit(repo, store)
+    carry(*seam(store), run_id, worker, clock)
+    planning = store.attempts(run_id, "api")[-1]
+    found = evidence_of(store, run_id, planning)
+    assert found is not None
+    found.update(ledger_nanos=1_990_000_000, ledger_usd="1.99")
+    file_evidence(store).write(run_id, "api", planning.attempt_id, json.dumps(found).encode())
+    answer(store, run_id, clock, RUN_PLAN)
+    run = carry(*seam(store), run_id, worker, clock)
+    assert run.state is RunState.NEEDS_INPUT
+    assert states(store, run_id)["api"] is TaskState.BLOCKED
+    assert not any(name.startswith("api-") for name in states(store, run_id))
+    (question,) = (item for item in store.questions(run_id) if item.pending)
+    assert "too little to share" in question.text
+    assert RUN_PLAN not in question.choices
+    (record,) = (item for item in store.tasks(run_id) if item.task_id == "api")
+    assert record.allowed_plan is None
+
+
+def test_an_escalated_task_that_is_split_shares_what_its_own_rung_left(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    bad = write("src/api.txt", "nothing\n")
+    run_id = submit(repo, store, escalating)
+    script = scripted_tasks(api=(bad, bad, BIG))
+    spends = {"api-3": 1_900_000_000, "api-4": 1_900_000_000}
+    run = carry(*seam(store), run_id, metered(file_evidence(store), script, spends), clock)
+    assert run.state is RunState.PUBLISHING
+    manifest = store.manifest(store.run(run_id).input_revision)
+    plan = plans_of(manifest, store, run_id)["api"]
+    assert plan.budget_usd == Decimal("1.975")
+    assert {attempt.rung for attempt in store.attempts(run_id, "api")} == {0, 1}

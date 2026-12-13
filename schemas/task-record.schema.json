@@ -291,6 +291,18 @@
       "default": null,
       "title": "Accepted Commit"
     },
+    "allowed_plan": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Allowed Plan"
+    },
     "attempts": {
       "default": 0,
       "minimum": 0,

@@ -221,3 +221,10 @@ def test_a_share_under_the_first_request_of_the_route_is_refused() -> None:
     assert found is not None
     assert "would get 0.33, under the 0.35" in found
     assert budget_problem(Decimal("1.50"), plan(), 350_000_000) is None
+
+
+def test_the_sub_tasks_of_a_refactor_are_refactors() -> None:
+    parent = PARENT.model_copy(update={"refactor": True})
+    pieces = sub_tasks(parent, plan(budget_usd="1.50"))
+    assert all(item.refactor for item in pieces)
+    assert not any(item.refactor for item in sub_tasks(PARENT, plan(budget_usd="1.50")))

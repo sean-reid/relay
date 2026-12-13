@@ -10,7 +10,7 @@ from relay_controller.environments import note_of
 from relay_controller.notices import Notice
 from relay_controller.questioning import Questioning
 from relay_controller.questions import STOP_NOTE, controller_question
-from relay_controller.session import HOLDER, Session
+from relay_controller.session import HOLDER
 from relay_controller.worker import Assignment, Planner
 from relay_domain.catalog import load_catalog
 from relay_domain.funding import first_request_nanos
@@ -175,7 +175,7 @@ class Splitting(Questioning):
                     )
                 ]
             )
-        Session._block(self, record, detail)
+        self._move(record, TaskState.BLOCKED, detail, blocker=detail, allowed_plan=None)
 
     def _run_plan(self, task: Task, attempt: AttemptRecord, plan: SplitPlan) -> None:
         self._create_sub_tasks(task, plan)
@@ -186,10 +186,13 @@ class Splitting(Questioning):
         self.notifier.notify(Notice(self.run_id, task.id, notice, 1, self.clock()))
 
     def _left(self, task: Task) -> Decimal | None:
-        """What the task's budget has left after every attempt it made, settled and held funds
-        together; None when an attempt's cost cannot be read."""
+        """What the task's own budget has left after the attempts it made on its own rung, settled
+        and held funds together; escalated attempts draw on the pool. None when an attempt's cost
+        cannot be read."""
         spent = 0
         for attempt in self.records.attempts(self.run_id, task.id):
+            if attempt.rung:
+                continue
             used = self.tally.spent(attempt)
             if used is None:
                 return None
@@ -230,7 +233,10 @@ class Splitting(Questioning):
             if self._plan_allowed(last):
                 self.tally.asked()
                 record = self._move(
-                    self._tasks()[task_id], TaskState.SPLITTING, "the owner allowed the plan"
+                    self._tasks()[task_id],
+                    TaskState.SPLITTING,
+                    "the owner allowed the plan",
+                    allowed_plan=last.attempt_id,
                 )
                 self._judge_plan(record, self._task(task_id), last, last.plan, approved=True)
             else:
