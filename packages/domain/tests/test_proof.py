@@ -243,3 +243,25 @@ def test_errored_runs_are_counted_apart() -> None:
     data["tasks"][0]["checks"] = [check(rejects={"rejected": 5, "errored": 3, "total": 9})]
     with pytest.raises(ValidationError, match="add up"):
         ProofDocument.model_validate(data)
+
+
+def test_fakes_that_did_not_run_are_counted_in_the_plan_and_shown_apart() -> None:
+    data = document(schema_version="3.2")
+    data["tasks"][0]["checks"] = [
+        check(rejects={"rejected": 1, "not_run": 8, "total": 9, "accepted": []})
+    ]
+    found = ProofDocument.model_validate(data).tasks[0].checks[0].rejects
+    assert found is not None
+    assert found.summary == "rejects 1/1, 8 not run"
+    data["tasks"][0]["checks"] = [check(rejects={"rejected": 1, "not_run": 7, "total": 9})]
+    with pytest.raises(ValidationError, match="add up"):
+        ProofDocument.model_validate(data)
+
+
+def test_a_fakes_note_on_a_task_needs_the_newest_schema() -> None:
+    data = document()
+    data["tasks"][0]["fakes"] = "fakes skipped: no file to rewrite"
+    with pytest.raises(ValidationError, match=r"need schema 3\.2"):
+        ProofDocument.model_validate(data)
+    data["schema_version"] = "3.2"
+    assert ProofDocument.model_validate(data).tasks[0].fakes is not None

@@ -83,20 +83,25 @@ class Rejects(Contract):
     rejected: int = Field(ge=0, le=MAX_FAKES)
     total: int = Field(ge=1, le=MAX_FAKES)
     errored: int = Field(default=0, ge=0, le=MAX_FAKES)
+    not_run: int = Field(default=0, ge=0, le=MAX_FAKES)
     accepted: tuple[Annotated[str, StringConstraints(max_length=80)], ...] = Field(
         default=(), max_length=MAX_FAKES
     )
 
     @model_validator(mode="after")
     def _agree(self) -> Self:
-        if self.rejected + self.errored + len(self.accepted) != self.total:
-            raise ValueError("rejected, errored and accepted do not add up to the fakes tried")
+        counted = self.rejected + self.errored + self.not_run + len(self.accepted)
+        if counted != self.total:
+            raise ValueError(
+                "rejected, errored, not run and accepted do not add up to the fakes planned"
+            )
         return self
 
     @property
     def summary(self) -> str:
         errored = f", {self.errored} errored" if self.errored else ""
-        return f"rejects {self.rejected}/{self.total}{errored}"
+        not_run = f", {self.not_run} not run" if self.not_run else ""
+        return f"rejects {self.rejected}/{self.total - self.not_run}{errored}{not_run}"
 
 
 def _accepts_a_fake(rejects: Rejects | None) -> bool:
@@ -175,6 +180,7 @@ class ProofTask(Contract):
     strength: Strength
     strength_reason: Text
     checks: tuple[ProofCheck, ...] = Field(min_length=1, max_length=MAX_CHECKS_PER_TASK)
+    fakes: Text | None = None
 
     @model_validator(mode="after")
     def _agree(self) -> Self:
@@ -212,10 +218,11 @@ class ProofDocument(Contract):
             raise ValueError(
                 f"a caution on a check that does not fail needs schema {PROOF_CAUTION_VERSION}"
             )
-        if self.schema_version != PROOF_FAKES_VERSION and any(
-            check.rejects is not None for check in checks
+        if self.schema_version != PROOF_FAKES_VERSION and (
+            any(check.rejects is not None for check in checks)
+            or any(task.fakes is not None for task in self.tasks)
         ):
-            raise ValueError(f"a check's rejects need schema {PROOF_FAKES_VERSION}")
+            raise ValueError(f"rejects and fakes notes need schema {PROOF_FAKES_VERSION}")
         ids = [task.id for task in self.tasks]
         if len(set(ids)) != len(ids):
             raise ValueError("the proof lists a task twice")
@@ -254,6 +261,7 @@ class ScopedTask(Contract):
     strength: Strength
     strength_reason: Text
     checks: tuple[ScopedCheck, ...] = Field(min_length=1, max_length=MAX_CHECKS_PER_TASK)
+    fakes: Text | None = None
 
     @model_validator(mode="after")
     def _agree(self) -> Self:
@@ -289,10 +297,11 @@ class ScopingRecord(Contract):
             raise ValueError(
                 f"a caution on a check that does not fail needs schema {SCOPING_CAUTION_VERSION}"
             )
-        if self.schema_version != SCOPING_FAKES_VERSION and any(
-            check.rejects is not None for check in checks
+        if self.schema_version != SCOPING_FAKES_VERSION and (
+            any(check.rejects is not None for check in checks)
+            or any(task.fakes is not None for task in self.tasks)
         ):
-            raise ValueError(f"a check's rejects need schema {SCOPING_FAKES_VERSION}")
+            raise ValueError(f"rejects and fakes notes need schema {SCOPING_FAKES_VERSION}")
         ids = [task.id for task in self.tasks]
         if len(set(ids)) != len(ids):
             raise ValueError("the record lists a task twice")
