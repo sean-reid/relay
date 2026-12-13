@@ -98,13 +98,13 @@ def test_notes_are_added_listed_edited_and_dropped(where: Where) -> None:
 
 
 def test_a_narrow_note_and_json_output(where: Where) -> None:
-    assert where.run(REPO, "add", "--narrow", "src/billing/").exit_code == 0
+    assert where.run(REPO, "add", "--narrow", "src/billing/**").exit_code == 0
     shown = json.loads(where.run(REPO, "--json").output)
     assert (shown["repository"], shown["version"]) == (REPO, 1)
-    assert [(n["kind"], n["text"]) for n in shown["notes"]] == [("narrow", "src/billing/")]
-    refused = where.run(REPO, "add", "--narrow", "keep", "out")
+    assert [(n["kind"], n["text"]) for n in shown["notes"]] == [("narrow", "src/billing/**")]
+    refused = where.run(REPO, "add", "--narrow", "!src")
     assert refused.exit_code == 1
-    assert "one repository-relative path" in refused.output
+    assert "repository-relative" in refused.output
 
 
 def test_a_proposed_note_waits_to_be_accepted(where: Where) -> None:

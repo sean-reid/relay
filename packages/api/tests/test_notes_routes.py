@@ -101,10 +101,10 @@ def test_an_added_note_is_active_and_owner_made_and_is_what_the_store_holds(
 def test_a_narrow_note_names_a_path_and_stays_out_of_the_brief(
     served: Served, idp: FakeIdp
 ) -> None:
-    made = send(served, idp, "POST", json={"text": "src/billing/", "kind": "narrow"})
+    made = send(served, idp, "POST", json={"text": "src/billing/**", "kind": "narrow"})
     assert made.status_code == 201, made.text
     assert made.json()["brief_chars"] == 0
-    refused = send(served, idp, "POST", json={"text": "keep out of billing", "kind": "narrow"})
+    refused = send(served, idp, "POST", json={"text": "!src/billing", "kind": "narrow"})
     assert code(refused, 422) == "note_not_a_path"
 
 

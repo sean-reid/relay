@@ -11,19 +11,20 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
 from relay_domain.base import Contract
 from relay_domain.credentials import credential_start
 from relay_domain.events import Actor, UtcDatetime
-from relay_domain.identifiers import Repository, RunId
+from relay_domain.identifiers import RelativeGlob, Repository, RunId
 
 MAX_ACTIVE = 50
 MAX_BRIEF_CHARS = 2000
 MAX_TEXT = 300
 MAX_STORED = 200
 _ID = re.compile(r"n-[0-9a-f]{8}")
-_PATH = re.compile(r"[\w.@+-]+(?:/[\w.@+*-]+)*/?")
+_GLOB = TypeAdapter(RelativeGlob)
+WILDCARDS = "*?"
 
 
 class NoteKind(StrEnum):
@@ -47,6 +48,20 @@ class NoteOrigin(Contract):
     run_id: RunId | None = None
 
 
+def narrow_problem(text: str) -> str | None:
+    """Why `text` is not a protected path a narrow note can hold, or None. A pattern is a
+    repository-relative glob whose first segment is named, with no negation."""
+    try:
+        _GLOB.validate_python(text)
+    except ValidationError as error:
+        return error.errors()[0]["msg"].removeprefix("Value error, ")
+    if text.startswith("!") or "!" in text:
+        return "a pattern does not negate"
+    if any(char in text.split("/")[0] for char in WILDCARDS):
+        return "the first segment names a directory or file"
+    return None
+
+
 class Note(Contract):
     id: str = Field(pattern=_ID.pattern)
     text: str = Field(min_length=1, max_length=MAX_TEXT)
@@ -56,6 +71,12 @@ class Note(Contract):
     created_at: UtcDatetime
     updated_at: UtcDatetime
     accepted_by: Actor | None = None
+
+    @model_validator(mode="after")
+    def _narrow_is_a_path(self) -> "Note":
+        if self.kind is NoteKind.NARROW and (problem := narrow_problem(self.text)) is not None:
+            raise ValueError(f"a narrow note holds a protected path: {problem}")
+        return self
 
 
 class RepoNotes(Contract):
@@ -78,6 +99,10 @@ class NoteRefusedError(ValueError):
 def repository_key(repository: str) -> str:
     """The name notes are kept under: GitHub treats owner and name without regard to case."""
     return repository.casefold()
+
+
+def new_id() -> str:
+    return f"n-{secrets.token_hex(4)}"
 
 
 def empty(repository: str) -> RepoNotes:
@@ -115,16 +140,12 @@ def check_text(text: str, kind: NoteKind) -> str:
             f"The text has something that looks like a credential, starting {found!r}. "
             "Notes never hold secrets, so say where to find it instead.",
         )
-    if kind is NoteKind.NARROW and not _protected_path(cleaned):
+    if kind is NoteKind.NARROW and narrow_problem(cleaned) is not None:
         raise NoteRefusedError(
             "note_not_a_path",
-            "A narrow note is one repository-relative path or pattern (for example src/billing/).",
+            f"A narrow note is a repository-relative path or pattern such as src/billing/**: {narrow_problem(cleaned)}.",
         )
     return cleaned
-
-
-def _protected_path(text: str) -> bool:
-    return _PATH.fullmatch(text) is not None and ".." not in text.split("/")
 
 
 def _find(held: RepoNotes, note_id: str) -> Note:
@@ -171,12 +192,21 @@ def add(
     origin: NoteOrigin,
     now: datetime,
     accepted_by: Actor | None = None,
+    note_id: str | None = None,
 ) -> tuple[RepoNotes, Note]:
-    """`held` with one more note, and that note. An active note is accepted by `accepted_by`."""
+    """`held` with one more note, and that note. An active note is accepted by `accepted_by`.
+
+    A caller that may be run again on a newer record passes the same `note_id` each time, and a
+    note with that id already held is returned as it is.
+    """
+    if note_id is not None:
+        for held_note in held.notes:
+            if held_note.id == note_id:
+                return held, held_note
     if status is NoteStatus.ACTIVE and accepted_by is None:
         raise NoteRefusedError("not_accepted", "An active note needs someone who accepted it.")
     note = Note(
-        id=f"n-{secrets.token_hex(4)}",
+        id=note_id or new_id(),
         text=check_text(text, kind),
         kind=kind,
         status=status,

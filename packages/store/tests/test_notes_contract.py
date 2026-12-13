@@ -1,12 +1,22 @@
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
+from botocore.exceptions import EndpointConnectionError
 
 from relay_domain import notes as rules
 from relay_domain.events import Actor, ActorKind
-from relay_domain.notes import NoteKind, NoteOrigin, NoteRefusedError, NoteStatus, OriginKind
+from relay_domain.notes import (
+    NoteKind,
+    NoteOrigin,
+    NoteRefusedError,
+    NoteStatus,
+    OriginKind,
+    RepoNotes,
+)
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_notes import DynamoNotes
 from relay_store.errors import DamagedNotesError
@@ -137,3 +147,113 @@ def test_a_record_of_another_repository_is_damaged(
     damage(records, REPO, stored)
     with pytest.raises(DamagedNotesError):
         notes.read(REPO)
+
+
+def test_a_stored_narrow_note_that_is_not_a_path_makes_the_record_damaged(
+    notes: NoteRecords, records: Records
+) -> None:
+    notes.change(
+        REPO,
+        lambda held: rules.add(
+            held,
+            "src/billing/**",
+            NoteKind.NARROW,
+            NoteStatus.ACTIVE,
+            NoteOrigin(kind=OriginKind.OWNER),
+            NOW,
+            OWNER,
+        ),
+    )
+    damage(records, REPO, notes.read(REPO).model_dump_json().replace("src/billing/**", "src/./x"))
+    with pytest.raises(DamagedNotesError):
+        notes.read(REPO)
+    with pytest.raises(DamagedNotesError):
+        add(notes, "second")
+
+
+def test_an_add_run_again_on_a_newer_record_lands_once(notes: NoteRecords) -> None:
+    note_id = rules.new_id()
+
+    def put_once(held: RepoNotes) -> tuple[RepoNotes, rules.Note]:
+        return rules.add(
+            held,
+            "one",
+            NoteKind.INFORM,
+            NoteStatus.ACTIVE,
+            NoteOrigin(kind=OriginKind.OWNER),
+            NOW,
+            OWNER,
+            note_id,
+        )
+
+    first = notes.change(REPO, put_once)[1]
+    again = notes.change(REPO, put_once)[1]
+    assert again == first
+    assert [note.id for note in notes.read(REPO).notes] == [note_id]
+    assert notes.read(REPO).version == 1
+
+
+def test_a_version_attribute_that_differs_from_the_record_is_damaged(
+    notes: NoteRecords, records: Records
+) -> None:
+    add(notes, "kept")
+    if isinstance(records, LocalStore):
+        pytest.skip("the file store has no separate version")
+    assert isinstance(records, DynamoRecords)
+    item = records._get(f"REPO#{REPO}", "NOTES", 1e12)
+    assert item is not None
+    item["version"] = {"N": "7"}
+    records.client.put_item(TableName=records.table_name, Item=item)
+    with pytest.raises(DamagedNotesError):
+        notes.read(REPO)
+
+
+class LostReply:
+    """A client whose first transaction lands, is overwritten by a rival, and then reports no reply."""
+
+    def __init__(self, client: Any, rival: Callable[[], None]) -> None:
+        self._client = client
+        self._rival = rival
+        self.lost = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+    def transact_write_items(self, **arguments: Any) -> Any:
+        sent = self._client.transact_write_items(**arguments)
+        if not self.lost:
+            self.lost = True
+            self._rival()
+            raise EndpointConnectionError(endpoint_url="http://dynamodb")
+        return sent
+
+
+def test_a_write_that_landed_and_was_overwritten_before_the_reply_is_not_added_twice(
+    dynamo: DynamoRecords,
+) -> None:
+    rival = DynamoNotes(dynamo)
+
+    def rival_adds() -> None:
+        add(rival, "rival")
+
+    flaky = LostReply(dynamo.client, rival_adds)
+    mine = DynamoNotes(DynamoRecords(dynamo.table_name, cast(Any, flaky)))
+    note_id = rules.new_id()
+    changed, note = mine.change(
+        REPO,
+        lambda held: rules.add(
+            held,
+            "mine",
+            NoteKind.INFORM,
+            NoteStatus.ACTIVE,
+            NoteOrigin(kind=OriginKind.OWNER),
+            NOW,
+            OWNER,
+            note_id,
+        ),
+    )
+    assert flaky.lost
+    stored = rival.read(REPO)
+    assert sorted(item.text for item in stored.notes) == ["mine", "rival"]
+    assert note.id == note_id
+    assert changed.version == stored.version

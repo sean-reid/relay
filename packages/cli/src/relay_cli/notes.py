@@ -105,6 +105,7 @@ def _local(
         return notes.read(repository)
     now = datetime.now(UTC)
     actor = Actor(kind=ActorKind.OWNER, id=getpass.getuser())
+    note_id_new = rules.new_id()
     edits: dict[str, Callable[[RepoNotes], tuple[RepoNotes, Note]]] = {
         "add": lambda held: rules.add(
             held,
@@ -114,6 +115,7 @@ def _local(
             NoteOrigin(kind=OriginKind.OWNER),
             now,
             actor,
+            note_id_new,
         ),
         "edit": lambda held: rules.edit(held, note_id, text, now),
         "accept": lambda held: rules.accept(held, note_id, actor, now),

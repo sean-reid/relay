@@ -125,9 +125,22 @@ def test_text_that_looks_like_a_credential_is_refused_and_says_where(text: str) 
 
 def test_a_narrow_note_is_one_relative_path_or_pattern() -> None:
     held = rules.empty("octo-org/example")
-    assert put(held, "src/billing/", NoteKind.NARROW).notes[0].kind is NoteKind.NARROW
+    assert put(held, "src/billing/**", NoteKind.NARROW).notes[0].kind is NoteKind.NARROW
     assert put(held, "migrations/*.sql", NoteKind.NARROW).version == 1
-    for text in ("/etc/passwd", "../outside", "src/../x", "keep out of billing", "a b/c"):
+    for text in (
+        "/etc/passwd",
+        "../outside",
+        "src/../x",
+        ".",
+        "src/./x",
+        ".git",
+        "src/.git/hooks",
+        "!src/**",
+        "*/x",
+        "**",
+        "src/[ab]",
+        "src/billing/",
+    ):
         with pytest.raises(NoteRefusedError) as error:
             put(held, text, NoteKind.NARROW)
         assert refusal(error) == "note_not_a_path"
@@ -164,7 +177,7 @@ def test_a_protected_path_does_not_count_against_the_brief() -> None:
     held = rules.empty("octo-org/example")
     for _ in range(6):
         held = put(held, "x" * 300)
-    assert len(put(held, "src/billing/", NoteKind.NARROW).notes) == 7
+    assert len(put(held, "src/billing/**", NoteKind.NARROW).notes) == 7
 
 
 def test_an_edit_that_would_pass_the_brief_cap_is_refused_and_shortening_is_not() -> None:
@@ -193,3 +206,12 @@ def test_a_repository_holds_at_most_two_hundred_notes_proposed_ones_included() -
     with pytest.raises(NoteRefusedError) as error:
         put(held, "one more", status=NoteStatus.PROPOSED, origin=FROM_RUN)
     assert refusal(error) == "too_many_notes"
+
+
+def test_a_stored_narrow_note_that_breaks_the_path_rules_does_not_load() -> None:
+    held = put(rules.empty("octo-org/example"), "src/billing/**", NoteKind.NARROW)
+    stored = held.model_dump_json()
+    assert RepoNotes.model_validate_json(stored) == held
+    for bad in ("src/./x", ".git", "!src", "*/x", "../x"):
+        with pytest.raises(ValueError, match="protected path"):
+            RepoNotes.model_validate_json(stored.replace("src/billing/**", bad))

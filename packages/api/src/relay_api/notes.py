@@ -76,6 +76,7 @@ def read(owner: str, name: str, stores: Stores, caller: Owner) -> dict[str, Any]
 @router.post("/repos/{owner}/{name}/notes")
 def add(owner: str, name: str, body: NewNote, stores: Stores, caller: Owner) -> JSONResponse:
     actor = Actor(kind=ActorKind.OWNER, id=caller.subject)
+    note_id = rules.new_id()
     return _change(
         stores,
         _name(owner, name),
@@ -87,6 +88,7 @@ def add(owner: str, name: str, body: NewNote, stores: Stores, caller: Owner) -> 
             NoteOrigin(kind=OriginKind.OWNER),
             datetime.now(UTC),
             actor,
+            note_id,
         ),
         201,
     )

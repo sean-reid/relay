@@ -73,11 +73,11 @@ class DynamoNotes:
 
 def _record(item: Item, repository: str) -> RepoNotes:
     try:
-        int(item["version"]["N"])
+        stamped = int(item["version"]["N"])
         record = RepoNotes.model_validate_json(item["record"]["S"])
     except (KeyError, ValueError, TypeError):
         raise _damaged(repository) from None
-    if record.repository != repository_key(repository):
+    if record.repository != repository_key(repository) or record.version != stamped:
         raise _damaged(repository)
     return record
 
