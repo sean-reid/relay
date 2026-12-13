@@ -11,9 +11,11 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_controller.channels import (
+    ANSWER_KEY_VARIABLE,
     DASHBOARD_VARIABLE,
     TIMEOUT_SECONDS,
     ChannelError,
+    checked_key,
     notice_of,
     refusal_of,
 )
@@ -42,7 +44,7 @@ class SnsChannel:
     """Tells the owner's phone by publishing a notice to the owner topic, once per `send`.
 
     `topic_arn` is the topic's. `dashboard` is the address links point at; without it a message
-    goes without one. The outcomes are `PushoverChannel`'s: a notice outside the limits, or a
+    goes without one. `answer_key` signs the links of questions a notice may answer. The outcomes are `PushoverChannel`'s: a notice outside the limits, or a
     request the topic will always refuse is permanent; everything else, a denied caller included,
     may pass.
     """
@@ -52,6 +54,7 @@ class SnsChannel:
         topic_arn: str,
         *,
         dashboard: str | None = None,
+        answer_key: str | None = None,
         client: Any = None,
         timeout: float = TIMEOUT_SECONDS,
     ) -> None:
@@ -62,6 +65,7 @@ class SnsChannel:
             join_link(dashboard, "/")
         self._topic = topic_arn
         self._dashboard = dashboard
+        self._answer_key = checked_key(answer_key)
         self._timeout = timeout
         self._client = client or boto3.client(
             "sns",
@@ -79,7 +83,7 @@ class SnsChannel:
         return "SnsChannel()"
 
     def send(self, message: Message) -> None:
-        notice = notice_of(message, self._dashboard)
+        notice = notice_of(message, self._dashboard, self._answer_key)
         failure = refusal_of(lambda: contract.check_publishable(notice))
         if failure is not None:
             raise failure
@@ -134,8 +138,14 @@ def sns_from_environment(env: Mapping[str, str]) -> SnsChannel | None:
     """The topic channel `env` configures, or None when `RELAY_NOTICE_TOPIC_ARN` is not set.
 
     `RELAY_DASHBOARD_URL`, when set, is the address links point at; a bad one raises `ValueError`.
+    `RELAY_ANSWER_LINK_KEY`, when set, signs the links of questions that may be answered from the
+    notice.
     """
     topic = env.get(TOPIC_VARIABLE, "").strip()
     if not topic:
         return None
-    return SnsChannel(topic, dashboard=env.get(DASHBOARD_VARIABLE) or None)
+    return SnsChannel(
+        topic,
+        dashboard=env.get(DASHBOARD_VARIABLE) or None,
+        answer_key=env.get(ANSWER_KEY_VARIABLE, "").strip() or None,
+    )

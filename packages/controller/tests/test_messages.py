@@ -448,6 +448,7 @@ def test_compose_takes_no_free_text_parameter() -> None:
         "month": date | None,
         "at": datetime,
         "urgent": bool | None,
+        "answer_version": int | None,
         "return": messages.Message,
     }
     assert hints == allowed

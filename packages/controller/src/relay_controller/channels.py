@@ -10,12 +10,14 @@ import httpx2
 
 from relay_controller.messages import Message, join_link
 from relay_domain import pushover
+from relay_domain.answer_link import LIFETIME, MIN_KEY_BYTES, Claims, link_path
 from relay_domain.pushover import MAX_REPLY, Notice, UndeliveredError
 from relay_domain.pushover import PUSHOVER as PUSHOVER
 
 TOKEN_VARIABLE = "PUSHOVER_API_TOKEN"
 USER_VARIABLE = "PUSHOVER_USER_KEY"
 DASHBOARD_VARIABLE = "RELAY_DASHBOARD_URL"
+ANSWER_KEY_VARIABLE = "RELAY_ANSWER_LINK_KEY"
 TIMEOUT_SECONDS = 5.0
 REFUSED = "ChannelRefused"
 FAILED = "ChannelError"
@@ -104,12 +106,14 @@ class PushoverChannel:
         *,
         base_url: str = PUSHOVER,
         dashboard: str | None = None,
+        answer_key: str | None = None,
         post: Post = _post,
         timeout: float = TIMEOUT_SECONDS,
     ) -> None:
         self._url = pushover.messages_url(base_url)
         if dashboard is not None:
             join_link(dashboard, "/")
+        self._answer_key = checked_key(answer_key)
         self._token = token
         self._user = user
         self._dashboard = dashboard
@@ -153,18 +157,40 @@ class PushoverChannel:
         return result
 
     def _form(self, message: Message) -> dict[str, str]:
-        notice = notice_of(message, self._dashboard)
+        notice = notice_of(message, self._dashboard, self._answer_key)
         failure = refusal_of(lambda: pushover.check_limits(notice))
         if failure is not None:
             raise failure
         return pushover.form(self._token, self._user, notice)
 
 
-def notice_of(message: Message, dashboard: str | None) -> Notice:
-    """`message` as the phone gets it; its link, a path, is opened on `dashboard` when there is one."""
+def checked_key(key: str | None) -> bytes | None:
+    """The signing key as bytes, None for no key. A key too short to sign with raises `ValueError`."""
+    if not key:
+        return None
+    if len(key.encode()) < MIN_KEY_BYTES:
+        raise ValueError(f"{ANSWER_KEY_VARIABLE} is at least {MIN_KEY_BYTES} bytes")
+    return key.encode()
+
+
+def notice_of(message: Message, dashboard: str | None, answer_key: bytes | None = None) -> Notice:
+    """`message` as the phone gets it; its link, a path, is opened on `dashboard` when there is one.
+
+    A message that may answer its question, given a key, links to the page that answers it for
+    `LIFETIME` after the message was made.
+    """
     link = None
     if message.link is not None and dashboard is not None:
-        link = join_link(dashboard, message.link)
+        path = message.link
+        if message.answerable is not None and answer_key is not None:
+            claims = Claims(
+                message.answerable.run_id,
+                message.answerable.question_id,
+                message.answerable.version,
+                message.at + LIFETIME,
+            )
+            path = link_path(answer_key, claims)
+        link = join_link(dashboard, path)
     return Notice(message.title, message.body, message.urgent, link)
 
 
@@ -194,10 +220,16 @@ def pushover_from_environment(env: Mapping[str, str]) -> PushoverChannel | None:
     """The Pushover channel `env` configures, or None when the token or the user key is missing.
 
     `RELAY_DASHBOARD_URL`, when set, is the address links point at; one that is not https, or
-    http on this machine, raises `ValueError`.
+    http on this machine, raises `ValueError`. `RELAY_ANSWER_LINK_KEY`, when set, signs the links
+    of questions that may be answered from the notice.
     """
     token = env.get(TOKEN_VARIABLE, "").strip()
     user = env.get(USER_VARIABLE, "").strip()
     if not token or not user:
         return None
-    return PushoverChannel(token, user, dashboard=env.get(DASHBOARD_VARIABLE) or None)
+    return PushoverChannel(
+        token,
+        user,
+        dashboard=env.get(DASHBOARD_VARIABLE) or None,
+        answer_key=env.get(ANSWER_KEY_VARIABLE, "").strip() or None,
+    )

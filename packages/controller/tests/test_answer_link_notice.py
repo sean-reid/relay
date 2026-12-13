@@ -1,0 +1,166 @@
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from urllib.parse import urlsplit
+
+import httpx2
+import pytest
+
+from relay_controller import detecting
+from relay_controller.channels import PushoverChannel, notice_of, pushover_from_environment
+from relay_controller.messages import Ident, Kind, Message, compose, question_key
+from relay_controller.sns_channel import SnsChannel
+from relay_domain import notice as contract
+from relay_domain.answer_link import Claims, verify
+from relay_domain.questions import Asker, Question, QuestionKind
+from relay_domain.runs import RunRecord
+from relay_domain.states import RunState
+
+DASHBOARD = "https://dash.example.net"
+KEY = "answer-link-key-for-tests-0123456789abcdef"
+RUN_ID = "0194f5a0-0000-7000-8000-000000000001"
+PROJECT = "finite-model"
+CUTOVER = datetime(2026, 11, 25, 13, 0, tzinfo=UTC)
+ASKED = CUTOVER + timedelta(minutes=5)
+
+
+def run(state: RunState) -> RunRecord:
+    return RunRecord(
+        schema_version="1.0",
+        run_id=RUN_ID,
+        idempotency_key="key",
+        project_id=PROJECT,
+        repository="OWNER/REPO",
+        source_commit="a" * 40,
+        target_branch="main",
+        input_revision="b" * 64,
+        manifest_sha256="c" * 64,
+        budget_total_usd=Decimal("5"),
+        state=state,
+        version=4,
+        submitted_at=CUTOVER - timedelta(hours=1),
+        updated_at=ASKED,
+        deadline_at=ASKED + timedelta(hours=2),
+    )
+
+
+def question(position: int, at: datetime) -> Question:
+    return Question(
+        schema_version="1.0",
+        question_id=f"api-1-{position}",
+        run_id=RUN_ID,
+        task_id="api",
+        attempt_id="api-1",
+        kind=QuestionKind.OTHER,
+        text="which one",
+        asked_by=Asker.WORKER,
+        asked_at=at,
+    )
+
+
+def first_message(
+    kind: QuestionKind = QuestionKind.CONFLICT, choices: tuple[str, ...] = ("A", "B")
+) -> Message:
+    asked = question(1, ASKED).model_copy(update={"kind": kind, "choices": choices})
+    (found,) = detecting.questions(run(RunState.NEEDS_INPUT), PROJECT, [asked], CUTOVER)
+    return found
+
+
+def token_of(link: str | None) -> str:
+    assert link is not None
+    parts = urlsplit(link)
+    assert parts.netloc == "dash.example.net"
+    assert parts.path.startswith("/a/")
+    return parts.path.removeprefix("/a/")
+
+
+def test_a_question_notice_links_to_the_page_that_answers_it() -> None:
+    message = first_message()
+    link = notice_of(message, DASHBOARD, KEY.encode()).link
+    claims = verify(KEY.encode(), token_of(link), ASKED)
+    assert claims == Claims(RUN_ID, "api-1-1", 0, ASKED + timedelta(hours=24))
+
+
+def test_the_notice_text_is_the_same_with_and_without_the_key() -> None:
+    message = first_message()
+    signed, plain = notice_of(message, DASHBOARD, KEY.encode()), notice_of(message, DASHBOARD)
+    assert (signed.title, signed.body) == (plain.title, plain.body)
+    assert KEY not in repr(signed)
+    assert plain.link == f"{DASHBOARD}/questions#question-{RUN_ID}-api-1-1"
+
+
+def test_a_budget_question_or_one_without_choices_links_to_the_dashboard() -> None:
+    for message in (first_message(QuestionKind.BUDGET), first_message(choices=())):
+        assert message.answerable is None
+        link = notice_of(message, DASHBOARD, KEY.encode()).link
+        assert link == f"{DASHBOARD}/questions#question-{RUN_ID}-api-1-1"
+
+
+def test_the_link_expires_a_day_after_the_question_was_asked_however_late_it_is_sent() -> None:
+    link = notice_of(first_message(), DASHBOARD, KEY.encode()).link
+    token = token_of(link)
+    assert verify(KEY.encode(), token, ASKED + timedelta(hours=23)).version == 0
+    with pytest.raises(Exception, match="expired"):
+        verify(KEY.encode(), token, ASKED + timedelta(hours=24))
+
+
+def test_the_same_message_makes_the_same_link_every_time() -> None:
+    message = first_message()
+    assert notice_of(message, DASHBOARD, KEY.encode()) == notice_of(
+        message, DASHBOARD, KEY.encode()
+    )
+
+
+def test_an_answer_version_is_not_negative() -> None:
+    with pytest.raises(ValueError, match="answer version"):
+        compose(
+            Kind.QUESTION,
+            question_key(Ident(RUN_ID), Ident("api-1")),
+            project=Ident(PROJECT),
+            run_id=Ident(RUN_ID),
+            question_id=Ident("api-1-1"),
+            count=1,
+            at=ASKED,
+            answer_version=-1,
+        )
+
+
+def test_the_link_fits_pushover_and_the_topic_notice() -> None:
+    link = notice_of(first_message(), DASHBOARD, KEY.encode()).link
+    assert link is not None
+    assert len(link) < 512
+
+
+def test_both_channels_carry_the_key_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[dict[str, str]] = []
+
+    def post(url: str, data: dict[str, str], timeout: float, stop: object) -> object:
+        sent.append(data)
+        return httpx2.Response(200, json={"status": 1})
+
+    env = {
+        "PUSHOVER_API_TOKEN": "t",
+        "PUSHOVER_USER_KEY": "u",
+        "RELAY_DASHBOARD_URL": DASHBOARD,
+        "RELAY_ANSWER_LINK_KEY": KEY,
+    }
+    channel = pushover_from_environment(env)
+    assert isinstance(channel, PushoverChannel)
+    channel._post = post  # type: ignore[assignment]
+    channel.send(first_message())
+    assert verify(KEY.encode(), token_of(sent[0]["url"]), ASKED).run_id == RUN_ID
+    assert KEY not in "".join(sent[0].values())
+
+
+def test_a_key_too_short_to_sign_with_is_refused() -> None:
+    with pytest.raises(ValueError, match="32 bytes"):
+        SnsChannel(
+            "arn:aws:sns:eu-west-2:123456789012:owner", dashboard=DASHBOARD, answer_key="short"
+        )
+    with pytest.raises(ValueError, match="32 bytes"):
+        PushoverChannel("t", "u", dashboard=DASHBOARD, answer_key="short")
+
+
+def test_the_topic_message_attribute_holds_the_signed_link() -> None:
+    notice = notice_of(first_message(), DASHBOARD, KEY.encode())
+    link = notice.link
+    assert contract.attributes(notice)[contract.LINK]["StringValue"] == link

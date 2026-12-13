@@ -31,7 +31,7 @@ from relay_controller.messages import (
     task_key,
 )
 from relay_domain.publishing import PublishRequest, opened_late
-from relay_domain.questions import Question
+from relay_domain.questions import Question, QuestionKind
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
 from relay_domain.tasks import TaskRecord
@@ -97,6 +97,9 @@ def _question(run: RunRecord, project: str, attempt: str, first: Question, count
         question_id=Ident(first.question_id),
         count=count,
         at=first.asked_at,
+        answer_version=None
+        if first.kind is QuestionKind.BUDGET or not first.choices
+        else first.version,
     )
 
 
