@@ -487,10 +487,15 @@ def _acceptance(
             item["covers"] = list(check.covers)
         checks.append(item)
     for task in spec.tasks:
+        derived: list[dict[str, Any]] = []
         if task.id in statements:
-            checks += proof_checks(task, statements[task.id], upstream.get(task.id))
+            derived += proof_checks(task, statements[task.id], upstream.get(task.id))
         if task.id in documents:
-            checks += document_checks(task, documents[task.id])
+            derived += document_checks(task, documents[task.id])
+        if task.covers:
+            for item in derived:
+                item["covers"] = list(task.covers)
+        checks += derived
     found: dict[str, Any] = {"schema_version": "1.0", "checks": checks}
     if spec.requirements:
         found["requirements"] = [item.model_dump() for item in spec.requirements]

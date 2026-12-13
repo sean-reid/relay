@@ -223,6 +223,7 @@ class TaskSpec(Contract):
     context: tuple[RelativePath, ...] = ()
     document: DocumentSpec | None = None
     language: Literal["go", "rust", "typescript", "shell", "tofu"] | None = None
+    covers: tuple[Slug, ...] = ()
 
     @field_validator("theorem")
     @classmethod
@@ -237,6 +238,11 @@ class TaskSpec(Contract):
 
     @model_validator(mode="after")
     def _supported(self) -> Self:
+        if self.covers and self.document is None and self.proof_file is None:
+            raise ValueError(
+                f"task {self.id}: covers on a task is for the checks init derives from a "
+                "document or a proof; a code task puts covers on its checks"
+            )
         if self.language is not None and (self.kind is not TaskKind.CODE or self.document):
             raise ValueError(f"task {self.id}: language {self.language} belongs to a code task")
         if self.document is not None:
@@ -379,6 +385,12 @@ def _spec_problems(spec: HandoffSpec) -> list[str]:
         f"check {check.id} covers the unknown requirement {name}"
         for check in spec.checks
         for name in check.covers
+        if name not in wanted
+    ]
+    problems += [
+        f"task {task.id} covers the unknown requirement {name}"
+        for task in spec.tasks
+        for name in task.covers
         if name not in wanted
     ]
     tasks = {task.id for task in spec.tasks}
