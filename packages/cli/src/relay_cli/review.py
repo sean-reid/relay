@@ -237,6 +237,7 @@ def _carry(record: CarryRecord | None, state: dict[str, Any]) -> dict[str, Any]:
         **state,
         "from_run": record.from_run if record else None,
         "spent_usd": _spent(total),
+        "merge_untried": record.merge_untried if record else False,
         "carried": [
             {
                 "id": item.id,
