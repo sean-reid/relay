@@ -29,7 +29,7 @@ def evaluate(sandbox: DockerSandbox, plan: Plan, text: str) -> Evaluation:
     with tempfile.TemporaryDirectory(prefix="relay-eval-") as scratch:
         root = Path(scratch)
         statement = root / TRUSTED
-        statement.write_text(text, encoding="utf-8")
+        statement.write_bytes(text.encode("utf-8"))
         work, out, log = root / "work", root / "out", root / "eval.log"
         work.mkdir()
         out.mkdir()

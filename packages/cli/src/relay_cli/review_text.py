@@ -170,7 +170,10 @@ def _vetting(found: dict[str, Any], directory: str) -> list[str]:
 
 
 def _statements(found: dict[str, Any]) -> list[str]:
-    lines: list[str] = []
+    lines = _wrap(
+        "Results are advisory: they come from running the statement's file, not from a proof.",
+        INDENT,
+    )
     for item in found["statements"]:
         lines.append(f"{INDENT}task {item['task']}")
         for label, text in (("source", item["source"]), ("statement", item["statement"])):

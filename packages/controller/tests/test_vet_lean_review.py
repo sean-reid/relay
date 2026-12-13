@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -88,8 +89,14 @@ def test_a_killed_evaluation_records_every_instance_as_not_evaluated_with_the_re
 
 def test_a_timed_out_evaluation_keeps_the_results_it_printed(repo: Repo, tmp_path: Path) -> None:
     out = build(repo, tmp_path)
-    cut = Evaluation(Step(Ended.TIMED_OUT, None, "ran out of time"), "relay-eval 0 true\n")
-    item = {i.task: i for i in statements(load_handoff(out), lambda plan, text: cut)}["odd-sum"]
+
+    def cut(plan: object, text: str) -> Evaluation:
+        nonce = re.search(r"relay-eval (\w+) 0 ", text)
+        assert nonce is not None
+        step = Step(Ended.TIMED_OUT, None, "ran out of time")
+        return Evaluation(step, f"relay-eval {nonce.group(1)} 0 true\n")
+
+    item = {i.task: i for i in statements(load_handoff(out), cut)}["odd-sum"]
     assert item.evaluated
     assert [(r.result, r.detail) for r in item.instances] == [
         ("true", ""),

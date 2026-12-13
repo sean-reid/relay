@@ -1,87 +1,56 @@
-"""The arguments a statement is evaluated on, held to plain data.
+"""The arguments a statement is evaluated on, held to a small allowlist of plain data.
 
-The text becomes part of a Lean file that is compiled and run, so it may hold literals, lists,
-tuples, type ascriptions and dotted names, and nothing that can bind, print, or reach the
-machine: no comment, tactic block, function, `do`, `#` command, or name from the families that
-run code. Brackets must balance and never close more than they opened, string literals aside.
+The text becomes part of a Lean file that is compiled and run, so it may hold only decimal
+integers, backslash-free string and char literals, true and false, lists, arrays, tuples, type
+ascriptions, and the names in ALLOWED. Every other character or name is refused, so no raw string,
+comment, binder, command or function can appear. Brackets must balance and never close more than
+they opened. Names that can run code are also refused by a denylist, as a second layer.
 """
 
 import re
 
-NUMBER = re.compile(r"-?(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)")
-STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
-CHAR = re.compile(r"'(?:[^'\\]|\\[nrt\\'\"]|\\x[0-9a-fA-F]{2})'")
+INTEGER = re.compile(r"-?[0-9]+")
+STRING = re.compile(r'"[^"\\]*"')
+CHAR = re.compile(r"'[^'\\]'")
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*")
+ALLOWED = frozenset(
+    [
+        "Nat",
+        "Int",
+        "String",
+        "Char",
+        "Bool",
+        "List",
+        "Array",
+        "Option",
+        "Prod",
+        "Fin",
+        "Option.some",
+        "Option.none",
+        "some",
+        "none",
+        "Nat.succ",
+        "Nat.zero",
+        "List.nil",
+        "List.cons",
+        "true",
+        "false",
+    ]
+)
 OPENERS = {"(": ")", "[": "]", "⟨": "⟩"}
 CLOSERS = frozenset(OPENERS.values())
 PUNCTUATION = frozenset(",:")
-KEYWORDS = frozenset(
-    [
-        "by",
-        "do",
-        "fun",
-        "let",
-        "have",
-        "show",
-        "from",
-        "match",
-        "with",
-        "if",
-        "then",
-        "else",
-        "open",
-        "in",
-        "where",
-        "at",
-        "end",
-        "namespace",
-        "section",
-        "variable",
-        "theorem",
-        "lemma",
-        "def",
-        "instance",
-        "example",
-        "macro",
-        "syntax",
-        "elab",
-        "unsafe",
-        "partial",
-        "mutual",
-        "calc",
-        "deriving",
-        "class",
-        "structure",
-        "inductive",
-        "abbrev",
-        "universe",
-        "set_option",
-        "attribute",
-        "import",
-        "termination_by",
-        "decreasing_by",
-        "return",
-        "for",
-        "while",
-        "try",
-        "catch",
-        "finally",
-        "mut",
-    ]
-)
 BANNED_PREFIXES = ("dbg", "unsafe", "IO", "panic", "trace", "run", "System", "Lean")
 BANNED_PARTS = ("Process", "FS")
-BANNED_WORDS = frozenset({"EIO", "BaseIO", "ST", "EST", "Task", "IO"})
+WORD_CHARS = re.compile(r"[A-Za-z0-9_'!#]")
 
 
 def _name_problem(name: str) -> str | None:
+    if name not in ALLOWED:
+        return f"the name {name} is not one of the names arguments may use"
     for part in name.split("."):
-        if part in KEYWORDS:
-            return f"the keyword {part} is not data"
-        if part in BANNED_WORDS or part.startswith(BANNED_PREFIXES):
+        if part.startswith(BANNED_PREFIXES) or any(word in part for word in BANNED_PARTS):
             return f"the name {part} can run code"
-        if any(word in part for word in BANNED_PARTS):
-            return f"the name {part} can reach the machine"
     return None
 
 
@@ -93,34 +62,32 @@ def args_problem(text: str) -> str | None:
     at = 0
     while at < len(text):
         char = text[at]
-        if char in " \t":
+        if char == " ":
             at += 1
-            continue
-        if char in OPENERS:
+        elif char in OPENERS:
             stack.append(OPENERS[char])
             at += 1
-            continue
-        if char == "#" and text.startswith("#[", at):
+        elif text.startswith("#[", at):
             stack.append("]")
             at += 2
-            continue
-        if char in CLOSERS:
+        elif char in CLOSERS:
             if not stack or stack.pop() != char:
                 return f"{char} closes nothing that the arguments opened"
             at += 1
-            continue
-        if char in PUNCTUATION:
+        elif char in PUNCTUATION:
             at += 1
-            continue
-        for pattern in (STRING, CHAR, NUMBER, NAME):
-            found = pattern.match(text, at)
-            if found is not None:
-                break
         else:
-            return (
-                f"{char!r} is not allowed in arguments, which are literals, lists, tuples and names"
+            literal = next(
+                (m for p in (STRING, CHAR, INTEGER) if (m := p.match(text, at)) is not None), None
             )
-        if pattern is NAME and (problem := _name_problem(found.group())):
-            return problem
-        at = found.end()
+            if literal is not None:
+                if at and WORD_CHARS.match(text[at - 1]):
+                    return "a literal cannot touch the text before it"
+                at = literal.end()
+            elif (named := NAME.match(text, at)) is not None:
+                if problem := _name_problem(named.group()):
+                    return problem
+                at = named.end()
+            else:
+                return f"{char!r} is not allowed in arguments"
     return f"a bracket is left open: {''.join(reversed(stack))}" if stack else None
