@@ -1,0 +1,213 @@
+"""What a proof task's trusted statement says and evaluates to: the sentence it formalizes, its
+signature, and its proposition on the instances the owner listed, all before submit."""
+
+import dataclasses
+import re
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+from relay_controller.lean_checks import trusted_file, trusted_upstream
+from relay_controller.lean_eval import Evaluation
+from relay_controller.lean_steps import Ended, Plan, Step, shared_steps
+from relay_controller.prove_handoff import Handoff
+from relay_domain.acceptance import LEAN_ADAPTERS, StatementInstance
+from relay_domain.vetting import MAX_DETAIL_CHARS, InstanceResult, VettedStatement
+
+MARK = "relay-eval"
+RESULT = re.compile(rf"^{MARK} (\d+) (true|false)$", re.MULTILINE)
+MESSAGE = re.compile(r"^[^\s:]+:(\d+):\d+: (error|warning|info)(?:\([^)]*\))?: ?(.*)$")
+MAX_SENTENCE_CHARS = 500
+MAX_SIGNATURE_CHARS = 1000
+
+Run = Callable[[Plan, str], Evaluation]
+
+
+def _declaration(name: str) -> re.Pattern[str]:
+    last = re.escape(name.rsplit(".", 1)[-1])
+    return re.compile(
+        r"(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|nonrec)\s+)*(?:theorem|lemma)\s+"
+        rf"(?:[\w.«»']*\.)?{last}(?![\w.'])"
+    )
+
+
+def _flat(text: str, limit: int) -> str:
+    return " ".join(text.split())[:limit]
+
+
+def doc_sentence(statement: str, theorem: str) -> str | None:
+    """The doc comment right above the theorem, on one line, or None when it has none."""
+    found = _declaration(theorem).search(statement)
+    if found is None:
+        return None
+    before = statement[: found.start()].rstrip()
+    if not before.endswith("-/"):
+        return None
+    start = before.rfind("/--")
+    comment = before[start + 3 : -2] if start >= 0 else ""
+    return _flat(comment, MAX_SENTENCE_CHARS) or None
+
+
+def signature(statement: str, theorem: str) -> str | None:
+    """The theorem from its keyword to the `:=` that begins its proof, on one line."""
+    found = _declaration(theorem).search(statement)
+    if found is None:
+        return None
+    end = statement.find(":=", found.end())
+    kept = statement[found.start() : end if end >= 0 else len(statement)]
+    return _flat(re.sub(r"^(?:@\[[^\]]*\]\s*)*", "", kept), MAX_SIGNATURE_CHARS) or None
+
+
+def eval_line(index: int, theorem: str, instance: StatementInstance) -> str:
+    return (
+        f'#eval IO.println ("{MARK} {index} " ++ '
+        f"toString (decide (type_of% ({theorem} {instance.args}))))"
+    )
+
+
+def eval_text(
+    statement: str, theorem: str, instances: Sequence[StatementInstance]
+) -> tuple[str, int]:
+    """The statement followed by one `#eval` line per instance, and the line the first is on."""
+    kept = statement.rstrip("\n")
+    first = kept.count("\n") + 3
+    lines = [eval_line(index, theorem, item) for index, item in enumerate(instances)]
+    return kept + "\n\n" + "\n".join(lines) + "\n", first
+
+
+def _messages(output: str) -> list[tuple[int, str, str]]:
+    """Each message of the compiler as the line it points at, its severity, and its text on one
+    line."""
+    found: list[tuple[int, str, list[str]]] = []
+    for line in output.splitlines():
+        start = MESSAGE.match(line)
+        if start is not None:
+            found.append((int(start.group(1)), start.group(2), [start.group(3)]))
+        elif found and line.strip() and not RESULT.match(line):
+            found[-1][2].append(line.strip())
+    return [(at, severity, " ".join(parts)) for at, severity, parts in found]
+
+
+def _failure(text: str) -> tuple[str, str]:
+    undecidable = (
+        "failed to synthesize" in text and "Decidable" in text
+    ) or "noncomputable" in text
+    return ("undecidable" if undecidable else "error"), _flat(
+        text.split("Hint:")[0], MAX_DETAIL_CHARS
+    )
+
+
+def read_eval(
+    output: str, instances: Sequence[StatementInstance], first: int, why: str
+) -> tuple[InstanceResult, ...]:
+    """One result per instance from what the compiler printed. `why` says what an instance that
+    printed nothing and drew no error did not get: a result."""
+    found = {int(index): word for index, word in RESULT.findall(output)}
+    failed: dict[int, tuple[str, str]] = {}
+    broken = ""
+    for at, severity, text in _messages(output):
+        if severity != "error":
+            continue
+        if at < first:
+            broken = broken or text
+            continue
+        index = min(at - first, len(instances) - 1)
+        if text.startswith("unexpected token '#eval'") and index > 0:
+            index -= 1
+        failed.setdefault(index, _failure(text))
+    results = []
+    for index, instance in enumerate(instances):
+        if index in found:
+            verdict, detail = found[index], ""
+        elif index in failed:
+            verdict, detail = failed[index]
+        elif broken:
+            verdict, detail = (
+                "error",
+                _flat(f"the statement does not compile: {broken}", MAX_DETAIL_CHARS),
+            )
+        else:
+            verdict, detail = "error", why or "no result"
+        results.append(
+            InstanceResult(
+                args=instance.args,
+                expect=instance.expect,
+                result=verdict,
+                detail=detail,
+            )
+        )
+    return tuple(results)
+
+
+def _plan(handoff: Handoff, task_id: str) -> tuple[Plan, Path] | None:
+    task = next((item for item in handoff.manifest.tasks if item.id == task_id), None)
+    if task is None:
+        return None
+    checks = [
+        check
+        for name in task.acceptance_checks
+        if (check := next((c for c in handoff.acceptance.checks if c.id == name), None))
+        and check.adapter in LEAN_ADAPTERS
+    ]
+    steps = shared_steps(checks)
+    if steps is None:
+        return None
+    path = trusted_file(steps.challenge, handoff.held_out)
+    upstream = trusted_upstream(steps.challenge, handoff.held_out)
+    if path is None or upstream is None:
+        return None
+    return dataclasses.replace(steps, trusted_upstream=upstream), path
+
+
+def _unevaluated(step: Step) -> str:
+    return step.detail or f"the container {step.ended.value}"
+
+
+def _errors(instances: Sequence[StatementInstance], detail: str) -> tuple[InstanceResult, ...]:
+    return tuple(
+        InstanceResult(args=i.args, expect=i.expect, result="error", detail=detail)
+        for i in instances
+    )
+
+
+def statements(handoff: Handoff, run: Run | None) -> tuple[VettedStatement, ...]:
+    """The vetted statement of each proof task of `handoff`. Instances are evaluated with `run`,
+    one compile per task; with none, they are recorded as not evaluated."""
+    found = []
+    for task in handoff.manifest.tasks:
+        planned = _plan(handoff, task.id)
+        if planned is None:
+            continue
+        plan, path = planned
+        challenge = plan.challenge
+        text = path.read_text(encoding="utf-8")
+        theorem = challenge.theorem or ""
+        shared = {
+            "task": task.id,
+            "source": challenge.source or doc_sentence(text, theorem),
+            "statement": signature(text, theorem),
+        }
+        instances = challenge.instances
+        if not instances:
+            found.append(VettedStatement(**shared, evaluated=False))
+        elif run is None:
+            note = "no Lean container was available"
+            found.append(
+                VettedStatement(
+                    **shared, evaluated=False, note=note, instances=_errors(instances, note)
+                )
+            )
+        else:
+            combined, first = eval_text(text, theorem, instances)
+            step, output = run(plan, combined)
+            if step.ended in (Ended.PASSED, Ended.TIMED_OUT):
+                why = "" if step.ended is Ended.PASSED else step.detail
+                results = read_eval(output, instances, first, why)
+                found.append(VettedStatement(**shared, evaluated=True, instances=results))
+            else:
+                note = _unevaluated(step)
+                found.append(
+                    VettedStatement(
+                        **shared, evaluated=False, note=note, instances=_errors(instances, note)
+                    )
+                )
+    return tuple(found)

@@ -10,8 +10,8 @@ import yaml
 from pydantic import BeforeValidator, Field, field_validator, model_validator
 
 from relay_domain.acceptance import (
-    MAX_PATTERN_CHARS,
     MAX_INSTANCES,
+    MAX_PATTERN_CHARS,
     MAX_PATTERNS,
     MAX_REQUIREMENTS,
     MAX_SOURCE_CHARS,
