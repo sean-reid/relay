@@ -4,29 +4,50 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from relay_cli.remote import ApiClient, RemoteError, carry_basis
+from relay_cli.remote import resolve as resolve_remote
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.bundle import SOURCE_BUNDLE_FILE, BundleFile
-from relay_domain.carry import CARRY_FILE, CARRY_MAX_BYTES, CarryRecord, carry_problems
+from relay_domain.carry import (
+    CARRY_FILE,
+    CARRY_MAX_BYTES,
+    CarryRecord,
+    EarlierRun,
+    carry_problems,
+)
 from relay_domain.loading import load_json
 from relay_domain.manifest import RunManifest
 from relay_store.attachment import write_attachment
 from relay_store.backend import Backend
-from relay_store.carry import Handoff, Source, resolve
+from relay_store.bundles import Bundles
+from relay_store.carry import Handoff, Source, read_earlier, resolve
 from relay_store.errors import StoreError
 from relay_store.records import resolve as resolve_run
 
 
 @dataclass(frozen=True)
 class CarryFrom:
-    """The run to carry from, in the store it is read from."""
+    """The run to carry from, read from the file store `backend` or through the API `client`."""
 
     run: str
-    backend: Backend
+    backend: Backend | None = None
+    client: ApiClient | None = None
 
 
 def _acceptance_sha(manifest: RunManifest, files: Sequence[BundleFile]) -> str:
     wanted = manifest.acceptance.checks_manifest
     return next(entry.sha256 for entry in files if entry.path == wanted)
+
+
+def _earlier(source: CarryFrom) -> tuple[EarlierRun, Bundles | None]:
+    """The earlier run and, for a file store, the bundles to try its commits against; a run read
+    through the API has none, and the controller merges its commits when the run starts."""
+    if source.client is not None:
+        return carry_basis(source.client, resolve_remote(source.client, source.run)), None
+    assert source.backend is not None
+    backend = source.backend
+    run_id = resolve_run(backend.records, source.run)
+    return read_earlier(backend.records, backend.inputs, backend.evidence, run_id), backend.bundles
 
 
 def write_carry(
@@ -39,23 +60,19 @@ def write_carry(
 ) -> tuple[CarryRecord | None, list[str]]:
     """Resolve the carry set against the earlier run and write it. Returns the record, or the
     problems that stopped it."""
-    backend = source.backend
     try:
-        run_id = resolve_run(backend.records, source.run)
+        earlier, bundles = _earlier(source)
         record = resolve(
-            backend.records,
-            backend.inputs,
-            backend.bundles,
-            backend.evidence,
-            run_id,
+            earlier,
             Source(
                 Handoff(manifest, acceptance, tuple(files)),
                 commit,
                 directory / SOURCE_BUNDLE_FILE,
                 _acceptance_sha(manifest, files),
             ),
+            bundles,
         )
-    except (StoreError, ValueError, KeyError, OSError) as error:
+    except (StoreError, RemoteError, ValueError, KeyError, OSError) as error:
         return None, [f"--from-run {source.run}: {error}"]
     data = (record.model_dump_json(indent=2) + "\n").encode()
     if len(data) > CARRY_MAX_BYTES:

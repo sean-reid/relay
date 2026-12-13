@@ -5,13 +5,15 @@ from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
+from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.base import Contract
+from relay_domain.bundle import BundleFile
 from relay_domain.hashing import manifest_hash
 from relay_domain.identifiers import CommitId, RunId, Sha256, Slug
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import RunManifest
 from relay_domain.money import Usd
-from relay_domain.tasks import CarriedFrom, KeptBundle
+from relay_domain.tasks import CarriedFrom, KeptBundle, TaskRecord
 
 CARRY_FILE = "attachments/carry.json"
 CARRY_MAX_BYTES = 1 << 20
@@ -27,6 +29,20 @@ class CarriedTask(Contract):
     source: CarriedFrom
     bundle: KeptBundle
     spent_usd: Usd | None = None
+
+
+class EarlierRun(Contract):
+    """What deciding a carry reads of an earlier run: its inputs, its task records, where each
+    accepted task's commit came from (`origins`, fingerprints left empty) and what each settled
+    on (`spent_usd`). No bundle bytes."""
+
+    run_id: RunId
+    manifest: RunManifest
+    acceptance: AcceptanceManifest
+    files: tuple[BundleFile, ...]
+    tasks: tuple[TaskRecord, ...] = Field(max_length=MAX_TASKS)
+    origins: dict[Slug, CarriedFrom] = Field(default_factory=dict)
+    spent_usd: dict[Slug, Usd] = Field(default_factory=dict)
 
 
 class OpenTask(Contract):

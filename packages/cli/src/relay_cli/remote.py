@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 
 from relay_auth import strictjson
 from relay_auth.netio import Reply, TooLargeError, send
+from relay_domain.carry import EarlierRun
 from relay_domain.estimate import SpentHistory
 from relay_domain.identifiers import RUN_ID_PATTERN
 from relay_store.records import LIST_LIMIT_MAX, choose
@@ -195,4 +196,14 @@ def spend_history(client: ApiClient, runs: int) -> SpentHistory:
     except ValueError:
         raise RemoteError(
             200, "bad_reply", "the API answered with something other than a spend history"
+        ) from None
+
+
+def carry_basis(client: ApiClient, run_id: str) -> EarlierRun:
+    """What the API holds of an earlier run that deciding a carry reads."""
+    try:
+        return EarlierRun.model_validate(client.json("GET", f"/runs/{run_id}/carry-basis"))
+    except ValueError:
+        raise RemoteError(
+            200, "bad_reply", "the API answered with something other than an earlier run"
         ) from None

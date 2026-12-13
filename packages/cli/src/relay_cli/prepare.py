@@ -157,6 +157,11 @@ def prepare(
         else:
             found, faults = kept_carry(directory, manifest, loose)
         result.problems += faults
+        if found and carry_from is not None and carry_from.client is not None and found.carried:
+            result.warnings.append(
+                "the carried commits were not tried against this source; that is checked when "
+                "the run starts, and a task that does not merge runs instead"
+            )
         result.carried = tuple(item.id for item in found.carried) if found else ()
     files = list_files(directory, result, held)
     if acceptance is not None:

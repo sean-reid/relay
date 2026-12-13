@@ -47,7 +47,7 @@ from relay_publish.publish import GitHubCli, PublishError, refuse_option_like
 from relay_publish.publish import publish as publish_run
 from relay_publish.requested import AppConfigError, publish_as_app, publish_requested
 from relay_store import report as reports
-from relay_store.backend import Backend, file_backend, open_backend, selects_cloud
+from relay_store.backend import Backend, file_backend, open_backend
 from relay_store.errors import DamagedRecordError, IdempotencyConflictError, StoreError
 from relay_store.gitio import GitError
 from relay_store.history import spent_history
@@ -240,16 +240,19 @@ def prepare(
     ] = None,
     from_run: FromRunOption = None,
     store: StoreOption = None,
+    api_url: ApiUrlOption = None,
+    auth_dir: AuthDirOption = None,
 ) -> None:
     """Validate and package a handoff. Nothing leaves this machine and nothing runs.
 
     --repo must be the top of a checkout whose origin is the repository run.yaml names; a
     different checkout is refused before anything is written.
 
-    With --from-run RUN, reads that run in the file store and writes attachments/carry.json: the
+    With --from-run RUN, reads that run in the store, or through the API when one is
+    configured and no --store is given, and writes attachments/carry.json: the
     tasks RUN accepted whose fingerprint (goal, writable paths, checks and everything they
-    depend on) is unchanged, whose commit is still stored and applies onto this source, and
-    whose dependencies are carried too. Those are accepted without running and the rest run;
+    depend on) is unchanged, whose commit is still stored and applies onto this source (read through
+    the API, that is checked when the run starts), and whose dependencies are carried too. Those are accepted without running and the rest run;
     review lists both with the reason each task that runs does. run.yaml's carry map (new task:
     earlier task) pairs a renamed task with its earlier one.
     """
@@ -261,18 +264,16 @@ def prepare(
         owners = tuple(owner_email or os.environ.get("RELAY_OWNER_EMAIL", "").split(","))
         carry_from = None
         if from_run is not None:
-            require_direct_store(context, store, "prepare --from-run")
-            if selects_cloud(store):
-                typer.echo(
-                    "prepare --from-run works on the file store only; the environment selects "
-                    "the cloud, so pass --store",
-                    err=True,
-                )
-                raise typer.Exit(2)
-            carry_from = CarryFrom(from_run, _open(absolute(store) if store else None))
-        result = prepare_bundle(
-            path, repo, tuple(include or ()), tuple(exclude or ()), owners, carry_from
-        )
+            client = client_for(context, store, api_url, auth_dir)
+            carry_from = (
+                CarryFrom(from_run, client=client)
+                if client is not None
+                else CarryFrom(from_run, _open(absolute(store) if store else None))
+            )
+        with refused():
+            result = prepare_bundle(
+                path, repo, tuple(include or ()), tuple(exclude or ()), owners, carry_from
+            )
     except (GitError, OSError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None
