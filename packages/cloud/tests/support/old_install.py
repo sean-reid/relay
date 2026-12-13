@@ -79,26 +79,28 @@ def bring_forward_in_place(moto: Moto) -> None:
     """Make AWS hold what the module's in-place changes since the move would make of it, so the
     install's plan against this checkout is the move of its addresses and nothing else."""
     iam = moto.client("iam")
-    for role, name, after in (
-        ("relay-worker", "worker", "ReadWriteRunEvidence"),
-        ("relay-controller", "controller", "ReadWriteRunEvidence"),
-    ):
+    for role, name in (("relay-worker", "worker"), ("relay-controller", "controller")):
         document = iam.get_role_policy(RoleName=role, PolicyName=name)["PolicyDocument"]
         statements = document["Statement"]
-        if any(item.get("Sid") == "WriteRunBundles" for item in statements):
-            continue
-        at = next(i for i, item in enumerate(statements) if item.get("Sid") == after)
-        resource = statements[at]["Resource"]
-        bucket_arn = (resource if isinstance(resource, str) else resource[0]).split("/runs/")[0]
-        statements.insert(
-            at + 1,
-            {
-                "Sid": "WriteRunBundles",
-                "Effect": "Allow",
-                "Action": "s3:PutObject",
-                "Resource": f"{bucket_arn}/bundles/*",
-            },
-        )
+        for sid, action, after in (
+            ("WriteRunBundles", "s3:PutObject", "ReadWriteRunEvidence"),
+            ("ReadRunBundles", "s3:GetObject", "WriteRunBundles"),
+        ):
+            if any(item.get("Sid") == sid for item in statements):
+                continue
+            at = next(i for i, item in enumerate(statements) if item.get("Sid") == after)
+            resource = statements[at]["Resource"]
+            resource = resource if isinstance(resource, str) else resource[0]
+            bucket_arn = resource.split("/runs/")[0].split("/bundles/")[0]
+            statements.insert(
+                at + 1,
+                {
+                    "Sid": sid,
+                    "Effect": "Allow",
+                    "Action": action,
+                    "Resource": f"{bucket_arn}/bundles/*",
+                },
+            )
         iam.put_role_policy(RoleName=role, PolicyName=name, PolicyDocument=json.dumps(document))
     s3 = moto.client("s3")
     evidence = next(

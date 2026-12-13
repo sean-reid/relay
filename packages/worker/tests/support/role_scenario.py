@@ -21,6 +21,7 @@ from scripted import ScriptedSandbox
 from slice_support import GOOD, OWNER, init_repo, submit_slice_to
 
 import s3_server
+from relay_cli.carry import CarryFrom
 from relay_controller.channels import ChannelError
 from relay_controller.checks import LOCAL
 from relay_controller.environments import Sandboxes
@@ -74,7 +75,7 @@ def cloud_with_recorder(
     return open_backend(None, cloud_settings), recorder
 
 
-def _submit(backend: Backend, repo: Any, name: str) -> str:
+def _submit(backend: Backend, repo: Any, name: str, carry_from: CarryFrom | None = None) -> str:
     def only_first(run: dict[str, Any]) -> None:
         run["project_id"] = f"role-{name}"
         run["tasks"] = run["tasks"][:1]
@@ -84,7 +85,13 @@ def _submit(backend: Backend, repo: Any, name: str) -> str:
         checks["checks"] = checks["checks"][:1]
 
     return submit_slice_to(
-        repo, backend.records, backend.inputs, only_first, only_its_check, datetime.now(UTC)
+        repo,
+        backend.records,
+        backend.inputs,
+        only_first,
+        only_its_check,
+        datetime.now(UTC),
+        carry_from=carry_from,
     )
 
 
@@ -258,9 +265,13 @@ def run(
     with scenario.owner():
         unreadable = _submit(backend, repo, "unreadable")
         _leave_evidence(backend, unreadable, month)
+        carrying = _submit(backend, repo, "carrying", CarryFrom(asks, backend))
     vanished = _vanish_when_tallied(recorder, settings, unreadable)
     assert scenario.loop(GOOD, ROOMY, once=True) == 0
-    assert scenario.states(held, unreadable) == [RunState.PUBLISHING, RunState.PUBLISHING]
+    assert scenario.states(held, unreadable, carrying) == [RunState.PUBLISHING] * 3
+    with scenario.owner():
+        (taken,) = backend.records.tasks(carrying)
+    assert taken.carried is not None
     assert vanished
     recorder.active = False
     assert scenario.channel.sent
