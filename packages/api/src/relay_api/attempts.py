@@ -12,11 +12,10 @@ from relay_api.deps import Stores
 from relay_api.errors import ApiError
 from relay_api.runs import known_run
 from relay_domain.identifiers import SLUG_PATTERN
+from relay_store.bundles import MAX_ATTEMPT_BUNDLE_BYTES as MAX_BUNDLE_BYTES
 from relay_store.errors import NoBundleError
-from relay_store.opening import attempt_bundle, read_attempt
+from relay_store.opening import attempt_bundle, attempt_log, read_attempt
 
-# A Lambda response holds 6 MB once base64 encoded, which is 4/3 of the bytes.
-MAX_BUNDLE_BYTES = 4 << 20
 router = APIRouter()
 TaskId = Annotated[str, Segment(pattern=SLUG_PATTERN)]
 Attempt = Annotated[str, Segment(pattern=r"^(last|[0-9]{1,6})$")]
@@ -60,3 +59,21 @@ def get_bundle(stores: Stores, run_id: str, task_id: TaskId, attempt: Attempt) -
         media_type="application/octet-stream",
         headers={"X-Bundle-Sha256": hashlib.sha256(data).hexdigest()},
     )
+
+
+@router.get("/runs/{run_id}/tasks/{task_id}/attempts/{attempt}/checks/{check_id}/log")
+def get_log(
+    stores: Stores, run_id: str, task_id: TaskId, attempt: Attempt, check_id: TaskId
+) -> Response:
+    """The log a check of the attempt wrote, at most 1 MiB with its tail kept. A check that holds
+    out files has none."""
+    data = attempt_log(
+        stores.records,
+        stores.inputs,
+        stores.bundles,
+        known_run(stores, run_id),
+        task_id,
+        _number(attempt),
+        check_id,
+    )
+    return Response(data, media_type="application/octet-stream")

@@ -25,6 +25,7 @@ from relay_store.errors import (
     IdempotencyConflictError,
     InvalidCursorError,
     NoBundleError,
+    NoLogError,
     NotLiveError,
     NotPausedError,
     NotPublishingError,
@@ -80,6 +81,8 @@ def from_store(error: Exception) -> ApiError:
         return ApiError(404, "unknown_attempt", "That run has no such task or attempt.")
     if isinstance(error, NoBundleError):
         return ApiError(404, "no_bundle", "No bundle of that attempt's commit is kept.")
+    if isinstance(error, NoLogError):
+        return ApiError(404, "no_log", "No log of that check is kept.")
     if isinstance(error, BundleDamagedError):
         return ApiError(409, "damaged_bundle", "The kept bundle is not the one that was stored.")
     if isinstance(error, UnknownUploadError):

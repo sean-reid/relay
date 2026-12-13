@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 BUNDLES_DIRECTORY = "bundles"
 SUFFIX = ".bundle"
 LOG_SUFFIX = ".log"
+# A Lambda response holds 6 MB once base64 encoded, which is 4/3 of the bytes.
 MAX_ATTEMPT_BUNDLE_BYTES = 4 << 20
 MAX_LOG_BYTES = 1 << 20
 _TRANSFER = TransferConfig(multipart_threshold=PART, multipart_chunksize=PART)

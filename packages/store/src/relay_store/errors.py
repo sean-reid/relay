@@ -33,6 +33,10 @@ class NoBundleError(StoreError):
     """No bundle of the attempt's commit was kept, or the one kept is gone."""
 
 
+class NoLogError(StoreError):
+    """No log of the check was kept, or the check holds out files."""
+
+
 class InvalidCursorError(StoreError):
     pass
 

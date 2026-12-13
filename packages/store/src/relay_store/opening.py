@@ -2,8 +2,9 @@
 
 from relay_domain.opening import OpenedAttempt, opened
 from relay_domain.tasks import AttemptRecord, KeptBundle
+from relay_store.bundles import Bundles
 from relay_store.carry import read_inputs
-from relay_store.errors import NoBundleError, UnknownAttemptError
+from relay_store.errors import NoBundleError, NoLogError, UnknownAttemptError
 from relay_store.inputs import Inputs
 from relay_store.records import Records
 
@@ -59,3 +60,26 @@ def attempt_bundle(records: Records, run_id: str, task_id: str, number: int | No
     if kept is None:
         raise NoBundleError(f"no bundle of attempt {attempt.attempt_id} was kept")
     return kept
+
+
+def attempt_log(
+    records: Records,
+    inputs: Inputs,
+    bundles: Bundles | None,
+    run_id: str,
+    task_id: str,
+    number: int | None,
+    check_id: str,
+) -> bytes:
+    """The log a check of the attempt wrote. A check that holds out files has none to give."""
+    found = read_attempt(records, inputs, run_id, task_id, number)
+    if any(item.id == check_id and item.held_out is not None for item in found.checks):
+        raise NoLogError(f"check {check_id} holds out files")
+    if check_id not in {item.check_id for item in found.attempt.checks}:
+        raise NoLogError(f"attempt {found.attempt.attempt_id} did not run check {check_id}")
+    data = (
+        None if bundles is None else bundles.fetch_log(run_id, found.attempt.attempt_id, check_id)
+    )
+    if data is None:
+        raise NoLogError(f"no log of check {check_id} was kept")
+    return data
