@@ -5,6 +5,7 @@ import tempfile
 from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -24,6 +25,8 @@ from relay_controller.workspace import Workspace
 from relay_domain.events import Actor, ActorKind
 from relay_domain.evidence import Evidence
 from relay_domain.results import ResultStatus, TaskResult
+from relay_domain.scopes import task_scope
+from relay_domain.splitting import SplitPlan
 from relay_domain.states import TaskState
 from relay_store.evidence import EvidenceStore
 from relay_store.inputs import Inputs
@@ -37,6 +40,8 @@ SLICE = Path(__file__).parents[4] / "fixtures" / "handoffs" / "local-slice"
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 OWNER = Actor(kind=ActorKind.OWNER, id="owner")
 GOOD = load_script(SLICE / "script.json")
+SPLIT = SLICE.parent / "split-slice"
+PLANNED = load_script(SPLIT / "script.json")
 
 
 _TEMPLATE: tempfile.TemporaryDirectory[str] | None = None
@@ -71,6 +76,7 @@ def prepare_slice(
     unfunded: bool = False,
     carry_from: CarryFrom | None = None,
     ready: bool = True,
+    fixture: Path = SLICE,
 ) -> tuple[Path, Prepared]:
     """Prepare the local-slice handoff from a real checkout, optionally altered, and leave the
     directory for the caller.
@@ -80,8 +86,8 @@ def prepare_slice(
     directory = repo.root / ".relay" / "handoffs" / "slice"
     shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir(parents=True)
-    run = yaml.safe_load((SLICE / "run.yaml").read_text())
-    checks = json.loads((SLICE / "acceptance.json").read_text())
+    run = yaml.safe_load((fixture / "run.yaml").read_text())
+    checks = json.loads((fixture / "acceptance.json").read_text())
     if manifest is not None:
         manifest(run)
     if acceptance is not None:
@@ -111,10 +117,11 @@ def submit_slice_to(
     *,
     unfunded: bool = False,
     carry_from: CarryFrom | None = None,
+    fixture: Path = SLICE,
 ) -> str:
     """Prepare and submit the local-slice handoff from a real checkout, optionally altered."""
     directory, prepared = prepare_slice(
-        repo, manifest, acceptance, unfunded=unfunded, carry_from=carry_from
+        repo, manifest, acceptance, unfunded=unfunded, carry_from=carry_from, fixture=fixture
     )
     assert prepared.manifest is not None
     ceiling = str(gross_ceiling(prepared.manifest, prepared.carried))
@@ -142,12 +149,32 @@ def scripted(script: Script = GOOD) -> Callable[[Workspace], Worker]:
 class Metered(ScriptedWorker):
     """Plays the script and leaves an evidence file for each attempt, as a real worker does."""
 
-    def __init__(self, evidence: EvidenceStore, script: Script, workspace: Workspace) -> None:
+    def __init__(
+        self,
+        evidence: EvidenceStore,
+        script: Script,
+        workspace: Workspace,
+        spends: dict[str, int] | None = None,
+        refused: frozenset[str] = frozenset(),
+    ) -> None:
         super().__init__(script, workspace.commit_all)
         self.evidence = evidence
+        self.spends = spends or {}
+        self.refused = refused
 
     def work(self, assignment: Assignment) -> TaskResult:
         result = super().work(assignment)
+        self._leave(assignment)
+        if assignment.attempt_id in self.refused:
+            return result.model_copy(update={"budget_spent": True})
+        return result
+
+    def plan(self, assignment: Assignment) -> SplitPlan:
+        plan = super().plan(assignment)
+        self._leave(assignment)
+        return plan
+
+    def _leave(self, assignment: Assignment) -> None:
         item = Evidence(
             run_id=assignment.run_id,
             task_id=assignment.task.id,
@@ -158,8 +185,17 @@ class Metered(ScriptedWorker):
             max_output_tokens=1000,
             max_turns=5,
             outcome="completed",
-            ledger_nanos=12_500_000,
-            ledger_usd="0.0125",
+            ledger_nanos=(nanos := self.spends.get(assignment.attempt_id, 12_500_000)),
+            ledger_usd=str(Decimal(nanos).scaleb(-9)),
+            **(
+                {
+                    "refusal_reason": "funds",
+                    "refusal_scope": task_scope(assignment.run_id, assignment.task.id),
+                    "refusal_limit_usd": "1",
+                }
+                if assignment.attempt_id in self.refused
+                else {}
+            ),
         )
         self.evidence.write(
             assignment.run_id,
@@ -167,11 +203,15 @@ class Metered(ScriptedWorker):
             assignment.attempt_id,
             item.model_dump_json().encode(),
         )
-        return result
 
 
-def metered(evidence: EvidenceStore, script: Script = GOOD) -> Callable[[Workspace], Worker]:
-    return lambda workspace: Metered(evidence, script, workspace)
+def metered(
+    evidence: EvidenceStore,
+    script: Script = GOOD,
+    spends: dict[str, int] | None = None,
+    refused: frozenset[str] = frozenset(),
+) -> Callable[[Workspace], Worker]:
+    return lambda workspace: Metered(evidence, script, workspace, spends, refused)
 
 
 def altered(**steps: tuple[Step, ...]) -> Script:

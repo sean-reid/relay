@@ -1,0 +1,60 @@
+{
+  "tasks": {
+    "api": [
+      {"status": "failed", "summary": "the task is too big for one attempt", "too_big": true}
+    ],
+    "api-reach": [
+      {"write": {"src/api.txt": "reach(start) lists every state reachable from start\n"}, "summary": "describe reach"}
+    ],
+    "api-state": [
+      {"write": {"src/state.txt": "ready: the state a task starts in\n"}, "summary": "name the states"}
+    ],
+    "api-join": [
+      {"write": {"src/joined.txt": "reach and the state names are described\n"}, "summary": "join the notes"}
+    ],
+    "guide": [
+      {"write": {"docs/guide.md": "# Guide\n\nCall reach from the API.\n"}, "summary": "write the guide"}
+    ]
+  },
+  "plans": {
+    "api": {
+      "parent": "api",
+      "summary": "reach and the state names are separate files, joined at the end",
+      "tasks": [
+        {
+          "id": "reach",
+          "goal": "Describe reach in src/api.txt.",
+          "writable_paths": ["src/api.txt"],
+          "added_check": {
+            "id": "reach-described",
+            "adapter": "command",
+            "version": 1,
+            "environment": "shell@project",
+            "argv": ["grep", "-q", "reach", "src/api.txt"],
+            "timeout_seconds": 30
+          }
+        },
+        {
+          "id": "state",
+          "goal": "Name the task states in src/state.txt.",
+          "writable_paths": ["src/state.txt"],
+          "added_check": {
+            "id": "states-named",
+            "adapter": "command",
+            "version": 1,
+            "environment": "shell@project",
+            "argv": ["grep", "-q", "ready", "src/state.txt"],
+            "timeout_seconds": 30
+          }
+        },
+        {
+          "id": "join",
+          "goal": "Join the two notes in src/joined.txt.",
+          "writable_paths": ["src/**"],
+          "depends_on": ["reach", "state"],
+          "approved_checks": ["api-covers-both"]
+        }
+      ]
+    }
+  }
+}

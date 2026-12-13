@@ -5,7 +5,7 @@ import sys
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from relay_controller import feedback
 from relay_controller.candidate_scan import CandidateScan
@@ -22,7 +22,7 @@ from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.verify import Verdict
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
-from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.acceptance import AcceptanceManifest, CheckDefinition
 from relay_domain.deadline_stop import past_deadline
 from relay_domain.escalation import FINISHED, EscalatedTask, pool_standing
 from relay_domain.events import Actor
@@ -33,6 +33,7 @@ from relay_domain.money import to_nanos
 from relay_domain.routes import can_escalate
 from relay_domain.runs import RunRecord
 from relay_domain.scopes import attempt_scope, budget_words, task_scope
+from relay_domain.splitting import SplitPlan
 from relay_domain.states import CARRIED as CARRIED
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, Integration, TaskRecord
@@ -40,6 +41,7 @@ from relay_store.bundles import Bundles, FileBundles
 from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore, FileEvidence
 from relay_store.inputs import Inputs
+from relay_store.plans import added_of, every_task, plans_of
 from relay_store.records import Records
 from relay_store.scratch import Scratch
 from relay_store.tally import Tally
@@ -268,9 +270,24 @@ class Session:
     def _say(self, message: str) -> None:
         print(f"run {self.run_id}: {message}", file=sys.stderr)
 
+    def _plans(self) -> dict[str, SplitPlan]:
+        return plans_of(self.manifest, self.records, self.run_id)
+
+    def _every_task(self) -> tuple[Task, ...]:
+        """The manifest's tasks and the sub-tasks of every plan accepted so far."""
+        return every_task(self.manifest, self._plans())
+
+    def _task(self, task_id: str) -> Task:
+        return next(task for task in self._every_task() if task.id == task_id)
+
+    def _check(self, check_id: str) -> CheckDefinition:
+        """An approved check, or one an accepted plan added."""
+        added = added_of(self._plans())
+        return added[check_id] if check_id in added else self.acceptance.check(check_id)
+
     def _tasks(self) -> dict[str, TaskRecord]:
         stored = {record.task_id: record for record in self.records.tasks(self.run_id)}
-        return {task.id: stored[task.id] for task in self.manifest.tasks}
+        return {task.id: stored[task.id] for task in self._every_task()}
 
     def _candidate(self) -> CandidateRecord:
         candidate = self.records.candidate(self.run_id)
@@ -336,6 +353,17 @@ class Session:
         self.records.save_candidate(current.model_copy(update=update))
         self._point_branch(merged.head)
 
+    def _base(self, task: Task) -> str | None:
+        """The source commit plus the accepted commit of each dependency."""
+        base: str | None = self.record.source_commit
+        tasks = self._tasks()
+        for dependency in task.depends_on:
+            accepted = tasks[dependency].accepted_commit
+            if base is None or accepted is None:
+                return None
+            base = self.workspace.merge(base, accepted, f"relay: base for {task.id}")
+        return base
+
     def _block(self, record: TaskRecord, detail: str) -> None:
         self._move(record, TaskState.BLOCKED, detail, blocker=detail)
 
@@ -369,11 +397,7 @@ class Session:
         found = self.manifest.execution.escalation
         if found is None or record.rung != 0 or self._past_deadline():
             return None
-        return (
-            found
-            if can_escalate(self.manifest.task(record.task_id).route_policy, found.to)
-            else None
-        )
+        return found if can_escalate(self._task(record.task_id).route_policy, found.to) else None
 
     def _pool_short(self, found: Escalation) -> str | None:
         """Why the escalation pool cannot pay for one more escalated task, or None when it can.
@@ -389,7 +413,7 @@ class Session:
             return POOL_SPENT
         budget = to_nanos(found.task_budget_usd)
         escalated = []
-        for task in self.manifest.tasks:
+        for task in self._every_task():
             held = [a for a in self.records.attempts(self.run_id, task.id) if a.rung > 0]
             state = self.tally.tasks[task.id].state
             if not held and self.tally.tasks[task.id].rung == 0:
@@ -434,7 +458,7 @@ class Session:
         reason = (
             f"attempt {used} of {used} allowed was turned down{self._ran(record)}{why}: {detail}"
         )
-        self._move(record, TaskState.FAILED, reason, semantic_attempts=used, blocker=reason)
+        self._give_up(record, reason, semantic_attempts=used)
 
     def _out_of_budget(self, record: TaskRecord, attempt: AttemptRecord, detail: str) -> None:
         """Escalate the task when its own budget is spent and a dearer tier can be paid for, else
@@ -464,13 +488,19 @@ class Session:
         if scope is None:
             why = "; the attempt's record of which budget refused could not be read"
         reason = f"{budget} is spent, so no attempt can follow{self._ran(record)}{why}: {detail}"
-        self._move(
-            record,
-            TaskState.FAILED,
-            reason,
-            semantic_attempts=record.semantic_attempts + 1,
-            blocker=reason,
-        )
+        self._give_up(record, reason, own, semantic_attempts=record.semantic_attempts + 1)
+
+    def _give_up(
+        self, record: TaskRecord, reason: str, splittable: bool = True, **changes: Any
+    ) -> None:
+        """Fail the task, unless it may be split into smaller ones first. A budget that is not the
+        task's own is not made larger by splitting the task."""
+        if not (splittable and self._split(record, reason, **changes)):
+            self._move(record, TaskState.FAILED, reason, blocker=reason, **changes)
+
+    def _split(self, record: TaskRecord, reason: str, **changes: Any) -> bool:
+        """Split the task into planned sub-tasks and say so; False when it cannot be."""
+        return False
 
     def _settled_only(self, record: TaskRecord) -> bool:
         """Whether every rung 0 attempt of the task has a final record holding no funds."""

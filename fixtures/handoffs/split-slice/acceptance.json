@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0",
+  "checks": [
+    {
+      "id": "api-covers-both",
+      "adapter": "command",
+      "version": 1,
+      "environment": "shell@project",
+      "argv": ["sh", "-c", "grep -q reach src/api.txt && grep -q ready src/state.txt && test -s src/joined.txt"],
+      "timeout_seconds": 30
+    },
+    {
+      "id": "guide-covers-api",
+      "adapter": "command",
+      "version": 1,
+      "environment": "shell@project",
+      "argv": ["sh", "-c", "grep -q reach docs/guide.md && test -s src/joined.txt"],
+      "timeout_seconds": 30
+    }
+  ]
+}

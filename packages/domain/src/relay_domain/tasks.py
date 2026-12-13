@@ -21,6 +21,7 @@ from relay_domain.identifiers import CommitId, RelativePath, RunId, Sha256, Slug
 from relay_domain.leases import Lease
 from relay_domain.results import TaskResult
 from relay_domain.runs import RunRecord
+from relay_domain.splitting import SplitPlan
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 
 REUSED_FROM = "reused from attempt"
@@ -96,15 +97,17 @@ class TaskRecord(Contract):
     accepted_commit: CommitId | None = None
     bundle: KeptBundle | None = None
     carried: CarriedFrom | None = None
+    joined_by: Slug | None = None
+    allowed_plan: str | None = None
     blocker: str = ""
     rung: int = Field(default=0, ge=0)
     updated_at: UtcDatetime
 
     @model_serializer(mode="wrap")
     def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A record with no kept bundle and no origin serializes as before those fields existed."""
+        """A record with no kept bundle, origin or join serializes as before those fields existed."""
         data: dict[str, Any] = handler(self)
-        for name in ("bundle", "carried"):
+        for name in ("bundle", "carried", "joined_by", "allowed_plan"):
             if data.get(name) is None:
                 data.pop(name, None)
         return data
@@ -128,7 +131,16 @@ class AttemptRecord(Contract):
     detail: str = ""
     route_policy: VersionedRef | None = None
     rung: int = Field(default=0, ge=0)
+    plan: SplitPlan | None = None
     updated_at: UtcDatetime
+
+    @model_serializer(mode="wrap")
+    def _omit_no_plan(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """An attempt that planned nothing serializes as before the field existed."""
+        data: dict[str, Any] = handler(self)
+        if data.get("plan") is None:
+            data.pop("plan", None)
+        return data
 
 
 @overload
@@ -181,6 +193,20 @@ def advance[R: (RunRecord, TaskRecord, AttemptRecord)](
         and record.state is TaskState.PENDING
         and target is TaskState.ACCEPTED
         and (record.carried is None or record.accepted_commit is None)
+    ):
+        raise IllegalTransitionError(EntityKind.TASK, record.state.value, target.value)
+    if isinstance(record, TaskRecord) and (
+        (
+            record.state is TaskState.SPLITTING
+            and target is TaskState.ACCEPTED
+            and (record.joined_by is None or record.accepted_commit is None)
+        )
+        or (target is TaskState.SPLITTING and record.accepted_commit is not None)
+        or (
+            record.state is TaskState.BLOCKED
+            and target is TaskState.SPLITTING
+            and record.allowed_plan is None
+        )
     ):
         raise IllegalTransitionError(EntityKind.TASK, record.state.value, target.value)
     task_id = None if isinstance(record, RunRecord) else record.task_id
