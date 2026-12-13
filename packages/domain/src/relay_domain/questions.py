@@ -159,7 +159,7 @@ def raised(
 
 _LINK_WORKER_KINDS = frozenset({QuestionKind.CONFLICT, QuestionKind.DEPENDENCY, QuestionKind.OTHER})
 _LINK_CONTROLLER_KINDS = frozenset({QuestionKind.STUCK, QuestionKind.OTHER})
-_RESERVED = frozenset(label.casefold() for label in (RUN_PLAN, RUN_AS_WRITTEN, LEGACY_DROP))
+_RESERVED = frozenset({RUN_PLAN, RUN_AS_WRITTEN, LEGACY_DROP})
 
 
 def link_answerable(question: Question) -> bool:
@@ -175,6 +175,4 @@ def link_answerable(question: Question) -> bool:
         return False
     if question.asked_by is Asker.CONTROLLER:
         return question.kind in _LINK_CONTROLLER_KINDS and set(real) == {TRY_AGAIN}
-    return question.kind in _LINK_WORKER_KINDS and not any(
-        choice.strip().casefold() in _RESERVED for choice in real
-    )
+    return question.kind in _LINK_WORKER_KINDS and not any(choice in _RESERVED for choice in real)

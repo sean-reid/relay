@@ -216,6 +216,18 @@ def test_the_controllers_try_again_may_be_answered_by_a_link(
     assert stored(cloud, question).answer == "Try again"
 
 
+def test_a_workers_try_again_is_stored_as_the_plain_label_and_resumes_like_any_answer(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    question = ask(cloud, make_run(api, idp, bundle), choices=("Try again", "Stop this task"))
+    assert choose(api, token(question), 0).json() == {"answer": "Try again", "drops": False}
+    given = stored(cloud, question)
+    assert given.answer == "Try again"
+    assert not given.pending
+    assert given.answered_by is not None
+    assert given.answered_by.kind is ActorKind.LINK
+
+
 def test_two_posts_at_once_answer_the_question_exactly_once(
     api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
 ) -> None:
