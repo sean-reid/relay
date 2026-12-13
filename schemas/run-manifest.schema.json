@@ -368,6 +368,12 @@
           "title": "Model Budget Usd",
           "type": "string"
         },
+        "refactor": {
+          "default": false,
+          "description": "The task must not change behavior: prove grades it by regression guards that pass now, with no check that fails now beside them.",
+          "title": "Refactor",
+          "type": "boolean"
+        },
         "route_policy": {
           "pattern": "^[a-z0-9][a-z0-9-]{0,62}@[a-z0-9][a-z0-9.-]{0,62}$",
           "title": "Route Policy",
@@ -478,7 +484,10 @@
       "title": "Pull Title"
     },
     "schema_version": {
-      "const": "1.0",
+      "enum": [
+        "1.0",
+        "1.1"
+      ],
       "title": "Schema Version",
       "type": "string"
     },

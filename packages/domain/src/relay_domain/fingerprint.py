@@ -44,6 +44,8 @@ CHECK_FIELDS = (
     "proof_file",
     "theorem",
     "upstream",
+    "normalize",
+    "known_diffs",
 )
 NOT_DECIDING = ("feedback_pattern", "feedback_shows_output", "regression_guard", "expected_failure")
 UNORDERED_CHECK_FIELDS = ("allowed_axioms", "protected_paths", "required_outputs")
@@ -54,6 +56,7 @@ TASK_FIELDS = (
     "writable_paths",
     "trusted_target",
     "acceptance_checks",
+    "refactor",
 )
 TASK_NOT_DECIDING = ("id", "change_type", "environment", "model_budget_usd", "route_policy")
 

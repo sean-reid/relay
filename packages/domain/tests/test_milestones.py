@@ -53,8 +53,11 @@ def test_every_handoff_loads_and_hashes_as_before_milestones_existed(handoff: st
     assert "milestones" not in manifest.model_dump(mode="json")
 
 
+NEWER = {"refactor"}
+
+
 def test_every_handoff_in_the_fixtures_is_covered() -> None:
-    assert {path.parent.name for path in HANDOFFS.glob("*/run.yaml")} == set(EARLIER_HASHES)
+    assert {path.parent.name for path in HANDOFFS.glob("*/run.yaml")} == set(EARLIER_HASHES) | NEWER
 
 
 def test_a_manifest_with_milestones_round_trips_and_hashes_differently(

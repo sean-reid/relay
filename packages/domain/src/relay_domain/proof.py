@@ -21,9 +21,11 @@ from relay_domain.routes import SMALL_CODE, STANDARD_CODE, TOP_CODE
 PROOF_SCHEMA_VERSION = "3.0"
 PROOF_CAUTION_VERSION = "3.1"
 PROOF_FAKES_VERSION = "3.2"
+PROOF_REFACTOR_VERSION = "3.3"
 SCOPING_SCHEMA_VERSION = "1.0"
 SCOPING_CAUTION_VERSION = "1.1"
 SCOPING_FAKES_VERSION = "1.2"
+SCOPING_REFACTOR_VERSION = "1.3"
 SCOPING_FILE = "attachments/scoping.json"
 SCOPING_MAX_BYTES = 256 * 1024
 TEXT_CHARS = 300
@@ -170,9 +172,15 @@ class ProofCheck(Contract):
         return self
 
 
-def _weakest(strengths: Sequence[Strength]) -> Strength:
+def _weakest(strengths: Sequence[Strength], refactor: bool = False) -> Strength:
+    """The task's strength: its weakest proving check's, or on a refactor whose checks are all
+    sound and include a guard, guard."""
     proving = [item for item in strengths if item in PROVING]
-    return min(proving, key=lambda item: PROVING[item]) if proving else Strength.UNPROVEN
+    if proving:
+        return min(proving, key=lambda item: PROVING[item])
+    if refactor and Strength.GUARD in strengths and Strength.UNPROVEN not in strengths:
+        return Strength.GUARD
+    return Strength.UNPROVEN
 
 
 class ProofTask(Contract):
@@ -181,13 +189,14 @@ class ProofTask(Contract):
     strength_reason: Text
     checks: tuple[ProofCheck, ...] = Field(min_length=1, max_length=MAX_CHECKS_PER_TASK)
     fakes: Text | None = None
+    refactor: bool = False
 
     @model_validator(mode="after")
     def _agree(self) -> Self:
         ids = [check.id for check in self.checks]
         if len(set(ids)) != len(ids):
             raise ValueError(f"task {self.id} lists a check twice")
-        if self.strength is not _weakest([check.strength for check in self.checks]):
+        if self.strength is not _weakest([check.strength for check in self.checks], self.refactor):
             raise ValueError(f"task {self.id}: its strength is not its weakest proving check's")
         return self
 
@@ -195,7 +204,7 @@ class ProofTask(Contract):
 class ProofDocument(Contract):
     """What `relay-controller prove --json` prints, and `agentctl scope` reads."""
 
-    schema_version: Literal["3.0", "3.1", "3.2"]
+    schema_version: Literal["3.0", "3.1", "3.2", "3.3"]
     commit: CommitId
     acceptance_sha256: Sha256
     manifest_sha256: Sha256
@@ -207,7 +216,7 @@ class ProofDocument(Contract):
     @field_validator("schema_version", mode="before")
     @classmethod
     def _readable(cls, value: object) -> object:
-        return _known_version(value, ("3.0", "3.1", "3.2"))
+        return _known_version(value, ("3.0", "3.1", "3.2", "3.3"))
 
     @model_validator(mode="after")
     def _agree(self) -> Self:
@@ -218,11 +227,15 @@ class ProofDocument(Contract):
             raise ValueError(
                 f"a caution on a check that does not fail needs schema {PROOF_CAUTION_VERSION}"
             )
-        if self.schema_version != PROOF_FAKES_VERSION and (
+        if self.schema_version not in (PROOF_FAKES_VERSION, PROOF_REFACTOR_VERSION) and (
             any(check.rejects is not None for check in checks)
             or any(task.fakes is not None for task in self.tasks)
         ):
             raise ValueError(f"rejects and fakes notes need schema {PROOF_FAKES_VERSION}")
+        if self.schema_version != PROOF_REFACTOR_VERSION and any(
+            task.refactor for task in self.tasks
+        ):
+            raise ValueError(f"a refactor task needs schema {PROOF_REFACTOR_VERSION}")
         ids = [task.id for task in self.tasks]
         if len(set(ids)) != len(ids):
             raise ValueError("the proof lists a task twice")
@@ -262,13 +275,14 @@ class ScopedTask(Contract):
     strength_reason: Text
     checks: tuple[ScopedCheck, ...] = Field(min_length=1, max_length=MAX_CHECKS_PER_TASK)
     fakes: Text | None = None
+    refactor: bool = False
 
     @model_validator(mode="after")
     def _agree(self) -> Self:
         ids = [check.id for check in self.checks]
         if len(set(ids)) != len(ids):
             raise ValueError(f"task {self.id} lists a check twice")
-        if self.strength is not _weakest([check.strength for check in self.checks]):
+        if self.strength is not _weakest([check.strength for check in self.checks], self.refactor):
             raise ValueError(f"task {self.id}: its strength is not its weakest proving check's")
         return self
 
@@ -276,7 +290,7 @@ class ScopedTask(Contract):
 class ScopingRecord(Contract):
     """`attachments/scoping.json`: how a handoff was scoped and what proving it found."""
 
-    schema_version: Literal["1.0", "1.1", "1.2"]
+    schema_version: Literal["1.0", "1.1", "1.2", "1.3"]
     commit: CommitId
     acceptance_sha256: Sha256
     manifest_sha256: Sha256
@@ -286,7 +300,7 @@ class ScopingRecord(Contract):
     @field_validator("schema_version", mode="before")
     @classmethod
     def _readable(cls, value: object) -> object:
-        return _known_version(value, ("1.0", "1.1", "1.2"))
+        return _known_version(value, ("1.0", "1.1", "1.2", "1.3"))
 
     @model_validator(mode="after")
     def _unique(self) -> Self:
@@ -297,11 +311,15 @@ class ScopingRecord(Contract):
             raise ValueError(
                 f"a caution on a check that does not fail needs schema {SCOPING_CAUTION_VERSION}"
             )
-        if self.schema_version != SCOPING_FAKES_VERSION and (
+        if self.schema_version not in (SCOPING_FAKES_VERSION, SCOPING_REFACTOR_VERSION) and (
             any(check.rejects is not None for check in checks)
             or any(task.fakes is not None for task in self.tasks)
         ):
             raise ValueError(f"rejects and fakes notes need schema {SCOPING_FAKES_VERSION}")
+        if self.schema_version != SCOPING_REFACTOR_VERSION and any(
+            task.refactor for task in self.tasks
+        ):
+            raise ValueError(f"a refactor task needs schema {SCOPING_REFACTOR_VERSION}")
         ids = [task.id for task in self.tasks]
         if len(set(ids)) != len(ids):
             raise ValueError("the record lists a task twice")

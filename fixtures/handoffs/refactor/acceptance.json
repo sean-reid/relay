@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.1",
+  "checks": [
+    {
+      "id": "report-replay",
+      "adapter": "command",
+      "version": 1,
+      "environment": "shell@project",
+      "argv": ["python3", "checks/replay.py"],
+      "timeout_seconds": 30,
+      "held_out": "heldout/replay",
+      "protected_paths": ["checks/**"],
+      "regression_guard": true,
+      "normalize": ["\\d\\d:\\d\\d:\\d\\d"],
+      "known_diffs": ["^pid: "]
+    }
+  ]
+}
