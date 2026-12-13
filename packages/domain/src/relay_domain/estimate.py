@@ -21,6 +21,7 @@ ESTIMATE_FILE = "attachments/estimate.json"
 ESTIMATE_MAX_BYTES = 128 * 1024
 MIN_HISTORY = 5
 ASK_RUNS = 25
+ASK_BRIEF_CHARS = 24_004
 AGAIN = "run agentctl estimate and agentctl prepare again"
 NANO = Decimal(1).scaleb(-9)
 

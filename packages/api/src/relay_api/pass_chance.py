@@ -14,9 +14,10 @@ from pydantic import Field
 from relay_api.advice import ASK_SECONDS, Advisor
 from relay_domain.advice import AdviceRecord, NoAdvice, PassChanceReply
 from relay_domain.base import Contract
+from relay_domain.estimate import ASK_BRIEF_CHARS
 from relay_domain.hashing import manifest_hash
 from relay_domain.manifest import RunManifest
-from relay_routing.wording import MAX_BRIEF_BYTES, WORDING_VERSION
+from relay_routing.wording import WORDING_VERSION
 from relay_store.budget import remaining
 
 FLAG = "RELAY_PASS_CHANCE"
@@ -26,7 +27,7 @@ NO_RUN = "00000000-0000-0000-0000-000000000000"
 
 class PassChanceRequest(Contract):
     manifest: RunManifest
-    brief: str = Field(max_length=MAX_BRIEF_BYTES)
+    brief: str = Field(max_length=ASK_BRIEF_CHARS)
 
 
 class PassChance:

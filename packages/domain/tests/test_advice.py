@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from relay_domain.advice import REASON_TEXT, AdviceRecord, NoAdvice
+from relay_domain.advice import REASON_TEXT, AdviceRecord, NoAdvice, PassChanceReply, TierEstimate
 from relay_domain.schema import PUBLISHED
 
 RUN = "2026-12-02T10-00-00Z-abcdef12"
@@ -85,3 +85,27 @@ def test_the_cut_brief_and_the_unasked_tasks_round_trip() -> None:
     assert record(reason="brief").unasked == ()
     with pytest.raises(ValidationError):
         record(reason="brief", unasked=[{"task_id": "x", "why": "because"}])
+
+
+def test_a_pass_chance_reply_holds_estimates_or_the_reason_for_none() -> None:
+    asked = datetime(2026, 12, 12, tzinfo=UTC)
+    estimate = TierEstimate(task_id="api", policy="standard-code@1", probability=0.5)
+    answered = PassChanceReply(
+        wording_version="1", asked_at=asked, model="m", estimates=(estimate,)
+    )
+    assert answered.reason is None
+    refused = PassChanceReply(
+        wording_version="1", asked_at=asked, reason=NoAdvice.DEADLINE, reason_text="late"
+    )
+    assert refused.estimates == ()
+    with pytest.raises(ValueError, match="with its text"):
+        PassChanceReply(wording_version="1", asked_at=asked, reason=NoAdvice.DEADLINE)
+    with pytest.raises(ValueError, match="not both"):
+        PassChanceReply(
+            wording_version="1",
+            asked_at=asked,
+            model="m",
+            estimates=(estimate,),
+            reason=NoAdvice.DEADLINE,
+            reason_text="late",
+        )

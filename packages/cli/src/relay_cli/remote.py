@@ -9,9 +9,11 @@ from urllib.parse import urlencode
 
 from relay_auth import strictjson
 from relay_auth.netio import Reply, TooLargeError, send
+from relay_domain.advice import PassChanceReply
 from relay_domain.carry import EarlierRun
 from relay_domain.estimate import SpentHistory
 from relay_domain.identifiers import RUN_ID_PATTERN
+from relay_domain.manifest import RunManifest
 from relay_store.records import LIST_LIMIT_MAX, choose
 
 MAX_BODY_BYTES = 16 << 20
@@ -206,4 +208,21 @@ def carry_basis(client: ApiClient, run_id: str) -> EarlierRun:
     except ValueError:
         raise RemoteError(
             200, "bad_reply", "the API answered with something other than an earlier run"
+        ) from None
+
+
+def pass_chances(client: ApiClient, manifest: RunManifest, brief: str) -> PassChanceReply:
+    """What the API's routing service says each task of the handoff is likely to do."""
+    try:
+        return PassChanceReply.model_validate(
+            client.json(
+                "POST",
+                "/advice/estimate",
+                body={"manifest": manifest.model_dump(mode="json"), "brief": brief},
+                tries=1,
+            )
+        )
+    except ValueError:
+        raise RemoteError(
+            200, "bad_reply", "the API answered with something other than pass chances"
         ) from None
