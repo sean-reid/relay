@@ -1,5 +1,6 @@
 """`attachments/carry.json`: the tasks of an earlier run a new run takes over, and why the rest run."""
 
+from collections.abc import Sequence
 from decimal import Decimal
 from typing import Literal, Self
 
@@ -13,7 +14,7 @@ from relay_domain.identifiers import CommitId, RunId, Sha256, Slug
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import RunManifest
 from relay_domain.money import Usd
-from relay_domain.tasks import CarriedFrom, KeptBundle, TaskRecord
+from relay_domain.tasks import CarriedFrom, CheckRecord, KeptBundle, TaskRecord
 
 CARRY_FILE = "attachments/carry.json"
 CARRY_MAX_BYTES = 1 << 20
@@ -70,6 +71,12 @@ def schema_of(
     if any(check.dependency_digest for item in carried for check in item.source.checks):
         return "1.2"
     return "1.1" if merge_untried else "1.0"
+
+
+def unrecorded(checks: Sequence[CheckRecord], wanted: Sequence[str]) -> bool:
+    """Whether some check of `wanted` has no record of the install it ran against."""
+    recorded = {check.check_id for check in checks if check.dependency_digest is not None}
+    return not set(wanted) <= recorded
 
 
 class CarryRecord(Contract):

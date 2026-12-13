@@ -14,6 +14,7 @@ from relay_domain.carry import (
     OpenTask,
     carry_problems,
     schema_of,
+    unrecorded,
 )
 from relay_domain.fingerprint import check_fingerprints, task_fingerprints
 from relay_domain.hashing import manifest_hash
@@ -262,7 +263,7 @@ def resolve(earlier_run: EarlierRun, source: Source, bundles: Bundles | None) ->
                     reason = f"its dependency {away} reopens"
                 elif (origin := earlier_run.origins.get(record.task_id)) is None:
                     reason = "no accepted attempt produced its commit"
-                elif any(check.dependency_digest is None for check in origin.checks):
+                elif unrecorded(origin.checks, task.acceptance_checks):
                     reason = "its dependencies were not recorded"
                 else:
                     found[task.id] = (record, origin)

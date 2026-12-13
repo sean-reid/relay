@@ -3,6 +3,7 @@ from typing import Any
 
 import pytest
 
+from relay_domain.acceptance import CheckAdapter, CheckOutcome
 from relay_domain.carry import (
     CARRY_FILE,
     CarriedTask,
@@ -10,10 +11,11 @@ from relay_domain.carry import (
     OpenTask,
     carry_problems,
     open_ceiling_usd,
+    unrecorded,
 )
 from relay_domain.hashing import manifest_hash
 from relay_domain.manifest import RunManifest
-from relay_domain.tasks import CarriedFrom, KeptBundle
+from relay_domain.tasks import CarriedFrom, CheckRecord, KeptBundle
 
 ACCEPTANCE = "a" * 64
 
@@ -109,3 +111,63 @@ def test_the_untried_flag_is_set_exactly_when_the_schema_is_1_1(run_data: dict[s
     for changes in ({"merge_untried": True}, {"schema_version": "1.1"}):
         with pytest.raises(ValueError, match="merge_untried"):
             _record(manifest, "lean-proof", **changes)
+
+
+def _with_digest(manifest: RunManifest, version: str, digest: str | None) -> dict[str, Any]:
+    record = _record(manifest, "lean-proof")
+    (item,) = record.carried
+    check = CheckRecord(
+        check_id="lean-proof-ok",
+        version=1,
+        adapter=CheckAdapter.COMMAND,
+        outcome=CheckOutcome.PASSED,
+        commit=item.source.commit,
+        dependency_digest=digest,
+    )
+    source = item.source.model_copy(update={"checks": (check,)})
+    carried = (item.model_copy(update={"source": source}),)
+    return {**dict(record), "carried": carried, "schema_version": version}
+
+
+@pytest.mark.parametrize(
+    ("version", "untried", "digest", "valid"),
+    [
+        ("1.2", False, "e" * 64, True),
+        ("1.2", True, "e" * 64, True),
+        ("1.0", False, "e" * 64, False),
+        ("1.1", True, "e" * 64, False),
+        ("1.2", False, None, False),
+        ("1.2", True, None, False),
+        ("1.1", True, None, True),
+        ("1.0", False, None, True),
+    ],
+)
+def test_a_record_is_schema_1_2_exactly_when_a_carried_check_records_its_dependencies(
+    run_data: dict[str, Any], version: str, untried: bool, digest: str | None, valid: bool
+) -> None:
+    manifest = _manifest(run_data)
+    fields = _with_digest(manifest, version, digest)
+    fields["merge_untried"] = untried
+    if valid:
+        assert CarryRecord(**fields).schema_version == version
+    else:
+        with pytest.raises(ValueError, match="schema_version"):
+            CarryRecord(**fields)
+
+
+def test_a_check_is_unrecorded_when_it_is_missing_or_has_no_digest() -> None:
+    def check(name: str, digest: str | None) -> CheckRecord:
+        return CheckRecord(
+            check_id=name,
+            version=1,
+            adapter=CheckAdapter.COMMAND,
+            outcome=CheckOutcome.PASSED,
+            commit="2" * 40,
+            dependency_digest=digest,
+        )
+
+    both = (check("a", "e" * 64), check("b", "f" * 64))
+    assert not unrecorded(both, ["a", "b"])
+    assert unrecorded(both, ["a", "c"])
+    assert unrecorded((check("a", None),), ["a"])
+    assert unrecorded((), ["a"])
