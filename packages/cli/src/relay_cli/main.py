@@ -47,7 +47,7 @@ from relay_publish.publish import GitHubCli, PublishError, refuse_option_like
 from relay_publish.publish import publish as publish_run
 from relay_publish.requested import AppConfigError, publish_as_app, publish_requested
 from relay_store import report as reports
-from relay_store.backend import Backend, file_backend, open_backend
+from relay_store.backend import Backend, file_backend, open_backend, selects_cloud
 from relay_store.errors import DamagedRecordError, IdempotencyConflictError, StoreError
 from relay_store.gitio import GitError
 from relay_store.history import spent_history
@@ -269,6 +269,13 @@ def prepare(
         carry_from = None
         if from_run is not None:
             client = client_for(context, store, api_url, auth_dir)
+            if client is None and selects_cloud(store):
+                typer.echo(
+                    "prepare --from-run reads the cloud through the API; set an API URL or pass "
+                    "--store",
+                    err=True,
+                )
+                raise typer.Exit(2)
             carry_from = (
                 CarryFrom(from_run, client=client)
                 if client is not None
