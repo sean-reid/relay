@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from relay_controller.container import DockerSandbox, Finished
-from relay_controller.lean_container import _ended
+from relay_controller.lean_container import ended
 from relay_controller.lean_steps import (
     EXIT_COMPILE_FAILED,
     EXIT_COMPILE_KILLED,
@@ -83,7 +83,7 @@ def build(docker_image: str, tmp_path: Path, compiler: str, seconds: int = 60) -
 
 
 def memory_step(finished: Finished, what: str) -> tuple[Ended, str]:
-    step = _ended(finished, 60, what)
+    step = ended(finished, 60, what)
     return step.ended, step.detail
 
 
@@ -92,7 +92,7 @@ def test_a_build_whose_compiler_the_limit_kills_is_out_of_memory_whatever_docker
 ) -> None:
     finished = build(docker_image, tmp_path, ALLOCATE)
     assert finished.status == EXIT_COMPILE_KILLED
-    step = _ended(finished, 60, "build")
+    step = ended(finished, 60, "build")
     assert (step.ended, step.detail) == (Ended.OUT_OF_MEMORY, MEMORY_KILLED)
 
 
@@ -101,7 +101,7 @@ def test_a_build_whose_compiler_kills_itself_without_the_limit_is_a_compile_fail
 ) -> None:
     finished = build(docker_image, tmp_path, "kill -KILL $$")
     assert finished.status == EXIT_COMPILE_FAILED
-    assert _ended(finished, 60, "build").ended is Ended.FAILED
+    assert ended(finished, 60, "build").ended is Ended.FAILED
 
 
 def test_a_build_whose_compiler_exits_nonzero_is_still_a_compile_failure(
@@ -109,7 +109,7 @@ def test_a_build_whose_compiler_exits_nonzero_is_still_a_compile_failure(
 ) -> None:
     finished = build(docker_image, tmp_path, "exit 1")
     assert finished.status == EXIT_COMPILE_FAILED
-    assert _ended(finished, 60, "build").ended is Ended.FAILED
+    assert ended(finished, 60, "build").ended is Ended.FAILED
 
 
 def test_a_build_that_runs_out_of_time_is_a_timeout_and_not_out_of_memory(
@@ -117,7 +117,7 @@ def test_a_build_that_runs_out_of_time_is_a_timeout_and_not_out_of_memory(
 ) -> None:
     finished = build(docker_image, tmp_path, "sleep 60", TIMEOUT)
     assert finished.status is None
-    assert _ended(finished, TIMEOUT, "build").ended is Ended.TIMED_OUT
+    assert ended(finished, TIMEOUT, "build").ended is Ended.TIMED_OUT
 
 
 def test_a_target_read_whose_lean_the_limit_kills_is_out_of_memory(
@@ -133,7 +133,7 @@ def test_a_target_read_whose_lean_kills_itself_is_an_unusable_trusted_file(
 ) -> None:
     finished = run(docker_image, tmp_path, ["trust", "60"], compiler=on_read(KILL_SELF))
     assert finished.status == EXIT_TRUSTED_UNUSABLE
-    assert _ended(finished, 60, "trust").ended is Ended.BROKEN
+    assert ended(finished, 60, "trust").ended is Ended.BROKEN
 
 
 def test_an_export_the_limit_kills_is_out_of_memory(docker_image: str, tmp_path: Path) -> None:
@@ -145,7 +145,7 @@ def test_an_export_the_limit_kills_is_out_of_memory(docker_image: str, tmp_path:
 def test_an_export_that_kills_itself_is_a_failed_export(docker_image: str, tmp_path: Path) -> None:
     finished = run(docker_image, tmp_path, ["build"], exporter=KILL_SELF)
     assert finished.status == EXIT_EXPORT_FAILED
-    assert _ended(finished, 60, "build").ended is Ended.FAILED
+    assert ended(finished, 60, "build").ended is Ended.FAILED
 
 
 def test_a_trusted_export_the_limit_kills_is_out_of_memory(
@@ -161,7 +161,7 @@ def test_a_trusted_export_that_kills_itself_is_an_unusable_trusted_side(
 ) -> None:
     finished = run(docker_image, tmp_path, ["verify", "60"], exporter=KILL_SELF)
     assert finished.status == EXIT_TRUSTED_UNUSABLE
-    assert _ended(finished, 60, "verify").ended is Ended.BROKEN
+    assert ended(finished, 60, "verify").ended is Ended.BROKEN
 
 
 CLOSURE = "if [ -e /relay/out/first ]; then {second}; fi; touch /relay/out/first; cat /relay/in/proof.export"
@@ -183,4 +183,4 @@ def test_a_closure_export_that_kills_itself_is_an_unusable_trusted_side(
     exporter = CLOSURE.format(second=KILL_SELF)
     finished = run(docker_image, tmp_path, ["verify", "60"], exporter=exporter, proof_export=REAL)
     assert finished.status == EXIT_TRUSTED_UNUSABLE
-    assert _ended(finished, 60, "verify").ended is Ended.BROKEN
+    assert ended(finished, 60, "verify").ended is Ended.BROKEN
