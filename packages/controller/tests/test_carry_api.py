@@ -72,11 +72,9 @@ def test_prepare_through_the_api_carries_what_the_store_would_and_the_run_finish
     )
     through_store = record_of(backend, run_id)
     assert through_api.merge_untried
-    assert through_api.schema_version == "1.1"
+    assert through_api.schema_version == "1.2"
     assert not through_store.merge_untried
-    assert through_api.model_copy(update={"schema_version": "1.0", "merge_untried": False}) == (
-        through_store
-    )
+    assert through_api.model_copy(update={"merge_untried": False}) == through_store
     assert [item.id for item in through_api.carried] == ["api", "cli"]
     assert {item.id: item.reason for item in through_api.open} == {
         "guide": f"it was failed in run {earlier}"

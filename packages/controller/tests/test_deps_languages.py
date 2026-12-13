@@ -314,7 +314,8 @@ def test_a_committed_copy_of_the_packages_wins_and_says_so(
 
 def test_an_install_cannot_be_given_to_another_languages_environment() -> None:
     installed = {
-        eco.name: Installed(eco, "k" * 64, "d" * 64, 1, Path("/tree")) for eco in ECOSYSTEMS
+        eco.name: Installed(eco, "k" * 64, "d" * 64, 1, Path("/tree"), "i" * 64)
+        for eco in ECOSYSTEMS
     }
     for eco in ECOSYSTEMS:
         for other in ECOSYSTEMS:
@@ -326,7 +327,7 @@ def test_an_install_cannot_be_given_to_another_languages_environment() -> None:
 
 
 def test_an_install_leaves_the_worker_the_tree_limits_of_its_environment(case: Case) -> None:
-    installed = Installed(case.ecosystem, "k" * 64, "d" * 64, 1, Path("/tree"))
+    installed = Installed(case.ecosystem, "k" * 64, "d" * 64, 1, Path("/tree"), "i" * 64)
     for name in case.ecosystem.environments:
         size = "2 GB" if name.startswith("lean") else "256 MB"
         assert f"more than {size} or 20,000 entries to the tree" in note_of(name, installed)

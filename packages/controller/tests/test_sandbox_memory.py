@@ -251,7 +251,7 @@ def test_every_environment_note_and_every_ecosystem_note_gets_the_real_figure(
         assert "limited to 0.5 GB here" in environments.note_of(name), name
     for eco in ECOSYSTEMS:
         for name in sorted(eco.environments):
-            installed = Installed(eco, "k", "d", 3, tmp_path)
+            installed = Installed(eco, "k", "d", 3, tmp_path, "i")
             note = environments.note_of(name, installed)
             assert "limited to 0.5 GB here" in note, (eco.name, name)
             assert re.search(r"limited to \d+ GB", note) is None, (eco.name, name)

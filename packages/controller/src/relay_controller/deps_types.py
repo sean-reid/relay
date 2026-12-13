@@ -1,5 +1,6 @@
 """What every ecosystem's dependency install shares: its description, its result and its errors."""
 
+import hashlib
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
@@ -172,17 +173,21 @@ class Ecosystem:
 
 @dataclass(frozen=True)
 class Installed:
-    """A finished install a sandbox can mount: where it is on the host, and what it says."""
+    """A finished install a sandbox can mount: where it is on the host, and what it says.
+    `dependency_digest` is what a run records of it, and what carry compares."""
 
     ecosystem: Ecosystem
     key: str
     digest: str
     count: int
     path: Path
+    dependency_digest: str
 
     def line(self) -> str:
         return f"relay: dependencies key={self.key} list={self.digest} packages={self.count}"
 
+
+NO_DEPENDENCIES = hashlib.sha256(b"").hexdigest()
 
 Prepare = Callable[[Source, Iterable[str]], AbstractContextManager[dict[str, Installed]]]
 FETCH_REFUSED = 3

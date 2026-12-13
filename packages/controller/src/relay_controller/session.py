@@ -13,7 +13,7 @@ from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER, let_go
 from relay_controller.control import CONTROLLER, Wishes
 from relay_controller.deps_source import CommitSource
-from relay_controller.deps_types import Installed, Prepare
+from relay_controller.deps_types import NO_DEPENDENCIES, Installed, Prepare
 from relay_controller.environments import names_in
 from relay_controller.held import NOT_HELD, Held, hold_spans, read_store
 from relay_controller.held_out import HeldOutFiles, collect, source_conflicts
@@ -140,6 +140,18 @@ class Session:
 
         source = CommitSource(self.workspace, self.record.source_commit)
         return self.dependencies(source, names_in(self.manifest, self.acceptance))
+
+    def dependency_digest(self, environment: str) -> str:
+        """The install digest of `environment` in this run: that of its install, or the empty one
+        when it has none."""
+        found = self.installed.get(environment)
+        return NO_DEPENDENCIES if found is None else found.dependency_digest
+
+    def install_digests(self) -> dict[str, str]:
+        """The install digest of each check's environment, by check id."""
+        return {
+            check.id: self.dependency_digest(check.environment) for check in self.acceptance.checks
+        }
 
     def bind(self, installed: dict[str, Installed]) -> None:
         """Give the checks and the attempts of this run the installs."""

@@ -133,6 +133,18 @@ def how_made(ecosystem: Ecosystem, chosen: Chosen) -> list[object]:
     ]
 
 
+def lock_hashes(files: Mapping[str, bytes]) -> list[tuple[str, str]]:
+    return sorted((name, hashlib.sha256(data).hexdigest()) for name, data in files.items())
+
+
+def install_digest(ecosystem: Ecosystem, files: Mapping[str, bytes], listed: str) -> str:
+    """What an install is, apart from the machine it was made on: the ecosystem, each lock file's
+    name and content, and the digest of the list they resolve to. The image and the platform are
+    not in it."""
+    parts = [ecosystem.name, lock_hashes(files), listed]
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+
 def cache_key(
     ecosystem: Ecosystem,
     environment: str,
@@ -149,7 +161,7 @@ def cache_key(
         environment,
         image,
         where,
-        sorted((name, hashlib.sha256(data).hexdigest()) for name, data in files.items()),
+        lock_hashes(files),
         guarded(ecosystem.name, lambda: how_made(ecosystem, chosen)),
     ]
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
@@ -265,7 +277,12 @@ class Dependencies:
         if manifest.get("empty"):
             return None
         return Installed(
-            ecosystem, key, manifest["digest"], manifest["count"], self.cache.entry(key) / TREE
+            ecosystem,
+            key,
+            manifest["digest"],
+            manifest["count"],
+            self.cache.entry(key) / TREE,
+            install_digest(ecosystem, files, manifest["digest"]),
         )
 
 
