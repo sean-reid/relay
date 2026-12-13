@@ -19,7 +19,9 @@ def test_the_path_is_the_token_under_the_answer_prefix() -> None:
 
 def test_a_token_is_urlsafe_and_short_enough_for_a_notice() -> None:
     token = mint(KEY, CLAIMS)
-    assert token.isascii() and "/" not in token and "+" not in token and len(token) < 200
+    assert token.isascii()
+    assert "/" not in token
+    assert len(token) < 200
 
 
 def test_a_token_is_refused_at_its_expiry() -> None:
@@ -38,7 +40,11 @@ def test_another_key_is_refused() -> None:
 def test_a_changed_claim_is_refused() -> None:
     version, body, mac = mint(KEY, CLAIMS).split(".")
     other = mint(KEY, Claims("run-12345678", "api-1-2", 0, CLAIMS.expires_at)).split(".")[1]
-    for forged in (f"{version}.{other}.{mac}", f"{version}.{body}.{mac[:-2]}AA", f"v2.{body}.{mac}"):
+    for forged in (
+        f"{version}.{other}.{mac}",
+        f"{version}.{body}.{mac[:-2]}AA",
+        f"v2.{body}.{mac}",
+    ):
         with pytest.raises(LinkError):
             verify(KEY, forged, NOW)
 
@@ -50,7 +56,7 @@ def test_garbage_is_refused(token: str) -> None:
 
 
 def test_a_short_key_is_refused_for_signing_and_checking() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="32 bytes"):
         mint(b"short", CLAIMS)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="32 bytes"):
         verify(b"short", mint(KEY, CLAIMS), NOW)

@@ -1,6 +1,7 @@
 """Authenticate and bound the request before it is routed, so every request meets both."""
 
 import logging
+import re
 
 import anyio.to_thread
 from fastapi import Request
@@ -15,6 +16,16 @@ MAX_BODY_BYTES = 5 << 20
 REQUEST_SECONDS = 18.0
 PRINCIPAL = "relay.principal"
 PUBLIC = ("GET", "/health")
+ANSWER_LINK = re.compile(r"/a/[A-Za-z0-9._-]{1,1024}(/choose)?")
+
+
+def is_public(method: str, path: str) -> bool:
+    """Whether the route needs no caller: the health check, and the two routes of an answer link,
+    which check their own token before they read the store."""
+    if (method, path) == PUBLIC:
+        return True
+    found = ANSWER_LINK.fullmatch(path)
+    return found is not None and (method == "POST") == (found.group(1) is not None)
 
 
 def _too_large() -> ApiError:
@@ -23,7 +34,7 @@ def _too_large() -> ApiError:
 
 class Guard:
     """Refuses a request without a valid caller, or with a body over the cap, before routing,
-    and gives the store calls it makes one time budget. GET /health alone needs no caller.
+    and gives the store calls it makes one time budget. Only `is_public` routes need no caller.
 
     The body is read here, counting what arrives and not what was declared, and handed on whole.
     """
@@ -45,7 +56,7 @@ class Guard:
             return
         request = Request(scope)
         try:
-            if (request.method, scope["path"]) != PUBLIC:
+            if not is_public(request.method, scope["path"]):
                 scope[PRINCIPAL] = await anyio.to_thread.run_sync(
                     self._authenticate, request, scope_for(request.method)
                 )

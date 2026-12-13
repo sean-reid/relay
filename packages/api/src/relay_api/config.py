@@ -3,16 +3,17 @@
 import logging
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from importlib.metadata import version
 from pathlib import Path
 
 from fastapi import FastAPI
 from pydantic import TypeAdapter, ValidationError
 
-from relay_api.advice import make_advisor
+from relay_api.advice import KeySource, make_advisor
 from relay_api.app import create_app
 from relay_api.auth import Authenticate
+from relay_api.deps import no_key
 from relay_api.nudge import make_nudge
 from relay_domain.money import Usd
 from relay_store.backend import WORK, open_backend
@@ -23,6 +24,8 @@ from relay_store.s3 import S3Inputs
 # request budget of 18 s and one call in flight past it end inside the function's 29.
 API_LIMITS = Limits(connect=1, read=3, attempts=2)
 MONTH_LIMIT = "RELAY_MONTH_LIMIT_USD"
+ANSWER_KEY = "RELAY_ANSWER_LINK_KEY"
+ANSWER_KEY_PARAMETER = "RELAY_ANSWER_KEY_PARAMETER"
 INPUTS_KEPT = 64
 LOG = logging.getLogger("relay_api")
 
@@ -40,6 +43,17 @@ def month_limit(environ: Mapping[str, str]) -> str | None:
         return TypeAdapter(Usd).dump_python(TypeAdapter(Usd).validate_python(raw))  # type: ignore[no-any-return]
     except ValidationError as error:
         raise ConfigError(f"{MONTH_LIMIT} must be a non-negative decimal such as 250.00") from error
+
+
+def answer_key(environ: Mapping[str, str]) -> Callable[[], str | None]:
+    """Where answer links are checked against: the key in RELAY_ANSWER_LINK_KEY, else the one in
+    the SSM parameter named by RELAY_ANSWER_KEY_PARAMETER, read on first use. With neither, no
+    link opens."""
+    literal = environ.get(ANSWER_KEY, "").strip()
+    if literal:
+        return lambda: literal
+    parameter = environ.get(ANSWER_KEY_PARAMETER, "").strip()
+    return KeySource(parameter, label="answer link key").get if parameter else no_key
 
 
 def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.environ) -> FastAPI:
@@ -75,4 +89,5 @@ def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.enviro
         nudge=make_nudge(environ),
         advisor=make_advisor(environ),
         digested=backend.digested,
+        answer_key=answer_key(environ),
     )

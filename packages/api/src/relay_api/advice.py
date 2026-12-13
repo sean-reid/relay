@@ -101,7 +101,8 @@ class KeySource:
     """The service's key, read from the parameter named at construction on first use and kept in
     memory until `forget`. A failed read returns None and is tried again later."""
 
-    def __init__(self, parameter: str, client: Any = None) -> None:
+    def __init__(self, parameter: str, client: Any = None, label: str = "routing key") -> None:
+        self._label = label
         self._parameter = parameter
         self._client = client
         self._held: _Held | None = None
@@ -128,7 +129,7 @@ class KeySource:
             reply = self._client.get_parameter(Name=self._parameter, WithDecryption=True)
             value = reply["Parameter"]["Value"]
         except Exception as error:
-            LOG.warning("could not read the routing key: %s", type(error).__name__)
+            LOG.warning("could not read the %s: %s", self._label, type(error).__name__)
             return None
         return _Held(value) if isinstance(value, str) and value.strip() else None
 

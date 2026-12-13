@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from relay_api import errors
 from relay_api.advice import Advisor
 from relay_api.auth import Authenticate
-from relay_api.deps import Services
+from relay_api.deps import Services, no_key
 from relay_api.guard import REQUEST_SECONDS, Guard
 from relay_api.nudge import Nudge, nothing
 from relay_api.routes import router
@@ -35,6 +35,7 @@ def create_app(
     advisor: Advisor | None = None,
     log_line: Callable[[str], None] = to_stdout,
     digested: DigestedEvidence | None = None,
+    answer_key: Callable[[], str | None] = no_key,
 ) -> FastAPI:
     """Build the app. Uploads are presigned, so the inputs half has to be S3. Evidence is only read; `digested`, when given, is the cloud evidence read through its digests."""
     if not isinstance(inputs, S3Inputs):
@@ -58,6 +59,7 @@ def create_app(
         nudge,
         advisor,
         digested,
+        answer_key,
     )
     errors.install(app)
     app.add_middleware(Guard, authenticate=authenticate, request_seconds=request_seconds)
