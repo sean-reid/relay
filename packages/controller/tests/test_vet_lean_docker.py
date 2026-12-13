@@ -31,6 +31,9 @@ def test_a_mis_formalized_statement_fails_its_instance_and_the_review_says_so(
     results = {task: [(i.args, i.result) for i in item.instances] for task, item in by_task.items()}
     assert results["odd-sum"] == [("0", "true"), ("5", "true"), ("12", "true")]
     assert results["off-by-one"] == [("0", "false"), ("4", "false")]
+    assert results["namespaced"] == [("0", "true"), ("3", "true")]
+    assert by_task["namespaced"].has_hypotheses
+    assert not by_task["odd-sum"].has_hypotheses
     assert results["any-function"] == [("3", "undecidable")]
     assert by_task["odd-sum"].source == "The sum of the first n odd numbers is n squared."
     assert by_task["off-by-one"].source == "Adding the first n odd numbers gives n times n."
@@ -42,4 +45,5 @@ def test_a_mis_formalized_statement_fails_its_instance_and_the_review_says_so(
     assert "task off-by-one" in screen
     assert "4  expected true, evaluates false, the statement may be mis-formalized" in screen
     assert "5  expected true, evaluates true" in screen
+    assert "so true is the implication and also holds when they are false" in screen
     assert "3  expected true, evaluates undecidable" in screen

@@ -1,5 +1,6 @@
 """What vet and review say about statements when no Lean container runs."""
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -10,7 +11,11 @@ from vet_lean_support import build
 from relay_cli.main import app
 from relay_cli.prepare import prepare
 from relay_controller import vet_main
+from relay_controller.lean_eval import Evaluation
+from relay_controller.lean_steps import Ended, Step
 from relay_controller.main import main as controller
+from relay_controller.prove_handoff import load_handoff
+from relay_controller.vet_lean import statements
 from relay_domain.vetting import VETTING_FILE
 from repo_fixture import Repo
 
@@ -67,3 +72,43 @@ def test_changing_the_instances_after_vet_makes_the_result_stale(
     assert "Not vetted; run relay-controller vet again." in screen
     assert "STATEMENTS" not in screen
     assert (out / VETTING_FILE).is_file()
+
+
+def test_a_killed_evaluation_records_every_instance_as_not_evaluated_with_the_reason(
+    repo: Repo, tmp_path: Path
+) -> None:
+    out = build(repo, tmp_path)
+    killed = Evaluation(Step(Ended.OUT_OF_MEMORY, 8, "killed by the memory limit"), "")
+    found = {item.task: item for item in statements(load_handoff(out), lambda plan, text: killed)}
+    item = found["odd-sum"]
+    assert not item.evaluated
+    assert item.note == "killed by the memory limit"
+    assert {r.result for r in item.instances} == {"error"}
+
+
+def test_a_timed_out_evaluation_keeps_the_results_it_printed(repo: Repo, tmp_path: Path) -> None:
+    out = build(repo, tmp_path)
+    cut = Evaluation(Step(Ended.TIMED_OUT, None, "ran out of time"), "relay-eval 0 true\n")
+    item = {i.task: i for i in statements(load_handoff(out), lambda plan, text: cut)}["odd-sum"]
+    assert item.evaluated
+    assert [(r.result, r.detail) for r in item.instances] == [
+        ("true", ""),
+        ("error", "ran out of time"),
+        ("error", "ran out of time"),
+    ]
+
+
+def test_a_task_whose_trusted_file_is_missing_is_not_evaluated_and_says_why(
+    repo: Repo, tmp_path: Path
+) -> None:
+    out = build(repo, tmp_path)
+    bare = dataclasses.replace(load_handoff(out), held_out={})
+
+    def refuse(plan: object, text: str) -> Evaluation:
+        raise AssertionError("nothing to evaluate")
+
+    found = statements(bare, refuse)
+    assert {item.task for item in found} == {"odd-sum", "off-by-one", "namespaced", "any-function"}
+    for item in found:
+        assert not item.evaluated
+        assert "not in the handoff" in item.note

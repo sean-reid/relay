@@ -19,6 +19,7 @@ from relay_domain.identifiers import (
     glob_covers,
     may_write,
 )
+from relay_domain.lean_args import args_problem
 from relay_domain.lean_imports import MAX_UPSTREAM_FILES, UpstreamFile
 from relay_domain.manifest import RunManifest, Task, TaskKind
 from relay_domain.routes import route_policy_problem
@@ -96,6 +97,13 @@ class StatementInstance(Contract):
         description="Lean text for the theorem's explicit arguments, on one line.",
     )
     expect: bool = True
+
+    @field_validator("args")
+    @classmethod
+    def _data_only(cls, value: str) -> str:
+        if (problem := args_problem(value)) is not None:
+            raise ValueError(problem)
+        return value
 
 
 class CheckDefinition(Contract):

@@ -292,6 +292,7 @@ def _vetting(record: VettingRecord | None, state: dict[str, Any]) -> dict[str, A
                 "task": item.task,
                 "source": None if item.source is None else shown(item.source),
                 "statement": None if item.statement is None else shown(item.statement),
+                "has_hypotheses": item.has_hypotheses,
                 "evaluated": item.evaluated,
                 "note": shown(item.note),
                 "instances": [

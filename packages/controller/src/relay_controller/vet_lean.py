@@ -4,18 +4,22 @@ signature, and its proposition on the instances the owner listed, all before sub
 import dataclasses
 import re
 from collections.abc import Callable, Sequence
-from pathlib import Path
 
 from relay_controller.lean_checks import trusted_file, trusted_upstream
 from relay_controller.lean_eval import Evaluation
 from relay_controller.lean_steps import Ended, Plan, Step, shared_steps
 from relay_controller.prove_handoff import Handoff
-from relay_domain.acceptance import LEAN_ADAPTERS, StatementInstance
+from relay_domain.acceptance import LEAN_ADAPTERS, CheckDefinition, StatementInstance
+from relay_domain.lean_args import args_problem
 from relay_domain.vetting import MAX_DETAIL_CHARS, InstanceResult, VettedStatement
 
 MARK = "relay-eval"
 RESULT = re.compile(rf"^{MARK} (\d+) (true|false)$", re.MULTILINE)
 MESSAGE = re.compile(r"^[^\s:]+:(\d+):\d+: (error|warning|info)(?:\([^)]*\))?: ?(.*)$")
+UNDECIDABLE = re.compile(r"failed to synthesize(?: instance of type class)? Decidable\b")
+NONCOMPUTABLE = "consider marking it as 'noncomputable'"
+UNTRUSTED = "the evaluation output is not trusted"
+HYPOTHESIS = re.compile(r"\(\s*[hH]\w*(?:\s+\w+)*\s*:|→|->")
 MAX_SENTENCE_CHARS = 500
 MAX_SIGNATURE_CHARS = 1000
 
@@ -58,9 +62,11 @@ def signature(statement: str, theorem: str) -> str | None:
 
 
 def eval_line(index: int, theorem: str, instance: StatementInstance) -> str:
+    if (problem := args_problem(instance.args)) is not None:
+        raise ValueError(f"instance {instance.args}: {problem}")
     return (
         f'#eval IO.println ("{MARK} {index} " ++ '
-        f"toString (decide (type_of% ({theorem} {instance.args}))))"
+        f"toString (decide (type_of% (_root_.{theorem} {instance.args}))))"
     )
 
 
@@ -88,9 +94,7 @@ def _messages(output: str) -> list[tuple[int, str, str]]:
 
 
 def _failure(text: str) -> tuple[str, str]:
-    undecidable = (
-        "failed to synthesize" in text and "Decidable" in text
-    ) or "noncomputable" in text
+    undecidable = UNDECIDABLE.search(text) is not None or NONCOMPUTABLE in text
     return ("undecidable" if undecidable else "error"), _flat(
         text.split("Hint:")[0], MAX_DETAIL_CHARS
     )
@@ -101,7 +105,14 @@ def read_eval(
 ) -> tuple[InstanceResult, ...]:
     """One result per instance from what the compiler printed. `why` says what an instance that
     printed nothing and drew no error did not get: a result."""
-    found = {int(index): word for index, word in RESULT.findall(output)}
+    printed = [(int(index), word) for index, word in RESULT.findall(output)]
+    asked = [index for index, _ in printed]
+    if len(set(asked)) != len(asked) or any(index >= len(instances) for index in asked):
+        return tuple(
+            InstanceResult(args=i.args, expect=i.expect, result="error", detail=UNTRUSTED)
+            for i in instances
+        )
+    found = dict(printed)
     failed: dict[int, tuple[str, str]] = {}
     broken = ""
     for at, severity, text in _messages(output):
@@ -138,7 +149,8 @@ def read_eval(
     return tuple(results)
 
 
-def _plan(handoff: Handoff, task_id: str) -> tuple[Plan, Path] | None:
+def _steps(handoff: Handoff, task_id: str) -> Plan | None:
+    """The shared Lean steps of the task's checks, None for a task that has no proof."""
     task = next((item for item in handoff.manifest.tasks if item.id == task_id), None)
     if task is None:
         return None
@@ -148,14 +160,7 @@ def _plan(handoff: Handoff, task_id: str) -> tuple[Plan, Path] | None:
         if (check := next((c for c in handoff.acceptance.checks if c.id == name), None))
         and check.adapter in LEAN_ADAPTERS
     ]
-    steps = shared_steps(checks)
-    if steps is None:
-        return None
-    path = trusted_file(steps.challenge, handoff.held_out)
-    upstream = trusted_upstream(steps.challenge, handoff.held_out)
-    if path is None or upstream is None:
-        return None
-    return dataclasses.replace(steps, trusted_upstream=upstream), path
+    return shared_steps(checks)
 
 
 def _unevaluated(step: Step) -> str:
@@ -169,45 +174,57 @@ def _errors(instances: Sequence[StatementInstance], detail: str) -> tuple[Instan
     )
 
 
+def _statement(
+    task: str, challenge: CheckDefinition, text: str | None, run: Run | None, plan: Plan | None
+) -> VettedStatement:
+    theorem = challenge.theorem or ""
+    shown = signature(text, theorem) if text is not None else None
+    facts = {
+        "task": task,
+        "source": challenge.source or (doc_sentence(text, theorem) if text is not None else None),
+        "statement": shown,
+        "has_hypotheses": bool(shown and HYPOTHESIS.search(shown)),
+    }
+    instances = challenge.instances
+    if not instances:
+        return VettedStatement(**facts, evaluated=False)
+
+    def skipped(note: str) -> VettedStatement:
+        return VettedStatement(
+            **facts, evaluated=False, note=note, instances=_errors(instances, note)
+        )
+
+    if text is None or plan is None:
+        return skipped("the trusted statement or one of its upstream files is not in the handoff")
+    if run is None:
+        return skipped("no Lean container was available")
+    try:
+        combined, first = eval_text(text, theorem, instances)
+    except ValueError as error:
+        return skipped(str(error))
+    step, output = run(plan, combined)
+    if step.ended not in (Ended.PASSED, Ended.TIMED_OUT):
+        return skipped(_unevaluated(step))
+    why = "" if step.ended is Ended.PASSED else step.detail
+    return VettedStatement(
+        **facts, evaluated=True, instances=read_eval(output, instances, first, why)
+    )
+
+
 def statements(handoff: Handoff, run: Run | None) -> tuple[VettedStatement, ...]:
     """The vetted statement of each proof task of `handoff`. Instances are evaluated with `run`,
-    one compile per task; with none, they are recorded as not evaluated."""
+    one compile per task; with none, or when the trusted files are missing, they are recorded as
+    not evaluated."""
     found = []
     for task in handoff.manifest.tasks:
-        planned = _plan(handoff, task.id)
-        if planned is None:
+        steps = _steps(handoff, task.id)
+        if steps is None:
             continue
-        plan, path = planned
-        challenge = plan.challenge
-        text = path.read_text(encoding="utf-8")
-        theorem = challenge.theorem or ""
-        shared = {
-            "task": task.id,
-            "source": challenge.source or doc_sentence(text, theorem),
-            "statement": signature(text, theorem),
-        }
-        instances = challenge.instances
-        if not instances:
-            found.append(VettedStatement(**shared, evaluated=False))
-        elif run is None:
-            note = "no Lean container was available"
-            found.append(
-                VettedStatement(
-                    **shared, evaluated=False, note=note, instances=_errors(instances, note)
-                )
-            )
-        else:
-            combined, first = eval_text(text, theorem, instances)
-            step, output = run(plan, combined)
-            if step.ended in (Ended.PASSED, Ended.TIMED_OUT):
-                why = "" if step.ended is Ended.PASSED else step.detail
-                results = read_eval(output, instances, first, why)
-                found.append(VettedStatement(**shared, evaluated=True, instances=results))
-            else:
-                note = _unevaluated(step)
-                found.append(
-                    VettedStatement(
-                        **shared, evaluated=False, note=note, instances=_errors(instances, note)
-                    )
-                )
+        path = trusted_file(steps.challenge, handoff.held_out)
+        upstream = trusted_upstream(steps.challenge, handoff.held_out)
+        text = path.read_text(encoding="utf-8") if path is not None else None
+        plan = None
+        if text is not None and upstream is not None:
+            plan = dataclasses.replace(steps, trusted_upstream=upstream)
+        found.append(_statement(task.id, steps.challenge, text, run, plan))
     return tuple(found)

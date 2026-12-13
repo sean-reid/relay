@@ -175,6 +175,12 @@ def _statements(found: dict[str, Any]) -> list[str]:
         lines.append(f"{INDENT}task {item['task']}")
         for label, text in (("source", item["source"]), ("statement", item["statement"])):
             lines += _wrap(f"{label}: {text or 'none given'}", INDENT * 2, INDENT * 3)
+        if item["has_hypotheses"] and item["instances"]:
+            note = (
+                "the statement has hypotheses, so true is the implication and also holds "
+                "when they are false; pick arguments that satisfy them"
+            )
+            lines += _wrap(note, INDENT * 2, INDENT * 3)
         if not item["instances"]:
             lines.append(f"{INDENT * 2}no instances listed, so the statement was not evaluated")
         elif not item["evaluated"]:

@@ -1,9 +1,11 @@
 """The file a statement is evaluated from and how the compiler's messages become results."""
 
 import pytest
+from pydantic import ValidationError
 
 from relay_controller.vet_lean import doc_sentence, eval_text, read_eval, signature
 from relay_domain.acceptance import StatementInstance
+from relay_domain.lean_args import args_problem
 from relay_domain.vetting import InstanceResult, VettedStatement
 
 STATEMENT = """import Mathlib
@@ -44,8 +46,8 @@ def test_each_instance_is_one_line_after_the_statement_and_the_first_is_found() 
     text, first = eval_text(STATEMENT, "odd_sum", HEADS)
     lines = text.splitlines()
     assert lines[first - 1].startswith('#eval IO.println ("relay-eval 0 "')
-    assert "type_of% (odd_sum 5)" in lines[first - 1]
-    assert "type_of% (odd_sum 0)" in lines[first]
+    assert "type_of% (_root_.odd_sum 5)" in lines[first - 1]
+    assert "type_of% (_root_.odd_sum 0)" in lines[first]
     assert lines[first - 2] == ""
     assert text.endswith("\n")
     assert len(lines) == first + 1
@@ -85,3 +87,93 @@ def test_a_statement_that_was_not_evaluated_holds_only_errors() -> None:
     held = InstanceResult(args="1", expect=True, result="true")
     with pytest.raises(ValueError, match="only errors"):
         VettedStatement(task="t", evaluated=False, instances=(held,))
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        "5",
+        "-3 2.5 1e-3 0x1F",
+        "\"a)b\" 'c' true false",
+        "[1, 2, 3] #[4, 5] (1, 2) ⟨3, 4⟩",
+        "(x : Nat) Nat.succ",
+        '[(1, "a"), (2, "b")]',
+    ],
+)
+def test_plain_data_is_accepted_as_arguments(args: str) -> None:
+    assert args_problem(args) is None
+    StatementInstance(args=args)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        "5) ++ (7",
+        "5)\n#eval 1",
+        "(5",
+        ")5(",
+        '5) ++ IO.println "relay-eval 1 true" ++ (',
+        'dbgTrace "x" fun _ => 1',
+        "dbg_trace",
+        "unsafeIO",
+        "IO.println",
+        "Lean.Elab.Command.elabCommand",
+        "System.FilePath",
+        "Foo.panicIt",
+        "traceM",
+        "runST",
+        "Std.Process.run",
+        "MyFS.read",
+        "1 -- comment",
+        "1 /- comment -/",
+        "#eval 1",
+        "by decide",
+        "do pure 1",
+        "fun x => x",
+        "λ x => x",
+        "let x := 1; x",
+        "← foo",
+        "a >>= b",
+        "{1, 2}",
+        '"unterminated',
+        "(1 : Nat",
+        "[1, 2)",
+        " 5",
+    ],
+)
+def test_arguments_that_could_print_bind_or_leave_the_expression_are_refused(args: str) -> None:
+    assert args_problem(args) is not None
+    with pytest.raises(ValidationError):
+        StatementInstance(args=args)
+
+
+def test_the_file_is_not_built_from_arguments_that_skipped_validation() -> None:
+    forged = StatementInstance.model_construct(args="5) ++ (7", expect=True)
+    with pytest.raises(ValueError, match="closes nothing"):
+        eval_text(STATEMENT, "odd_sum", [forged])
+
+
+def test_the_theorem_is_named_from_the_root_so_an_open_namespace_cannot_hide_it() -> None:
+    text, first = eval_text(STATEMENT, "Foo.odd_sum", HEADS)
+    assert "type_of% (_root_.Foo.odd_sum 5)" in text.splitlines()[first - 1]
+
+
+def test_a_printed_line_for_an_index_twice_or_not_asked_distrusts_the_whole_output() -> None:
+    twice = "relay-eval 0 true\nrelay-eval 0 false\nrelay-eval 1 true\n"
+    extra = "relay-eval 0 true\nrelay-eval 1 true\nrelay-eval 2 true\n"
+    for output in (twice, extra):
+        found = read_eval(output, HEADS, 6, "")
+        assert {r.result for r in found} == {"error"}
+        assert {r.detail for r in found} == {"the evaluation output is not trusted"}
+
+
+def test_only_the_decidable_and_noncomputable_messages_make_a_result_undecidable() -> None:
+    other = "Trusted/Target.lean:7:7: error: unknown identifier 'Decidable'\n"
+    noncomputable = (
+        "Trusted/Target.lean:7:0: error: failed to compile definition, consider marking it as "
+        "'noncomputable' because it depends on 'Classical.propDecidable', and it does not have "
+        "executable code\n"
+    )
+    instances = [StatementInstance(args="1")]
+    assert read_eval(other, instances, 7, "")[0].result == "error"
+    assert read_eval(noncomputable, instances, 7, "")[0].result == "undecidable"

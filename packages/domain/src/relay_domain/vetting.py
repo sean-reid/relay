@@ -60,6 +60,7 @@ class VettedStatement(Contract):
     task: Slug
     source: str | None = None
     statement: str | None = Field(default=None, max_length=1000)
+    has_hypotheses: bool = False
     evaluated: bool
     note: str = Field(default="", max_length=MAX_DETAIL_CHARS)
     instances: tuple[InstanceResult, ...] = ()

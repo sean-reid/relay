@@ -21,14 +21,25 @@ STATEMENTS = {
         "    (List.range (n + 1)).foldl (fun acc i => acc + (2 * i + 1)) 0 = n * n := by\n"
         "  sorry\n"
     ),
+    "namespaced": (
+        "namespace Shapes\n\n"
+        "theorem succ_pos' (n : Nat) (h : 0 < n) : 0 < n + 1 := by\n  sorry\n\n"
+        "end Shapes\n"
+    ),
     "any-function": (
         "theorem same_everywhere (n : Nat) (f : Nat → Nat) : f n = f n := by\n  sorry\n"
     ),
 }
-THEOREMS = {"odd-sum": "odd_sum", "off-by-one": "odd_sum_late", "any-function": "same_everywhere"}
+THEOREMS = {
+    "odd-sum": "odd_sum",
+    "off-by-one": "odd_sum_late",
+    "namespaced": "succ_pos'",
+    "any-function": "same_everywhere",
+}
 INSTANCES = {
     "odd-sum": [{"args": "0"}, {"args": "5"}, {"args": "12"}],
     "off-by-one": [{"args": "0"}, {"args": "4"}],
+    "namespaced": [{"args": "0"}, {"args": "3"}],
     "any-function": [{"args": "3"}],
 }
 
