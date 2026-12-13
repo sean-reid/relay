@@ -27,7 +27,11 @@ def _status(record: CheckRecord) -> str:
 
 
 def _check_lines(
-    record: CheckRecord, definition: CheckDefinition | None, kept: bool, again: str
+    record: CheckRecord,
+    definition: CheckDefinition | None,
+    kept: bool,
+    again: str,
+    withheld: bool,
 ) -> list[str]:
     lines = [f"{record.check_id}  {_status(record)}"]
     if record.detail:
@@ -51,11 +55,14 @@ def _check_lines(
                 f"    {command}",
             ]
         lines.append(f"  again    {again} --run-check {record.check_id}")
-    lines.append(
-        f"  log      {log_path(record.check_id)}"
-        if kept
-        else "  log      not kept; running the check again writes it"
-    )
+    if kept:
+        lines.append(f"  log      {log_path(record.check_id)}")
+    elif withheld:
+        lines.append("  log      withheld: a held-out check shares the verification log")
+    elif definition is not None and definition.adapter is CheckAdapter.COMMAND:
+        lines.append("  log      not kept; running the check again writes it")
+    else:
+        lines.append("  log      not kept")
     return lines
 
 
@@ -86,7 +93,11 @@ def describe(opened: OpenedAttempt, branch: str, logs: Mapping[str, bool], again
     ]
     for record in attempt.checks:
         lines += _check_lines(
-            record, definitions.get(record.check_id), logs.get(record.check_id, False), again
+            record,
+            definitions.get(record.check_id),
+            logs.get(record.check_id, False),
+            again,
+            record.check_id in opened.no_logs,
         )
         lines.append("")
     if not attempt.checks:

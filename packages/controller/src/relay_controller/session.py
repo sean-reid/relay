@@ -31,6 +31,7 @@ from relay_domain.fingerprint import check_fingerprints
 from relay_domain.loading import load_json
 from relay_domain.manifest import Escalation, Task
 from relay_domain.money import to_nanos
+from relay_domain.opening import unlogged
 from relay_domain.routes import can_escalate
 from relay_domain.runs import RunRecord
 from relay_domain.scopes import attempt_scope, budget_words, task_scope
@@ -391,7 +392,7 @@ class Session:
             attempt.attempt_id,
             checks,
             self.directory,
-            {item.id for item in self.acceptance.checks if item.held_out is not None},
+            unlogged(self.acceptance.checks),
         )
 
     def _limit(self, record: TaskRecord) -> int:

@@ -71,10 +71,11 @@ def attempt_log(
     number: int | None,
     check_id: str,
 ) -> bytes:
-    """The log a check of the attempt wrote. A check that holds out files has none to give."""
+    """The log a check of the attempt wrote. A check that holds out files, or shares its
+    verification log with one, has none to give."""
     found = read_attempt(records, inputs, run_id, task_id, number)
-    if any(item.id == check_id and item.held_out is not None for item in found.checks):
-        raise NoLogError(f"check {check_id} holds out files")
+    if check_id in found.no_logs:
+        raise NoLogError(f"no log of check {check_id} is kept or shown")
     if check_id not in {item.check_id for item in found.attempt.checks}:
         raise NoLogError(f"attempt {found.attempt.attempt_id} did not run check {check_id}")
     data = (

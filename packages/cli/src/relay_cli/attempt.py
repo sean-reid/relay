@@ -200,31 +200,31 @@ def write_inside(directory: Path, relative: str, data: bytes | str) -> Path:
     checkout itself could have made into a link is never followed out of it."""
     root = directory.resolve()
     target = root
-    for part in Path(relative).parts[:-1]:
-        target = target / part
-        if target.is_symlink():
-            raise OpenError(f"{shown(relative)} goes through a symlink")
-        target.mkdir(exist_ok=True)
-    target = target / Path(relative).name
     try:
+        for part in Path(relative).parts[:-1]:
+            target = target / part
+            if target.is_symlink():
+                raise OpenError(f"{shown(relative)} goes through a symlink")
+            target.mkdir(exist_ok=True)
+        target = target / Path(relative).name
         descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data if isinstance(data, bytes) else data.encode())
+        if not target.resolve().is_relative_to(root):
+            raise OpenError(f"{shown(relative)} is outside the checkout")
     except OSError as error:
         raise OpenError(f"cannot write {shown(relative)}: {error.strerror or error}") from None
-    with os.fdopen(descriptor, "wb") as handle:
-        handle.write(data if isinstance(data, bytes) else data.encode())
-    if not target.resolve().is_relative_to(root):
-        raise OpenError(f"{shown(relative)} is outside the checkout")
     return target
 
 
 def _keep_logs(
     source: Source, run_id: str, opened: OpenedAttempt, directory: Path
 ) -> dict[str, bool]:
-    """Copy each recorded log that is still what was recorded. A held-out check's is left out."""
-    held = {item.id for item in opened.checks if item.held_out is not None}
+    """Copy each kept log. The log of a check in `no_logs` is never read."""
     kept: dict[str, bool] = {}
     for record in opened.attempt.checks:
-        data = None if record.check_id in held else source.log(run_id, opened, record)
+        withheld = record.check_id in opened.no_logs
+        data = None if withheld else source.log(run_id, opened, record)
         if data is not None:
             write_inside(directory, log_path(record.check_id), data)
         kept[record.check_id] = data is not None
@@ -310,7 +310,7 @@ def summary(opened: Opened) -> list[str]:
     ]
     for record in failed(opened.view):
         held = any(item.id == record.check_id and item.held_out for item in opened.view.checks)
-        what = "held out, not run here" if held else (record.detail or record.outcome.value)
+        what = "held out, not run here" if held else shown(record.detail or record.outcome.value)
         lines.append(f"  failed  {record.check_id}: {what}")
     lines.append(f"  read    {opened.directory / ATTEMPT_FILE}")
     if opened.logs:

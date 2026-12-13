@@ -89,3 +89,9 @@ def test_a_filter_the_owner_has_configured_does_not_run_on_the_checkout(
     control = tmp_path / "control"
     subprocess.run(["git", "clone", "--quiet", str(where), str(control)], check=True)
     assert marker.exists()
+
+
+def test_a_write_that_the_filesystem_refuses_is_an_open_error(tmp_path: Path) -> None:
+    (tmp_path / "file").write_text("not a directory\n")
+    with pytest.raises(OpenError, match="cannot write"):
+        write_inside(tmp_path / "file", "logs/unit.log", b"x")

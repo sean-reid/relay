@@ -131,7 +131,7 @@ def open_command(
     The commit comes from the bundle the store kept when the attempt was rejected, or with the
     task's accepted commit; one the store did not keep cannot be opened. With an API URL
     configured and no --store the attempt is read through the API, which serves bundles of up to
-    4 MiB and keeps no check logs; --run-check writes the log.
+    4 MiB and logs of up to 1 MiB with their tail kept; --run-check also writes a fresh log.
     """
     if not re.fullmatch(SLUG_PATTERN, task):
         typer.echo(f"{shown(task)} is not a task id", err=True)

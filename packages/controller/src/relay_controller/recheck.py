@@ -135,11 +135,26 @@ def recheck(
                 "checks",
                 runner.bound(installed) if installed else runner,
                 None,
-                candidate_programs(opened.task, [definition], opened.checks, {}),
+                candidate_programs(opened.task, [definition], _protecting(opened), {}),
                 candidate_setups=candidate_setups([definition], changed),
             )
         log = scratch / "run" / record.output if record.output else None
         return Rechecked(record, _read(log))
+
+
+def _protecting(opened: OpenedAttempt) -> list[CheckDefinition]:
+    """The checks that protect paths, as the verifier had them: the task's, and one that stands
+    for every glob the run's other checks protect."""
+    others = CheckDefinition(
+        id="protected",
+        adapter=CheckAdapter.COMMAND,
+        version=1,
+        environment=opened.task.environment,
+        argv=("true",),
+        timeout_seconds=1,
+        protected_paths=opened.protected_paths,
+    )
+    return [*opened.checks, others]
 
 
 def _read(log: Path | None) -> bytes:
