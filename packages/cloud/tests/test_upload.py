@@ -139,7 +139,7 @@ def test_ctrl_c_is_heard_at_once_and_the_upload_is_aborted_with_no_function_chan
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The transfer waits for the parts in flight, which on a stalled line can be minutes: held
-    here until five seconds in, the line is heard within two seconds of the first press."""
+    here until five seconds in, the line is heard within one second of the first press."""
     moto, _ = stand_in
     s3 = botocore_client(moto, read_timeout=4, attempts=1)
     heard: list[float] = []
@@ -177,7 +177,7 @@ def test_ctrl_c_is_heard_at_once_and_the_upload_is_aborted_with_no_function_chan
             timer.cancel()
         moto.release("s3:UploadPart")
     assert heard, "the line was never said"
-    assert heard[0] - pressed[0] < 2.0, (heard, pressed)
+    assert heard[0] - pressed[0] < 1.0, (heard, pressed)
     out = capsys.readouterr().out
     assert "Stopping the upload of the API package, which can take a minute." in out
     assert out.count("Stopping the upload") == 1
