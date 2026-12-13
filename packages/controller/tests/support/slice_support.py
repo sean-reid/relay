@@ -37,6 +37,8 @@ SLICE = Path(__file__).parents[4] / "fixtures" / "handoffs" / "local-slice"
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 OWNER = Actor(kind=ActorKind.OWNER, id="owner")
 GOOD = load_script(SLICE / "script.json")
+SPLIT = SLICE.parent / "split-slice"
+PLANNED = load_script(SPLIT / "script.json")
 
 
 _TEMPLATE: tempfile.TemporaryDirectory[str] | None = None
@@ -71,6 +73,7 @@ def prepare_slice(
     unfunded: bool = False,
     carry_from: CarryFrom | None = None,
     ready: bool = True,
+    fixture: Path = SLICE,
 ) -> tuple[Path, Prepared]:
     """Prepare the local-slice handoff from a real checkout, optionally altered, and leave the
     directory for the caller.
@@ -80,8 +83,8 @@ def prepare_slice(
     directory = repo.root / ".relay" / "handoffs" / "slice"
     shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir(parents=True)
-    run = yaml.safe_load((SLICE / "run.yaml").read_text())
-    checks = json.loads((SLICE / "acceptance.json").read_text())
+    run = yaml.safe_load((fixture / "run.yaml").read_text())
+    checks = json.loads((fixture / "acceptance.json").read_text())
     if manifest is not None:
         manifest(run)
     if acceptance is not None:
@@ -111,10 +114,11 @@ def submit_slice_to(
     *,
     unfunded: bool = False,
     carry_from: CarryFrom | None = None,
+    fixture: Path = SLICE,
 ) -> str:
     """Prepare and submit the local-slice handoff from a real checkout, optionally altered."""
     directory, prepared = prepare_slice(
-        repo, manifest, acceptance, unfunded=unfunded, carry_from=carry_from
+        repo, manifest, acceptance, unfunded=unfunded, carry_from=carry_from, fixture=fixture
     )
     assert prepared.manifest is not None
     ceiling = str(gross_ceiling(prepared.manifest, prepared.carried))
