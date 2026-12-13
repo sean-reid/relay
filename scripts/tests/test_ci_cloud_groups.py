@@ -100,6 +100,27 @@ def test_the_groups_are_balanced_by_seconds() -> None:
         assert max(sums) - min(sums) <= max(runner.SECONDS.values())
 
 
+def finish(units: list[str]) -> int:
+    """When a group ends if its longest units start first on `SIDE_BY_SIDE` lanes."""
+    lanes = [0] * min(runner.SIDE_BY_SIDE, len(units))
+    for took in sorted((runner.weight(unit) for unit in units), reverse=True):
+        lanes[lanes.index(min(lanes))] += took
+    return max(lanes)
+
+
+@pytest.mark.parametrize("count", [9, 11])
+def test_every_pinned_group_ends_before_the_deadline_with_room_to_spare(count: int) -> None:
+    command = next(
+        step["run"]
+        for step in jobs()["cloud"]["steps"]
+        if "ci_cloud_tests.py" in step.get("run", "")
+    )
+    deadline = int(re.search(r"--deadline (\d+)", command)[1])  # type: ignore[index]
+    for row in rows(count):
+        if row["tofu"] == times()["pinned"]["tofu"]:
+            assert finish(row["paths"].split()) <= deadline - 20, row["group"]
+
+
 def test_a_list_that_cannot_fill_the_groups_or_misses_a_joined_file_is_an_error(
     tmp_path: Path,
 ) -> None:
