@@ -18,20 +18,34 @@ from relay_store.errors import StoreError
 
 def estimate_of(stores: Services, run: RunRecord) -> dict[str, Any] | None:
     """The run's estimate when it was submitted with one that describes its manifest, else None.
-    Never raises: a run is shown without what cannot be read."""
+    Remembered per run and input revision once read, which a failed read is not. Never raises: a
+    run is shown without what cannot be read."""
+    memo = stores.pass_chance
+    key = (run.run_id, run.input_revision)
+    if memo is not None:
+        known, shown = memo.view(key)
+        if known:
+            return shown
     try:
-        index = stores.inputs.index(run.input_revision)
-        if not any(entry.path == ESTIMATE_FILE for entry in index.files):
-            return None
-        manifest = stores.inputs.manifest(run.input_revision)
-        acceptance = next(
-            entry for entry in index.files if entry.path == manifest.acceptance.checks_manifest
-        )
-        path = stores.inputs.input_file(run.input_revision, ESTIMATE_FILE, index)
-        with path.open("rb") as handle:
-            data = handle.read(ESTIMATE_MAX_BYTES + 1)
-        if estimate_problems(data, manifest, acceptance.sha256):
-            return None
-        return estimate_data(EstimateRecord.model_validate(load_json(data.decode("utf-8"))))
+        shown = _read(stores, run)
     except (OSError, StoreError, ValueError, StopIteration):
         return None
+    if memo is not None:
+        memo.remember_view(key, shown)
+    return shown
+
+
+def _read(stores: Services, run: RunRecord) -> dict[str, Any] | None:
+    index = stores.inputs.index(run.input_revision)
+    if not any(entry.path == ESTIMATE_FILE for entry in index.files):
+        return None
+    manifest = stores.inputs.manifest(run.input_revision)
+    acceptance = next(
+        entry for entry in index.files if entry.path == manifest.acceptance.checks_manifest
+    )
+    path = stores.inputs.input_file(run.input_revision, ESTIMATE_FILE, index)
+    with path.open("rb") as handle:
+        data = handle.read(ESTIMATE_MAX_BYTES + 1)
+    if estimate_problems(data, manifest, acceptance.sha256):
+        return None
+    return estimate_data(EstimateRecord.model_validate(load_json(data.decode("utf-8"))))

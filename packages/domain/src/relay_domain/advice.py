@@ -103,6 +103,7 @@ class PassChanceReply(Contract):
     estimates: tuple[TierEstimate, ...] = ()
     reason: NoAdvice | None = None
     reason_text: str | None = None
+    usage: AdviceUsage | None = None
     cached: bool = False
 
     @model_validator(mode="after")
@@ -111,6 +112,8 @@ class PassChanceReply(Contract):
             raise ValueError("a reply holds estimates or the reason for none, and not both")
         if (self.reason is None) != (self.reason_text is None):
             raise ValueError("a reason comes with its text")
+        if (self.reason is None) != (self.usage is not None):
+            raise ValueError("an answer comes with what it cost, and a reason with nothing")
         return self
 
     @classmethod
@@ -120,6 +123,7 @@ class PassChanceReply(Contract):
             asked_at=record.asked_at,
             model=record.model,
             estimates=record.estimates,
+            usage=record.usage,
             reason=record.reason,
             reason_text=None if record.reason is None else REASON_TEXT[record.reason],
             cached=cached,

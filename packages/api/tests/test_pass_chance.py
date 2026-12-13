@@ -1,6 +1,7 @@
 """POST /advice/estimate and the estimate a run view carries, over the file store, through the
 real app and its guard, with the classification service played by the local wire fake."""
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from advice_fixture import KEY, advisor, ssm
@@ -11,8 +12,10 @@ from pass_chance_fixture import ask, body, estimated, on, queue_run
 from api_server import call
 from bundle_fixture import Bundle
 from fake_jev import FakeJev, Reply
-from relay_api.pass_chance import FLAG, make_pass_chance
+from relay_api.advice import Advisor
+from relay_api.pass_chance import FLAG, LIMIT, make_pass_chance
 from relay_domain.advice import NoAdvice, PassChanceReply
+from relay_domain.estimate import ASK_BRIEF_CHARS
 from relay_domain.routes import CODE_TIERS
 
 
@@ -71,18 +74,43 @@ def test_a_repository_off_the_list_is_not_asked(
     assert jev.requests == []
 
 
-def test_a_failed_ask_is_not_kept_and_the_next_one_asks_again(
+def test_a_failed_ask_is_kept_for_a_minute_and_then_asked_again(
     tmp_path: Path, idp: FakeIdp, bundle: Bundle, jev: FakeJev
 ) -> None:
     client, _ = ssm(KEY)
     jev.script(Reply(status=500))
-    with local_api(tmp_path / "store", idp, pass_chance=on(advisor(jev, client))) as (api, _, _):
+    now = [datetime(2026, 12, 13, 10, 0, tzinfo=UTC)]
+    asking = on(advisor(jev, client), clock=lambda: now[0])
+    with local_api(tmp_path / "store", idp, pass_chance=asking) as (api, _, _):
         failed = PassChanceReply.model_validate(ask(api, idp, bundle).json())
+        repeated = PassChanceReply.model_validate(ask(api, idp, bundle).json())
+        now[0] += timedelta(seconds=61)
         again = PassChanceReply.model_validate(ask(api, idp, bundle).json())
     assert failed.reason is NoAdvice.UNAVAILABLE
-    assert again.reason is None
-    assert again.cached is False
+    assert (repeated.reason, repeated.cached) == (NoAdvice.UNAVAILABLE, True)
+    assert (again.reason, again.cached) == (None, False)
     assert len(jev.requests) == 2
+
+
+def test_a_brief_over_the_limit_is_refused_and_nothing_is_asked(
+    tmp_path: Path, idp: FakeIdp, bundle: Bundle, jev: FakeJev
+) -> None:
+    client, _ = ssm(KEY)
+    with local_api(tmp_path / "store", idp, pass_chance=on(advisor(jev, client))) as (api, _, _):
+        long = ask(api, idp, bundle, brief="x" * (ASK_BRIEF_CHARS + 1))
+        edge = ask(api, idp, bundle, brief="x" * ASK_BRIEF_CHARS)
+    assert long.status_code == 400
+    assert long.json()["error"]["code"] == "malformed_request"
+    assert edge.status_code == 200
+    assert len(jev.requests) == 1
+
+
+def test_the_daily_limit_comes_from_the_environment_and_defaults_to_fifty() -> None:
+    advising = Advisor(frozenset(), None)
+    assert make_pass_chance({}, advising) is None
+    assert make_pass_chance({FLAG: "1"}, advising)._daily == 50  # type: ignore[union-attr]
+    assert make_pass_chance({FLAG: "1", LIMIT: "7"}, advising)._daily == 7  # type: ignore[union-attr]
+    assert make_pass_chance({FLAG: "1", LIMIT: "lots"}, advising)._daily == 50  # type: ignore[union-attr]
 
 
 def test_the_route_needs_a_login_and_a_manifest_that_names_the_brief(

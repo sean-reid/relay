@@ -14,7 +14,7 @@ from test_review import make, prepare, slice_repo
 
 from api_server import access_token
 from fake_jev import FakeJev
-from relay_api.pass_chance import FLAG, make_pass_chance
+from relay_api.pass_chance import FLAG, PassChance, make_pass_chance
 from relay_cli import main
 from relay_cli.remote import ApiClient
 from relay_domain.estimate import ESTIMATE_FILE, EstimateRecord
@@ -132,3 +132,17 @@ def test_advice_needs_the_api_and_not_a_store(prepared: Path, tmp_path: Path) ->
     assert code == 2
     assert "--advice asks the API" in output
     assert not (prepared / ESTIMATE_FILE).exists()
+
+
+def test_an_owner_past_the_daily_limit_is_told_when_it_resets_and_nothing_is_written(
+    monkeypatch: pytest.MonkeyPatch, prepared: Path, tmp_path: Path, idp: FakeIdp, jev: FakeJev
+) -> None:
+    client, _ = ssm(KEY)
+    chances = PassChance(advisor(jev, client), daily_limit=0)
+    with local_api(tmp_path / "store", idp, pass_chance=chances) as (api, _, _):
+        through(monkeypatch, api, idp)
+        code, output = estimate_advice(prepared)
+    assert code != 0
+    assert "resets at" in output
+    assert not (prepared / ESTIMATE_FILE).exists()
+    assert jev.requests == []

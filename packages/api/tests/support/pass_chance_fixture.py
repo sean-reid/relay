@@ -10,7 +10,7 @@ from idp_fixture import FakeIdp
 from api_server import call
 from bundle_fixture import Bundle
 from relay_api.advice import Advisor
-from relay_api.pass_chance import FLAG, PassChance, make_pass_chance
+from relay_api.pass_chance import PassChance
 from relay_domain.estimate import ESTIMATE_FILE
 from relay_domain.hashing import manifest_hash
 from relay_domain.loading import load_yaml
@@ -29,10 +29,13 @@ def ask(api: str, idp: FakeIdp, bundle: Bundle, **changes: Any) -> httpx2.Respon
     return call(api, idp, "POST", "/advice/estimate", json=body(bundle, **changes))
 
 
-def on(advising: Advisor) -> PassChance:
-    made = make_pass_chance({FLAG: "1"}, advising)
-    assert made is not None
-    return made
+def on(advising: Advisor, **options: Any) -> PassChance:
+    options.setdefault("log", lambda line: None)
+    return PassChance(advising, **options)
+
+
+def brief_of(number: int) -> str:
+    return f"# Goal\n\nVariation {number} of the brief.\n"
 
 
 def estimated(bundle: Bundle, chance: float | None = 0.8, **changes: Any) -> Bundle:

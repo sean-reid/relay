@@ -187,10 +187,13 @@ class Advisor:
     def __repr__(self) -> str:
         return "Advisor()"
 
+    def listed(self, repository: str) -> bool:
+        return repository.lower() in self._repositories
+
     def advise(self, run_id: str, repository: str, load: Load) -> AdviceRecord:
         """The record for a run just queued. Asks only for a repository on the list; reading,
         asking and answering take at most `ask_seconds` in all, with one attempt and no retry."""
-        if repository.lower() not in self._repositories:
+        if not self.listed(repository):
             return _none(run_id, NoAdvice.NOT_LISTED)
         try:
             return _within(self._ask_seconds, lambda: self._ask(run_id, load))
