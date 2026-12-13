@@ -39,6 +39,18 @@ def screen(
     return directory, build(directory, repo.root)
 
 
+def assert_each_task_in_one_block(data: dict[str, Any]) -> None:
+    carry = data["carry"]
+    listed = [item["id"] for key in ("carried", "changed", "open") for item in carry[key]]
+    assert sorted(listed) == sorted(task["id"] for task in data["tasks"])
+
+
+def snapshot(*roots: Path) -> dict[str, bytes]:
+    return {
+        str(path): path.read_bytes() for root in roots for path in root.rglob("*") if path.is_file()
+    }
+
+
 def test_review_lists_what_is_carried_what_changed_and_what_is_open(
     files: Backend, repo: Repo, clock: Clock
 ) -> None:
@@ -53,6 +65,7 @@ def test_review_lists_what_is_carried_what_changed_and_what_is_open(
     assert carry["changed"] == []
     assert carry["open"] == [{"id": "guide", "reason": f"it was failed in run {earlier}"}]
     assert carry["spent_usd"] == "0.025"
+    assert_each_task_in_one_block(data)
     text = render(data)
     assert "CARRY" in text
     assert "CARRIED (2)" in text
@@ -75,6 +88,7 @@ def test_review_names_why_a_task_that_was_accepted_runs_again(
         {"id": "guide", "reason": "its dependency api reopens"},
     ]
     assert carry["open"] == []
+    assert_each_task_in_one_block(data)
     text = render(data)
     assert "task api: check api-has-reach changed" in text
     assert "task guide: its dependency api reopens" in text
@@ -171,3 +185,28 @@ def test_prepare_from_a_run_the_store_does_not_hold_says_so(
     )
     assert code == 1
     assert "--from-run ffffffff: no run ffffffff" in output
+
+
+def test_the_command_prints_the_same_carry_block_as_the_screen_data(
+    files: Backend, repo: Repo, clock: Clock
+) -> None:
+    earlier = first(files, repo, clock, WITHOUT_GUIDE)
+    directory, data = screen(repo, files, earlier)
+    code, output = agentctl("review", str(directory), "--json", "--repo", str(repo.root))
+    assert code == 0, output
+    assert json.loads(output)["carry"] == data["carry"]
+
+
+def test_review_with_from_run_writes_nothing_and_leaves_the_store_as_it_was(
+    files: Backend, repo: Repo, clock: Clock
+) -> None:
+    earlier = first(files, repo, clock)
+    directory, _ = screen(repo, files, earlier)
+    before = snapshot(directory, files.scratch.root)
+
+    code, output = agentctl(
+        "review", str(directory), "--from-run", earlier, "--store", str(files.scratch.root)
+    )
+
+    assert code == 0, output
+    assert snapshot(directory, files.scratch.root) == before
