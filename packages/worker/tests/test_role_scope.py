@@ -73,6 +73,7 @@ def test_the_role_allows_every_recorded_call_and_each_allowance_is_recorded_or_r
     assert ("s3:ListBucket", "evidence", "runs") in seen
     assert ("s3:GetObject", "evidence", "runs") in seen
     assert ("s3:PutObject", "evidence", "probe") in seen
+    assert ("s3:PutObject", "evidence", "bundles") in seen
     assert ("s3:GetObject", "inputs", "inputs") in seen
     assert {c.action for c in checks if c.name == "inputs"} == {"s3:GetObject"}
 
@@ -87,6 +88,7 @@ def test_the_role_allows_every_recorded_call_and_each_allowance_is_recorded_or_r
         ),
         "the index is another one": changed("/index/gsi1", "/index/gsi2"),
         "the evidence objects are fewer": changed("/runs/*/evidence/*", "/runs/*/other/*"),
+        "the bundle objects are fewer": changed("/bundles/*", "/other/*"),
     }
     for what, role in narrowed.items():
         assert refused(role, checks), what
