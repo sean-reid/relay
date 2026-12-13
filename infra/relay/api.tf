@@ -45,6 +45,7 @@ resource "aws_lambda_function" "api" {
         RELAY_TOPIC_ARN       = aws_sns_topic.owner.arn
 
         RELAY_ROUTING_KEY_PARAMETER = local.routing_key_parameter
+        RELAY_ANSWER_KEY_PARAMETER  = local.answer_link_key_parameter
         RELAY_ROUTING_REPOSITORIES  = join(",", var.routing_repositories)
       },
       var.month_limit_usd == null ? {} : { RELAY_MONTH_LIMIT_USD = var.month_limit_usd },
@@ -142,6 +143,21 @@ resource "aws_apigatewayv2_route" "health" {
   authorization_type = "NONE"
 }
 
+# The two routes of an answer link. Each checks the signed token in the path before it reads the
+# store; every other route stays behind the authorizer.
+locals {
+  answer_link_routes = ["GET /a/{token}", "POST /a/{token}/choose"]
+}
+
+resource "aws_apigatewayv2_route" "answer_link" {
+  for_each = toset(local.answer_link_routes)
+
+  api_id             = aws_apigatewayv2_api.main.id
+  route_key          = each.key
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "NONE"
+}
+
 resource "aws_apigatewayv2_stage" "default" {
   api_id      = aws_apigatewayv2_api.main.id
   name        = "$default"
@@ -156,6 +172,16 @@ resource "aws_apigatewayv2_stage" "default" {
     route_key              = aws_apigatewayv2_route.health.route_key
     throttling_rate_limit  = 2
     throttling_burst_limit = 5
+  }
+
+  dynamic "route_settings" {
+    for_each = aws_apigatewayv2_route.answer_link
+
+    content {
+      route_key              = route_settings.value.route_key
+      throttling_rate_limit  = var.answer_link_throttle_rate
+      throttling_burst_limit = var.answer_link_throttle_burst
+    }
   }
 
   access_log_settings {

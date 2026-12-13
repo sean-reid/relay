@@ -117,6 +117,28 @@ variable "api_throttle_burst" {
   }
 }
 
+variable "answer_link_throttle_rate" {
+  description = "Steady-state requests per second allowed on each answer link route."
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.answer_link_throttle_rate >= 1
+    error_message = "answer_link_throttle_rate must be at least 1."
+  }
+}
+
+variable "answer_link_throttle_burst" {
+  description = "Burst request limit on each answer link route."
+  type        = number
+  default     = 5
+
+  validation {
+    condition     = var.answer_link_throttle_burst >= 1
+    error_message = "answer_link_throttle_burst must be at least 1."
+  }
+}
+
 variable "cli_callback_url" {
   description = "Loopback URL the CLI listens on for the OAuth redirect."
   type        = string
