@@ -5,6 +5,7 @@ import textwrap
 from typing import Any
 
 from relay_cli.text import shown
+from relay_domain.carry import UNTRIED
 
 WIDTH = 100
 INDENT = "  "
@@ -168,7 +169,7 @@ def _vetting(found: dict[str, Any], directory: str) -> list[str]:
     return lines
 
 
-def _money(money: dict[str, Any]) -> list[str]:
+def _money(money: dict[str, Any], carry: dict[str, Any]) -> list[str]:
     line = (
         f"model ${money['model_usd']} (reserve ${money['verification_reserve_usd']}), "
         f"compute ${money['compute_usd']}, other ${money['other_usd']}"
@@ -189,8 +190,15 @@ def _money(money: dict[str, Any]) -> list[str]:
         *_wrap(line, INDENT, INDENT * 2),
         *pooled,
         f"{INDENT}{ceiling} approval line",
+        *_untried(carry),
         *_estimate(money["estimate"]),
     ]
+
+
+def _untried(found: dict[str, Any]) -> list[str]:
+    if not found.get("merge_untried"):
+        return []
+    return _wrap(UNTRIED, INDENT)
 
 
 def _carry(found: dict[str, Any]) -> list[str]:
@@ -227,6 +235,7 @@ def _carry(found: dict[str, Any]) -> list[str]:
             INDENT,
         ),
         *block("CARRIED", carried),
+        *_untried(found),
         *block("CHANGED", reasons(found["changed"])),
         *block("OPEN", reasons(found["open"])),
     ]
@@ -481,7 +490,7 @@ def render(data: dict[str, Any]) -> str:
     lines += _section("TASKS", [x for task in data["tasks"] for x in [*_task(task), ""]][:-1])
     if data["carry"]["state"] != "absent":
         lines += _section("CARRY", _carry(data["carry"]))
-    lines += _section("MONEY", _money(data["money"]))
+    lines += _section("MONEY", _money(data["money"], data["carry"]))
     lines += _section(
         "PUBLICATION",
         [

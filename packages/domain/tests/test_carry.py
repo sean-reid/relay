@@ -1,6 +1,8 @@
 from decimal import Decimal
 from typing import Any
 
+import pytest
+
 from relay_domain.carry import (
     CARRY_FILE,
     CarriedTask,
@@ -98,3 +100,12 @@ def test_the_ceiling_of_a_run_that_carries_leaves_out_the_budgets_of_what_it_car
 
 def test_a_record_over_the_limit_is_refused(run_data: dict[str, Any]) -> None:
     assert "is over" in carry_problems(b" " * (2 << 20), _manifest(run_data), ACCEPTANCE)[0]
+
+
+def test_the_untried_flag_is_set_exactly_when_the_schema_is_1_1(run_data: dict[str, Any]) -> None:
+    manifest = _manifest(run_data)
+    untried = _record(manifest, "lean-proof", schema_version="1.1", merge_untried=True)
+    assert carry_problems(untried.model_dump_json().encode(), manifest, ACCEPTANCE) == []
+    for changes in ({"merge_untried": True}, {"schema_version": "1.1"}):
+        with pytest.raises(ValueError, match="merge_untried"):
+            _record(manifest, "lean-proof", **changes)

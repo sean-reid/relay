@@ -41,6 +41,7 @@ from relay_domain.bundle import (
     content_hash,
     parse_decisions,
 )
+from relay_domain.carry import UNTRIED
 from relay_domain.environments import GENERIC
 from relay_domain.funding import funding_problems
 from relay_domain.hashing import manifest_hash
@@ -157,6 +158,8 @@ def prepare(
         else:
             found, faults = kept_carry(directory, manifest, loose)
         result.problems += faults
+        if found and found.merge_untried and found.carried:
+            result.warnings.append(UNTRIED)
         result.carried = tuple(item.id for item in found.carried) if found else ()
     files = list_files(directory, result, held)
     if acceptance is not None:
