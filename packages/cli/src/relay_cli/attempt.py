@@ -1,6 +1,7 @@
 """agentctl attempt open: an attempt of a run as a checkout on this machine, and its check run again."""
 
 import hashlib
+import os
 import shlex
 import shutil
 import tempfile
@@ -10,9 +11,10 @@ from typing import Protocol
 
 from relay_cli.attempt_text import LOGS, METADATA, describe, failed, log_path
 from relay_cli.bundle_read import open_plain
-from relay_cli.remote import ApiClient, attempt_bundle, opened_attempt
+from relay_cli.remote import ApiClient, attempt_bundle, attempt_log, opened_attempt
 from relay_cli.remote import resolve as remote_resolve
 from relay_cli.repository import repository_problems
+from relay_cli.text import shown
 from relay_domain.opening import OpenedAttempt
 from relay_domain.tasks import CheckRecord, KeptBundle
 from relay_store.backend import Backend
@@ -23,7 +25,25 @@ from relay_store.records import resolve as resolve_run
 
 ATTEMPT_FILE = "RELAY-ATTEMPT.md"
 LOG_BYTES = 16 << 20
-NO_HOOKS = ("-c", "core.hooksPath=/dev/null")
+SAFE_OPTIONS = (
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.attributesFile=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "filter.lfs.smudge=",
+    "-c",
+    "filter.lfs.process=",
+    "-c",
+    "filter.lfs.required=false",
+)
+SAFE_ENVIRONMENT = {
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_COUNT": "0",
+}
 
 
 class OpenError(Exception):
@@ -41,7 +61,7 @@ class Source(Protocol):
         """Write the attempt's bundle to `target`. False when none is stored."""
         ...
 
-    def log(self, run_id: str, record: CheckRecord) -> bytes | None:
+    def log(self, run_id: str, opened: OpenedAttempt, record: CheckRecord) -> bytes | None:
         """The log the check wrote when it ran, or None when it is not kept."""
         ...
 
@@ -60,19 +80,21 @@ class StoreSource:
         assert opened.bundle is not None
         return self._backend.bundles.fetch(run_id, opened.bundle, target)
 
-    def log(self, run_id: str, record: CheckRecord) -> bytes | None:
-        if record.output is None:
-            return None
+    def log(self, run_id: str, opened: OpenedAttempt, record: CheckRecord) -> bytes | None:
+        kept = self._backend.bundles.fetch_log(run_id, opened.attempt.attempt_id, record.check_id)
+        if kept is not None or record.output is None:
+            return kept
         try:
             with open_plain(self._backend.scratch.run_directory(run_id), record.output) as handle:
                 data = handle.read(LOG_BYTES + 1)
         except (ValueError, OSError):
             return None
-        return None if len(data) > LOG_BYTES else data
+        whole = hashlib.sha256(data).hexdigest() == record.output_sha256
+        return data if len(data) <= LOG_BYTES and whole else None
 
 
 class ApiSource:
-    """Reads through the API, which keeps no check logs."""
+    """Reads through the API."""
 
     def __init__(self, client: ApiClient) -> None:
         self._client = client
@@ -94,8 +116,10 @@ class ApiSource:
         target.write_bytes(data)
         return True
 
-    def log(self, run_id: str, record: CheckRecord) -> bytes | None:
-        return None
+    def log(self, run_id: str, opened: OpenedAttempt, record: CheckRecord) -> bytes | None:
+        return attempt_log(
+            self._client, run_id, opened.task.id, opened.attempt.number, record.check_id
+        )
 
 
 @dataclass(frozen=True)
@@ -107,8 +131,10 @@ class Opened:
 
 
 def _git(directory: Path, *args: str) -> None:
+    """Run git with no hook, no filter and none of the owner's or the system's configuration,
+    so what the commit holds cannot start a program."""
     try:
-        git(directory, *NO_HOOKS, *args)
+        git(directory, *SAFE_OPTIONS, *args, env=SAFE_ENVIRONMENT)
     except GitError as error:
         raise OpenError(str(error)) from None
 
@@ -133,15 +159,62 @@ def _checkout(repo: Path, directory: Path, opened: OpenedAttempt, bundle: Path, 
     assert commit is not None
     _git(repo, "clone", "--quiet", "--no-checkout", "--no-tags", str(repo), str(directory))
     _git(directory, "remote", "remove", "origin")
-    _git(directory, "fetch", "--quiet", "--no-tags", str(bundle), "+refs/*:refs/relay/attempt/*")
+    _git(
+        directory,
+        "-c",
+        "transfer.fsckObjects=true",
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        str(bundle),
+        "+refs/*:refs/relay/attempt/*",
+    )
+    _refuse_reserved(directory, commit)
     _git(directory, "checkout", "--quiet", "--force", "-b", branch, commit)
     return commit
 
 
-def _write(directory: Path, relative: str, data: bytes | str) -> None:
-    target = directory / relative
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(data if isinstance(data, bytes) else data.encode())
+RESERVED = (ATTEMPT_FILE.casefold(), METADATA)
+
+
+def _refuse_reserved(directory: Path, commit: str) -> None:
+    """Refuse a commit that tracks the names this command writes beside the code, in any case."""
+    try:
+        found = git(
+            directory,
+            *SAFE_OPTIONS,
+            *("ls-tree", "-r", "--name-only", "-z", commit),
+            env=SAFE_ENVIRONMENT,
+        )
+    except GitError as error:
+        raise OpenError(str(error)) from None
+    listing = found.stdout.decode(errors="surrogateescape")
+    for name in filter(None, listing.split("\0")):
+        folded = name.casefold()
+        if folded in RESERVED or folded.startswith(f"{METADATA}/"):
+            raise OpenError(f"the commit tracks {shown(name)}, a name this command writes to")
+
+
+def write_inside(directory: Path, relative: str, data: bytes | str) -> Path:
+    """Write `relative` under `directory` through no symlink, or raise OpenError. A name the
+    checkout itself could have made into a link is never followed out of it."""
+    root = directory.resolve()
+    target = root
+    for part in Path(relative).parts[:-1]:
+        target = target / part
+        if target.is_symlink():
+            raise OpenError(f"{shown(relative)} goes through a symlink")
+        target.mkdir(exist_ok=True)
+    target = target / Path(relative).name
+    try:
+        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    except OSError as error:
+        raise OpenError(f"cannot write {shown(relative)}: {error.strerror or error}") from None
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(data if isinstance(data, bytes) else data.encode())
+    if not target.resolve().is_relative_to(root):
+        raise OpenError(f"{shown(relative)} is outside the checkout")
+    return target
 
 
 def _keep_logs(
@@ -151,14 +224,9 @@ def _keep_logs(
     held = {item.id for item in opened.checks if item.held_out is not None}
     kept: dict[str, bool] = {}
     for record in opened.attempt.checks:
-        data = None if record.check_id in held else source.log(run_id, record)
-        if data is not None and record.output_sha256 not in (
-            None,
-            hashlib.sha256(data).hexdigest(),
-        ):
-            data = None
+        data = None if record.check_id in held else source.log(run_id, opened, record)
         if data is not None:
-            _write(directory, log_path(record.check_id), data)
+            write_inside(directory, log_path(record.check_id), data)
         kept[record.check_id] = data is not None
     return kept
 
@@ -219,8 +287,8 @@ def open_attempt(
             branch = f"relay/{attempt.attempt_id}"
             _checkout(repo, directory, opened, bundle, branch)
         logs = _keep_logs(source, run_id, opened, directory)
-        _write(directory, f"{METADATA}/attempt.json", opened.model_dump_json(indent=2) + "\n")
-        _write(
+        write_inside(directory, f"{METADATA}/attempt.json", opened.model_dump_json(indent=2) + "\n")
+        write_inside(
             directory, ATTEMPT_FILE, describe(opened, branch, logs, command_again(run_id, opened))
         )
         with (directory / ".git" / "info" / "exclude").open("a", encoding="utf-8") as exclude:

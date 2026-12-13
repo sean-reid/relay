@@ -14,6 +14,7 @@ from relay_cli.attempt import (
     StoreSource,
     open_attempt,
     summary,
+    write_inside,
 )
 from relay_cli.attempt_text import log_path
 from relay_cli.login_commands import AuthDirOption
@@ -59,9 +60,13 @@ def _rerun(opened: Opened, check_id: str) -> int:
         typer.echo(f"the check could not be run: {shown(str(error))}", err=True)
         raise typer.Exit(2) from None
     record = done.record
-    rerun = opened.directory / log_path(check_id).replace(".log", ".rerun.log")
-    rerun.parent.mkdir(parents=True, exist_ok=True)
-    rerun.write_bytes(done.log)
+    try:
+        rerun = write_inside(
+            opened.directory, log_path(check_id).replace(".log", ".rerun.log"), done.log
+        )
+    except OpenError as error:
+        typer.echo(shown(str(error)), err=True)
+        raise typer.Exit(2) from None
     recorded = next(
         (item for item in opened.view.attempt.checks if item.check_id == check_id), None
     )

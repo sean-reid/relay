@@ -223,6 +223,22 @@ def opened_attempt(client: ApiClient, run_id: str, task: str, number: int | None
         ) from None
 
 
+def attempt_log(
+    client: ApiClient, run_id: str, task: str, number: int, check_id: str
+) -> bytes | None:
+    """The log a check of the attempt wrote, or None when the API keeps none."""
+    try:
+        return client.call(
+            "GET",
+            f"/runs/{run_id}/tasks/{task}/attempts/{number}/checks/{check_id}/log",
+            accept="application/octet-stream",
+        ).body
+    except RemoteError as error:
+        if error.status == 404 and error.code == "no_log":
+            return None
+        raise
+
+
 def attempt_bundle(client: ApiClient, run_id: str, task: str, number: int) -> bytes | None:
     """The bytes of the attempt's bundle, or None when the API says none is kept."""
     try:

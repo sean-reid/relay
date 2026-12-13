@@ -114,10 +114,12 @@ def test_the_record_names_the_failed_check_its_command_and_its_image(opening: Op
     assert "relay-python:" in record
     assert "shell@project" in record
     assert "docker run --rm --network none" in record
+    assert "git ls-files -z | tar" in record
+    assert "$PWD" not in record
+    assert "does not mount the installed dependencies" in record
     assert f"agentctl attempt open {opening.run_id} api 1 --run-check api-has-reach" in record
-    logged = (opening.directory / ".relay-attempt" / "logs" / "api-has-reach.log").exists()
-    assert logged == (not opening.through_api)
-    assert ("not kept" in record) == opening.through_api
+    assert (opening.directory / ".relay-attempt" / "logs" / "api-has-reach.log").is_file()
+    assert "not kept" not in record
     assert git(opening.directory, "status", "--porcelain") == ""
 
 
@@ -230,9 +232,33 @@ def test_the_route_needs_a_login_and_names_what_it_cannot_find(
             url, idp, "GET", "/runs/00000000-aaaa-4bbb-8ccc-eeeeeeeeeeee/tasks/api/attempts/1"
         )
         assert gone.json()["error"]["code"] == "unknown_run"
+        log = call(url, idp, "GET", f"{base}/1/checks/api-has-reach/log")
+        assert log.status_code == 200
+        assert log.content == b""
+        missing = call(url, idp, "GET", f"{base}/1/checks/not-a-check/log")
+        assert missing.json()["error"]["code"] == "no_log"
+        assert (
+            call(url, idp, "GET", f"{base}/1/checks/api-has-reach/log", token="x").status_code
+            == 401
+        )
         served = call(url, idp, "GET", f"{base}/1/bundle")
         assert served.status_code == 200
         assert served.headers["content-type"] == "application/octet-stream"
         kept = backend.records.attempts(run_id, "api")[0].bundle
         assert kept is not None
         assert len(served.content) == kept.size
+
+
+def test_a_bundle_over_what_the_api_serves_is_refused_and_says_the_cap(
+    backend: Backend, repo: Repo, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = submit_slice_to(repo, backend.records, backend.inputs)
+    script = altered(api=(write("src/api.txt", WRONG), write("src/api.txt", RIGHT)))
+    work(backend, run_id, clock, scripted(script))
+    monkeypatch.setattr("relay_api.attempts.MAX_BUNDLE_BYTES", 10)
+    with FakeIdp() as idp, api_over(backend, idp) as url:
+        refused = call(url, idp, "GET", f"/runs/{run_id}/tasks/api/attempts/1/bundle")
+    assert refused.status_code == 413
+    body = refused.json()["error"]
+    assert body["code"] == "too_large"
+    assert "at most 10" in body["message"]

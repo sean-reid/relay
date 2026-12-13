@@ -67,8 +67,9 @@ def image_reference(name: str) -> str | None:
 
 
 def docker_command(definition: CheckDefinition) -> str | None:
-    """A command that runs the check in its environment's image on the current directory, with
-    the options and variables the worker's sandbox gives it. None when there is no image."""
+    """A shell command, run in a checkout, that copies its tracked files, with no .git, and runs
+    the check on the copy in its environment's image with the options and variables the worker's
+    sandbox gives it. None when there is no image."""
     image = image_reference(definition.environment)
     if image is None:
         return None
@@ -81,13 +82,14 @@ def docker_command(definition: CheckDefinition) -> str | None:
         f"--memory {spec.memory} --memory-swap {spec.memory}",
         f"--tmpfs /tmp:rw,nosuid,nodev,exec,mode=1777,size={spec.tmp_size}",
         f"--tmpfs {HOME}:rw,nosuid,nodev,exec,mode=1777,size={spec.home_size}",
-        '--mount type=bind,source="$PWD",target=/work',
+        '--mount type=bind,source="$copy",target=/work',
         f"--entrypoint env {shlex.quote(image)}",
         *(shlex.quote(f"{name}={value}") for name, value in variables.items()),
         "--",
         shlex.join(definition.argv),
     ]
-    return " ".join(words)
+    copy = 'copy="$(mktemp -d)" && git ls-files -z | tar --null -T - -cf - | tar -xf - -C "$copy"'
+    return f'{copy} && {" ".join(words)}; rm -rf "$copy"'
 
 
 def recheck(
@@ -109,7 +111,7 @@ def recheck(
         raise DockerUnavailableError(
             "Docker is not answering, so the check cannot run in the worker's image"
         )
-    names = sorted({opened.task.environment, definition.environment})
+    names = [definition.environment]
     with tempfile.TemporaryDirectory(prefix="relay-recheck-") as scratch_name:
         scratch = Path(scratch_name)
         workspace = Workspace(scratch / "work", datetime.now(UTC))

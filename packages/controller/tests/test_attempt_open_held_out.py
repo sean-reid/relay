@@ -11,13 +11,14 @@ from idp_fixture import FakeIdp
 from slice_support import Clock
 from typer.testing import CliRunner
 
-from api_server import access_token
+from api_server import access_token, call
 from bundle_fixture import seam
 from relay_cli.main import app
 from relay_controller.local import carry
 from relay_controller.scripted import ScriptedWorker
 from relay_controller.workspace import Workspace
 from relay_domain.opening import OpenedAttempt
+from relay_store.backend import file_backend
 from relay_store.local import LocalStore
 from repo_fixture import Repo
 
@@ -41,8 +42,6 @@ def args(
     if request.param == "store":
         yield [*base, "--store", str(store.root)]
         return
-    from relay_store.backend import file_backend
-
     with ExitStack() as stack:
         idp = stack.enter_context(FakeIdp())
         url = stack.enter_context(api_over(file_backend(store.root), idp))
@@ -82,9 +81,7 @@ def test_the_checkout_and_its_record_hold_nothing_of_the_held_out_check(
     assert "api-held-out" in described
     assert "its files, command and output are not in this checkout" in described
     assert not (opened / ".relay-attempt" / "logs" / "api-held-out.log").exists()
-    assert (opened / ".relay-attempt" / "logs" / "api-has-reach.log").exists() == (
-        "--store" in args
-    )
+    assert (opened / ".relay-attempt" / "logs" / "api-has-reach.log").is_file()
 
 
 def test_a_held_out_check_cannot_be_asked_for(args: list[str], tmp_path: Path) -> None:
@@ -92,3 +89,18 @@ def test_a_held_out_check_cannot_be_asked_for(args: list[str], tmp_path: Path) -
     assert done.exit_code == 1
     assert "holds out files" in done.output
     assert not (tmp_path / "opened").exists()
+
+
+def test_the_api_serves_no_log_of_a_held_out_check(
+    store: LocalStore, repo: Repo, clock: Clock
+) -> None:
+    run_id = submit_held_out(repo, store)
+    carry(*seam(store), run_id, worker, clock, scripted=True)
+    base = f"/runs/{run_id}/tasks/api/attempts/1/checks"
+    with FakeIdp() as idp, api_over(file_backend(store.root), idp) as url:
+        assert call(url, idp, "GET", f"{base}/api-has-reach/log").status_code == 200
+        held = call(url, idp, "GET", f"{base}/api-held-out/log")
+    assert held.status_code == 404
+    assert held.json()["error"]["code"] == "no_log"
+    kept = file_backend(store.root).bundles
+    assert kept.fetch_log(run_id, "api-1", "api-held-out") is None

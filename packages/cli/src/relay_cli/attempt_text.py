@@ -4,7 +4,7 @@ import shlex
 from collections.abc import Mapping
 
 from relay_cli.text import shown
-from relay_domain.acceptance import CheckDefinition, CheckOutcome
+from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.opening import OpenedAttempt
 from relay_domain.tasks import CheckRecord
 
@@ -37,7 +37,7 @@ def _check_lines(
         return lines
     if record.argv:
         lines.append(f"  argv     {shlex.join(record.argv)}")
-    if definition is not None:
+    if definition is not None and definition.adapter is CheckAdapter.COMMAND:
         from relay_controller.recheck import docker_command, image_reference
 
         image = image_reference(definition.environment)
@@ -46,7 +46,10 @@ def _check_lines(
             f"timeout {definition.timeout_seconds} s"
         )
         if (command := docker_command(definition)) is not None:
-            lines += ["  in the image, from a checkout of the commit:", f"    {command}"]
+            lines += [
+                "  by hand, on a copy of the tracked files, in the image's own settings:",
+                f"    {command}",
+            ]
         lines.append(f"  again    {again} --run-check {record.check_id}")
     lines.append(
         f"  log      {log_path(record.check_id)}"
@@ -96,9 +99,10 @@ def describe(opened: OpenedAttempt, branch: str, logs: Mapping[str, bool], again
             "",
         ]
     lines += [
-        "The sandbox has no network, a read-only root and the memory and tmp limits of its "
-        "environment. --run-check also mounts the dependencies installed from the lock at the "
-        "source commit.",
+        "The docker command gives the image, no network, a read-only root and the memory and tmp "
+        "limits. It does not mount the installed dependencies or apply the output and tree "
+        "limits; only --run-check does, and only it runs the exported commit as the verifier "
+        "did.",
         "",
     ]
     return "\n".join(lines)
