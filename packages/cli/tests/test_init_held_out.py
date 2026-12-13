@@ -728,3 +728,48 @@ def test_an_expected_failure_on_a_regression_guard_is_refused(origin: Repo, tmp_
     out, result = run_init(tmp_path, origin, **fields)
     assert any("check guard: a regression guard passes now" in p for p in result.problems)
     assert not out.exists()
+
+
+def test_a_refactor_and_its_replay_settings_reach_the_manifests(
+    origin: Repo, tmp_path: Path
+) -> None:
+    guard = CHECK | {
+        "regression_guard": True,
+        "normalize": [r"\d\d:\d\d"],
+        "known_diffs": ["^pid: "],
+    }
+    out, result = run_init(
+        tmp_path, origin, checks=[guard], tasks=[task(checks=["has-reach"], refactor=True)]
+    )
+    assert not result.problems
+    manifest = manifest_of(out)
+    assert manifest.schema_version == "1.1"
+    assert manifest.tasks[0].refactor is True
+    found = load_json((out / "acceptance.json").read_text())
+    assert found["schema_version"] == "1.1"
+    assert found["checks"][0]["normalize"] == [r"\d\d:\d\d"]
+    assert found["checks"][0]["known_diffs"] == ["^pid: "]
+    assert prepare(out, origin.root).ready
+
+
+def test_a_handoff_without_either_keeps_the_first_schema_versions(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, result = run_init(tmp_path, origin)
+    assert not result.problems
+    assert manifest_of(out).schema_version == "1.0"
+    assert load_json((out / "acceptance.json").read_text())["schema_version"] == "1.0"
+
+
+def test_a_replay_pattern_that_does_not_compile_is_refused(origin: Repo, tmp_path: Path) -> None:
+    out, result = run_init(tmp_path, origin, checks=[CHECK | {"normalize": ["(unclosed"]}])
+    assert any(
+        "check has-reach: a normalize pattern does not compile" in p for p in result.problems
+    )
+    assert not out.exists()
+
+
+def test_a_refactor_must_be_a_code_task(origin: Repo, tmp_path: Path) -> None:
+    out, result = run_init(tmp_path, origin, tasks=[task(kind="documentation", refactor=True)])
+    assert result.problems
+    assert not out.exists()

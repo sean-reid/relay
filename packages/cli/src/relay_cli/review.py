@@ -144,6 +144,7 @@ def _check(check_id: str, kinds: dict[str, CheckDefinition], item: Any) -> dict[
         "rejects": item.rejects.summary if item and item.rejects else None,
         "command": shlex.join(argv) if argv else None,
         "held_out": bool(found and found.held_out),
+        "guard": bool(found and found.regression_guard),
         "feedback_shows_output": bool(found and found.feedback_shows_output),
         "reported_failure": _reported_failure(found, item),
         "timeout_seconds": found.timeout_seconds if found else None,
@@ -184,6 +185,8 @@ def _task(
         "strength_reason": unproven or (found.strength_reason if found else None),
         "fakes": shown(found.fakes) if found and found.fakes else None,
         "unproven": unproven is not None,
+        "refactor": task.refactor,
+        "guards": sum(1 for item in checks if item["strength"] == Strength.GUARD.value),
         "checks": checks,
     }
     if escalation is not None and escalation.to != task.route_policy:

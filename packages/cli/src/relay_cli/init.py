@@ -194,6 +194,8 @@ def _manifest(
         if task.kind is TaskKind.LEAN_PROOF:
             item["trusted_target"] = trusted_target(task)
         item["acceptance_checks"] = list(task.check_ids)
+        if task.refactor:
+            item["refactor"] = True
         tasks.append(item)
     execution: dict[str, Any] = {"max_parallel_tasks": 1}
     if spec.deadline_hours is not None:
@@ -217,7 +219,7 @@ def _manifest(
         if value is not None
     }
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1" if any(task.refactor for task in spec.tasks) else "1.0",
         "project_id": project,
         "source": {"repository": repository, "commit": commit, "target_branch": branch},
         "brief": BRIEF_FILE,
@@ -483,6 +485,10 @@ def _acceptance(
             item["regression_guard"] = True
         if check.expected_failure is not None:
             item["expected_failure"] = check.expected_failure
+        if check.normalize:
+            item["normalize"] = list(check.normalize)
+        if check.known_diffs:
+            item["known_diffs"] = list(check.known_diffs)
         if check.covers:
             item["covers"] = list(check.covers)
         checks.append(item)
@@ -496,7 +502,8 @@ def _acceptance(
             for item in derived:
                 item["covers"] = list(task.covers)
         checks += derived
-    found: dict[str, Any] = {"schema_version": "1.0", "checks": checks}
+    newer = any("normalize" in item or "known_diffs" in item for item in checks)
+    found: dict[str, Any] = {"schema_version": "1.1" if newer else "1.0", "checks": checks}
     if spec.requirements:
         found["requirements"] = [item.model_dump() for item in spec.requirements]
     return found

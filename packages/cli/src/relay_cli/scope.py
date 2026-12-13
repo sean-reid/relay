@@ -19,6 +19,7 @@ from relay_domain.proof import (
     SCOPING_FAKES_VERSION,
     SCOPING_FILE,
     SCOPING_MAX_BYTES,
+    SCOPING_REFACTOR_VERSION,
     SCOPING_SCHEMA_VERSION,
     TIERS,
     ChosenBy,
@@ -151,6 +152,7 @@ def _task(task: Task, proof: ProofDocument, chosen: ChosenBy) -> ScopedTask:
         strength=proved.strength,
         strength_reason=proved.strength_reason,
         fakes=proved.fakes,
+        refactor=proved.refactor,
         checks=tuple(
             ScopedCheck(
                 id=check.id,
@@ -220,7 +222,9 @@ def scope(
         check.rejects is not None for task in tasks for check in task.checks
     )
     record = ScopingRecord(
-        schema_version=SCOPING_FAKES_VERSION
+        schema_version=SCOPING_REFACTOR_VERSION
+        if any(task.refactor for task in tasks)
+        else SCOPING_FAKES_VERSION
         if fakes
         else SCOPING_CAUTION_VERSION
         if newer

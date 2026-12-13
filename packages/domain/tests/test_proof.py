@@ -165,7 +165,7 @@ def test_a_caution_on_a_check_that_does_not_fail_needs_the_newer_schema() -> Non
     assert ProofDocument.model_validate(data).schema_version == "3.1"
 
 
-@pytest.mark.parametrize("version", ["3.3", "4.0", "10.0"])
+@pytest.mark.parametrize("version", ["3.4", "4.0", "10.0"])
 def test_a_newer_schema_version_is_said_to_be_newer_and_not_corrupt(version: str) -> None:
     with pytest.raises(ValidationError, match="newer format"):
         ProofDocument.model_validate(document(schema_version=version))
@@ -265,3 +265,30 @@ def test_a_fakes_note_on_a_task_needs_the_newest_schema() -> None:
         ProofDocument.model_validate(data)
     data["schema_version"] = "3.2"
     assert ProofDocument.model_validate(data).tasks[0].fakes is not None
+
+
+def test_a_refactor_task_needs_the_newest_schema_and_may_be_a_guard_task() -> None:
+    held = check(classification="passes", strength="guard", guard=True, exit_status=0)
+    data = document()
+    data["tasks"][0] |= {"strength": "guard", "refactor": True, "checks": [held]}
+    with pytest.raises(ValidationError, match=r"a refactor task needs schema 3\.3"):
+        ProofDocument.model_validate(data)
+    data["schema_version"] = "3.3"
+    assert ProofDocument.model_validate(data).tasks[0].strength.value == "guard"
+
+
+def test_a_task_that_is_not_a_refactor_cannot_be_a_guard_task() -> None:
+    held = check(classification="passes", strength="guard", guard=True, exit_status=0)
+    data = document(schema_version="3.3")
+    data["tasks"][0] |= {"strength": "guard", "checks": [held]}
+    with pytest.raises(ValidationError, match="not its weakest proving check"):
+        ProofDocument.model_validate(data)
+
+
+def test_a_refactor_with_an_unproven_check_is_not_a_guard_task() -> None:
+    held = check(classification="passes", strength="guard", guard=True, exit_status=0)
+    plain = check(id="plain", classification="passes", strength="unproven", ok=False, exit_status=0)
+    data = document(schema_version="3.3", proven=False)
+    data["tasks"][0] |= {"strength": "guard", "refactor": True, "checks": [held, plain]}
+    with pytest.raises(ValidationError, match="not its weakest proving check"):
+        ProofDocument.model_validate(data)

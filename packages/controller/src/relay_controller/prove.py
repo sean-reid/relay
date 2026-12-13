@@ -263,7 +263,7 @@ def _judged(
         (line.check, _facts(task, handoff, item, line, tracked))
         for item, line in zip(definitions, lines, strict=True)
     ]
-    judgements, strength, reason = judge_task(facts)
+    judgements, strength, reason = judge_task(facts, task.refactor)
     judged = [
         replace(
             line,
@@ -274,7 +274,7 @@ def _judged(
         )
         for item, line, found in zip(definitions, lines, judgements, strict=True)
     ]
-    return judged, TaskLine(strength, reason, fakes)
+    return judged, TaskLine(strength, reason, fakes, task.refactor)
 
 
 def prove(
