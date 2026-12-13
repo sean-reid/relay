@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
+from relay_controller.check_replay import replay_variables
 from relay_controller.check_result import (
     Executed,
     Fault,
@@ -139,6 +140,7 @@ def _run_to(
         "TMPDIR": scratch,
         "LANG": "C.UTF-8",
         "GIT_CEILING_DIRECTORIES": str(tree.parent),
+        **replay_variables(definition),
     }
     try:
         process = subprocess.Popen(

@@ -214,6 +214,7 @@ POINTERS = [
     (3, "lean.md"),
     (5, "checks.md"),
     (5, "bugfix.md"),
+    (5, "refactor.md"),
     (8, "problems.md"),
     (12, "problems.md"),
 ]

@@ -156,6 +156,16 @@ def held_out_warnings(acceptance: AcceptanceManifest) -> list[str]:
                 f"check {check.id} has an expected failure that matches the empty string or has "
                 "no literal character, so almost any failure matches it"
             )
+        warnings += [
+            f"check {check.id} has a {name} pattern that matches the empty string, so it "
+            "matches every line"
+            for name, patterns in (
+                ("normalize", check.normalize),
+                ("known_diffs", check.known_diffs),
+            )
+            for pattern in patterns
+            if re.compile(pattern).search("") is not None
+        ]
         if check.held_out is None or check.adapter is not CheckAdapter.COMMAND:
             continue
         if not check.protected_paths:

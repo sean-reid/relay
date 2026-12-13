@@ -1,3 +1,5 @@
+import pytest
+
 from relay_domain.acceptance import AcceptanceManifest, CheckDefinition, Requirement
 from relay_domain.bundle import BundleFile
 from relay_domain.fingerprint import (
@@ -111,3 +113,90 @@ def test_covering_a_requirement_changes_no_fingerprint() -> None:
     assert task_fingerprints(_manifest(), acceptance, FILES) == {
         "api": "3d6cb1f6c873d1d8fe1fd066bf77ed3ee0aab9fb947a4010058623d6ad57065f"
     }
+
+
+def _with_task(**fields: object) -> RunManifest:
+    base: dict[str, object] = {
+        "id": "api",
+        "kind": "code",
+        "environment": "shell@project",
+        "goal": "Describe the reach function.",
+        "writable_paths": ["src/**"],
+        "model_budget_usd": "1.00",
+        "route_policy": "standard-code@1",
+        "acceptance_checks": ["api-held-out"],
+    }
+    first = {**base, "id": "first"}
+    return RunManifest.model_validate(
+        {
+            "schema_version": "1.1",
+            "project_id": "demo",
+            "source": {"repository": "OWNER/REPO", "commit": "1" * 40, "target_branch": "main"},
+            "brief": "brief.md",
+            "context": "context.json",
+            "policy": {
+                "project_profile": "personal-standard@1",
+                "autonomy": "routine_choices",
+                "publication": "pull_request_only",
+                "scope_changes": "ask_owner",
+                "theorem_meaning_changes": "ask_owner",
+            },
+            "budget": {
+                "total_usd": "6.00",
+                "model_usd": "5.00",
+                "compute_usd": "0.50",
+                "other_usd": "0.50",
+                "verification_model_reserve_usd": "1.00",
+            },
+            "execution": {
+                "max_parallel_tasks": 1,
+                "deadline_hours": 24,
+                "max_attempt_hours": 1,
+                "max_infrastructure_retries": 1,
+                "max_semantic_attempts_per_task": 2,
+            },
+            "tasks": [first, base | fields],
+            "acceptance": {
+                "checks_manifest": "acceptance.json",
+                "require_all_tasks": True,
+                "require_integrated_candidate_checks": True,
+                "require_complete_audit": True,
+            },
+        }
+    )
+
+
+def _other_check() -> CheckDefinition:
+    return CHECK.model_copy(update={"id": "other", "held_out": None, "argv": ("true",)})
+
+
+LEAN: dict[str, object] = {"kind": "lean_proof", "environment": "lean@project"}
+FIELD_VARIANTS: dict[str, tuple[dict[str, object], dict[str, object]]] = {
+    "kind": ({}, {"kind": "documentation"}),
+    "depends_on": ({}, {"depends_on": ["first"]}),
+    "goal": ({}, {"goal": "Describe something else."}),
+    "writable_paths": ({}, {"writable_paths": ["src/**", "docs/**"]}),
+    "trusted_target": (
+        LEAN | {"trusted_target": "challenges/a.lean"},
+        LEAN | {"trusted_target": "challenges/b.lean"},
+    ),
+    "acceptance_checks": ({}, {"acceptance_checks": ["api-held-out", "other"]}),
+}
+
+
+@pytest.mark.parametrize("field", TASK_FIELDS)
+def test_the_task_digest_covers_every_field_it_claims_to(field: str) -> None:
+    assert set(FIELD_VARIANTS) == set(TASK_FIELDS)
+    acceptance = AcceptanceManifest(schema_version="1.0", checks=(CHECK, _other_check()))
+    before, after = FIELD_VARIANTS[field]
+    assert (
+        task_fingerprints(_with_task(**before), acceptance, FILES)["api"]
+        != task_fingerprints(_with_task(**after), acceptance, FILES)["api"]
+    )
+
+
+def test_a_refactor_flag_does_not_change_the_digest() -> None:
+    acceptance = AcceptanceManifest(schema_version="1.0", checks=(CHECK, _other_check()))
+    plain = task_fingerprints(_with_task(), acceptance, FILES)
+    flagged = task_fingerprints(_with_task(refactor=True), acceptance, FILES)
+    assert plain == flagged

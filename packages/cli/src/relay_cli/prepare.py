@@ -15,6 +15,7 @@ from relay_cli.approval import RUN_APPROVAL_USD, over_line
 from relay_cli.carry import CarryFrom, kept_carry, write_carry
 from relay_cli.gates import gross_ceiling
 from relay_cli.held_out import held_out_problems
+from relay_cli.replay_warnings import replay_warnings
 from relay_cli.repository import repository_problems
 from relay_cli.source import Capture, capture, write_bundle
 from relay_cli.unenforced import unenforced_warnings
@@ -180,6 +181,7 @@ def check_bundle(
     if acceptance is not None:
         result.problems += bundle_problems(manifest, acceptance)
         result.warnings += acceptance_warnings(manifest, acceptance)
+        result.warnings += replay_warnings(directory, acceptance)
     result.problems += scoping_check(directory, manifest)
     context = _load(directory / manifest.context, ContextManifest, result)
     if context is not None:

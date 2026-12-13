@@ -102,6 +102,26 @@
           "title": "Id",
           "type": "string"
         },
+        "known_diffs": {
+          "default": [],
+          "description": "Regular expressions for the lines the owner expects to differ between the recorded and the replayed output; a replay check ignores them. The check's process reads them as a JSON list in RELAY_KNOWN_DIFFS.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Known Diffs",
+          "type": "array"
+        },
+        "normalize": {
+          "default": [],
+          "description": "Regular expressions a replay check removes from the recorded and the replayed output before it compares them. The check's process reads them as a JSON list in RELAY_NORMALIZE.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Normalize",
+          "type": "array"
+        },
         "proof_file": {
           "anyOf": [
             {
@@ -289,7 +309,10 @@
       "type": "array"
     },
     "schema_version": {
-      "const": "1.0",
+      "enum": [
+        "1.0",
+        "1.1"
+      ],
       "title": "Schema Version",
       "type": "string"
     }

@@ -172,9 +172,27 @@ class Task(Contract):
     route_policy: VersionedRef
     trusted_target: RelativePath | None = None
     acceptance_checks: tuple[Slug, ...] = Field(min_length=1)
+    refactor: bool = Field(
+        default=False,
+        description=(
+            "The task must not change behavior: prove grades it by regression guards that "
+            "pass now, with no check that fails now beside them."
+        ),
+    )
+
+    @model_serializer(mode="wrap")
+    def _omit_what_is_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A task that is not a refactor serializes as it did before the flag existed, so the
+        hash of every earlier manifest holds."""
+        data: dict[str, Any] = handler(self)
+        if not data.get("refactor"):
+            data.pop("refactor", None)
+        return data
 
     @model_validator(mode="after")
     def _shape(self) -> Self:
+        if self.refactor and self.kind is not TaskKind.CODE:
+            raise ValueError(f"task {self.id} is a refactor but is not a code task")
         if len(set(self.depends_on)) != len(self.depends_on):
             raise ValueError(f"task {self.id} lists a dependency twice")
         if self.id in self.depends_on:
@@ -196,7 +214,7 @@ class Acceptance(Contract):
 
 
 class RunManifest(Contract):
-    schema_version: Literal["1.0"]
+    schema_version: Literal["1.0", "1.1"]
     project_id: Slug
     source: Source
     brief: RelativePath
@@ -226,6 +244,8 @@ class RunManifest(Contract):
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
+        if self.schema_version == "1.0" and any(task.refactor for task in self.tasks):
+            raise ValueError("a refactor task needs schema_version 1.1")
         ids = [task.id for task in self.tasks]
         duplicates = sorted({task_id for task_id in ids if ids.count(task_id) > 1})
         if duplicates:

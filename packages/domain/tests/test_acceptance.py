@@ -306,3 +306,77 @@ def test_a_loose_expected_failure_gets_a_warning(
     assert any("expected failure that matches the empty string" in w for w in found)
     acceptance_data["checks"][0]["expected_failure"] = "KeyError: sink"
     assert held_out_warnings(AcceptanceManifest.model_validate(acceptance_data)) == []
+
+
+def test_a_refactor_of_guards_alone_is_accepted_and_the_same_task_is_not(
+    run_data: dict[str, Any], acceptance_data: dict[str, Any]
+) -> None:
+    acceptance_data["checks"][0]["regression_guard"] = True
+    run_data["schema_version"] = "1.1"
+    run_data["tasks"][0]["refactor"] = True
+    acceptance = AcceptanceManifest.model_validate(acceptance_data)
+    assert bundle_problems(RunManifest.model_validate(run_data), acceptance) == []
+    assert not any(
+        "refactor" in w for w in bundle_warnings(RunManifest.model_validate(run_data), acceptance)
+    )
+    del run_data["tasks"][0]["refactor"]
+    run_data["schema_version"] = "1.0"
+    assert any(
+        "only regression guards" in p
+        for p in bundle_problems(RunManifest.model_validate(run_data), acceptance)
+    )
+
+
+def test_a_refactor_with_no_guard_gets_a_warning(
+    run_data: dict[str, Any], acceptance_data: dict[str, Any]
+) -> None:
+    run_data["schema_version"] = "1.1"
+    run_data["tasks"][0]["refactor"] = True
+    found = bundle_warnings(
+        RunManifest.model_validate(run_data), AcceptanceManifest.model_validate(acceptance_data)
+    )
+    assert (
+        "task rust-implementation is a refactor but none of its checks is a regression guard"
+        in found
+    )
+
+
+def test_a_refactor_needs_manifest_schema_1_1_and_a_code_task(run_data: dict[str, Any]) -> None:
+    run_data["tasks"][0]["refactor"] = True
+    with pytest.raises(ValidationError, match=r"needs schema_version 1\.1"):
+        RunManifest.model_validate(run_data)
+    run_data["schema_version"] = "1.1"
+    assert RunManifest.model_validate(run_data).tasks[0].refactor is True
+    run_data["tasks"][0]["refactor"] = False
+    assert (
+        "refactor" not in RunManifest.model_validate(run_data).model_dump(mode="json")["tasks"][0]
+    )
+    run_data["tasks"][1]["refactor"] = True
+    with pytest.raises(ValidationError, match="is a refactor but is not a code task"):
+        RunManifest.model_validate(run_data)
+
+
+def test_normalize_and_known_diffs_need_schema_1_1_and_patterns_that_compile(
+    acceptance_data: dict[str, Any],
+) -> None:
+    acceptance_data["checks"][0]["normalize"] = [r"\d+:\d+"]
+    with pytest.raises(ValidationError, match=r"need schema_version 1\.1"):
+        AcceptanceManifest.model_validate(acceptance_data)
+    acceptance_data["schema_version"] = "1.1"
+    assert AcceptanceManifest.model_validate(acceptance_data).checks[0].normalize == (r"\d+:\d+",)
+    for field, value, message in (
+        ("known_diffs", ["(unclosed"], "known_diffs pattern that does not compile"),
+        ("normalize", [""], "normalize pattern that is empty"),
+        ("normalize", ["a" * 201], "normalize pattern that is empty or over 200"),
+    ):
+        acceptance_data["checks"][0][field] = value
+        with pytest.raises(ValidationError, match=message):
+            AcceptanceManifest.model_validate(acceptance_data)
+        del acceptance_data["checks"][0][field]
+
+
+def test_only_a_command_check_may_normalize(acceptance_data: dict[str, Any]) -> None:
+    acceptance_data["schema_version"] = "1.1"
+    acceptance_data["checks"][1]["known_diffs"] = ["x"]
+    with pytest.raises(ValidationError, match="is not a command check"):
+        AcceptanceManifest.model_validate(acceptance_data)

@@ -1,0 +1,4 @@
+[
+  {"items": [], "output": "0 items at 09:15:42\npid: 4121"},
+  {"items": ["a", "b"], "output": "2 items at 09:15:42\npid: 4121"}
+]
