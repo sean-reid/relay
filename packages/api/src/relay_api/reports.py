@@ -10,8 +10,9 @@ from relay_domain.loading import load_json
 from relay_domain.money import format_usd
 from relay_domain.publishing import PublishRequest
 from relay_domain.states import RunState
+from relay_domain.text import shown
 from relay_store import report
-from relay_store.errors import DamagedControlError, StoreError
+from relay_store.errors import DamagedControlError, StoreError, StoreUnavailableError
 
 
 def build_report(stores: Services, run_id: str, *, brief: bool = False) -> dict[str, Any]:
@@ -52,17 +53,20 @@ def control_view(control: RunControl, state: RunState) -> dict[str, Any]:
     return {**control.model_dump(mode="json"), "pending": pending(control, state)}
 
 
-def carry_view(stores: Services, data: dict[str, Any]) -> dict[str, Any] | None:
-    """What the run's carry record says it took over and what it reopened, or None when the run
-    has no carry record or the one it has cannot be read."""
+def carry_view(stores: Services, data: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
+    """What the run's carry record says it took over and what it reopened, and whether the record
+    the run has cannot be read. A run with no carry record has neither. A store that cannot
+    answer raises."""
     revision = data["run"]["input_revision"]
+    if all(entry.path != CARRY_FILE for entry in stores.inputs.index(revision).files):
+        return None, False
     try:
-        if all(entry.path != CARRY_FILE for entry in stores.inputs.index(revision).files):
-            return None
         text = stores.inputs.input_file(revision, CARRY_FILE).read_text("utf-8")
         record = CarryRecord.model_validate(load_json(text))
-    except (StoreError, ValueError, KeyError, OSError):
-        return None
+    except StoreUnavailableError:
+        raise
+    except (StoreError, ValueError, OSError):
+        return None, True
     return {
         "from_run": record.from_run,
         "merge_untried": record.merge_untried,
@@ -77,9 +81,9 @@ def carry_view(stores: Services, data: dict[str, Any]) -> dict[str, Any] | None:
             for item in record.carried
         ],
         "reopened": [
-            {"id": item.id, "reason": item.reason} for item in record.open if item.changed
+            {"id": item.id, "reason": shown(item.reason)} for item in record.open if item.changed
         ],
-    }
+    }, False
 
 
 def detail(
@@ -88,12 +92,13 @@ def detail(
     asked: dict[str, Any],
     control: RunControl | None,
     control_damaged: bool,
-    carry: dict[str, Any] | None = None,
+    carry: tuple[dict[str, Any] | None, bool] = (None, False),
 ) -> dict[str, Any]:
     """Run detail: the report's parts, the publish request, the control, and the questions.
 
     The escalation settings and pool are there only when the manifest has the block, and `carry`
-    only when the run carries tasks from an earlier one.
+    only when the run carries tasks from an earlier one. `carry_damaged` is there, true, when the
+    run has a carry record that cannot be read.
 
     A control that cannot be read is null and flagged in `control_damaged`; `damaged` names
     questions only.
@@ -102,7 +107,8 @@ def detail(
     return {
         **found,
         **({"escalation": data["escalation"]} if "escalation" in data else {}),
-        **({} if carry is None else {"carry": carry}),
+        **({} if carry[0] is None else {"carry": carry[0]}),
+        **({"carry_damaged": True} if carry[1] else {}),
         "publish_request": None if request is None else request.model_dump(mode="json"),
         "control": None
         if control is None

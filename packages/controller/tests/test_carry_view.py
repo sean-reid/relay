@@ -1,19 +1,31 @@
 """The run detail the API serves for a run that carries tasks or splits one, over both stores."""
 
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import httpx2
-from carry_support import WITHOUT_GUIDE, Clock, again, first, work
+import pytest
+from carry_support import WITHOUT_GUIDE, Clock, again, first, record_of, work
 from carry_support import backend as backend
 from idp_fixture import FakeIdp
 from local_api import local_app
 from slice_support import GOOD, PLANNED, SPLIT, metered, submit_slice_to
 
-from api_server import call, make_app, serve
+from api_server import access_token, call, make_app, serve, unreachable_inputs
+from relay_api.deps import Services
+from relay_api.reports import carry_view
+from relay_cli.carry import CarryFrom
+from relay_cli.remote import ApiClient
+from relay_domain.carry import CARRY_FILE
 from relay_store.backend import Backend
-from relay_store.local import LocalStore
+from relay_store.calls import counting
+from relay_store.errors import StoreUnavailableError
+from relay_store.local import FILES_DIR, LocalStore
+from relay_store.s3 import S3Inputs
+from relay_store.s3_uploads import cache_path, inputs_prefix
 from repo_fixture import Repo
 
 
@@ -120,3 +132,112 @@ def test_a_split_task_gives_its_plan_and_the_sub_task_that_joined_it(
     ]
     assert "plan" not in task_of(body, "guide")
     assert "carry" not in body
+
+
+def overwrite(backend: Backend, run_id: str, data: bytes) -> None:
+    """Replace the stored carry record with `data`, and drop any copy the API process kept."""
+    revision = backend.records.run(run_id).input_revision
+    inputs = backend.inputs
+    if isinstance(inputs, S3Inputs):
+        key = f"{inputs_prefix(revision)}{FILES_DIR}/{CARRY_FILE}"
+        inputs.client.put_object(Bucket=inputs.bucket, Key=key, Body=data)
+        cache_path(inputs.cache, revision, CARRY_FILE).unlink(missing_ok=True)
+    else:
+        path = inputs.input_file(revision, CARRY_FILE)
+        path.chmod(0o644)
+        path.write_bytes(data)
+
+
+def carrying_run(backend: Backend, repo: Repo, clock: Clock) -> str:
+    earlier = first(backend, repo, clock, WITHOUT_GUIDE)
+    return again(backend, repo, earlier)
+
+
+def test_a_carry_record_that_is_not_json_is_flagged_and_the_run_still_answers(
+    backend: Backend, repo: Repo, clock: Clock
+) -> None:
+    run_id = carrying_run(backend, repo, clock)
+    overwrite(backend, run_id, b"{broken")
+
+    body = detail(backend, run_id)
+
+    assert body["carry_damaged"] is True
+    assert "carry" not in body
+    assert [task["id"] for task in body["tasks"]] == ["api", "cli", "guide"]
+
+
+def test_a_carry_record_that_fails_validation_is_flagged(
+    backend: Backend, repo: Repo, clock: Clock
+) -> None:
+    if isinstance(backend.inputs, S3Inputs):
+        pytest.skip("the cloud store checks each file against its index, so it cannot hold this")
+    run_id = carrying_run(backend, repo, clock)
+    stored = record_of(backend, run_id).model_dump(mode="json")
+    stored["merge_untried"] = True
+    overwrite(backend, run_id, json.dumps(stored).encode())
+
+    body = detail(backend, run_id)
+
+    assert body["carry_damaged"] is True
+    assert "carry" not in body
+
+
+def test_a_reopened_reason_comes_through_with_control_characters_removed(
+    backend: Backend, repo: Repo, clock: Clock
+) -> None:
+    if isinstance(backend.inputs, S3Inputs):
+        pytest.skip("the cloud store checks each file against its index, so it cannot hold this")
+    earlier = first(backend, repo, clock)
+    run_id = again(backend, repo, earlier, acceptance=slower)
+    stored = record_of(backend, run_id).model_dump(mode="json")
+    stored["open"][0]["reason"] = "red \x1b[31mtext\u202e"
+    overwrite(backend, run_id, json.dumps(stored).encode())
+
+    body = detail(backend, run_id)
+
+    assert body["carry"]["reopened"][0]["reason"] == "red [31mtext"
+    assert "carry_damaged" not in body
+
+
+def test_a_run_whose_carry_was_prepared_through_the_api_says_the_merge_was_untried(
+    backend: Backend, repo: Repo, clock: Clock
+) -> None:
+    earlier = first(backend, repo, clock, WITHOUT_GUIDE)
+    with FakeIdp() as idp, api_over(backend, idp) as url:
+        client = ApiClient(url, lambda: access_token(idp))
+        run_id = submit_slice_to(
+            repo, backend.records, backend.inputs, carry_from=CarryFrom(earlier, client=client)
+        )
+
+    body = detail(backend, run_id)
+
+    assert body["carry"]["merge_untried"] is True
+    assert "carry_damaged" not in body
+
+
+def test_a_store_that_cannot_answer_raises_and_is_not_read_as_a_run_without_carry(
+    backend: Backend, repo: Repo, clock: Clock, tmp_path: Any
+) -> None:
+    if not isinstance(backend.inputs, S3Inputs):
+        pytest.skip("the file store has no outage to meet")
+    run_id = carrying_run(backend, repo, clock)
+    data = {"run": backend.records.run(run_id).model_dump(mode="json")}
+    stores = cast(Services, SimpleNamespace(inputs=unreachable_inputs(tmp_path / "away")))
+    with pytest.raises(StoreUnavailableError):
+        carry_view(stores, data)
+
+
+def test_a_run_without_carry_costs_one_index_read_and_the_next_costs_none(
+    backend: Backend, repo: Repo, clock: Clock
+) -> None:
+    run_id = first(backend, repo, clock)
+    data = {"run": backend.records.run(run_id).model_dump(mode="json")}
+    stores = cast(Services, SimpleNamespace(inputs=backend.inputs))
+    if isinstance(backend.inputs, S3Inputs):
+        backend.inputs.keep_verified(8)
+    with counting() as cold:
+        assert carry_view(stores, data) == (None, False)
+    with counting() as warm:
+        assert carry_view(stores, data) == (None, False)
+    assert cold.count["s3"] <= 1
+    assert warm.count["s3"] == 0
