@@ -193,6 +193,45 @@ def _money(money: dict[str, Any]) -> list[str]:
     ]
 
 
+def _carry(found: dict[str, Any]) -> list[str]:
+    """The tasks taken over, the ones that run again though the earlier run had them, and the rest."""
+    if found["state"] == "absent":
+        return []
+
+    def block(title: str, items: list[str]) -> list[str]:
+        return [f"{INDENT}{title} ({len(items)})", *(items or [f"{INDENT * 2}none"])]
+
+    carried = [
+        line
+        for item in found["carried"]
+        for line in _wrap(
+            f"task {item['id']}: attempt {item['attempt']} of run {item['from_run']}"
+            + (f", as task {item['from_task']}" if item["from_task"] != item["id"] else "")
+            + (f", ${item['spent_usd']} spent there" if item["spent_usd"] else ""),
+            INDENT * 2,
+            INDENT * 3,
+        )
+    ]
+
+    def reasons(items: list[dict[str, Any]]) -> list[str]:
+        return [
+            line
+            for item in items
+            for line in _wrap(f"task {item['id']}: {item['reason']}", INDENT * 2, INDENT * 3)
+        ]
+
+    spent = f", ${found['spent_usd']} spent there" if found["spent_usd"] else ""
+    return [
+        *_wrap(
+            f"Taken over from run {found['from_run']}{spent}. These are accepted without running.",
+            INDENT,
+        ),
+        *block("CARRIED", carried),
+        *block("CHANGED", reasons(found["changed"])),
+        *block("OPEN", reasons(found["open"])),
+    ]
+
+
 def _likely(task: dict[str, Any], found: dict[str, Any]) -> str:
     if task["low_usd"] is None:
         return f"no history ({task['history']} of {found['min_history']} past tasks of this tier and kind in the last {found['runs_read']} runs)"
@@ -440,6 +479,8 @@ def render(data: dict[str, Any]) -> str:
     lines += _section("PROOF", _proof(data["proof"], steps, prepare))
     lines += _section("REQUIREMENTS", _vetting(data["vetting"], directory))
     lines += _section("TASKS", [x for task in data["tasks"] for x in [*_task(task), ""]][:-1])
+    if data["carry"]["state"] != "absent":
+        lines += _section("CARRY", _carry(data["carry"]))
     lines += _section("MONEY", _money(data["money"]))
     lines += _section(
         "PUBLICATION",

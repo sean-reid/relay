@@ -24,16 +24,16 @@ HIDDEN = "heldout/iso-tests/checks/hidden.sh"
 SECRET = "the hidden answer"
 
 
-def submit_held_out(
+def prepare_held_out(
     repo: Repo,
-    store: LocalStore,
     acceptance: Callable[[dict[str, Any]], None] | None = None,
-    at: datetime = T0,
     carry_from: CarryFrom | None = None,
     held: Callable[[Path], None] | None = None,
-) -> str:
-    """Prepare and submit the held-out handoff from a real checkout, optionally altered."""
+) -> Path:
+    """Prepare the held-out handoff from a real checkout, optionally altered, and leave the
+    directory for the caller."""
     directory = repo.root / ".relay" / "handoffs" / "held"
+    shutil.rmtree(directory, ignore_errors=True)
     shutil.copytree(HELD_OUT, directory, ignore=shutil.ignore_patterns("script.json"))
     if acceptance is not None:
         path = directory / "acceptance.json"
@@ -48,6 +48,19 @@ def submit_held_out(
     (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
     prepared = prepare(directory, repo.root, carry_from=carry_from)
     assert prepared.ready, prepared.problems
+    return directory
+
+
+def submit_held_out(
+    repo: Repo,
+    store: LocalStore,
+    acceptance: Callable[[dict[str, Any]], None] | None = None,
+    at: datetime = T0,
+    carry_from: CarryFrom | None = None,
+    held: Callable[[Path], None] | None = None,
+) -> str:
+    """Prepare and submit the held-out handoff from a real checkout, optionally altered."""
+    directory = prepare_held_out(repo, acceptance, carry_from, held)
     run_id = submit(directory, store, store, OWNER, at).run.run_id
     shutil.rmtree(directory)
     return run_id
