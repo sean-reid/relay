@@ -1,3 +1,4 @@
+import { TASK_STATES } from "../../src/api/validate.ts";
 import { seedControl, seedDefault, seedLong, urls } from "./backend.ts";
 import { bearerOf, expect, signIn, test } from "./helpers.ts";
 
@@ -29,7 +30,7 @@ test("the list and run detail answer in the contract's envelopes", async ({ page
     "tasks",
     "updated_at",
   ]);
-  expect(Object.keys(held?.["tasks"] ?? {})).toHaveLength(8);
+  expect(Object.keys(held?.["tasks"] ?? {}).sort()).toEqual([...TASK_STATES].sort());
   const bare = runs.items.find((item) => item.run["run_id"] === ids.failed);
   expect(bare?.summary).toBeNull();
 

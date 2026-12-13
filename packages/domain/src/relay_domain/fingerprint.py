@@ -73,6 +73,7 @@ TASK_NOT_DECIDING = (
     "model_budget_usd",
     "route_policy",
     "refactor",
+    "may_split",
 )
 
 

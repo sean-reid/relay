@@ -42,12 +42,13 @@ function run(value: unknown): RunRecord {
   return record as unknown as RunRecord;
 }
 
-const TASK_STATES: TaskState[] = [
+export const TASK_STATES: TaskState[] = [
   "pending",
   "ready",
   "running",
   "verifying",
   "blocked",
+  "splitting",
   "accepted",
   "failed",
   "cancelled",

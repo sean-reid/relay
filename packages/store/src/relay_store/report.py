@@ -9,8 +9,9 @@ from zoneinfo import ZoneInfo
 from relay_domain.base import Contract
 from relay_domain.escalation import FINISHED, EscalatedTask, pool_standing
 from relay_domain.events import EntityKind, Event
-from relay_domain.manifest import Escalation, RunManifest
+from relay_domain.manifest import Escalation, RunManifest, Task
 from relay_domain.money import ceil_nanos, format_usd, from_nanos, to_nanos
+from relay_domain.splitting import SplitPlan
 from relay_domain.states import RunState
 from relay_domain.tasks import AttemptRecord, TaskRecord, attempt_route_policy
 from relay_store import report_advice
@@ -27,6 +28,7 @@ from relay_store.evidence import (
 from relay_store.evidence_digest import DigestedEvidence, Seen
 from relay_store.inputs import Inputs
 from relay_store.metering import EVIDENCE_COUNTS, EVIDENCE_TEXT, fields_of
+from relay_store.plans import every_task, plans_of
 from relay_store.records import Records
 
 OWNER_ZONE = ZoneInfo("America/Los_Angeles")
@@ -63,13 +65,15 @@ def build(
     candidate = records.candidate(run.run_id)
     readings = evidence_readings(evidence, run.run_id, digested)
     metered = {key: reading.shown for key, reading in readings.items()}
-    attempts = records.attempts_by_task(run.run_id, [task.id for task in manifest.tasks])
+    plans = plans_of(manifest, records, run.run_id)
+    every = every_task(manifest, plans)
+    attempts = records.attempts_by_task(run.run_id, [task.id for task in every])
     events = records.events(run.run_id)
     escalation = manifest.execution.escalation
     pooled = (
         None
         if escalation is None
-        else _pool(manifest, escalation, attempts, held, readings, metered)
+        else _pool(manifest, every, escalation, attempts, held, readings, metered)
     )
     return {
         "run": run.model_dump(mode="json"),
@@ -84,6 +88,7 @@ def build(
                 "model_budget_usd": str(task.model_budget_usd),
                 "checks": list(task.acceptance_checks),
                 "record": _dump(held.get(task.id)),
+                **_plan_of(task, plans),
                 **({} if pooled is None else {"escalation": pooled["tasks"][task.id]}),
                 "attempts": [
                     {
@@ -94,13 +99,26 @@ def build(
                     for attempt in attempts[task.id]
                 ],
             }
-            for task in manifest.tasks
+            for task in every
         ],
         "candidate": _dump(candidate),
         **({} if brief else {"advice": report_advice.view(records, run.run_id)}),
         "pull_request": pull_request(events),
         **({} if brief else {"inputs": inputs.index(run.input_revision).model_dump(mode="json")}),
         "events": [event.model_dump(mode="json") for event in events],
+    }
+
+
+def _plan_of(task: Task, plans: dict[str, SplitPlan]) -> dict[str, Any]:
+    plan = plans.get(task.id)
+    if plan is None:
+        return {}
+    return {
+        "plan": {
+            "summary": plan.summary,
+            "tasks": [plan.task_id(sub) for sub in plan.tasks],
+            "budget_usd": None if plan.budget_usd is None else format_usd(plan.budget_usd),
+        }
     }
 
 
@@ -132,6 +150,7 @@ def _spent(readings: Readings, attempt: AttemptRecord) -> int | None:
 
 def _pool(
     manifest: RunManifest,
+    every: tuple[Task, ...],
     block: Escalation,
     attempts: dict[str, tuple[AttemptRecord, ...]],
     held: dict[str, TaskRecord],
@@ -146,7 +165,7 @@ def _pool(
     """
     tasks: dict[str, dict[str, Any]] = {}
     escalated: list[EscalatedTask] = []
-    for task in manifest.tasks:
+    for task in every:
         mine = attempts[task.id]
         record = held.get(task.id)
         above = [attempt for attempt in mine if attempt.rung]
@@ -303,6 +322,13 @@ def status(report: dict[str, Any]) -> str:
         after = f"  after {', '.join(task['depends_on'])}" if task["depends_on"] else ""
         tries = f"  {len(task['attempts'])} attempts" if task["attempts"] else ""
         lines.append(f"  {task['id']}  {_state(task)}{tries}{after}")
+        if task.get("plan"):
+            joined = (task["record"] or {}).get("joined_by")
+            ended = f", joined by {joined}" if joined else ""
+            lines.append(
+                f"    split into {', '.join(task['plan']['tasks'])}{ended}: "
+                f"{_line(task['plan']['summary'])}"
+            )
         if task["record"] and task["record"]["blocker"]:
             lines.append(f"    {_line(task['record']['blocker'])}")
     candidate = report["candidate"]

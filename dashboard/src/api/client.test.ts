@@ -36,6 +36,7 @@ const summary = {
     running: 1,
     verifying: 0,
     blocked: 0,
+    splitting: 0,
     accepted: 2,
     failed: 0,
     cancelled: 0,

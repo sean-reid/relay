@@ -363,6 +363,12 @@
         "kind": {
           "$ref": "#/$defs/TaskKind"
         },
+        "may_split": {
+          "default": false,
+          "description": "When the task is too big for one attempt, the controller may split it into planned sub-tasks inside its paths and budget instead of failing it.",
+          "title": "May Split",
+          "type": "boolean"
+        },
         "model_budget_usd": {
           "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
           "title": "Model Budget Usd",

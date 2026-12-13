@@ -179,20 +179,30 @@ class Task(Contract):
             "pass now, with no check that fails now beside them."
         ),
     )
+    may_split: bool = Field(
+        default=False,
+        description=(
+            "When the task is too big for one attempt, the controller may split it into "
+            "planned sub-tasks inside its paths and budget instead of failing it."
+        ),
+    )
 
     @model_serializer(mode="wrap")
     def _omit_what_is_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A task that is not a refactor serializes as it did before the flag existed, so the
-        hash of every earlier manifest holds."""
+        """A task that is not a refactor and may not split serializes as it did before those
+        flags existed, so the hash of every earlier manifest holds."""
         data: dict[str, Any] = handler(self)
-        if not data.get("refactor"):
-            data.pop("refactor", None)
+        for name in ("refactor", "may_split"):
+            if not data.get(name):
+                data.pop(name, None)
         return data
 
     @model_validator(mode="after")
     def _shape(self) -> Self:
         if self.refactor and self.kind is not TaskKind.CODE:
             raise ValueError(f"task {self.id} is a refactor but is not a code task")
+        if self.may_split and self.kind is not TaskKind.CODE:
+            raise ValueError(f"task {self.id} may split but is not a code task")
         if len(set(self.depends_on)) != len(self.depends_on):
             raise ValueError(f"task {self.id} lists a dependency twice")
         if self.id in self.depends_on:
@@ -246,6 +256,8 @@ class RunManifest(Contract):
     def _consistent(self) -> Self:
         if self.schema_version == "1.0" and any(task.refactor for task in self.tasks):
             raise ValueError("a refactor task needs schema_version 1.1")
+        if self.schema_version == "1.0" and any(task.may_split for task in self.tasks):
+            raise ValueError("a task that may split needs schema_version 1.1")
         ids = [task.id for task in self.tasks]
         duplicates = sorted({task_id for task_id in ids if ids.count(task_id) > 1})
         if duplicates:
