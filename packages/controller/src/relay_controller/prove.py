@@ -1,12 +1,10 @@
 """Run every check of a prepared handoff on its pinned commit and say how each one fails."""
 
-import time
 from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from relay_controller.check_result import Executed
 from relay_controller.checks import LOCAL, CheckRunner, is_regular
 from relay_controller.deps_source import CommitSource
 from relay_controller.deps_types import Prepare
@@ -22,36 +20,18 @@ from relay_controller.prove_classify import (
 )
 from relay_controller.prove_expected import Listing, expectations
 from relay_controller.prove_exposure import exposure
+from relay_controller.prove_fakes import Skipped, tried
 from relay_controller.prove_handoff import Handoff
+from relay_controller.prove_recording import Recording
 from relay_controller.prove_report import CheckLine, Report, TaskLine
 from relay_controller.prove_runner import command_environments
 from relay_controller.prove_strength import Facts, judge_task
 from relay_controller.verify import checked
 from relay_controller.workspace import Workspace
-from relay_domain.acceptance import LEAN_ADAPTERS, CheckAdapter, CheckDefinition, CheckOutcome
+from relay_domain.acceptance import LEAN_ADAPTERS, CheckAdapter, CheckDefinition
 from relay_domain.lean_imports import LIBRARY_ROOTS, HeaderError, header_imports
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
-
-
-class Recording:
-    """Hands each check to `runner` and keeps what it reported and how long it took."""
-
-    def __init__(self, runner: CheckRunner) -> None:
-        self._runner = runner
-        self.seen: dict[str, tuple[Executed, float]] = {}
-        self.notes: dict[str, str] = {}
-
-    def found_incomplete(self, check_id: str, note: str) -> None:
-        self.notes.setdefault(check_id, note)
-
-    def execute(
-        self, definition: CheckDefinition, tree: Path, log: Path
-    ) -> Executed | tuple[CheckOutcome, int | None, str]:
-        started = time.monotonic()
-        result = self._runner.execute(definition, tree, log)
-        self.seen.setdefault(definition.id, (Executed(*result), time.monotonic() - started))
-        return result
 
 
 def _read(tree: Path, relative: str) -> str | None:
@@ -155,6 +135,50 @@ def _output(records: Sequence[CheckRecord], logs: Path) -> dict[str, bytes]:
     }
 
 
+def _with_fakes(
+    task: Task,
+    handoff: Handoff,
+    workspace: Workspace,
+    runner: CheckRunner,
+    logs: Path,
+    lines: list[CheckLine],
+    tracked: Collection[str],
+) -> tuple[list[CheckLine], str | None]:
+    """`lines`, each check that fails now with how it did against trivial wrong implementations
+    of the task's writable files, and a note when the task's fakes were not tried or not all
+    ran."""
+    definitions = [handoff.acceptance.check(line.check) for line in lines]
+    failing = [
+        item
+        for item, line in zip(definitions, lines, strict=True)
+        if line.classification is Kind.FAILS
+        and not item.regression_guard
+        and item.adapter is CheckAdapter.COMMAND
+    ]
+    if not failing:
+        return lines, "fakes skipped: no check of the task that fails now runs as a command"
+    found = tried(
+        workspace,
+        handoff.commit,
+        task,
+        failing,
+        definitions,
+        sorted(tracked),
+        handoff.held_out,
+        runner,
+        logs,
+    )
+    if isinstance(found, Skipped):
+        return lines, found.reason
+    unfinished = [
+        f"{check} ran {rejects.total - rejects.not_run} of {rejects.total} fakes"
+        for check, rejects in found.items()
+        if rejects.not_run
+    ]
+    note = clipped(f"fakes not all run: {'; '.join(unfinished)}") if unfinished else None
+    return [replace(line, rejects=found.get(line.check)) for line in lines], note
+
+
 def _prove_task(
     task: Task, handoff: Handoff, workspace: Workspace, runner: CheckRunner, logs: Path
 ) -> list[CheckLine]:
@@ -222,11 +246,16 @@ def _facts(
         exposed=found.exposed,
         unknown=found.unknown,
         caution=line.caution is not None,
+        accepted=line.rejects.accepted if line.rejects else (),
     )
 
 
 def _judged(
-    task: Task, handoff: Handoff, lines: list[CheckLine], tracked: Collection[str]
+    task: Task,
+    handoff: Handoff,
+    lines: list[CheckLine],
+    tracked: Collection[str],
+    fakes: str | None = None,
 ) -> tuple[list[CheckLine], TaskLine]:
     """`lines` with their strength, guard flag and verdict set, and the task's weakest strength."""
     definitions = [handoff.acceptance.check(line.check) for line in lines]
@@ -245,7 +274,7 @@ def _judged(
         )
         for item, line, found in zip(definitions, lines, judgements, strict=True)
     ]
-    return judged, TaskLine(strength, reason)
+    return judged, TaskLine(strength, reason, fakes)
 
 
 def prove(
@@ -253,24 +282,32 @@ def prove(
     scratch: Path,
     runner: CheckRunner = LOCAL,
     dependencies: Prepare | None = None,
+    fakes: bool = False,
 ) -> Report:
     """Run each check of each task on the pinned commit. Everything is built under `scratch`.
 
     With `dependencies`, the lock the pinned commit holds is installed first, as a worker does
-    before a run; a lock that cannot be used raises DependencyError."""
+    before a run; a lock that cannot be used raises DependencyError. With `fakes`, each check that
+    fails now is rerun against trivial wrong implementations of its task's writable files."""
     workspace = Workspace(scratch / "work", datetime.now(UTC))
     workspace.import_bundle(handoff.bundle, handoff.commit)
     if dependencies is None:
-        return _prove(handoff, scratch, runner, workspace)
+        return _prove(handoff, scratch, runner, workspace, fakes)
     names = command_environments(handoff)
     with dependencies(CommitSource(workspace, handoff.commit), names) as installed:
         bound = getattr(runner, "bound", None)
         return _prove(
-            handoff, scratch, bound(installed) if installed and bound else runner, workspace
+            handoff,
+            scratch,
+            bound(installed) if installed and bound else runner,
+            workspace,
+            fakes,
         )
 
 
-def _prove(handoff: Handoff, scratch: Path, runner: CheckRunner, workspace: Workspace) -> Report:
+def _prove(
+    handoff: Handoff, scratch: Path, runner: CheckRunner, workspace: Workspace, fakes: bool
+) -> Report:
     logs = scratch / "logs"
     report = Report(
         handoff.commit,
@@ -281,9 +318,11 @@ def _prove(handoff: Handoff, scratch: Path, runner: CheckRunner, workspace: Work
     )
     tracked = frozenset(workspace.paths(handoff.commit))
     for task in handoff.manifest.tasks:
-        lines, found = _judged(
-            task, handoff, _prove_task(task, handoff, workspace, runner, logs), tracked
-        )
+        proved = _prove_task(task, handoff, workspace, runner, logs)
+        note = None
+        if fakes:
+            proved, note = _with_fakes(task, handoff, workspace, runner, logs, proved, tracked)
+        lines, found = _judged(task, handoff, proved, tracked, note)
         report.lines.extend(lines)
         report.tasks[task.id] = found
     return report

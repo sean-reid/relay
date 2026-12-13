@@ -2,7 +2,7 @@
 
 import contextlib
 import posixpath
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -184,10 +184,14 @@ def checked(
     owners: Mapping[str, str] | None = None,
     candidate_setups: frozenset[str] = frozenset(),
     reuse: Reuse | None = None,
+    overlay: Callable[[Path], None] | None = None,
 ) -> tuple[CheckRecord, ...]:
-    """Run checks on an export of `commit` with no repository in it, removed after."""
+    """Run checks on an export of `commit` with no repository in it, removed after. `overlay`
+    changes the export before any check runs."""
     tree = workspace.export(commit, name)
     try:
+        if overlay is not None:
+            overlay(tree)
         return run_all_checks(
             definitions,
             tree,

@@ -22,6 +22,7 @@ from relay_controller.prove_report import (
     as_table,
     evidence_notes,
     expectation_notes,
+    fakes_notes,
 )
 from relay_controller.prove_runner import (
     CONTAINER,
@@ -61,6 +62,12 @@ def add_prove_options(parser: argparse.ArgumentParser) -> None:
         "needs Docker; local runs it on this machine with this machine's tools (default: "
         "container)",
     )
+    parser.add_argument(
+        "--fakes",
+        action="store_true",
+        help="also rerun each failing check against trivial wrong implementations of the files "
+        "its task may write (Python only), and grade a check that passes with one as weak",
+    )
 
 
 @contextlib.contextmanager
@@ -95,6 +102,7 @@ def prove_command(args: argparse.Namespace) -> int:
                         Path(scratch),
                         runner,
                         None if prepare is None else prepare(_cache_root(), _say),
+                        args.fakes,
                     ),
                     runner=recorded,
                 )
@@ -113,7 +121,7 @@ def prove_command(args: argparse.Namespace) -> int:
     if report.runner == LOCAL_RUNNER:
         print(LOCAL_NOTE, file=sys.stderr)
     if args.json:
-        for note in [*evidence_notes(report), *expectation_notes(report)]:
+        for note in [*evidence_notes(report), *expectation_notes(report), *fakes_notes(report)]:
             print(note, file=sys.stderr)
     print(as_json(report) if args.json else as_table(report))
     return 0 if report.proven else 1
