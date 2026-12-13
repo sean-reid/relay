@@ -85,8 +85,8 @@
    "test_update_advice_clear.py": 483,
    "test_update_advice_edges.py": 396,
    "test_platform_moves_domain.py": 354,
-   "test_up_install_runs.py": 413,
-   "test_update_edges_checks.py": 451
+   "test_up_install_runs.py": 437,
+   "test_update_edges_checks.py": 548
   }
  },
  "newer": {
