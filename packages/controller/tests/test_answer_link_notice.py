@@ -88,10 +88,39 @@ def test_the_notice_text_is_the_same_with_and_without_the_key() -> None:
     assert plain.link == f"{DASHBOARD}/questions#question-{RUN_ID}-api-1-1"
 
 
-def test_a_budget_question_or_one_without_choices_links_to_the_dashboard() -> None:
-    for message in (first_message(QuestionKind.BUDGET), first_message(choices=())):
-        assert message.answerable is None
-        link = notice_of(message, DASHBOARD, KEY.encode()).link
+@pytest.mark.parametrize(
+    ("kind", "choices", "asker", "linked"),
+    [
+        (QuestionKind.CONFLICT, ("A", "B"), Asker.WORKER, True),
+        (QuestionKind.OTHER, ("A", "B"), Asker.WORKER, True),
+        (QuestionKind.DEPENDENCY, ("A", "B"), Asker.WORKER, True),
+        (QuestionKind.BUDGET, ("A", "B"), Asker.WORKER, False),
+        (QuestionKind.SCOPE, ("A", "B"), Asker.WORKER, False),
+        (QuestionKind.CONFLICT, (), Asker.WORKER, False),
+        (QuestionKind.STUCK, ("Try again", "Stop this task"), Asker.CONTROLLER, True),
+        (QuestionKind.OTHER, ("Try again", "Stop this task"), Asker.CONTROLLER, True),
+        (
+            QuestionKind.OTHER,
+            ("Run the plan", "Run the task as written", "Stop this task"),
+            Asker.CONTROLLER,
+            False,
+        ),
+        (QuestionKind.SCOPE, ("Approve", "Decline"), Asker.CONTROLLER, False),
+        (QuestionKind.BUDGET, ("Approve", "Decline"), Asker.CONTROLLER, False),
+    ],
+)
+def test_only_a_question_a_link_may_answer_gets_one(
+    kind: QuestionKind, choices: tuple[str, ...], asker: Asker, linked: bool
+) -> None:
+    asked = question(1, ASKED).model_copy(
+        update={"kind": kind, "choices": choices, "asked_by": asker}
+    )
+    (message,) = detecting.questions(run(RunState.NEEDS_INPUT), PROJECT, [asked], CUTOVER)
+    assert (message.answerable is not None) is linked
+    link = notice_of(message, DASHBOARD, KEY.encode()).link
+    if linked:
+        assert token_of(link)
+    else:
         assert link == f"{DASHBOARD}/questions#question-{RUN_ID}-api-1-1"
 
 

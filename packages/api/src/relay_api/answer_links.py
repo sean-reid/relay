@@ -16,7 +16,7 @@ from relay_api.errors import ApiError
 from relay_domain.answer_link import Claims, ExpiredError, LinkError, verify
 from relay_domain.base import Contract
 from relay_domain.events import Actor, ActorKind
-from relay_domain.questions import Question, QuestionKind
+from relay_domain.questions import Question, link_answerable
 from relay_store.answering import find, record
 
 router = APIRouter()
@@ -55,25 +55,21 @@ def _open(stores: Stores, token: str) -> tuple[Claims, Question]:
     question = find(stores.records, run.run_id, claims.question_id)
     if question.version != claims.version:
         raise ApiError(409, "question_changed", "The question changed after this link was sent.")
-    if question.kind is QuestionKind.BUDGET or not question.choices:
+    if not link_answerable(question):
         raise ApiError(403, "needs_login", _NEEDS_LOGIN)
     return claims, question
 
 
 @router.get("/a/{token}")
 def show(token: str, stores: Stores) -> dict[str, Any]:
-    claims, question = _open(stores, token)
+    _, question = _open(stores, token)
     return {
         "question": {
-            "run_id": question.run_id,
-            "question_id": question.question_id,
             "task_id": question.task_id,
             "kind": question.kind.value,
             "text": question.text,
             "choices": list(question.choices),
-            "asked_at": question.asked_at.isoformat().replace("+00:00", "Z"),
         },
-        "expires_at": claims.expires_at.isoformat().replace("+00:00", "Z"),
     }
 
 

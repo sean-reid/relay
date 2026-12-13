@@ -2,18 +2,14 @@ import { ApiError, errorFrom, REQUEST_TIMEOUT_MS } from "./client.ts";
 import { list, MalformedError, obj, strings } from "./shape.ts";
 
 export interface LinkQuestion {
-  run_id: string;
-  question_id: string;
   task_id: string;
   kind: string;
   text: string;
   choices: string[];
-  asked_at: string;
 }
 
 export interface LinkPage {
   question: LinkQuestion;
-  expires_at: string;
 }
 
 export interface LinkAnswer {
@@ -59,16 +55,11 @@ export function answerToken(pathname: string): string | null {
 export function linkPage(value: unknown): LinkPage {
   const body = obj(value, "an answer link");
   const found = obj(body["question"], "an answer link");
-  strings(
-    found,
-    ["run_id", "question_id", "task_id", "kind", "text", "asked_at"],
-    "an answer link",
-  );
+  strings(found, ["task_id", "kind", "text"], "an answer link");
   for (const choice of list(found["choices"], "an answer link")) {
     if (typeof choice !== "string") throw new MalformedError("an answer link");
   }
-  strings(body, ["expires_at"], "an answer link");
-  return { question: found as unknown as LinkQuestion, expires_at: body["expires_at"] as string };
+  return { question: found as unknown as LinkQuestion };
 }
 
 export function linkAnswer(value: unknown): LinkAnswer {

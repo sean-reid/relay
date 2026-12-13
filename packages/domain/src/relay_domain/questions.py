@@ -18,6 +18,8 @@ Choice = Annotated[str, StringConstraints(min_length=1, max_length=80)]
 TRY_AGAIN = "Try again"
 STOP = "Stop this task"
 LEGACY_DROP = "Drop the task"
+RUN_PLAN = "Run the plan"
+RUN_AS_WRITTEN = "Run the task as written"
 QUESTION_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,79}$"
 QuestionId = Annotated[str, StringConstraints(pattern=QUESTION_ID_PATTERN)]
 
@@ -152,4 +154,27 @@ def raised(
         choices=asked.choices,
         asked_by=asked_by,
         asked_at=at,
+    )
+
+
+_LINK_WORKER_KINDS = frozenset({QuestionKind.CONFLICT, QuestionKind.DEPENDENCY, QuestionKind.OTHER})
+_LINK_CONTROLLER_KINDS = frozenset({QuestionKind.STUCK, QuestionKind.OTHER})
+_RESERVED = frozenset(label.casefold() for label in (RUN_PLAN, RUN_AS_WRITTEN, LEGACY_DROP))
+
+
+def link_answerable(question: Question) -> bool:
+    """Whether a notification's link may answer `question`.
+
+    A worker's conflict, dependency or other question with a choice of its own, and the
+    controller's "Try again" on a stuck or blocked task, which spends one attempt inside the
+    approved ceiling. Scope and budget questions, the split plan, and any question with no choice
+    but `STOP` need the dashboard.
+    """
+    real = without_stop(question.choices)
+    if not real:
+        return False
+    if question.asked_by is Asker.CONTROLLER:
+        return question.kind in _LINK_CONTROLLER_KINDS and set(real) == {TRY_AGAIN}
+    return question.kind in _LINK_WORKER_KINDS and not any(
+        choice.strip().casefold() in _RESERVED for choice in real
     )

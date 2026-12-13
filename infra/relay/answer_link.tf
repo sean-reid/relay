@@ -12,7 +12,7 @@ resource "random_id" "answer_link_key" {
 resource "aws_ssm_parameter" "answer_link_key" {
   name  = local.answer_link_key_parameter
   type  = "SecureString"
-  value = random_id.answer_link_key.b64_url
+  value = sensitive(random_id.answer_link_key.b64_url)
 
   tags = var.tags
 }

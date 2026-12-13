@@ -1,6 +1,7 @@
 """A notification's link answers one question through the real API and the real stores."""
 
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -44,6 +45,7 @@ def ask(
     *,
     kind: QuestionKind = QuestionKind.CONFLICT,
     choices: tuple[str, ...] = ("Use A", "Use B"),
+    by: Asker = Asker.WORKER,
 ) -> Question:
     question = raised(
         AskedQuestion(kind=kind, text="Which wins?", choices=choices),
@@ -52,7 +54,7 @@ def ask(
         attempt_id="rust-implementation-1",
         number=1,
         position=1,
-        asked_by=Asker.WORKER,
+        asked_by=by,
         at=T0,
     )
     cloud.records.ask([question])
@@ -93,8 +95,14 @@ def test_a_get_shows_the_question_and_changes_nothing(
         assert shown.status_code == 200
         body = shown.json()
         assert body["question"]["text"] == "Which wins?"
-        assert body["question"]["choices"] == ["Use A", "Use B"]
-        assert body["expires_at"] == "2026-12-02T12:00:00Z"
+        assert body == {
+            "question": {
+                "task_id": "rust-implementation",
+                "kind": "conflict",
+                "text": "Which wins?",
+                "choices": ["Use A", "Use B"],
+            }
+        }
     assert stored(cloud, question) == before
 
 
@@ -158,6 +166,69 @@ def test_a_budget_question_is_never_answered_by_a_link(
         assert refused.status_code == 403
         assert refused.json()["error"]["code"] == "needs_login"
     assert stored(cloud, question).pending
+
+
+REFUSED = [
+    ("scope approval", QuestionKind.SCOPE, ("Approve", "Decline"), Asker.CONTROLLER),
+    ("worker scope", QuestionKind.SCOPE, ("Use A", "Use B"), Asker.WORKER),
+    (
+        "split plan",
+        QuestionKind.OTHER,
+        ("Run the plan", "Run the task as written"),
+        Asker.CONTROLLER,
+    ),
+    ("worker offering the plan", QuestionKind.OTHER, ("Run the plan", "No"), Asker.WORKER),
+    ("worker labelled budget", QuestionKind.BUDGET, ("Use A", "Use B"), Asker.WORKER),
+    ("only stop", QuestionKind.CONFLICT, ("Stop this task",), Asker.WORKER),
+]
+
+
+@pytest.mark.parametrize(("name", "kind", "choices", "by"), REFUSED, ids=[r[0] for r in REFUSED])
+def test_a_question_that_could_spend_beyond_an_attempt_needs_the_dashboard(
+    api: str,
+    idp: FakeIdp,
+    bundle: Bundle,
+    cloud: Backend,
+    name: str,
+    kind: QuestionKind,
+    choices: tuple[str, ...],
+    by: Asker,
+) -> None:
+    question = ask(cloud, make_run(api, idp, bundle), kind=kind, choices=choices, by=by)
+    for refused in (get(api, token(question)), choose(api, token(question), 0)):
+        assert refused.status_code == 403
+        assert refused.json()["error"]["code"] == "needs_login"
+    assert stored(cloud, question).pending
+
+
+@pytest.mark.parametrize("kind", [QuestionKind.STUCK, QuestionKind.OTHER])
+def test_the_controllers_try_again_may_be_answered_by_a_link(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend, kind: QuestionKind
+) -> None:
+    question = ask(
+        cloud,
+        make_run(api, idp, bundle),
+        kind=kind,
+        choices=("Try again", "Stop this task"),
+        by=Asker.CONTROLLER,
+    )
+    assert choose(api, token(question), 0).json() == {"answer": "Try again", "drops": False}
+    assert stored(cloud, question).answer == "Try again"
+
+
+def test_two_posts_at_once_answer_the_question_exactly_once(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    question = ask(cloud, make_run(api, idp, bundle))
+    link = token(question)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        codes = list(pool.map(lambda index: choose(api, link, index % 2).status_code, range(8)))
+    assert codes.count(200) == 1
+    assert set(codes) <= {200, 409}
+    given = stored(cloud, question)
+    assert given.answer in ("Use A", "Use B")
+    assert given.answered_by is not None
+    assert given.version == question.version + 1
 
 
 def test_a_question_without_choices_needs_the_dashboard(
@@ -226,6 +297,11 @@ def test_nothing_else_is_reachable_without_a_login(
     question = ask(cloud, make_run(api, idp, bundle))
     link = token(question)
     assert httpx2.get(f"{api}/questions", timeout=20).status_code == 401
+    for method in ("PUT", "DELETE", "PATCH"):
+        for suffix in ("", "/choose"):
+            assert httpx2.request(method, f"{api}/a/{link}{suffix}", timeout=20).status_code == 401
+    assert httpx2.head(f"{api}/a/{link}", timeout=20).status_code == 401
+    assert httpx2.get(f"{api}/a/..%2fquestions", timeout=20).status_code == 401
     assert httpx2.get(f"{api}/a/{link}/choose", timeout=20).status_code == 401
     assert httpx2.post(f"{api}/a/{link}", json={"choice_index": 0}, timeout=20).status_code == 401
     path = f"{api}/runs/{question.run_id}/questions/{question.question_id}/answer"

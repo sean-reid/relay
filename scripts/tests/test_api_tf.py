@@ -59,6 +59,7 @@ def test_the_signing_key_is_generated_and_read_by_the_api_and_the_host_only() ->
     assert re.search(
         r'resource "aws_ssm_parameter" "answer_link_key" {[^}]*type\s*=\s*"SecureString"', text
     )
+    assert "value = sensitive(random_id.answer_link_key.b64_url)" in text
     assert 'answer_link_key_parameter = "/relay/secrets/answer-link-key"' in text
     policy = text[text.index('data "aws_iam_policy_document" "answer_link"') :].split("\n}\n")[0]
     assert re.findall(r"actions\s*=\s*(\[.*?\])", policy) == [

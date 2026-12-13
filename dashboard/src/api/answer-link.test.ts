@@ -4,15 +4,11 @@ import { AnswerLinkApi, answerToken, failureOf } from "./answer-link.ts";
 
 const page = {
   question: {
-    run_id: "r-12345678",
-    question_id: "api-1-1",
     task_id: "api",
     kind: "conflict",
     text: "Which wins?",
     choices: ["Use A", "Use B"],
-    asked_at: "2026-12-01T12:00:00Z",
   },
-  expires_at: "2026-12-02T12:00:00Z",
 };
 
 function spying(

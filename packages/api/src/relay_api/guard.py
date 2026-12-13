@@ -21,11 +21,13 @@ ANSWER_LINK = re.compile(r"/a/[A-Za-z0-9._-]{1,1024}(/choose)?")
 
 def is_public(method: str, path: str) -> bool:
     """Whether the route needs no caller: the health check, and the two routes of an answer link,
-    which check their own token before they read the store."""
+    which check their own token before they read the store. Method and path match exactly."""
     if (method, path) == PUBLIC:
         return True
     found = ANSWER_LINK.fullmatch(path)
-    return found is not None and (method == "POST") == (found.group(1) is not None)
+    if found is None:
+        return False
+    return method == ("POST" if found.group(1) else "GET")
 
 
 def _too_large() -> ApiError:

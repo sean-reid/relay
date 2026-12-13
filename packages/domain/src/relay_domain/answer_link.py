@@ -81,6 +81,10 @@ def verify(key: bytes, token: str, now: datetime) -> Claims:
     if len(parts) != _PARTS or parts[0] != _VERSION or len(token) > 1024:
         raise LinkError("the token is malformed")
     _, body, mac = parts
+    if _encode(_decode(body)) != body:
+        raise LinkError("the token is malformed")
+    if _encode(_decode(mac)) != mac:
+        raise LinkError("the token is malformed")
     given = _decode(mac)
     if len(given) != _MAC_BYTES or not hmac.compare_digest(given, _mac(_checked(key), body)):
         raise LinkError("the token was not signed here")

@@ -38,7 +38,7 @@ const WORDS: Record<LinkFailure, Words> = {
   login: {
     title: "This one needs you signed in",
     message:
-      "A link never answers a question about money, or one that has no choices. Open the dashboard to answer it.",
+      "A link cannot answer a question about money, scope or the plan. Open the dashboard to answer this one.",
     retry: false,
   },
   invalid: {

@@ -21,9 +21,8 @@ from bundle_fixture import file_evidence, seam
 from relay_cli.gates import gross_ceiling
 from relay_controller.local import carry
 from relay_controller.scripted import Script, Step
-from relay_controller.splitting import RUN_AS_WRITTEN, RUN_PLAN
 from relay_controller.worker import Assignment
-from relay_domain.questions import STOP
+from relay_domain.questions import RUN_AS_WRITTEN, RUN_PLAN, STOP
 from relay_domain.results import ResultStatus
 from relay_domain.splitting import SplitPlan, sub_tasks
 from relay_domain.states import AttemptState, RunState, TaskState

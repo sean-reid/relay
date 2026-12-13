@@ -60,3 +60,20 @@ def test_a_short_key_is_refused_for_signing_and_checking() -> None:
         mint(b"short", CLAIMS)
     with pytest.raises(ValueError, match="32 bytes"):
         verify(b"short", mint(KEY, CLAIMS), NOW)
+
+
+def test_a_token_that_decodes_the_same_but_is_spelled_another_way_is_refused() -> None:
+    import base64
+
+    version, body, mac = mint(KEY, CLAIMS).split(".")
+    last = mac[-1]
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    twins = [
+        c
+        for c in alphabet
+        if c != last
+        and base64.urlsafe_b64decode(mac[:-1] + c + "=") == base64.urlsafe_b64decode(mac + "=")
+    ]
+    assert twins
+    with pytest.raises(LinkError):
+        verify(KEY, f"{version}.{body}.{mac[:-1]}{twins[0]}", NOW)
