@@ -223,14 +223,20 @@ def _estimate(record: EstimateRecord | None, state: dict[str, Any]) -> dict[str,
     }
 
 
+def _spent(amount: Decimal | None) -> str | None:
+    """What an earlier run spent, or None when it spent nothing or the amount is not known."""
+    return format_usd(amount) if amount else None
+
+
 def _carry(record: CarryRecord | None, state: dict[str, Any]) -> dict[str, Any]:
     """What the run takes over from an earlier one, what changed since, and what is new or was
     not accepted there."""
     spent = [item.spent_usd for item in (record.carried if record else ()) if item.spent_usd]
+    total = sum(spent, Decimal(0))
     return {
         **state,
         "from_run": record.from_run if record else None,
-        "spent_usd": format_usd(sum(spent, Decimal(0))) if spent else None,
+        "spent_usd": _spent(total),
         "carried": [
             {
                 "id": item.id,
@@ -238,7 +244,7 @@ def _carry(record: CarryRecord | None, state: dict[str, Any]) -> dict[str, Any]:
                 "from_run": item.source.run_id,
                 "attempt": item.source.attempt_id,
                 "commit": item.source.commit,
-                "spent_usd": None if item.spent_usd is None else format_usd(item.spent_usd),
+                "spent_usd": _spent(item.spent_usd),
             }
             for item in (record.carried if record else ())
         ],

@@ -20,7 +20,7 @@ from relay_domain.base import Contract
 from relay_domain.environments import GENERIC, GO, LEAN, NODE, OPS, RUST, SHELL, TOFU
 from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug, may_write
 from relay_domain.loading import explain, load_yaml
-from relay_domain.manifest import Publication, PullDescription, PullTitle, TaskKind
+from relay_domain.manifest import MAX_CARRY, Publication, PullDescription, PullTitle, TaskKind
 from relay_domain.money import Usd
 from relay_domain.routes import (
     GROUNDED_WRITING,
@@ -340,7 +340,7 @@ class HandoffSpec(Contract):
     escalation_task_budget_usd: Usd | None = None
     escalation_max_attempts: int | None = Field(default=None, ge=1, le=5)
     escalation_pool_usd: Usd | None = None
-    carry: dict[Slug, Slug] = Field(default_factory=dict)
+    carry: dict[Slug, Slug] = Field(default_factory=dict, max_length=MAX_CARRY)
 
     @field_validator("escalate_to", mode="before")
     @classmethod
@@ -394,6 +394,15 @@ def _duplicates(names: list[str]) -> list[str]:
     return sorted({name for name in names if names.count(name) > 1})
 
 
+def _carry_problems(spec: HandoffSpec) -> list[str]:
+    """What the manifest would refuse about the carry map, with its words."""
+    unknown = sorted(set(spec.carry) - {task.id for task in spec.tasks})
+    found = [f"carry names unknown tasks: {', '.join(unknown)}"] if unknown else []
+    if len(set(spec.carry.values())) != len(spec.carry):
+        found.append("carry takes one earlier task over into two")
+    return found
+
+
 def _spec_problems(spec: HandoffSpec) -> list[str]:
     problems = [f"duplicate task id {name}" for name in _duplicates([t.id for t in spec.tasks])]
     derived = [name for task in spec.tasks for name in task.check_ids[len(task.checks) :]]
@@ -401,6 +410,7 @@ def _spec_problems(spec: HandoffSpec) -> list[str]:
         f"duplicate check id {name}" for name in _duplicates([c.id for c in spec.checks] + derived)
     ]
     problems += _escalation_problems(spec)
+    problems += _carry_problems(spec)
     problems += [
         f"duplicate requirement id {name}"
         for name in _duplicates([item.id for item in spec.requirements])
