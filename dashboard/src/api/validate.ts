@@ -48,6 +48,7 @@ const TASK_STATES: TaskState[] = [
   "running",
   "verifying",
   "blocked",
+  "splitting",
   "accepted",
   "failed",
   "cancelled",
