@@ -10,17 +10,22 @@ from typing import Any
 import pytest
 from prove_support import command, prepared, replace
 
+from relay_controller.check_result import Executed
 from relay_controller.main import main
+from relay_controller.prove_classify import Kind
 from relay_controller.prove_fakes import (
     EMPTY,
     FAKES,
     IDENTITY,
+    _tally,
     overlay,
     rewritten,
     targets,
 )
-from relay_domain.acceptance import CheckDefinition
+from relay_controller.prove_recording import Recording
+from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.manifest import Task
+from relay_domain.tasks import CheckRecord
 from repo_fixture import Repo
 
 PYTEST = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q"]
@@ -56,6 +61,14 @@ def adding(*names: str, writable: str | None = None) -> Callable[[Path], None]:
 
 
 two_checks = adding("api-exact")
+
+
+def writing(paths: str) -> Callable[[Path], None]:
+    def touch(directory: Path) -> None:
+        path = directory / "run.yaml"
+        path.write_text(path.read_text().replace('["src/**"]', paths))
+
+    return touch
 
 
 def with_loose(checks: dict[str, Any]) -> None:
@@ -104,7 +117,13 @@ def test_a_check_that_rejects_every_fake_it_can_shows_the_errors_apart(
     directory = prepared(repo, acceptance=with_both, files=FILES, touch=two_checks)
     _, document, _ = prove(directory, capsys, "--fakes")
     exact = found(document)["api-exact"]
-    assert exact["rejects"] == {"rejected": 8, "errored": 1, "total": 9, "accepted": []}
+    assert exact["rejects"] == {
+        "rejected": 8,
+        "errored": 1,
+        "not_run": 0,
+        "total": 9,
+        "accepted": [],
+    }
     assert exact["advice"] is None
 
 
@@ -139,7 +158,7 @@ def test_a_task_without_python_files_reports_its_fakes_skipped(
     directory = prepared(repo, acceptance=reads_a_text_file)
     code, document, notes = prove(directory, capsys, "--fakes")
     assert code == 0
-    assert document["schema_version"] == "3.0"
+    assert document["schema_version"] == "3.2"
     assert all("rejects" not in check for check in found(document).values())
     assert "api: fakes skipped: only Python files can be rewritten safely" in notes
     assert ".txt" in notes
@@ -192,6 +211,9 @@ class Box:
 
     def method(self, item):
         return item
+
+    def __repr__(self):
+        return "Box"
 
     @staticmethod
     def build(first):
@@ -253,6 +275,11 @@ def test_the_identity_fake_returns_the_first_argument_but_not_self() -> None:
     assert scope["Box"].build("first") == "first"
 
 
+def test_dunder_methods_other_than_init_are_left_alone() -> None:
+    for fake in (*CONSTANT_FAKES, IDENTITY):
+        assert repr(load(fake)["Box"](3)) == "Box"
+
+
 def test_generators_and_module_level_code_survive() -> None:
     for fake in (*CONSTANT_FAKES, IDENTITY, "every function raises NotImplementedError"):
         scope = load(fake)
@@ -286,6 +313,7 @@ def definition(**fields: Any) -> CheckDefinition:
 
 def test_protected_held_out_reserved_and_test_files_are_not_rewritten(tmp_path: Path) -> None:
     tracked = [
+        "src/lib/util.py",
         "src/reach.py",
         "src/kept.py",
         "src/held.py",
@@ -293,10 +321,13 @@ def test_protected_held_out_reserved_and_test_files_are_not_rewritten(tmp_path: 
         "src/reach_test.py",
         "src/conftest.py",
         "src/named.py",
+        "src/tests/helpers.py",
+        "src/testing/helpers.py",
+        "src/test/helpers.py",
         ".github/tool.py",
         "CHANGELOG.md",
     ]
-    check = definition(protected_paths=["src/kept.py"], argv=["python", "src/named.py"])
+    check = definition(protected_paths=["src/kept.py"], argv=["python", "src/named.py", "src/lib"])
     held = {"unit": {"src/held.py": tmp_path / "x"}}
     assert targets(task("src/**", ".github/**"), [check], [check], tracked, held) == [
         "src/reach.py"
@@ -412,3 +443,78 @@ def test_a_file_that_is_not_python_skips_the_task(
     assert code == 0
     assert "rejects" not in found(document)["api-has-reach"]
     assert "src/reach.py cannot be read as Python" in notes
+
+
+def test_a_helper_module_under_a_tests_directory_is_not_rewritten(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    helper = "def assert_valid(value):\n    assert value == {'a', 'b'}\n"
+    user = (
+        "from src.reach import reach\nfrom tests.helpers import assert_valid\n\n\n"
+        "def test_reach():\n    assert_valid(reach({'a': ['b'], 'b': []}, 'a'))\n"
+    )
+
+    def over_a_directory(checks: dict[str, Any]) -> None:
+        replace(checks, "api-has-reach", argv=[*PYTEST, "tests/"], protected_paths=["docs/**"])
+
+    directory = prepared(
+        repo,
+        acceptance=over_a_directory,
+        files={"src/reach.py": STUB, "tests/helpers.py": helper, "tests/test_user.py": user},
+        touch=writing('["src/**", "tests/**"]'),
+    )
+    code, document, _ = prove(directory, capsys, "--fakes")
+    check = found(document)["api-has-reach"]
+    assert code == 0
+    assert check["rejects"]["accepted"] == []
+    assert check["rejects"]["rejected"] == 8
+
+
+def test_a_task_that_may_write_only_tests_says_so_on_the_task(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def plain(checks: dict[str, Any]) -> None:
+        replace(checks, "api-has-reach", argv=["sh", "-c", "exit 1"], protected_paths=["docs/**"])
+
+    directory = prepared(
+        repo,
+        acceptance=plain,
+        files={"tests/test_reach.py": LOOSE},
+        touch=writing('["tests/**"]'),
+    )
+    code, document, notes = prove(directory, capsys, "--fakes")
+    api = next(task for task in document["tasks"] if task["id"] == "api")
+    assert code == 0
+    assert document["schema_version"] == "3.2"
+    assert "other than tests" in api["fakes"]
+    assert f"api: {api['fakes']}" in notes
+    assert "rejects" not in found(document)["api-has-reach"]
+
+
+def record(check: str, outcome: CheckOutcome, status: int | None) -> CheckRecord:
+    return CheckRecord(
+        check_id=check,
+        version=1,
+        adapter="command",
+        outcome=outcome,
+        commit="1" * 40,
+        argv=("sh",),
+        exit_status=status,
+        detail="",
+        held_out=False,
+    )
+
+
+def test_a_run_that_was_not_completed_or_concluded_is_not_counted(tmp_path: Path) -> None:
+    items = [
+        CheckDefinition.model_validate(command(name, "sh", "-c", "exit 1"))
+        for name in ("env", "open", "failed")
+    ]
+    records = [
+        record("env", CheckOutcome.ENVIRONMENT_ERROR, None),
+        record("open", CheckOutcome.INCONCLUSIVE, None),
+        record("failed", CheckOutcome.FAILED, 1),
+    ]
+    seen = Recording(None)  # type: ignore[arg-type]
+    seen.seen["failed"] = (Executed(CheckOutcome.FAILED, 1, "exited with status 1"), 0.1)
+    assert _tally(items, records, tmp_path, seen) == {"failed": Kind.FAILS}

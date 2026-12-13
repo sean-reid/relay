@@ -51,13 +51,13 @@ class CheckLine:
     evidence: str | None = None
     note: str | None = None
     rejects: Rejects | None = None
-    skipped: str | None = None
 
 
 @dataclass(frozen=True)
 class TaskLine:
     strength: Strength
     reason: str
+    fakes: str | None = None
 
 
 @dataclass(frozen=True)
@@ -86,7 +86,9 @@ def document(report: Report) -> ProofDocument:
     """The proof document: schema 3.1 when a check that does not fail carries a caution, and 3.2
     when a check was tried against trivial wrong implementations."""
     newer = any(cautioned(line.classification.value, _caution(line)) for line in report.lines)
-    fakes = any(line.rejects is not None for line in report.lines)
+    fakes = any(line.rejects is not None for line in report.lines) or any(
+        found.fakes is not None for found in report.tasks.values()
+    )
     return ProofDocument(
         schema_version=PROOF_FAKES_VERSION
         if fakes
@@ -104,6 +106,7 @@ def document(report: Report) -> ProofDocument:
                 id=task,
                 strength=found.strength,
                 strength_reason=found.reason,
+                fakes=found.fakes,
                 checks=tuple(
                     ProofCheck(
                         id=line.check,
@@ -134,6 +137,8 @@ def as_json(report: Report) -> str:
     if data["runner"] is None:
         del data["runner"]
     for task in data["tasks"]:
+        if task["fakes"] is None:
+            del task["fakes"]
         for check in task["checks"]:
             if check["structure"] is None:
                 del check["structure"]
@@ -196,14 +201,9 @@ def as_table(report: Report) -> str:
 
 
 def fakes_notes(report: Report) -> list[str]:
-    """The tasks whose checks were not tried against trivial wrong implementations, and why.
-    Like the expectation notes they are advice for the owner and are not in the JSON document."""
-    return [
-        f"{task}: {why}"
-        for task, why in dict.fromkeys(
-            (line.task, line.skipped) for line in report.lines if line.skipped is not None
-        )
-    ]
+    """Why a task's checks were not tried against trivial wrong implementations, or not all of
+    them. The JSON document carries the same text on the task."""
+    return [f"{task}: {found.fakes}" for task, found in report.tasks.items() if found.fakes]
 
 
 def evidence_notes(report: Report) -> list[str]:

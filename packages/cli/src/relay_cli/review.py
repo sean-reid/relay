@@ -176,6 +176,7 @@ def _task(
         if found
         else None,
         "strength_reason": unproven or (found.strength_reason if found else None),
+        "fakes": shown(found.fakes) if found and found.fakes else None,
         "unproven": unproven is not None,
         "checks": checks,
     }

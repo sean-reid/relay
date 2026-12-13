@@ -74,6 +74,11 @@ def _first_argument(function: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.exp
     return ast.Name(named[0], ast.Load()) if named else ast.Constant(None)
 
 
+def _other_dunder(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    name = function.name
+    return name != "__init__" and name.startswith("__") and name.endswith("__")
+
+
 def _generates(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return any(isinstance(item, ast.Yield | ast.YieldFrom) for item in ast.walk(function))
 
@@ -85,7 +90,7 @@ class _Rewrite(ast.NodeTransformer):
         self._make = make
 
     def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.AST:
-        if not _generates(node):
+        if not _generates(node) and not _other_dunder(node):
             node.body = [self._make(node)]
         return node
 
@@ -113,9 +118,26 @@ def rewritten(source: str, fake: str) -> str:
     return ast.unparse(ast.fix_missing_locations(tree)) + "\n"
 
 
+TEST_DIRECTORIES = frozenset({"tests", "test", "testing"})
+
+
 def _is_test(path: str) -> bool:
     name = posixpath.basename(path)
-    return name == "conftest.py" or name.startswith("test_") or name.endswith("_test.py")
+    return (
+        name == "conftest.py"
+        or name.startswith("test_")
+        or name.endswith("_test.py")
+        or any(part in TEST_DIRECTORIES for part in path.split("/")[:-1])
+    )
+
+
+def _named(path: str, argv: Sequence[str]) -> bool:
+    """Whether a part of `argv` is `path` or a directory above it."""
+    for part in argv:
+        found = posixpath.normpath(part)
+        if found != "." and (path == found or path.startswith(found + "/")):
+            return True
+    return False
 
 
 def targets(
@@ -126,16 +148,16 @@ def targets(
     held_out: HeldOutFiles,
 ) -> list[str]:
     """The files of the pinned commit that the task may write and that are no test: nothing a
-    check protects or holds out, nothing a failing check names in its command."""
+    check protects or holds out, nothing in a tests, test or testing directory, and no file or
+    directory a failing check names in its command."""
     protected = [pattern for item in definitions for pattern in item.protected_paths]
-    named = {posixpath.normpath(part) for item in failing for part in item.argv}
     return [
         path
         for path in tracked
         if may_write(task.writable_paths, path)
         and not is_reserved(path)
         and not _is_test(path)
-        and path not in named
+        and not any(_named(path, item.argv) for item in failing)
         and not any(glob_covers(pattern, path) for pattern in protected)
         and not held_paths(held_out, path)
     ]
@@ -251,9 +273,9 @@ def tried(
         check: Rejects(
             rejected=len(by.get(Kind.FAILS, ())),
             errored=len(by.get(Kind.WRONG_REASON, ())) + len(by.get(Kind.NOT_EXECUTED, ())),
-            total=sum(len(names) for names in by.values()),
+            not_run=len(FAKES) - sum(len(names) for names in by.values()),
+            total=len(FAKES),
             accepted=tuple(by.get(Kind.PASSES, ())),
         )
         for check, by in tally.items()
-        if by
     }

@@ -143,9 +143,10 @@ def _with_fakes(
     logs: Path,
     lines: list[CheckLine],
     tracked: Collection[str],
-) -> list[CheckLine]:
+) -> tuple[list[CheckLine], str | None]:
     """`lines`, each check that fails now with how it did against trivial wrong implementations
-    of the task's writable files, or with why they were not tried."""
+    of the task's writable files, and a note when the task's fakes were not tried or not all
+    ran."""
     definitions = [handoff.acceptance.check(line.check) for line in lines]
     failing = [
         item
@@ -154,6 +155,8 @@ def _with_fakes(
         and not item.regression_guard
         and item.adapter is CheckAdapter.COMMAND
     ]
+    if not failing:
+        return lines, "fakes skipped: no check of the task that fails now runs as a command"
     found = tried(
         workspace,
         handoff.commit,
@@ -166,11 +169,14 @@ def _with_fakes(
         logs,
     )
     if isinstance(found, Skipped):
-        return [
-            replace(line, skipped=found.reason) if line.check in {i.id for i in failing} else line
-            for line in lines
-        ]
-    return [replace(line, rejects=found.get(line.check)) for line in lines]
+        return lines, found.reason
+    unfinished = [
+        f"{check} ran {rejects.total - rejects.not_run} of {rejects.total} fakes"
+        for check, rejects in found.items()
+        if rejects.not_run
+    ]
+    note = clipped(f"fakes not all run: {'; '.join(unfinished)}") if unfinished else None
+    return [replace(line, rejects=found.get(line.check)) for line in lines], note
 
 
 def _prove_task(
@@ -245,7 +251,11 @@ def _facts(
 
 
 def _judged(
-    task: Task, handoff: Handoff, lines: list[CheckLine], tracked: Collection[str]
+    task: Task,
+    handoff: Handoff,
+    lines: list[CheckLine],
+    tracked: Collection[str],
+    fakes: str | None = None,
 ) -> tuple[list[CheckLine], TaskLine]:
     """`lines` with their strength, guard flag and verdict set, and the task's weakest strength."""
     definitions = [handoff.acceptance.check(line.check) for line in lines]
@@ -264,7 +274,7 @@ def _judged(
         )
         for item, line, found in zip(definitions, lines, judgements, strict=True)
     ]
-    return judged, TaskLine(strength, reason)
+    return judged, TaskLine(strength, reason, fakes)
 
 
 def prove(
@@ -309,9 +319,10 @@ def _prove(
     tracked = frozenset(workspace.paths(handoff.commit))
     for task in handoff.manifest.tasks:
         proved = _prove_task(task, handoff, workspace, runner, logs)
+        note = None
         if fakes:
-            proved = _with_fakes(task, handoff, workspace, runner, logs, proved, tracked)
-        lines, found = _judged(task, handoff, proved, tracked)
+            proved, note = _with_fakes(task, handoff, workspace, runner, logs, proved, tracked)
+        lines, found = _judged(task, handoff, proved, tracked, note)
         report.lines.extend(lines)
         report.tasks[task.id] = found
     return report

@@ -58,6 +58,8 @@ def _task(task: dict[str, Any]) -> list[str]:
         lines += _field("unproven", task["strength_reason"])
     elif task["strength"]:
         lines += _field("strength", f"{task['strength']}, {task['strength_reason']}")
+    if task["fakes"]:
+        lines += _field("fakes", task["fakes"])
     lines += _wrap(f"goal: {task['goal']}", INDENT, INDENT * 2)
     lines += _field("depends on", ", ".join(task["depends_on"]) or "none")
     lines += _field("writable", ", ".join(task["writable_paths"]))

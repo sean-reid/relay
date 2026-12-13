@@ -98,8 +98,7 @@ def test_a_fake_that_passes_every_failing_check_leaves_the_task_unproven() -> No
 def test_no_shared_fake_keeps_each_accepting_check_weak(others: list[tuple[str, Facts]]) -> None:
     judged, strength, _ = judge_task([("a", Facts(Kind.FAILS, accepted=("y",))), *others])
     assert (judged[0].strength, judged[0].ok) == (Strength.WEAK, True)
-    assert strength in (Strength.WEAK, Strength.UNPROVEN)
-    assert judged[0].ok
+    assert strength is Strength.WEAK
 
 
 def test_a_sole_check_that_accepts_a_fake_is_unproven() -> None:

@@ -151,6 +151,7 @@ def _task(task: Task, proof: ProofDocument, chosen: ChosenBy) -> ScopedTask:
         chosen_by=chosen,
         strength=proved.strength,
         strength_reason=proved.strength_reason,
+        fakes=proved.fakes,
         checks=tuple(
             ScopedCheck(
                 id=check.id,
@@ -188,6 +189,8 @@ def _dumped(record: ScopingRecord) -> str:
     """The record as JSON, without a `rejects` that older readers would refuse."""
     found = record.model_dump(mode="json")
     for task in found["tasks"]:
+        if task["fakes"] is None:
+            del task["fakes"]
         for check in task["checks"]:
             if check["rejects"] is None:
                 del check["rejects"]
@@ -231,7 +234,9 @@ def scope(
     newer = any(
         cautioned(check.classification, check.caution) for task in tasks for check in task.checks
     )
-    fakes = any(check.rejects is not None for task in tasks for check in task.checks)
+    fakes = any(task.fakes is not None for task in tasks) or any(
+        check.rejects is not None for task in tasks for check in task.checks
+    )
     record = ScopingRecord(
         schema_version=SCOPING_FAKES_VERSION
         if fakes
