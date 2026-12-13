@@ -39,6 +39,7 @@ from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_gateway.serve import serving
+from relay_store.bundles import Bundles
 from relay_store.control import ControlRecords
 from relay_store.evidence import EVIDENCE_DIRECTORY, EvidenceStore, FileEvidence
 from relay_store.inputs import Inputs
@@ -261,6 +262,7 @@ def work_run(
     control: ControlRecords | None = None,
     loop_lock: LoopLock | None = None,
     script: Script | None = None,
+    bundles: Bundles | None = None,
 ) -> RunRecord:
     """Work the run to a stop with every attempt and every check in a container.
 
@@ -356,6 +358,7 @@ def work_run(
                 evidence=evidence,
                 control=control,
                 pace=lambda _: bool(closed),
+                bundles=bundles,
             )
         if closed:
             warn(

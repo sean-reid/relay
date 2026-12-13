@@ -5,6 +5,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from relay_controller import feedback
+from relay_controller.bundling import keep_bundle
 from relay_controller.busy import exclusive
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.check_result import is_sandbox_failure
@@ -48,6 +49,7 @@ from relay_domain.runs import RunRecord
 from relay_domain.scopes import budget_words
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState, is_terminal
 from relay_domain.tasks import AttemptRecord, TaskRecord, attempt_route_policy
+from relay_store.bundles import Bundles
 from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore, FileEvidence
 from relay_store.gitio import GitError
@@ -75,6 +77,7 @@ def carry(
     pace: Callable[[RunRecord], bool] | None = None,
     control: ControlRecords | None = None,
     dependencies: Prepare | None = None,
+    bundles: Bundles | None = None,
 ) -> RunRecord:
     """Work a run until it needs publishing, needs its owner, or cannot go on.
 
@@ -141,6 +144,7 @@ def carry(
             control,
             wishes,
             dependencies,
+            bundles,
         ).carry()
         return carried if control is None else wishes.settle(run_id)
 
@@ -624,12 +628,21 @@ class _Session(Stopping, Enduring, Combining, Questioning):
     def _accept_task(self, record: TaskRecord, candidate: str) -> None:
         if record.state is TaskState.RUNNING:
             record = self._move(record, TaskState.VERIFYING, "a candidate was produced")
+        kept = keep_bundle(
+            self.workspace,
+            self.bundles,
+            self.run_id,
+            record.task_id,
+            candidate,
+            self.record.source_commit,
+        )
         self._move(
             record,
             TaskState.ACCEPTED,
             "its attempt was accepted",
             VERIFIER,
             accepted_commit=candidate,
+            bundle=kept,
         )
 
     def _stop(self) -> RunRecord:

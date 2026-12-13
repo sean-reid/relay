@@ -17,6 +17,7 @@ from relay_domain.tasks import (
     AttemptRecord,
     CandidateRecord,
     CheckRecord,
+    KeptBundle,
     TaskRecord,
     advance,
     attempt_route_policy,
@@ -172,3 +173,17 @@ def test_a_digest_survives_a_round_trip_inside_a_candidate() -> None:
 def test_a_digest_must_be_a_sha256() -> None:
     with pytest.raises(ValueError, match="input_digest"):
         _check(input_digest="not-a-digest")
+
+
+def test_a_task_record_without_a_bundle_serializes_without_the_field() -> None:
+    record = _task()
+    assert "bundle" not in record.model_dump(mode="json")
+    assert TaskRecord.model_validate(record.model_dump(mode="json")) == record
+
+
+def test_a_task_record_keeps_its_bundle_name_size_and_digest() -> None:
+    kept = KeptBundle(name="bundles/api.bundle", size=12, sha256="b" * 64)
+    record = _task().model_copy(update={"bundle": kept})
+    data = record.model_dump(mode="json")
+    assert data["bundle"] == {"name": "bundles/api.bundle", "size": 12, "sha256": "b" * 64}
+    assert TaskRecord.model_validate(data).bundle == kept

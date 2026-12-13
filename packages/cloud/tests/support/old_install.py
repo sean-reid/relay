@@ -75,6 +75,52 @@ def modules(moto: Moto) -> set[str | None]:
     return {r.get("module") for r in json.loads(body)["resources"] if r["mode"] == "managed"}
 
 
+def bring_forward_in_place(moto: Moto) -> None:
+    """Make AWS hold what the module's in-place changes since the move would make of it, so the
+    install's plan against this checkout is the move of its addresses and nothing else."""
+    iam = moto.client("iam")
+    for role, name, after in (
+        ("relay-worker", "worker", "ReadWriteRunEvidence"),
+        ("relay-controller", "controller", "ReadWriteRunEvidence"),
+    ):
+        document = iam.get_role_policy(RoleName=role, PolicyName=name)["PolicyDocument"]
+        statements = document["Statement"]
+        if any(item.get("Sid") == "WriteRunBundles" for item in statements):
+            continue
+        at = next(i for i, item in enumerate(statements) if item.get("Sid") == after)
+        resource = statements[at]["Resource"]
+        bucket_arn = (resource if isinstance(resource, str) else resource[0]).split("/runs/")[0]
+        statements.insert(
+            at + 1,
+            {
+                "Sid": "WriteRunBundles",
+                "Effect": "Allow",
+                "Action": "s3:PutObject",
+                "Resource": f"{bucket_arn}/bundles/*",
+            },
+        )
+        iam.put_role_policy(RoleName=role, PolicyName=name, PolicyDocument=json.dumps(document))
+    s3 = moto.client("s3")
+    evidence = next(
+        b["Name"] for b in s3.list_buckets()["Buckets"] if b["Name"].startswith("relay-evidence-")
+    )
+    rules = s3.get_bucket_lifecycle_configuration(Bucket=evidence)["Rules"]
+    if not any(rule["ID"] == "expire-commit-bundles" for rule in rules):
+        at = next(i for i, rule in enumerate(rules) if rule["ID"] == "expire-after-a-year")
+        rules.insert(
+            at,
+            {
+                "ID": "expire-commit-bundles",
+                "Status": "Enabled",
+                "Filter": {"Prefix": "bundles/"},
+                "Expiration": {"Days": 60},
+            },
+        )
+        s3.put_bucket_lifecycle_configuration(
+            Bucket=evidence, LifecycleConfiguration={"Rules": rules}
+        )
+
+
 def install_before_the_module(
     stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory
 ) -> Installed:
@@ -91,6 +137,7 @@ def install_before_the_module(
     old = run_with_yes(sandbox, ARGS, released=released)
     assert old.code == 0, old.output[-4000:]
     assert modules(stand_in_server) == {None}
+    bring_forward_in_place(stand_in_server)
     state = stand_in_server.client("s3").get_object(Bucket=STATE_BUCKET, Key=STATE_KEY)
     return Installed(
         stand_in_server,

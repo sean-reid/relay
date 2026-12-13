@@ -328,6 +328,7 @@ def test_the_instance_role_has_exactly_these_grants() -> None:
         "ListInputsAndEvidence": {"s3:ListBucket"},
         "ReadInputs": {"s3:GetObject"},
         "ReadWriteRunEvidence": {"s3:GetObject", "s3:PutObject"},
+        "WriteRunBundles": {"s3:PutObject"},
         "ProbeConditionalWrites": {"s3:PutObject", "s3:DeleteObject"},
         "SessionManagerAgent": SESSION_MANAGER,
         "InvokeGitHubTokenFunction": {"lambda:InvokeFunction"},
@@ -341,6 +342,7 @@ def test_the_instance_role_has_exactly_these_grants() -> None:
         "ListInputsAndEvidence": {"s3:ListBucket"},
         "ReadInputs": {"s3:GetObject"},
         "ReadWriteRunEvidence": {"s3:GetObject", "s3:PutObject"},
+        "WriteRunBundles": {"s3:PutObject"},
         "ProbeConditionalWrites": {"s3:PutObject", "s3:DeleteObject"},
     }
     parts = statements(policy)
@@ -395,8 +397,27 @@ def test_both_buckets_are_listable_without_a_condition_so_a_missing_key_answers_
     assert resources(parts["ReadWriteRunEvidence"]) == (
         '["${aws_s3_bucket.data["evidence"].arn}/runs/*/evidence/*"]'
     )
+    assert resources(parts["WriteRunBundles"]) == (
+        '["${aws_s3_bucket.data["evidence"].arn}/bundles/*"]'
+    )
     assert resources(parts["ProbeConditionalWrites"]) == (
         '["${aws_s3_bucket.data["evidence"].arn}/probe/*"]'
+    )
+
+
+def test_commit_bundles_expire_sixty_days_after_they_are_written() -> None:
+    rule = block("resource", "aws_s3_bucket_lifecycle_configuration", "evidence", ALL)
+    rule = rule[rule.index('id     = "expire-commit-bundles"') :].split("  rule {")[0]
+    assert 'status = "Enabled"' in rule
+    assert re.search(r'filter \{\s+prefix = "bundles/"\s+\}', rule)
+    assert re.search(r"expiration \{\s+days = 60\s+\}", rule)
+
+
+def test_the_controller_role_writes_bundles_and_nothing_else_under_them() -> None:
+    parts = statements(block("data", POLICY, "controller", ALL))
+    assert grants(block("data", POLICY, "controller", ALL))["WriteRunBundles"] == {"s3:PutObject"}
+    assert resources(parts["WriteRunBundles"]) == (
+        '["${aws_s3_bucket.data["evidence"].arn}/bundles/*"]'
     )
 
 

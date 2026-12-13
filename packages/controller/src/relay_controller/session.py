@@ -36,6 +36,7 @@ from relay_domain.scopes import attempt_scope, budget_words, task_scope
 from relay_domain.states import CARRIED as CARRIED
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, Integration, TaskRecord
+from relay_store.bundles import Bundles, FileBundles
 from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore, FileEvidence
 from relay_store.inputs import Inputs
@@ -96,8 +97,10 @@ class Session:
         control: ControlRecords | None = None,
         wishes: Wishes | None = None,
         dependencies: Prepare | None = None,
+        bundles: Bundles | None = None,
     ) -> None:
         self.dependencies = dependencies
+        self.bundles = bundles or FileBundles(scratch)
         self.installed: dict[str, Installed] = {}
         self.scripted = scripted
         self.enduring = enduring
