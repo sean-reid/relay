@@ -56,6 +56,8 @@ EXECUTABLE_ADAPTERS = frozenset({CheckAdapter.COMMAND}) | LEAN_ADAPTERS
 
 
 MAX_THEOREM_CHARS = 512
+MAX_REQUIREMENT_CHARS = 500
+MAX_REQUIREMENTS = 100
 
 
 def theorem_name(value: str) -> str:
@@ -114,6 +116,10 @@ class CheckDefinition(Contract):
             "A regular expression the output of a failing run must match on one line, "
             "so the check fails for the failure it was written to reproduce."
         ),
+    )
+    covers: tuple[Slug, ...] = Field(
+        default=(),
+        description="The ids of the requirements this check enforces.",
     )
 
     @field_validator("theorem")
@@ -181,9 +187,19 @@ class CheckDefinition(Contract):
 UNMOUNTABLE = frozenset(',"\n\r')
 
 
+class Requirement(Contract):
+    """One thing the work must do, stated by the owner and traced to the checks that enforce it."""
+
+    id: Slug
+    text: str = Field(
+        min_length=1, max_length=MAX_REQUIREMENT_CHARS, pattern=r"^[^\x00-\x1f\x7f]*$"
+    )
+
+
 class AcceptanceManifest(Contract):
     schema_version: Literal["1.0"]
     checks: tuple[CheckDefinition, ...] = Field(min_length=1)
+    requirements: tuple[Requirement, ...] = Field(default=(), max_length=MAX_REQUIREMENTS)
 
     @model_validator(mode="after")
     def _unique(self) -> Self:
@@ -191,6 +207,20 @@ class AcceptanceManifest(Contract):
         duplicates = sorted({check_id for check_id in ids if ids.count(check_id) > 1})
         if duplicates:
             raise ValueError(f"duplicate check ids: {', '.join(duplicates)}")
+        return self
+
+    @model_validator(mode="after")
+    def _covered_requirements_exist(self) -> Self:
+        wanted = [item.id for item in self.requirements]
+        repeated = sorted({name for name in wanted if wanted.count(name) > 1})
+        if repeated:
+            raise ValueError(f"duplicate requirement ids: {', '.join(repeated)}")
+        for check in self.checks:
+            unknown = [name for name in check.covers if name not in wanted]
+            if unknown:
+                raise ValueError(
+                    f"check {check.id} covers the unknown requirements: {', '.join(unknown)}"
+                )
         return self
 
     def check(self, check_id: str) -> CheckDefinition:

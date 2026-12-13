@@ -80,7 +80,7 @@ def _sha256(directory: Path, relative: str) -> str:
     return digest.hexdigest()
 
 
-def _listed_only(directory: Path, listed: set[str]) -> None:
+def _listed_only(directory: Path, listed: set[str], also: tuple[str, ...] = ()) -> None:
     """Every entry in the directory is a listed file, a report, or noise; none is a symlink."""
     for path in sorted(directory.rglob("*")):
         relative = path.relative_to(directory).as_posix()
@@ -88,15 +88,16 @@ def _listed_only(directory: Path, listed: set[str]) -> None:
             raise NotReadyError(f"{relative} is a symlink")
         if path.is_dir() or path.name in OS_NOISE:
             continue
-        if relative not in listed and relative not in (INDEX_FILE, *REPORT_FILES):
+        if relative not in listed and relative not in (INDEX_FILE, *REPORT_FILES, *also):
             raise NotReadyError(f"{relative} is not in {INDEX_FILE}; {_AGAIN.format(directory)}")
 
 
-def load_handoff(directory: Path) -> Handoff:
+def load_handoff(directory: Path, unlisted: tuple[str, ...] = ()) -> Handoff:
     """The handoff in `directory`, if `prepare` made it ready and nothing changed since.
 
     Every listed file is checked against its hash before any is read for its content, and
-    then the store's own pre-queue checks run over them.
+    then the store's own pre-queue checks run over them. A file named in `unlisted` may sit in
+    the directory without being listed.
     """
     directory = directory.resolve()
     if not directory.is_dir():
@@ -112,7 +113,7 @@ def load_handoff(directory: Path) -> Handoff:
     for entry in index.files:
         if _sha256(directory, entry.path) != entry.sha256:
             raise NotReadyError(f"{entry.path} changed since prepare")
-    _listed_only(directory, {entry.path for entry in index.files})
+    _listed_only(directory, {entry.path for entry in index.files}, unlisted)
     manifest, problems = input_problems(index, lambda name: _read(directory, name))
     if manifest is None or problems:
         raise NotReadyError("; ".join(problems))

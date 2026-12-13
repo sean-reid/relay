@@ -12,6 +12,7 @@ from relay_cli.gates import (
     gross_ceiling,
     read_estimate,
     read_scoping,
+    read_vetting,
     unproven_tasks,
 )
 from relay_cli.prepare import (
@@ -39,6 +40,8 @@ from relay_domain.manifest import Escalation, RunManifest, Task, publishes_autom
 from relay_domain.money import format_usd
 from relay_domain.proof import SCOPING_FILE, TIERS, ScopedTask, Strength
 from relay_domain.routes import CODE_TIERS
+from relay_domain.vetting import VETTING_FILE, VettingRecord
+from relay_domain.vetting import flags as vetting_flags
 from relay_publish.pulltext import rendered_description, rendered_title
 from relay_store.gitio import GitError, text
 from relay_store.verify import input_problems
@@ -213,6 +216,34 @@ def _estimate(record: EstimateRecord | None, state: dict[str, Any]) -> dict[str,
     }
 
 
+def _vetting(record: VettingRecord | None, state: dict[str, Any]) -> dict[str, Any]:
+    """Each requirement beside the checks that enforce it, and what the trace found wanting."""
+    return {
+        **state,
+        "requirements_listed": record.requirements_listed if record else None,
+        "flags": [shown(item) for item in vetting_flags(record)] if record else [],
+        "uncovered": [
+            {"id": item.id, "text": shown(item.text)}
+            for item in (record.uncovered if record else ())
+        ],
+        "tasks": [
+            {
+                "id": task.id,
+                "requirements": [
+                    {
+                        "id": item.id,
+                        "text": shown(item.text),
+                        "checks": [{"id": c.id, "held_out": c.held_out} for c in item.checks],
+                    }
+                    for item in task.requirements
+                ],
+                "untraced": [{"id": c.id, "held_out": c.held_out} for c in task.untraced],
+            }
+            for task in (record.tasks if record else ())
+        ],
+    }
+
+
 def _money(manifest: RunManifest, estimate: dict[str, Any]) -> dict[str, Any]:
     budget = manifest.budget
     ceiling = gross_ceiling(manifest)
@@ -370,6 +401,8 @@ def _screen(
         )
         for task in manifest.tasks
     ]
+    vetted = any(entry.path == VETTING_FILE for entry in index.files)
+    trace, trace_state = read_vetting(kept, manifest, checks_sha, vetted)
     own = [*acceptance_warnings(manifest, acceptance), *manifest_warnings(manifest)]
     warnings = [*own, *(item for item in prepared_warnings if item not in own)]
     estimated = any(entry.path == ESTIMATE_FILE for entry in index.files)
@@ -405,6 +438,7 @@ def _screen(
         },
         "where": _where(manifest, source, index, kept, repo, destination),
         "proof": proof,
+        "vetting": _vetting(trace, trace_state),
         "tasks": tasks,
         "money": money,
         "publication": {
