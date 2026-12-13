@@ -11,6 +11,7 @@ license = { text = "MIT" }
 authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
 dependencies = [
   "relay-auth",
+  "relay-controller",
   "relay-domain",
   "relay-publish",
   "relay-store",
@@ -23,6 +24,7 @@ agentctl = "relay_cli.main:app"
 
 [tool.uv.sources]
 relay-auth = { workspace = true }
+relay-controller = { workspace = true }
 relay-domain = { workspace = true }
 relay-publish = { workspace = true }
 relay-store = { workspace = true }

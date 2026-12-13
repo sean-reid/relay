@@ -10,6 +10,7 @@ from typing import Annotated, Any
 
 import typer
 
+from relay_cli.attempt_command import attempts
 from relay_cli.carry import CarryFrom
 from relay_cli.config import ENV_FILE_FLAG_META_KEY, ENV_FILE_META_KEY
 from relay_cli.control import cancel, pause, resume, status_notes, store_pause
@@ -91,6 +92,7 @@ def _root(
     context.meta[ENV_FILE_FLAG_META_KEY] = flagged(context, "env_file")
 
 
+app.add_typer(attempts, name="attempt")
 app.command()(login)
 app.command()(logout)
 app.command()(whoami)
