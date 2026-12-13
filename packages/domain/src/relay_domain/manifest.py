@@ -27,6 +27,7 @@ from relay_domain.identifiers import (
 )
 from relay_domain.milestones import MAX_MILESTONES, Milestone, milestone_problem
 from relay_domain.money import Usd
+from relay_domain.worksource import Closes, WorkSource
 
 PLATFORM_WORKER_CEILING = 6
 PROJECT_PROFILE = "personal-standard@1"
@@ -236,18 +237,20 @@ class RunManifest(Contract):
     milestones: tuple[Milestone, ...] = Field(default=(), max_length=MAX_MILESTONES)
     pull_title: PullTitle | None = None
     pull_description: PullDescription | None = None
+    work_source: WorkSource | None = None
+    closes: Closes = ()
     carry: dict[Slug, Slug] = Field(default_factory=dict, max_length=MAX_CARRY)
     acceptance: Acceptance
 
     @model_serializer(mode="wrap")
     def _omit_what_is_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A manifest without milestones, a carry map or pull request text serializes as it did
-        before those fields existed, so the hash of every earlier manifest holds."""
+        """A manifest without these fields serializes as it did when they did not exist, so the
+        hash of every earlier manifest holds."""
         data: dict[str, Any] = handler(self)
-        for name in ("milestones", "carry"):
+        for name in ("milestones", "carry", "closes"):
             if not data.get(name):
                 data.pop(name, None)
-        for name in ("pull_title", "pull_description"):
+        for name in ("pull_title", "pull_description", "work_source"):
             if data.get(name) is None:
                 data.pop(name, None)
         return data
