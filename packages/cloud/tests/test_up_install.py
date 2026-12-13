@@ -18,10 +18,8 @@ from up_install_world import (
     SUBSCRIPTION,
     Installed,
     cloud_dir,
-    finish_line,
     head,
     platform_state,
-    set_taint,
     subscription_arns,
 )
 
@@ -158,20 +156,6 @@ def test_when_only_the_login_is_left_nothing_is_uploaded_or_stored(installed: In
     assert done.code == 0, done.output[-3000:]
     assert "Uploading the API package" not in done.output
     assert cognito.list_users(UserPoolId=pool)["Users"]
-
-
-def test_a_taint_alone_is_a_finish_and_not_a_replacement(installed: Installed) -> None:
-    moto, sandbox = installed.moto, installed.sandbox
-    before = subscription_arns(moto)
-    set_taint(moto, SUBSCRIPTION, on=True)
-    terminal = Terminal(sandbox, ARGS)
-    terminal.wait_for("Type yes to go ahead")
-    assert SUBSCRIPTION in finish_line(terminal.output)
-    assert "Nothing to change" not in terminal.output
-    terminal.send("yes")
-    assert terminal.finish().code == 0
-    assert states.tainted_names(platform_state(moto)) == []
-    assert subscription_arns(moto) == before
 
 
 def test_a_plan_that_replaces_something_is_refused_and_nothing_moves(

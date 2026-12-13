@@ -41,7 +41,7 @@
    "test_module_resume.py": 374,
    "test_module_two_runs.py": 688,
    "test_old_addresses.py": 598,
-   "test_platform_moves.py": 448,
+   "test_platform_moves.py": 451,
    "test_platform_moves_options.py": 577,
    "test_provider_mirror_init.py": 4,
    "test_relay_inputs.py": 318,
@@ -56,7 +56,7 @@
    "test_up_github_app.py": 416,
    "test_up_github_app_existing.py": 18,
    "test_up_halfway.py": 350,
-   "test_up_install.py": 528,
+   "test_up_install.py": 468,
    "test_up_moves.py": 590,
    "test_up_recovery.py": 560,
    "test_up_refusals.py": 216,
@@ -70,7 +70,7 @@
    "test_up_worker_size.py": 196,
    "test_update_current.py": 430,
    "test_update_cuts.py": 518,
-   "test_update_edges.py": 469,
+   "test_update_edges.py": 486,
    "test_update_moves.py": 736,
    "test_update_no_worker.py": 470,
    "test_update_races_killed.py": 474,
@@ -84,9 +84,9 @@
    "test_update_advice_added.py": 395,
    "test_update_advice_clear.py": 483,
    "test_update_advice_edges.py": 396,
-   "test_platform_moves_domain.py": 353,
-   "test_update_edges_mixed.py": 465,
-   "test_up_install_runs.py": 466
+   "test_platform_moves_domain.py": 354,
+   "test_up_install_runs.py": 413,
+   "test_update_edges_checks.py": 451
   }
  },
  "newer": {

@@ -11,6 +11,7 @@ from up_install_world import (
     LOGIN_COMMAND,
     SUBSCRIPTION,
     Installed,
+    finish_line,
     platform_state,
     set_taint,
     subscription_arns,
@@ -20,6 +21,7 @@ from aws_sandbox import PROVIDER_KEY, REGION
 from relay_cloud import states
 from stand_in_world import (
     ACCOUNT,
+    Terminal,
     run_with_yes,
 )
 
@@ -52,6 +54,20 @@ def test_no_child_of_a_run_sees_the_variable_that_holds_the_key(
         text = path.read_text()
         assert "RELAY_TEST_PROVIDER_KEY=" not in text, path.name
         assert PROVIDER_KEY not in text, path.name
+
+
+def test_a_taint_alone_is_a_finish_and_not_a_replacement(installed: Installed) -> None:
+    moto, sandbox = installed.moto, installed.sandbox
+    before = subscription_arns(moto)
+    set_taint(moto, SUBSCRIPTION, on=True)
+    terminal = Terminal(sandbox, ARGS)
+    terminal.wait_for("Type yes to go ahead")
+    assert SUBSCRIPTION in finish_line(terminal.output)
+    assert "Nothing to change" not in terminal.output
+    terminal.send("yes")
+    assert terminal.finish().code == 0
+    assert states.tainted_names(platform_state(moto)) == []
+    assert subscription_arns(moto) == before
 
 
 def test_a_taint_with_a_real_reason_to_replace_is_still_refused(installed: Installed) -> None:
