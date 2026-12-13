@@ -1,6 +1,7 @@
 import json
 import sys
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,11 @@ from prove_support import command, prepared, replace
 from typer.testing import CliRunner
 
 from relay_cli.main import app
+from relay_cli.prepare import prepare
 from relay_controller.main import main
+from relay_controller.prove_handoff import load_handoff
+from relay_controller.verify import Verdict, verify
+from relay_controller.workspace import Workspace
 from relay_domain.proof import SCOPING_FILE, ScopingRecord, Strength
 from repo_fixture import Repo
 
@@ -186,3 +191,83 @@ def test_a_refactor_scopes_without_allow_unproven_and_review_shows_the_flag(
     assert done.exit_code == 0
     assert "0 weak or unproven tasks" in done.output
     assert "--allow-unproven" not in done.output
+
+
+REFACTORED = (
+    "import os\n"
+    "import time\n\n\n"
+    "def _stamp():\n"
+    "    return time.strftime('%H:%M:%S')\n\n\n"
+    "def summary(items):\n"
+    "    return f'{len(items)} items at {_stamp()}\\npid: {os.getpid()}'\n"
+)
+
+
+def test_a_candidate_is_held_to_the_recorded_behavior_by_verify(repo: Repo, tmp_path: Path) -> None:
+    handoff = load_handoff(made(repo))
+    task = handoff.manifest.tasks[0]
+    definitions = [handoff.acceptance.check(name) for name in task.acceptance_checks]
+    workspace = Workspace(tmp_path / "work", datetime.now(UTC))
+    workspace.import_bundle(handoff.bundle, handoff.commit)
+    runs = tmp_path / "runs"
+    runs.mkdir()
+
+    def judged(name: str, source: str | None) -> Verdict:
+        tree = workspace.checkout(handoff.commit, name)
+        if source is not None:
+            (tree / "src" / "report.py").write_text(source)
+        candidate = workspace.commit_all(tree, "refactor: candidate")
+        return verify(
+            workspace,
+            task,
+            handoff.commit,
+            candidate,
+            definitions,
+            name,
+            runs,
+            f"evidence-{name}",
+            definitions,
+            held_out=handoff.held_out,
+        )
+
+    same = judged("same", REFACTORED)
+    assert same.passed
+    assert not same.refuted
+    changed = judged("changed", SOURCE_THAT_DIFFERS)
+    assert not changed.passed
+    assert changed.refuted
+    empty = judged("empty", None)
+    assert empty.problems == ("the attempt changed no file",)
+    assert empty.refuted
+
+
+def test_a_refactor_whose_guard_fails_does_not_show_the_held_line(
+    repo: Repo, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    directory = made(repo, acceptance=edit(known_diffs=[]))
+    code, document = prove(directory, capsys)
+    assert code == 1
+    proof = tmp_path / "proof.json"
+    proof.write_text(json.dumps(document))
+    done = runner.invoke(app, ["scope", str(directory), "--proof", str(proof), "--allow-unproven"])
+    assert done.exit_code == 0, done.output
+    done = runner.invoke(app, ["prepare", str(directory), "--repo", str(repo.root)])
+    assert done.exit_code == 0, done.output
+    done = runner.invoke(app, ["review", str(directory), "--repo", str(repo.root)])
+    assert "behavior held by" not in done.output
+    assert "unproven" in done.output
+
+
+def test_prepare_warns_about_replay_patterns_that_match_everything(
+    repo: Repo,
+) -> None:
+    def broad(checks: dict[str, Any]) -> None:
+        edit(normalize=[".*", r"\d\d:\d\d:\d\d"], known_diffs=["^"])(checks)
+
+    directory = made(repo, acceptance=broad)
+    result = prepare(directory, repo.root)
+    warnings = "\n".join(result.warnings)
+    assert "check report-replay has a normalize pattern that matches the empty string" in warnings
+    assert "check report-replay has a known_diffs pattern that matches the empty string" in warnings
+    assert "has the pattern .* that matches every line of checks/golden.json" in warnings
+    assert "has the pattern \\d\\d:\\d\\d:\\d\\d that matches" not in warnings
