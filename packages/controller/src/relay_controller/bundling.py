@@ -42,15 +42,22 @@ def restore_bundle(workspace: Workspace, bundles: Bundles, record: TaskRecord) -
     """
     if record.bundle is None or record.accepted_commit is None:
         return False
+    return restore(workspace, bundles, record.run_id, record.bundle, record.accepted_commit)
+
+
+def restore(
+    workspace: Workspace, bundles: Bundles, run_id: str, kept: KeptBundle, commit: str
+) -> bool:
+    """Import `commit` from the bundle `kept` that `run_id` holds."""
     with tempfile.TemporaryDirectory(dir=_staging(workspace)) as staging:
         path = Path(staging) / "task.bundle"
         try:
-            if not bundles.fetch(record.run_id, record.bundle, path):
+            if not bundles.fetch(run_id, kept, path):
                 return False
         except BundleDamagedError:
             return False
         try:
-            workspace.import_bundle(path, record.accepted_commit)
+            workspace.import_bundle(path, commit)
         except WorkspaceError:
             return False
     return True

@@ -45,6 +45,11 @@ class Combining(Session):
                 candidate,
                 self.run_id,
                 self.revision,
+                {
+                    task_id: record.carried
+                    for task_id, record in self._tasks().items()
+                    if record.carried is not None
+                },
             )
             return Reuse(earlier, self._owners(), self.fingerprints)
         except Exception:

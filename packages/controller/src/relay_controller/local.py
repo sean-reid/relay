@@ -11,7 +11,6 @@ from relay_controller.candidate_scan import CandidateScan
 from relay_controller.check_result import is_sandbox_failure
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER
-from relay_controller.combine import Combining
 from relay_controller.control import CANCEL_ATTEMPT, Wishes
 from relay_controller.crashes import crash_detail
 from relay_controller.deps_types import DependencyError, DependencyOutageError, Prepare, refused
@@ -35,6 +34,7 @@ from relay_controller.session import (
 )
 from relay_controller.stopped import DEPENDANT_CANCELLED
 from relay_controller.stopping import EXPIRING, Stopping
+from relay_controller.taking_over import TakingOver
 from relay_controller.verify import (
     Verdict,
     verify,
@@ -164,7 +164,7 @@ def _recoverable(verdict: Verdict) -> bool:
     return all(is_sandbox_failure(c.detail) for c in faults)
 
 
-class _Session(Stopping, Enduring, Combining, Questioning):
+class _Session(Stopping, Enduring, TakingOver, Questioning):
     def carry(self) -> RunRecord:
         self.require_secrecy()
         self._resume()
@@ -211,6 +211,8 @@ class _Session(Stopping, Enduring, Combining, Questioning):
     def _carry_tasks(self) -> RunRecord:
         self._warn_if_identity_changed()
         self._prepare()
+        if (refused := self._take_over()) is not None:
+            return self._move_run(RunState.FAILED, refused)
         self._reconcile()
         if self._stopped_for_deadline():
             return self._stop()
