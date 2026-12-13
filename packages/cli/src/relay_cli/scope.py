@@ -91,7 +91,7 @@ def _plain(directory: Path, relative: str) -> Path:
     return found
 
 
-def _read_handoff(
+def read_handoff(
     directory: Path,
 ) -> tuple[RunManifest | None, AcceptanceManifest | None, str, list[str]]:
     try:
@@ -170,13 +170,14 @@ def _task(task: Task, proof: ProofDocument, chosen: ChosenBy) -> ScopedTask:
     )
 
 
-def _write(directory: Path, data: bytes) -> Path:
+def write_attachment(directory: Path, relative: str, data: bytes) -> Path:
+    """`data` as the file `relative` in the bundle's attachments, replaced whole or not at all."""
     folder = directory / ATTACHMENTS_DIR
-    target = directory / SCOPING_FILE
+    target = directory / relative
     if folder.is_symlink() or target.is_symlink():
-        raise OSError(f"{ATTACHMENTS_DIR} and {SCOPING_FILE} must not be symlinks")
+        raise OSError(f"{ATTACHMENTS_DIR} and {relative} must not be symlinks")
     folder.mkdir(exist_ok=True)
-    handle, name = tempfile.mkstemp(prefix=".scoping-", dir=directory)
+    handle, name = tempfile.mkstemp(prefix=".attachment-", dir=directory)
     try:
         with os.fdopen(handle, "wb") as out:
             out.write(data)
@@ -208,7 +209,7 @@ def scope(
     proof, why = _read_proof(proof_path)
     if why is not None:
         result.problems.append(why)
-    manifest, acceptance, acceptance_sha256, faults = _read_handoff(directory)
+    manifest, acceptance, acceptance_sha256, faults = read_handoff(directory)
     result.problems += faults
     if proof is None or manifest is None or acceptance is None:
         return result
@@ -259,5 +260,5 @@ def scope(
             f"the scoping record is {len(data)} bytes, over the {SCOPING_MAX_BYTES} byte limit"
         )
         return result
-    result.path = _write(directory, data)
+    result.path = write_attachment(directory, SCOPING_FILE, data)
     return result

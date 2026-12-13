@@ -49,6 +49,14 @@ class CheckRecord(Contract):
         return data
 
 
+class KeptBundle(Contract):
+    """A git bundle of an accepted commit: its name within the run, and what it must read back as."""
+
+    name: RelativePath
+    size: int = Field(ge=0)
+    sha256: Sha256
+
+
 class TaskRecord(Contract):
     schema_version: Literal["1.0"]
     run_id: RunId
@@ -61,9 +69,18 @@ class TaskRecord(Contract):
     infrastructure_retries: int = Field(default=0, ge=0)
     lease: Lease | None = None
     accepted_commit: CommitId | None = None
+    bundle: KeptBundle | None = None
     blocker: str = ""
     rung: int = Field(default=0, ge=0)
     updated_at: UtcDatetime
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_bundle(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A record with no kept bundle serializes as before the field existed."""
+        data: dict[str, Any] = handler(self)
+        if data.get("bundle") is None:
+            data.pop("bundle", None)
+        return data
 
 
 class AttemptRecord(Contract):

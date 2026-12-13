@@ -1,5 +1,6 @@
 """Ending a run's open work from its records alone: cancel its tasks and close their questions."""
 
+import sys
 from collections.abc import Callable
 from datetime import datetime
 
@@ -122,4 +123,9 @@ def accept_integrated(
             actor=VERIFIER,
             at=now,
             rationale="its attempt was accepted",
+        )
+        print(
+            f"run {run_id}: task {record.task_id} was accepted with no bundle of its commit, so "
+            "it cannot be carried into a later run",
+            file=sys.stderr,
         )

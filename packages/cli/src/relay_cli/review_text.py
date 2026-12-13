@@ -140,7 +140,31 @@ def _money(money: dict[str, Any]) -> list[str]:
         if pool
         else []
     )
-    return [*_wrap(line, INDENT, INDENT * 2), *pooled, f"{INDENT}{ceiling} approval line"]
+    return [
+        *_wrap(line, INDENT, INDENT * 2),
+        *pooled,
+        f"{INDENT}{ceiling} approval line",
+        *_estimate(money["estimate"]),
+    ]
+
+
+def _likely(task: dict[str, Any], found: dict[str, Any]) -> str:
+    if task["low_usd"] is None:
+        return f"no history ({task['history']} of {found['min_history']} past tasks of this tier and kind in the last {found['runs_read']} runs)"
+    return f"likely ${task['low_usd']} to ${task['high_usd']} of ${task['budget_usd']} budget, from {task['history']} past tasks in the last {found['runs_read']} runs, as of {found['as_of']}"
+
+
+def _estimate(found: dict[str, Any]) -> list[str]:
+    if found["state"] == "absent":
+        return _wrap("No estimate was made; agentctl estimate DIR records one.", INDENT)
+    if found["state"] == "stale":
+        lines = _wrap("The estimate describes another handoff, so it is ignored:", INDENT)
+        return lines + [line for why in found["reasons"] for line in _wrap(why, INDENT * 2)]
+    return [
+        line
+        for task in found["tasks"]
+        for line in _wrap(f"task {task['id']}: {_likely(task, found)}", INDENT, INDENT * 2)
+    ]
 
 
 def _sandbox(profile: str | None) -> str:

@@ -175,6 +175,7 @@ def test_the_example_goes_from_init_to_a_queued_run(work: Path) -> None:
         "relay-controller prove",
         "relay-controller prove",
         "agentctl scope",
+        "agentctl estimate",
         "agentctl prepare",
         "agentctl review",
     ]
@@ -187,6 +188,9 @@ def test_the_example_goes_from_init_to_a_queued_run(work: Path) -> None:
         outputs.append(run(command + (" --runner local" if "prove" in command else "")))
     assert "ready  content sha256" in outputs[1]
     assert "every check fails as a check" in outputs[2]
+    assert "attachments/estimate.json" in outputs[5]
+    assert "No estimate was made" not in outputs[-1]
+    assert "no history" in outputs[-1]
     submit = outputs[-1].rstrip().splitlines()[-1].strip()
     assert submit.startswith("agentctl submit ")
     assert re.fullmatch(r"run [0-9a-f-]{36}  queued", run(submit).strip())

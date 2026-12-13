@@ -141,6 +141,7 @@ def main(argv: list[str] | None = None) -> int:
             scripted=True,
             evidence=backend.evidence,
             control=backend.control,
+            bundles=backend.bundles,
         )
     except (ScriptError, StoreError, ControllerError, GitError, OSError, ValueError) as error:
         print(error, file=sys.stderr)
