@@ -75,4 +75,5 @@ def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.enviro
         nudge=make_nudge(environ),
         advisor=make_advisor(environ),
         digested=backend.digested,
+        bundles=backend.bundles,
     )

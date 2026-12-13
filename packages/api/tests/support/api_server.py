@@ -64,6 +64,7 @@ def make_app(
         advisor=advisor,
         log_line=log_line,
         digested=digested,
+        bundles=cloud.bundles,
     )
 
 
