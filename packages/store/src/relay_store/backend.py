@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from relay_store.bundles import Bundles, FileBundles, S3Bundles
 from relay_store.clients import Limits, dynamodb_client, one_session, s3_client, s3_evidence_client
 from relay_store.control import ControlRecords
 from relay_store.dynamo import DynamoRecords
@@ -55,6 +56,7 @@ class Backend:
     outbox: OutboxRecords
     loop_lock: LoopLock
     lifecycle: LifecycleRecords
+    bundles: Bundles
     digested: DigestedEvidence | None = None
 
 
@@ -71,6 +73,7 @@ def file_backend(root: Path) -> Backend:
         LocalOutbox(store),
         LocalLoopLock(store),
         LocalLifecycle(store),
+        FileBundles(store.scratch),
     )
 
 
@@ -83,7 +86,8 @@ def cloud_backend(
     s3_endpoint: str | None = None,
     limits: Limits | None = None,
 ) -> Backend:
-    """Records in DynamoDB, inputs and evidence in S3, scratch and the input cache under `work`.
+    """Records in DynamoDB, inputs, evidence and commit bundles in S3, scratch and the input cache
+    under `work`.
 
     `limits` replaces the clients' default timeouts and attempts."""
     _private(work)
@@ -91,6 +95,7 @@ def cloud_backend(
         records = DynamoRecords(table, dynamodb_client(dynamodb_endpoint, limits))
         inputs = S3Inputs(bucket, s3_client(s3_endpoint, limits), work / "inputs")
         evidence = S3Evidence(evidence_bucket, s3_evidence_client(s3_endpoint, limits))
+        bundles = S3Bundles(evidence_bucket, s3_client(s3_endpoint, limits))
     return Backend(
         records,
         inputs,
@@ -101,6 +106,7 @@ def cloud_backend(
         DynamoOutbox(records),
         DynamoLoopLock(records),
         DynamoLifecycle(records),
+        bundles,
         DigestedEvidence(evidence, DynamoDigests(table, records.client)),
     )
 
