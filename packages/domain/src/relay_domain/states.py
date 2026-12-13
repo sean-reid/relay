@@ -124,7 +124,9 @@ TASK_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
             TaskState.CANCELLED,
         }
     ),
-    TaskState.BLOCKED: frozenset({TaskState.READY, TaskState.FAILED, TaskState.CANCELLED}),
+    TaskState.BLOCKED: frozenset(
+        {TaskState.READY, TaskState.SPLITTING, TaskState.FAILED, TaskState.CANCELLED}
+    ),
     TaskState.SPLITTING: frozenset(
         {TaskState.ACCEPTED, TaskState.BLOCKED, TaskState.FAILED, TaskState.CANCELLED}
     ),

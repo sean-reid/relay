@@ -19,7 +19,6 @@ from relay_controller.held import NOT_HELD, Held, hold_spans, read_store
 from relay_controller.held_out import HeldOutFiles, collect, source_conflicts
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.notices import FileNotifier, Notifier
-from relay_controller.split_tasks import added_of, every_task, plans_of
 from relay_controller.verify import Verdict
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
@@ -42,6 +41,7 @@ from relay_store.bundles import Bundles, FileBundles
 from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore, FileEvidence
 from relay_store.inputs import Inputs
+from relay_store.plans import added_of, every_task, plans_of
 from relay_store.records import Records
 from relay_store.scratch import Scratch
 from relay_store.tally import Tally
@@ -476,16 +476,17 @@ class Session:
         if scope is None:
             why = "; the attempt's record of which budget refused could not be read"
         reason = f"{budget} is spent, so no attempt can follow{self._ran(record)}{why}: {detail}"
-        self._give_up(record, reason, spent=True, semantic_attempts=record.semantic_attempts + 1)
+        self._give_up(record, reason, own, semantic_attempts=record.semantic_attempts + 1)
 
     def _give_up(
-        self, record: TaskRecord, reason: str, spent: bool = False, **changes: Any
+        self, record: TaskRecord, reason: str, splittable: bool = True, **changes: Any
     ) -> None:
-        """Fail the task, unless it may be split into smaller ones first."""
-        if not self._split(record, reason, spent, **changes):
+        """Fail the task, unless it may be split into smaller ones first. A budget that is not the
+        task's own is not made larger by splitting the task."""
+        if not (splittable and self._split(record, reason, **changes)):
             self._move(record, TaskState.FAILED, reason, blocker=reason, **changes)
 
-    def _split(self, record: TaskRecord, reason: str, spent: bool, **changes: Any) -> bool:
+    def _split(self, record: TaskRecord, reason: str, **changes: Any) -> bool:
         """Split the task into planned sub-tasks and say so; False when it cannot be."""
         return False
 

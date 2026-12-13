@@ -520,8 +520,23 @@
     },
     "SplitPlan": {
       "additionalProperties": false,
-      "description": "What a planning attempt returns: sub-tasks in order, with the decisions it raises.",
+      "description": "What a planning attempt returns: sub-tasks in order, with the decisions it raises.\n\n`budget_usd` is what the controller sets when it accepts the plan: the parent's budget less\nwhat its attempts used, which the sub-tasks share. A worker's own value is replaced.",
       "properties": {
+        "budget_usd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Budget Usd"
+        },
         "parent": {
           "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
           "title": "Parent",

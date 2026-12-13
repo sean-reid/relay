@@ -1,3 +1,4 @@
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -5,7 +6,7 @@ from pydantic import ValidationError
 
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.manifest import Task
-from relay_domain.splitting import SplitPlan, split_problems, sub_tasks
+from relay_domain.splitting import SplitPlan, budget_problem, split_problems, sub_tasks
 
 COMMAND = {
     "adapter": "command",
@@ -65,8 +66,13 @@ def plan(**changes: Any) -> SplitPlan:
     return SplitPlan.model_validate(found)
 
 
-def problems(candidate: SplitPlan, taken: tuple[str, ...] = ("api", "base")) -> list[str]:
-    return split_problems(PARENT, candidate, APPROVED, taken)
+def problems(
+    candidate: SplitPlan,
+    taken: tuple[str, ...] = ("api", "base"),
+    checks: tuple[str, ...] = (),
+    owner_approves: bool = False,
+) -> list[str]:
+    return split_problems(PARENT, candidate, APPROVED, taken, checks, owner_approves)
 
 
 def edit(index: int, **changes: Any) -> SplitPlan:
@@ -151,10 +157,67 @@ def test_a_plan_names_its_steps_once_and_in_order() -> None:
 
 
 def test_the_sub_tasks_split_the_budget_and_the_first_wait_for_what_the_task_did() -> None:
-    left, right, join = sub_tasks(PARENT, plan())
+    left, right, join = sub_tasks(PARENT, plan(budget_usd="1.50"))
     assert left.depends_on == right.depends_on == ("base",)
     assert join.depends_on == ("api-left", "api-right")
     assert join.acceptance_checks == ("all-done",)
     assert left.acceptance_checks == ("left-done",)
-    assert sum(item.model_budget_usd for item in (left, right, join)) <= PARENT.model_budget_usd
+    assert {item.model_budget_usd for item in (left, right, join)} == {Decimal("0.50")}
     assert not any(item.may_split for item in (left, right, join))
+
+
+def test_a_plan_has_no_sub_tasks_until_it_has_a_budget() -> None:
+    with pytest.raises(ValueError, match="no budget"):
+        sub_tasks(PARENT, plan())
+
+
+def test_a_share_rounds_down_to_the_cent() -> None:
+    pieces = sub_tasks(PARENT, plan(budget_usd="1.00"))
+    assert {item.model_budget_usd for item in pieces} == {Decimal("0.33")}
+
+
+def test_an_added_check_may_not_reuse_the_id_of_one_another_plan_added() -> None:
+    (found,) = problems(plan(), checks=("left-done",))
+    assert "left-done, which is already in use" in found
+
+
+def test_a_goal_or_summary_of_spaces_is_refused() -> None:
+    tasks = plan().model_dump(mode="json")["tasks"]
+    tasks[0]["goal"] = "   "
+    with pytest.raises(ValidationError, match="has a goal"):
+        plan(tasks=tasks)
+    with pytest.raises(ValidationError, match="has a summary"):
+        plan(summary=" ")
+
+
+def test_a_path_outside_the_task_and_a_decision_are_for_the_owner_to_allow() -> None:
+    decision = {
+        "summary": "Touch the notes.",
+        "rationale": "The join needs them.",
+        "changes_scope": True,
+        "changes_theorem_meaning": False,
+        "changes_budget": False,
+    }
+    wider = edit(1, writable_paths=["docs/**"]).model_copy(
+        update={"proposed_decisions": plan(proposed_decisions=[decision]).proposed_decisions}
+    )
+    assert len(problems(wider)) == 2
+    assert problems(wider, owner_approves=True) == []
+
+
+def test_the_owner_cannot_allow_a_plan_that_drops_an_approved_check() -> None:
+    assert problems(edit(2, approved_checks=[]), owner_approves=True) != []
+
+
+def test_a_budget_with_no_cent_for_each_sub_task_is_refused() -> None:
+    found = budget_problem(Decimal("0.02"), plan(), None)
+    assert found is not None
+    assert "too little" in found
+    assert budget_problem(Decimal("2.00"), plan(), None) is None
+
+
+def test_a_share_under_the_first_request_of_the_route_is_refused() -> None:
+    found = budget_problem(Decimal("1.00"), plan(), 350_000_000)
+    assert found is not None
+    assert "would get 0.33, under the 0.35" in found
+    assert budget_problem(Decimal("1.50"), plan(), 350_000_000) is None

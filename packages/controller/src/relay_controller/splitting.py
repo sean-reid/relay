@@ -1,6 +1,7 @@
 """Splitting a code task that is too big for one attempt into the sub-tasks of a plan."""
 
 from datetime import timedelta
+from decimal import Decimal
 from typing import Any
 
 from relay_controller import feedback
@@ -8,24 +9,31 @@ from relay_controller.crashes import crash_detail
 from relay_controller.environments import note_of
 from relay_controller.notices import Notice
 from relay_controller.questioning import Questioning
-from relay_controller.session import HOLDER
-from relay_controller.split_tasks import accepted_plan
+from relay_controller.questions import STOP_NOTE, controller_question
+from relay_controller.session import HOLDER, Session
 from relay_controller.worker import Assignment, Planner
+from relay_domain.catalog import load_catalog
+from relay_domain.funding import first_request_nanos
 from relay_domain.leases import claim
 from relay_domain.manifest import Task
-from relay_domain.splitting import SplitPlan, split_problems, sub_tasks
+from relay_domain.money import from_nanos
+from relay_domain.questions import STOP, QuestionKind
+from relay_domain.splitting import SplitPlan, budget_problem, split_problems, sub_tasks
 from relay_domain.states import AttemptState, FailureCategory, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
+from relay_store.plans import accepted_plan, added_of
+from relay_store.reading import resumable_tasks
 
 PLAN_FAILED = "the plan could not be made"
+RUN_PLAN = "Run the plan"
+RUN_AS_WRITTEN = "Run the task as written"
 
 
 class Splitting(Questioning):
-    def _split(self, record: TaskRecord, reason: str, spent: bool, **changes: Any) -> bool:
+    def _split(self, record: TaskRecord, reason: str, **changes: Any) -> bool:
         """Plan the task's split, once, when it may split and has no accepted commit.
 
-        The planning attempt is the task's next attempt and draws on its budget. A task that gave
-        up because that budget is spent plans on the escalated tier when the pool can pay for it.
+        The planning attempt is the task's next attempt and draws on its budget.
         """
         task = self._task(record.task_id)
         attempts = self.records.attempts(self.run_id, task.id)
@@ -37,9 +45,6 @@ class Splitting(Questioning):
             or self._past_deadline()
         ):
             return False
-        found = self._escalation(record) if spent else None
-        if found is not None and self._pool_short(found) is None:
-            changes["rung"] = 1
         changes["attempts"] = record.attempts + 1
         record = self._move(
             record, TaskState.SPLITTING, f"too big for one attempt: {reason}", **changes
@@ -108,18 +113,71 @@ class Splitting(Questioning):
         finally:
             self.workspace.remove(tree)
         attempt = self._move(attempt, AttemptState.SUBMITTED, "the plan arrived", plan=plan)
-        self._judge_plan(record, task, attempt, plan, reason)
+        self._judge_plan(record, task, attempt, plan)
 
     def _judge_plan(
-        self, record: TaskRecord, task: Task, attempt: AttemptRecord, plan: SplitPlan, reason: str
+        self,
+        record: TaskRecord,
+        task: Task,
+        attempt: AttemptRecord,
+        plan: SplitPlan,
+        approved: bool = False,
     ) -> None:
+        """Run the plan if it stays inside the task, put it to the owner if only the owner can
+        allow it, and turn it down when it cannot run at all."""
+        left = self._left(task)
         taken = {each.id for each in self._every_task()}
-        problems = split_problems(task, plan, self.acceptance, taken)
-        if problems:
-            detail = "the plan to split it was not run: " + "; ".join(problems)
+        checks = set(added_of(self._plans()))
+        hard = split_problems(task, plan, self.acceptance, taken, checks, owner_approves=True)
+        if left is None:
+            hard.append("what the task's attempts spent could not be read")
+        else:
+            least = first_request_nanos(str(task.route_policy), load_catalog())
+            if found := budget_problem(left, plan, least):
+                hard.append(found)
+        asking = (
+            [] if hard or approved else split_problems(task, plan, self.acceptance, taken, checks)
+        )
+        if hard:
+            detail = "the plan to split it was not run: " + "; ".join(hard)
             self._reject(attempt, FailureCategory.SEMANTIC, detail)
-            self._block(record, f"{detail}. Trying again runs the task as written.")
-            return
+            self._ask_plan(record, attempt, plan, detail, False)
+        elif asking:
+            detail = "the plan to split it needs the owner: " + "; ".join(asking)
+            self._ask_plan(record, attempt, plan, detail, True)
+        else:
+            assert left is not None
+            self._run_plan(task, attempt, plan.model_copy(update={"budget_usd": left}))
+
+    def _ask_plan(
+        self, record: TaskRecord, attempt: AttemptRecord, plan: SplitPlan, detail: str, ok: bool
+    ) -> None:
+        """Block the task with a question that shows the plan, and the answer that runs it when
+        the owner may allow it."""
+        held = self._held(record.task_id)
+        if not any(question.pending for question in held):
+            listed = "\n".join(f"- {plan.task_id(sub)}: {sub.goal}" for sub in plan.tasks)
+            body = f"Task {record.task_id} is too big for one attempt. {detail[:1].upper()}{detail[1:]}.\n\n{plan.summary}\n{listed}"
+            choices = (RUN_PLAN, RUN_AS_WRITTEN, STOP) if ok else (RUN_AS_WRITTEN, STOP)
+            self._ask(
+                [
+                    controller_question(
+                        record.task_id,
+                        attempt.number,
+                        record.run_id,
+                        held,
+                        body,
+                        QuestionKind.OTHER,
+                        choices,
+                        self.clock(),
+                        attempt_id=attempt.attempt_id,
+                        tail=STOP_NOTE,
+                    )
+                ]
+            )
+        Session._block(self, record, detail)
+
+    def _run_plan(self, task: Task, attempt: AttemptRecord, plan: SplitPlan) -> None:
         self._create_sub_tasks(task, plan)
         self._move(attempt, AttemptState.ACCEPTED, "the plan stays inside the task", plan=plan)
         names = ", ".join(plan.task_id(sub) for sub in plan.tasks)
@@ -127,54 +185,87 @@ class Splitting(Questioning):
         self._say(notice)
         self.notifier.notify(Notice(self.run_id, task.id, notice, 1, self.clock()))
 
+    def _left(self, task: Task) -> Decimal | None:
+        """What the task's budget has left after every attempt it made, settled and held funds
+        together; None when an attempt's cost cannot be read."""
+        spent = 0
+        for attempt in self.records.attempts(self.run_id, task.id):
+            used = self.tally.spent(attempt)
+            if used is None:
+                return None
+            spent += used
+        return max(task.model_budget_usd - from_nanos(spent), Decimal(0))
+
     def _create_sub_tasks(self, task: Task, plan: SplitPlan) -> None:
         stored = {item.task_id for item in self.records.tasks(self.run_id)}
         for sub in sub_tasks(task, plan):
             if sub.id not in stored:
-                self.records.create(
-                    TaskRecord(
-                        schema_version="1.0",
-                        run_id=self.run_id,
-                        task_id=sub.id,
-                        input_revision=self.revision,
-                        state=TaskState.PENDING,
-                        version=0,
-                        updated_at=self.clock(),
-                    )
+                record = TaskRecord(
+                    schema_version="1.0",
+                    run_id=self.run_id,
+                    task_id=sub.id,
+                    input_revision=self.revision,
+                    state=TaskState.PENDING,
+                    version=0,
+                    updated_at=self.clock(),
                 )
+                self.records.create(record)
+                self.tally.moved_task(record)
+
+    def _plan_allowed(self, attempt: AttemptRecord) -> bool:
+        return any(
+            question.attempt_id == attempt.attempt_id and question.answer == RUN_PLAN
+            for question in self._held(attempt.task_id)
+        )
+
+    def _resume_tasks(self) -> None:
+        """Run the plan of a task whose owner allowed it, and turn down the plan of one whose
+        owner did not, before the tasks go on."""
+        _, resumable, _ = resumable_tasks(self.records, self.run_id)
+        for task_id in resumable:
+            attempts = self.records.attempts(self.run_id, task_id)
+            last = attempts[-1] if attempts else None
+            if last is None or last.plan is None or last.state is not AttemptState.SUBMITTED:
+                continue
+            if self._plan_allowed(last):
+                self.tally.asked()
+                record = self._move(
+                    self._tasks()[task_id], TaskState.SPLITTING, "the owner allowed the plan"
+                )
+                self._judge_plan(record, self._task(task_id), last, last.plan, approved=True)
+            else:
+                self._reject(last, FailureCategory.SEMANTIC, "the owner did not allow the plan")
+        super()._resume_tasks()
 
     def _fail_split(self, record: TaskRecord, why: str, reason: str) -> None:
         text = f"{why}; the task gave up first: {reason}"
         self._move(record, TaskState.FAILED, text, blocker=text)
 
     def _resume_split(self, record: TaskRecord) -> None:
-        """Take a task a stopped controller left splitting to the step it had reached."""
+        """Take a task a stopped controller left splitting to the step it had reached.
+
+        A task whose last attempt holds no accepted or submitted plan fails: the controller
+        stopped before, during or after a planning attempt that came to nothing.
+        """
         task = self._task(record.task_id)
         attempts = self.records.attempts(self.run_id, task.id)
         last = attempts[-1] if attempts else None
-        if last is None or last.plan is None or last.state is AttemptState.ACCEPTED:
-            if (
-                last is not None
-                and last.plan is None
-                and last.state
-                in (
-                    AttemptState.CLAIMED,
-                    AttemptState.RUNNING,
-                )
-            ):
-                self._move(
-                    last,
-                    AttemptState.CRASHED,
-                    "the controller stopped while this attempt was open",
-                    failure_category=FailureCategory.INFRASTRUCTURE,
-                    detail="the controller stopped while this attempt was open",
-                )
-                self._fail_split(record, PLAN_FAILED, "the controller stopped while planning")
+        if last is not None and last.plan is not None:
+            if last.state is AttemptState.SUBMITTED:
+                self._judge_plan(record, task, last, last.plan, self._plan_allowed(last))
+            elif last.state is AttemptState.REJECTED:
+                plan = last.plan
+                self._ask_plan(record, last, plan, last.detail, False)
             return
-        if last.state is AttemptState.SUBMITTED:
-            self._judge_plan(record, task, last, last.plan, "")
-        elif last.state is AttemptState.REJECTED and not record.blocker:
-            self._block(record, last.detail)
+        if last is not None and last.state in (AttemptState.CLAIMED, AttemptState.RUNNING):
+            self._move(
+                last,
+                AttemptState.CRASHED,
+                "the controller stopped while this attempt was open",
+                failure_category=FailureCategory.INFRASTRUCTURE,
+                detail="the controller stopped while this attempt was open",
+            )
+        self._fail_split(record, PLAN_FAILED, "the controller stopped while planning")
 
     def _settle_splits(self) -> None:
         """Accept a split task whose final sub-task was accepted, and fail one that cannot be

@@ -4,12 +4,13 @@ from collections.abc import Collection
 from decimal import ROUND_DOWN, Decimal
 from typing import Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from relay_domain.acceptance import AcceptanceManifest, CheckAdapter, CheckDefinition
 from relay_domain.base import Contract
 from relay_domain.identifiers import RelativeGlob, Slug, glob_covers
 from relay_domain.manifest import Task, TaskKind
+from relay_domain.money import format_usd, from_nanos, to_nanos
 from relay_domain.results import ProposedDecision
 
 MAX_SUB_TASKS = 8
@@ -28,14 +29,33 @@ class SubTask(Contract):
     approved_checks: tuple[Slug, ...] = ()
     added_check: CheckDefinition | None = None
 
+    @field_validator("goal")
+    @classmethod
+    def _goal_says_something(cls, goal: str) -> str:
+        if not goal.strip():
+            raise ValueError("a sub-task has a goal")
+        return goal
+
 
 class SplitPlan(Contract):
-    """What a planning attempt returns: sub-tasks in order, with the decisions it raises."""
+    """What a planning attempt returns: sub-tasks in order, with the decisions it raises.
+
+    `budget_usd` is what the controller sets when it accepts the plan: the parent's budget less
+    what its attempts used, which the sub-tasks share. A worker's own value is replaced.
+    """
 
     parent: Slug
     summary: str = Field(min_length=1)
+    budget_usd: Decimal | None = None
     tasks: tuple[SubTask, ...] = Field(min_length=2, max_length=MAX_SUB_TASKS)
     proposed_decisions: tuple[ProposedDecision, ...] = ()
+
+    @field_validator("summary")
+    @classmethod
+    def _summary_says_something(cls, summary: str) -> str:
+        if not summary.strip():
+            raise ValueError("a plan has a summary")
+        return summary
 
     @model_validator(mode="after")
     def _ordered(self) -> Self:
@@ -81,12 +101,39 @@ def _reaches(plan: SplitPlan, sub: SubTask) -> set[str]:
     return found
 
 
+def share_of(budget: Decimal, plan: SplitPlan) -> Decimal:
+    """What each sub-task of `plan` may spend of `budget`, rounded down to the cent."""
+    return (budget / len(plan.tasks)).quantize(CENT, rounding=ROUND_DOWN)
+
+
+def budget_problem(remaining: Decimal, plan: SplitPlan, least_nanos: int | None) -> str | None:
+    """Why `remaining` cannot fund the plan's sub-tasks, or None when each share can pay for the
+    first request of the route, `least_nanos`, and is more than nothing."""
+    share = share_of(remaining, plan)
+    if share <= 0:
+        return f"the task has {format_usd(remaining)} left, too little to share among its sub-tasks"
+    if least_nanos is not None and to_nanos(share) < least_nanos:
+        return (
+            f"the task has {format_usd(remaining)} left, so each of {len(plan.tasks)} sub-tasks "
+            f"would get {format_usd(share)}, under the {format_usd(from_nanos(least_nanos))} "
+            "one request reserves"
+        )
+    return None
+
+
 def split_problems(
-    parent: Task, plan: SplitPlan, approved: AcceptanceManifest, taken: Collection[str]
+    parent: Task,
+    plan: SplitPlan,
+    approved: AcceptanceManifest,
+    taken: Collection[str],
+    taken_checks: Collection[str] = (),
+    owner_approves: bool = False,
 ) -> list[str]:
-    """Why a plan may not run as it stands. Empty means it stays inside the parent's paths and
-    budget, every approved check of the parent sits on the final sub-task, and the checks it adds
-    are extra gates only. `taken` holds the task ids the run already uses."""
+    """Why a plan may not run as it stands. Empty means it stays inside the parent's paths,
+    every approved check of the parent sits on the final sub-task, and the checks it adds are
+    extra gates only. `taken` holds the task ids the run already uses and `taken_checks` the
+    ids of checks other plans added. With `owner_approves`, a path outside the parent's and a
+    decision the plan raises are not problems: they are what the owner is asked about."""
     problems: list[str] = []
     if plan.parent != parent.id:
         problems.append(f"the plan is for task {plan.parent}, not {parent.id}")
@@ -116,27 +163,29 @@ def split_problems(
         if task is not join and task.added_check is None:
             problems.append(f"sub-task {task.id} has no check of its own")
         for pattern in task.writable_paths:
-            if not _inside(parent.writable_paths, pattern):
+            if not owner_approves and not _inside(parent.writable_paths, pattern):
                 problems.append(f"sub-task {task.id} may write {pattern}, outside the task's paths")
     for check in added:
-        if check.id in approved_ids or check.id in seen:
+        if check.id in approved_ids or check.id in seen or check.id in taken_checks:
             problems.append(f"the plan adds a check named {check.id}, which is already in use")
         seen.add(check.id)
         if check.adapter is not CheckAdapter.COMMAND or check.held_out or check.protected_paths:
             problems.append(f"the plan adds check {check.id}, which is not a plain command check")
         if check.environment != parent.environment:
             problems.append(f"the plan adds check {check.id} in another environment")
-    for item in plan.proposed_decisions:
+    for item in () if owner_approves else plan.proposed_decisions:
         if item.changes_scope or item.changes_theorem_meaning or item.changes_budget:
             problems.append(f"the plan proposes: {item.summary}")
     return problems
 
 
 def sub_tasks(parent: Task, plan: SplitPlan) -> tuple[Task, ...]:
-    """The tasks a plan stands for. Each takes an equal part of the parent's budget, so together
-    they cost what the parent was approved for, and the plan's first steps wait for what the
-    parent waited for."""
-    share = (parent.model_budget_usd / len(plan.tasks)).quantize(CENT, rounding=ROUND_DOWN)
+    """The tasks a plan stands for. Each takes an equal part of the budget the plan was accepted
+    with, so together they cost no more than the parent had left, and the plan's first steps wait
+    for what the parent waited for."""
+    if plan.budget_usd is None:
+        raise ValueError("a plan has no budget until it is accepted")
+    share = share_of(plan.budget_usd, plan)
     names = {sub.id: plan.task_id(sub) for sub in plan.tasks}
     return tuple(
         Task(

@@ -521,7 +521,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         if result.status is ResultStatus.FAILED or result.candidate_commit is None:
             detail = gave_up(result)
             self._reject(attempt, FailureCategory.SEMANTIC, detail)
-            if result.too_big and self._split(record, detail, False):
+            if result.too_big and self._split(record, detail):
                 return
             if result.budget_spent:
                 self._out_of_budget(record, attempt, detail)
