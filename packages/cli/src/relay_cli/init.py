@@ -225,6 +225,7 @@ def _manifest(
         "brief": BRIEF_FILE,
         "context": CONTEXT_FILE,
         **pull_text,
+        **({"carry": dict(spec.carry)} if spec.carry else {}),
         "policy": {
             "project_profile": PROJECT_PROFILE,
             "autonomy": "routine_choices",

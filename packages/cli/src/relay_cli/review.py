@@ -2,12 +2,14 @@
 
 import json
 import shlex
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from relay_cli.approval import RUN_APPROVAL_USD, over_line
 from relay_cli.bundle_read import plain, read_text, verify
 from relay_cli.gates import (
+    carry_gate,
     flags,
     gross_ceiling,
     read_carry,
@@ -35,7 +37,7 @@ from relay_domain.bundle import (
     SourceRecord,
     parse_decisions,
 )
-from relay_domain.carry import CARRY_FILE
+from relay_domain.carry import CARRY_FILE, CarryRecord
 from relay_domain.estimate import ESTIMATE_FILE, EstimateRecord
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import Escalation, RunManifest, Task, publishes_automatically
@@ -221,6 +223,44 @@ def _estimate(record: EstimateRecord | None, state: dict[str, Any]) -> dict[str,
     }
 
 
+def _spent(amount: Decimal | None) -> str | None:
+    """What an earlier run spent, or None when it spent nothing or the amount is not known."""
+    return format_usd(amount) if amount else None
+
+
+def _carry(record: CarryRecord | None, state: dict[str, Any]) -> dict[str, Any]:
+    """What the run takes over from an earlier one, what changed since, and what is new or was
+    not accepted there."""
+    spent = [item.spent_usd for item in (record.carried if record else ()) if item.spent_usd]
+    total = sum(spent, Decimal(0))
+    return {
+        **state,
+        "from_run": record.from_run if record else None,
+        "spent_usd": _spent(total),
+        "carried": [
+            {
+                "id": item.id,
+                "from_task": item.source.task_id,
+                "from_run": item.source.run_id,
+                "attempt": item.source.attempt_id,
+                "commit": item.source.commit,
+                "spent_usd": _spent(item.spent_usd),
+            }
+            for item in (record.carried if record else ())
+        ],
+        "changed": [
+            {"id": item.id, "reason": shown(item.reason)}
+            for item in (record.open if record else ())
+            if item.changed
+        ],
+        "open": [
+            {"id": item.id, "reason": shown(item.reason)}
+            for item in (record.open if record else ())
+            if not item.changed
+        ],
+    }
+
+
 def _vetting(record: VettingRecord | None, state: dict[str, Any]) -> dict[str, Any]:
     """Each requirement beside the checks that enforce it, and what the trace found wanting."""
     return {
@@ -314,7 +354,7 @@ def _where(
 
 
 def _build(
-    directory: Path, repo: Path | None, destination: dict[str, Any] | None
+    directory: Path, repo: Path | None, destination: dict[str, Any] | None, from_run: str | None
 ) -> dict[str, Any]:
     try:
         index_path = plain(directory, INDEX_FILE)
@@ -358,7 +398,16 @@ def _build(
         missing, unchecked = branch_findings(repo, branch)
     warnings = [*warnings, *unchecked]
     return _screen(
-        directory, repo, destination, index, kept, manifest, open_decisions, warnings, missing
+        directory,
+        repo,
+        destination,
+        index,
+        kept,
+        manifest,
+        open_decisions,
+        warnings,
+        missing,
+        from_run,
     )
 
 
@@ -384,6 +433,7 @@ def _screen(
     open_decisions: list[dict[str, str]],
     prepared_warnings: list[str],
     missing_branch: list[str],
+    from_run: str | None = None,
 ) -> dict[str, Any]:
     source = SourceRecord.model_validate(load_json(kept[SOURCE_FILE].decode("utf-8")))
     checks_file = manifest.acceptance.checks_manifest
@@ -417,8 +467,9 @@ def _screen(
     taken, found = read_carry(
         kept, manifest, checks_sha, any(entry.path == CARRY_FILE for entry in index.files)
     )
-    if found["reasons"]:
-        return _not_current(directory, found["reasons"])
+    refused = [*found["reasons"], *carry_gate(taken, from_run)]
+    if refused:
+        return _not_current(directory, refused)
     carried = tuple(item.id for item in taken.carried) if taken else ()
     money = _money(manifest, _estimate(likely, state), carried)
     mode = manifest.policy.publication
@@ -453,6 +504,7 @@ def _screen(
         "proof": proof,
         "vetting": _vetting(trace, trace_state),
         "tasks": tasks,
+        "carry": _carry(taken, found),
         "money": money,
         "publication": {
             "mode": mode.value,
@@ -486,19 +538,25 @@ def _screen(
             "milestones": len(manifest.milestones),
             "weak_or_unproven_tasks": sum(1 for t in tasks if t["strength"] in (*UNPROVEN, None)),
             "settle": settle,
-            "submit_flags": shlex.split(flags(gross_ceiling(manifest, carried), record))
-            + (destination or {}).get("flags", []),
+            "submit_flags": [
+                *shlex.split(flags(gross_ceiling(manifest, carried), record)),
+                *(["--from-run", taken.from_run] if taken else []),
+                *(destination or {}).get("flags", []),
+            ],
         },
         "prove_steps": [step.format(dir=directory) for step in PROVE_STEPS],
     }
 
 
 def build(
-    directory: Path, repo: Path | None = None, destination: dict[str, Any] | None = None
+    directory: Path,
+    repo: Path | None = None,
+    destination: dict[str, Any] | None = None,
+    from_run: str | None = None,
 ) -> dict[str, Any]:
     """The whole screen as JSON-ready data; `exit_code` says how the command ends."""
     try:
-        data = _build(directory, repo, destination)
+        data = _build(directory, repo, destination, from_run)
     except Exception as error:
         data = _not_current(directory, [f"review could not read this directory: {explain(error)}"])
     return {"directory": str(directory), "repo": str(repo) if repo else None} | data
