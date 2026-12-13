@@ -267,7 +267,10 @@ def test_a_cancel_wins_over_a_deadline_that_has_passed(
 
 
 def test_a_cancel_after_an_attempt_was_integrated_keeps_its_task_accepted(
-    store: LocalStore, submit_slice: Submit, monkeypatch: pytest.MonkeyPatch
+    store: LocalStore,
+    submit_slice: Submit,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     run_id, clock = submit_slice(), Ticking()
     with monkeypatch.context() as patched:
@@ -287,6 +290,8 @@ def test_a_cancel_after_an_attempt_was_integrated_keeps_its_task_accepted(
     (api,) = (task for task in store.tasks(run_id) if task.task_id == "api")
     assert api.state is TaskState.ACCEPTED
     assert api.accepted_commit == step.candidate_commit
+    assert api.bundle is None
+    assert "task api was accepted with no bundle of its commit" in capsys.readouterr().err
     assert api.lease is None or not api.lease.live(run.updated_at)
     assert store.candidate(run_id) == candidate
     summary = store.summaries([run_id])[run_id]
