@@ -101,7 +101,7 @@ RUN_TRANSITIONS: dict[RunState, frozenset[RunState]] = {
 }
 
 TASK_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
-    TaskState.PENDING: frozenset({TaskState.READY, TaskState.CANCELLED}),
+    TaskState.PENDING: frozenset({TaskState.READY, TaskState.ACCEPTED, TaskState.CANCELLED}),
     TaskState.READY: frozenset({TaskState.RUNNING, TaskState.BLOCKED, TaskState.CANCELLED}),
     TaskState.RUNNING: frozenset(
         {

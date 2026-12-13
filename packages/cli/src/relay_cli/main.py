@@ -10,6 +10,7 @@ from typing import Annotated, Any
 
 import typer
 
+from relay_cli.carry import CarryFrom
 from relay_cli.config import ENV_FILE_FLAG_META_KEY, ENV_FILE_META_KEY
 from relay_cli.control import cancel, pause, resume, status_notes, store_pause
 from relay_cli.estimate import estimate as estimate_handoff
@@ -46,7 +47,7 @@ from relay_publish.publish import GitHubCli, PublishError, refuse_option_like
 from relay_publish.publish import publish as publish_run
 from relay_publish.requested import AppConfigError, publish_as_app, publish_requested
 from relay_store import report as reports
-from relay_store.backend import Backend, file_backend, open_backend
+from relay_store.backend import Backend, file_backend, open_backend, selects_cloud
 from relay_store.errors import DamagedRecordError, IdempotencyConflictError, StoreError
 from relay_store.gitio import GitError
 from relay_store.history import spent_history
@@ -58,6 +59,15 @@ class Identity(StrEnum):
     APP = "app"
     OWNER = "owner"
 
+
+FromRunOption = Annotated[
+    str | None,
+    typer.Option(
+        "--from-run",
+        help="Run to carry passing tasks from: its accepted tasks whose fingerprint is unchanged "
+        "and whose commit applies onto this source are not run again.",
+    ),
+]
 
 app = typer.Typer(
     no_args_is_help=True, add_completion=False, help=__doc__, pretty_exceptions_show_locals=False
@@ -208,6 +218,7 @@ def init_handoff(
 
 @app.command()
 def prepare(
+    context: typer.Context,
     path: Annotated[Path, typer.Argument(help="Handoff directory holding run.yaml.")],
     repo: Annotated[Path, typer.Option(help="Checkout the handoff refers to.")] = Path(),
     include: Annotated[
@@ -227,11 +238,20 @@ def prepare(
             "Repeatable (default: $RELAY_OWNER_EMAIL, comma separated)."
         ),
     ] = None,
+    from_run: FromRunOption = None,
+    store: StoreOption = None,
 ) -> None:
     """Validate and package a handoff. Nothing leaves this machine and nothing runs.
 
     --repo must be the top of a checkout whose origin is the repository run.yaml names; a
     different checkout is refused before anything is written.
+
+    With --from-run RUN, reads that run in the file store and writes attachments/carry.json: the
+    tasks RUN accepted whose fingerprint (goal, writable paths, checks and everything they
+    depend on) is unchanged, whose commit is still stored and applies onto this source, and
+    whose dependencies are carried too. Those are accepted without running and the rest run;
+    review lists both with the reason each task that runs does. run.yaml's carry map (new task:
+    earlier task) pairs a renamed task with its earlier one.
     """
     path, repo = absolute(path), absolute(repo)
     if not (path / "run.yaml").is_file():
@@ -239,7 +259,20 @@ def prepare(
         raise typer.Exit(2)
     try:
         owners = tuple(owner_email or os.environ.get("RELAY_OWNER_EMAIL", "").split(","))
-        result = prepare_bundle(path, repo, tuple(include or ()), tuple(exclude or ()), owners)
+        carry_from = None
+        if from_run is not None:
+            require_direct_store(context, store, "prepare --from-run")
+            if selects_cloud(store):
+                typer.echo(
+                    "prepare --from-run works on the file store only; the environment selects "
+                    "the cloud, so pass --store",
+                    err=True,
+                )
+                raise typer.Exit(2)
+            carry_from = CarryFrom(from_run, _open(absolute(store) if store else None))
+        result = prepare_bundle(
+            path, repo, tuple(include or ()), tuple(exclude or ()), owners, carry_from
+        )
     except (GitError, OSError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None
@@ -414,8 +447,12 @@ def submit(
         bool,
         typer.Option(help="Submit a handoff whose scoping record says the proof did not prove it."),
     ] = False,
+    from_run: FromRunOption = None,
 ) -> None:
     """Store a prepared bundle unchanged and queue it as a run.
+
+    With --from-run RUN, refused unless the bundle carries from that run. The queue checks the
+    carried tasks against the store's records and refuses a bundle whose record does not match.
 
     Refused, before anything is stored or sent, when the gross ceiling is over the approval line
     and --approve-ceiling does not equal it, or when the scoping record is not proven and
@@ -437,6 +474,7 @@ def submit(
                     idempotency_key,
                     approve_ceiling=approve_ceiling,
                     allow_unproven=allow_unproven,
+                    from_run=from_run,
                 )
             run_id, state = found["run_id"], found["state"]
         else:
@@ -450,6 +488,7 @@ def submit(
                 idempotency_key,
                 approve_ceiling,
                 allow_unproven,
+                from_run,
             )
             run_id, state, created = result.run.run_id, result.run.state.value, result.created
     except SubmitError as error:

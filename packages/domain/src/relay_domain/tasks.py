@@ -8,7 +8,15 @@ from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
 
 from relay_domain.acceptance import CheckAdapter, CheckOutcome
 from relay_domain.base import Contract
-from relay_domain.events import Actor, Event, StaleVersionError, UtcDatetime, transition
+from relay_domain.events import (
+    Actor,
+    EntityKind,
+    Event,
+    IllegalTransitionError,
+    StaleVersionError,
+    UtcDatetime,
+    transition,
+)
 from relay_domain.identifiers import CommitId, RelativePath, RunId, Sha256, Slug, VersionedRef
 from relay_domain.leases import Lease
 from relay_domain.results import TaskResult
@@ -57,6 +65,21 @@ class KeptBundle(Contract):
     sha256: Sha256
 
 
+class CarriedFrom(Contract):
+    """Where a task accepted without running came from: the attempt of an earlier run that was
+    accepted, the commit it produced and the base that commit was built on, and the fingerprints
+    and check records that attempt was accepted under."""
+
+    run_id: RunId
+    task_id: Slug
+    attempt_id: str = Field(min_length=1)
+    commit: CommitId
+    base_commit: CommitId
+    fingerprint: Sha256
+    check_fingerprints: dict[Slug, Sha256]
+    checks: tuple[CheckRecord, ...] = ()
+
+
 class TaskRecord(Contract):
     schema_version: Literal["1.0"]
     run_id: RunId
@@ -70,16 +93,18 @@ class TaskRecord(Contract):
     lease: Lease | None = None
     accepted_commit: CommitId | None = None
     bundle: KeptBundle | None = None
+    carried: CarriedFrom | None = None
     blocker: str = ""
     rung: int = Field(default=0, ge=0)
     updated_at: UtcDatetime
 
     @model_serializer(mode="wrap")
-    def _omit_unset_bundle(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A record with no kept bundle serializes as before the field existed."""
+    def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A record with no kept bundle and no origin serializes as before those fields existed."""
         data: dict[str, Any] = handler(self)
-        if data.get("bundle") is None:
-            data.pop("bundle", None)
+        for name in ("bundle", "carried"):
+            if data.get(name) is None:
+                data.pop(name, None)
         return data
 
 
@@ -149,6 +174,13 @@ def advance[R: (RunRecord, TaskRecord, AttemptRecord)](
     """
     if record.version != stored_version:
         raise StaleVersionError(record.version, stored_version)
+    if (
+        isinstance(record, TaskRecord)
+        and record.state is TaskState.PENDING
+        and target is TaskState.ACCEPTED
+        and (record.carried is None or record.accepted_commit is None)
+    ):
+        raise IllegalTransitionError(EntityKind.TASK, record.state.value, target.value)
     task_id = None if isinstance(record, RunRecord) else record.task_id
     attempt_id = record.attempt_id if isinstance(record, AttemptRecord) else None
     event = _event(

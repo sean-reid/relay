@@ -1,5 +1,6 @@
 """What a submit needs approved first: a ceiling over the approval line, a handoff not proven."""
 
+from collections.abc import Collection
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,7 @@ from relay_cli.bundle_read import verify
 from relay_cli.options import prepare_command
 from relay_cli.text import shown
 from relay_domain.bundle import RUN_FILE, BundleIndex
+from relay_domain.carry import CARRY_FILE, CarryRecord, carry_problems, open_ceiling_usd
 from relay_domain.estimate import ESTIMATE_FILE, EstimateRecord, estimate_problems
 from relay_domain.loading import explain, load_json, load_yaml
 from relay_domain.manifest import RunManifest
@@ -20,6 +22,7 @@ from relay_domain.proof import (
     scoping_problems,
 )
 from relay_domain.vetting import VETTING_FILE, VettingRecord, vetting_problems
+from relay_store.records import MIN_PREFIX
 
 APPROVE_FLAG = "--approve-ceiling"
 UNPROVEN_FLAG = "--allow-unproven"
@@ -30,9 +33,10 @@ WHY = {
 }
 
 
-def gross_ceiling(manifest: RunManifest) -> Decimal:
-    """The most the run can cost: its total plus the escalation pool."""
-    return manifest.budget.gross_ceiling_usd
+def gross_ceiling(manifest: RunManifest, carried: Collection[str] = ()) -> Decimal:
+    """The most the run can cost: its total plus the escalation pool, less the budgets of the
+    tasks it carries, which never run."""
+    return open_ceiling_usd(manifest, set(carried))
 
 
 def read_scoping(
@@ -93,6 +97,42 @@ def read_estimate(
         except ValueError as error:
             faults = [f"{ESTIMATE_FILE}: {explain(error)}"]
     return None, {"state": "stale", "reasons": [shown(item) for item in faults]}
+
+
+def read_carry(
+    kept: dict[str, bytes], manifest: RunManifest, acceptance_sha256: str, listed: bool = False
+) -> tuple[CarryRecord | None, dict[str, Any]]:
+    """The carry record when it describes this handoff, and how the screen reports it."""
+    data = kept.get(CARRY_FILE)
+    if data is None and listed:
+        return None, {"state": "stale", "reasons": [f"{CARRY_FILE} is too large to read"]}
+    if data is None:
+        return None, {"state": "absent", "reasons": []}
+    faults = carry_problems(data, manifest, acceptance_sha256)
+    if not faults:
+        try:
+            return CarryRecord.model_validate(load_json(data.decode("utf-8"))), {
+                "state": "current",
+                "reasons": [],
+            }
+        except ValueError as error:
+            faults = [f"{CARRY_FILE}: {explain(error)}"]
+    return None, {"state": "stale", "reasons": [shown(item) for item in faults]}
+
+
+def _names(run_id: str, reference: str) -> bool:
+    """Whether `reference` is `run_id` or a prefix of it long enough to name one run."""
+    return run_id == reference or (len(reference) >= MIN_PREFIX and run_id.startswith(reference))
+
+
+def carry_gate(record: CarryRecord | None, from_run: str | None) -> list[str]:
+    """Why a submit asked to carry from `from_run` has no carry record of that run."""
+    if from_run is not None and record is not None and _names(record.from_run, from_run):
+        return []
+    if from_run is None:
+        return []
+    held = f"it carries from run {record.from_run}" if record else "it has no carry record"
+    return [f"--from-run {shown(from_run)}: {held}; run agentctl prepare --from-run again"]
 
 
 def _why(check: ScopedCheck) -> str:
@@ -159,7 +199,11 @@ def flags(ceiling: Decimal, record: ScopingRecord | None) -> str:
 
 
 def gate_problems(
-    directory: Path, index: BundleIndex, approved: str | None, allow_unproven: bool
+    directory: Path,
+    index: BundleIndex,
+    approved: str | None,
+    allow_unproven: bool,
+    from_run: str | None = None,
 ) -> list[str]:
     """Why a submit of this directory is refused, decided on the bytes the index lists.
 
@@ -183,7 +227,16 @@ def gate_problems(
             f"the scoping record does not describe this handoff: {item}"
             for item in found["reasons"]
         ]
+    carry, found = read_carry(
+        kept, manifest, digest, any(entry.path == CARRY_FILE for entry in index.files)
+    )
+    if found["state"] == "stale":
+        return [
+            f"the carry record does not describe this handoff: {item}" for item in found["reasons"]
+        ]
+    carried = [item.id for item in carry.carried] if carry else ()
     return [
-        *approval_problems(gross_ceiling(manifest), approved),
+        *carry_gate(carry, from_run),
+        *approval_problems(gross_ceiling(manifest, carried), approved),
         *proof_problems(record, allow_unproven),
     ]

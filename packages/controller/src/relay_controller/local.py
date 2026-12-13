@@ -11,7 +11,6 @@ from relay_controller.candidate_scan import CandidateScan
 from relay_controller.check_result import is_sandbox_failure
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER
-from relay_controller.combine import Combining
 from relay_controller.control import CANCEL_ATTEMPT, Wishes
 from relay_controller.crashes import crash_detail
 from relay_controller.deps_types import DependencyError, DependencyOutageError, Prepare, refused
@@ -35,6 +34,7 @@ from relay_controller.session import (
 )
 from relay_controller.stopped import DEPENDANT_CANCELLED
 from relay_controller.stopping import EXPIRING, Stopping
+from relay_controller.taking_over import TakingOver
 from relay_controller.verify import (
     Verdict,
     verify,
@@ -164,7 +164,7 @@ def _recoverable(verdict: Verdict) -> bool:
     return all(is_sandbox_failure(c.detail) for c in faults)
 
 
-class _Session(Stopping, Enduring, Combining, Questioning):
+class _Session(Stopping, Enduring, TakingOver, Questioning):
     def carry(self) -> RunRecord:
         self.require_secrecy()
         self._resume()
@@ -211,6 +211,8 @@ class _Session(Stopping, Enduring, Combining, Questioning):
     def _carry_tasks(self) -> RunRecord:
         self._warn_if_identity_changed()
         self._prepare()
+        if (ended := self._take_over()) is not None:
+            return ended
         self._reconcile()
         if self._stopped_for_deadline():
             return self._stop()
@@ -242,7 +244,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
 
     def _reconcile(self) -> None:
         """Settle attempts an interrupted controller left open."""
-        integrated = {step.attempt_id for step in self._candidate().integrated}
+        integrated = {(step.task_id, step.attempt_id) for step in self._candidate().integrated}
         for record in self._tasks().values():
             if record.state not in HELD:
                 continue
@@ -251,7 +253,7 @@ class _Session(Stopping, Enduring, Combining, Questioning):
             if last is None:
                 self._retry_infrastructure(record, "the controller stopped mid-attempt")
             elif last.state is AttemptState.ACCEPTED:
-                self._finish(record, last, last.attempt_id in integrated)
+                self._finish(record, last, (last.task_id, last.attempt_id) in integrated)
             elif last.state is AttemptState.REJECTED:
                 self._after_rejection(record, last)
             elif last.state is AttemptState.SUBMITTED and last.result and last.result.asks:

@@ -34,6 +34,7 @@ def submit(
     sleep: Callable[[float], None] = time.sleep,
     approve_ceiling: str | None = None,
     allow_unproven: bool = False,
+    from_run: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Upload exactly the files `bundle.json` lists and queue the run. Returns the run and
     whether this call created it."""
@@ -45,7 +46,7 @@ def submit(
         raise SubmitError(
             ["the idempotency key is 1 to 255 printable characters with no spaces"]
         ) from None
-    check_gates(directory, index, approve_ceiling, allow_unproven)
+    check_gates(directory, index, approve_ceiling, allow_unproven, from_run)
     try:
         found = client.json(
             "GET", "/runs/lookup", params={"key": key, "content_sha256": index.content_sha256}

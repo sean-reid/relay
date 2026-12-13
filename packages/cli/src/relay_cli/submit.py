@@ -12,6 +12,7 @@ from relay_domain.bundle import INDEX_FILE, BundleIndex
 from relay_domain.events import Actor
 from relay_domain.loading import explain
 from relay_domain.runs import IdempotencyKey
+from relay_store.carry import problems as carry_problems
 from relay_store.errors import UploadError
 from relay_store.inputs import Inputs
 from relay_store.records import Records, Submission
@@ -30,9 +31,13 @@ class GateError(SubmitError):
 
 
 def check_gates(
-    directory: Path, index: BundleIndex, approve_ceiling: str | None, allow_unproven: bool
+    directory: Path,
+    index: BundleIndex,
+    approve_ceiling: str | None,
+    allow_unproven: bool,
+    from_run: str | None = None,
 ) -> None:
-    problems = gate_problems(directory, index, approve_ceiling, allow_unproven)
+    problems = gate_problems(directory, index, approve_ceiling, allow_unproven, from_run)
     if problems:
         raise GateError(problems)
 
@@ -51,6 +56,7 @@ def submit(
     key: str | None = None,
     approve_ceiling: str | None = None,
     allow_unproven: bool = False,
+    from_run: str | None = None,
 ) -> Submission:
     """Upload exactly the files `bundle.json` lists, have the store verify them, and queue."""
     index = read_index(directory)
@@ -64,7 +70,7 @@ def submit(
     queued = records.existing(key, index.content_sha256)
     if queued is not None:
         return Submission(run=queued, created=False)
-    check_gates(directory, index, approve_ceiling, allow_unproven)
+    check_gates(directory, index, approve_ceiling, allow_unproven, from_run)
 
     problems = added_files(directory, index)
     if problems:
@@ -92,7 +98,11 @@ def submit(
         raise SubmitError(error.problems) from None
     finally:
         inputs.abandon(upload_id)
-    return records.submit(index, inputs.manifest(index.content_sha256), key, actor, now)
+    manifest = inputs.manifest(index.content_sha256)
+    faults = carry_problems(records, inputs, index, manifest)
+    if faults:
+        raise SubmitError(faults)
+    return records.submit(index, manifest, key, actor, now)
 
 
 def read_index(directory: Path) -> BundleIndex:

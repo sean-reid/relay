@@ -4,6 +4,9 @@ A group is reused only if every one of its checks has a PASSED record, from one 
 same run that was accepted and whose candidate the run branch integrated, and each of those
 records holds the digest the group would have now and the fingerprint its check has now. An
 absent digest or fingerprint matches nothing.
+
+A task carried from an earlier run stands in for such an attempt: its commit is the one the run
+branch integrated, and the records are the ones its attempt was accepted with.
 """
 
 from collections import Counter
@@ -13,7 +16,7 @@ from dataclasses import dataclass
 from relay_controller.check_result import Executed
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.states import AttemptState
-from relay_domain.tasks import REUSED_FROM, AttemptRecord, CandidateRecord, CheckRecord
+from relay_domain.tasks import REUSED_FROM, AttemptRecord, CandidateRecord, CarriedFrom, CheckRecord
 
 
 @dataclass(frozen=True)
@@ -29,6 +32,7 @@ def earlier_passes(
     candidate: CandidateRecord,
     run_id: str,
     revision: str,
+    carried: Mapping[str, CarriedFrom] | None = None,
 ) -> dict[str, Earlier]:
     """The accepted attempt of each task the run branch integrated once, with its checks as they
     ran on the candidate commit that was merged."""
@@ -36,6 +40,15 @@ def earlier_passes(
     found: dict[str, Earlier] = {}
     for step in candidate.integrated:
         if integrated[step.task_id] != 1:
+            continue
+        origin = (carried or {}).get(step.task_id)
+        if origin is not None:
+            records = [item for item in origin.checks if item.commit == step.candidate_commit]
+            ids = [item.check_id for item in records]
+            if step.candidate_commit == origin.commit and len(set(ids)) == len(ids):
+                found[step.task_id] = Earlier(
+                    f"{origin.attempt_id} of run {origin.run_id}", {i.check_id: i for i in records}
+                )
             continue
         for attempt in attempts(step.task_id):
             ours = (

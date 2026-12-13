@@ -1,0 +1,341 @@
+"""Deciding which tasks of an earlier run a new run takes over, and checking that decision again."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.bundle import BundleFile, BundleIndex
+from relay_domain.carry import CARRY_FILE, CarriedTask, CarryRecord, OpenTask, carry_problems
+from relay_domain.fingerprint import check_fingerprints, task_fingerprints
+from relay_domain.hashing import manifest_hash
+from relay_domain.loading import load_json
+from relay_domain.manifest import RunManifest, Task
+from relay_domain.states import AttemptState, TaskState
+from relay_domain.tasks import CarriedFrom, TaskRecord
+from relay_store.bundles import Bundles
+from relay_store.carry_screen import Candidate, screen
+from relay_store.errors import DamagedRecordError, StoreError, UnknownRunError
+from relay_store.evidence import EvidenceStore
+from relay_store.history import run_rows
+from relay_store.inputs import Inputs
+from relay_store.records import Records
+
+
+@dataclass(frozen=True)
+class Handoff:
+    """A run's inputs as the fingerprints read them."""
+
+    manifest: RunManifest
+    acceptance: AcceptanceManifest
+    files: tuple[BundleFile, ...]
+
+    def tasks(self) -> dict[str, str]:
+        return task_fingerprints(self.manifest, self.acceptance, self.files)
+
+    def checks(self) -> dict[str, str]:
+        return check_fingerprints(self.acceptance, self.files)
+
+
+def read_inputs(inputs: Inputs, revision: str) -> Handoff:
+    manifest = inputs.manifest(revision)
+    index = inputs.index(revision)
+    checks = inputs.input_file(revision, manifest.acceptance.checks_manifest)
+    acceptance = AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8")))
+    return Handoff(manifest, acceptance, index.files)
+
+
+def in_order(manifest: RunManifest) -> list[Task]:
+    """The tasks with each after the ones it depends on."""
+    done: list[Task] = []
+    seen: set[str] = set()
+    tasks = list(manifest.tasks)
+    while tasks:
+        ready = [task for task in tasks if set(task.depends_on) <= seen]
+        done += ready
+        seen |= {task.id for task in ready}
+        tasks = [task for task in tasks if task.id not in seen]
+    return done
+
+
+class CarryRefusedError(StoreError):
+    """The earlier run cannot be carried from at all."""
+
+
+def _paired(manifest: RunManifest, task_id: str) -> str | None:
+    """The earlier task `task_id` takes over from: the one the carry map names, else the task of
+    the same id unless the map gives that id to another task."""
+    if task_id in manifest.carry:
+        return manifest.carry[task_id]
+    return None if task_id in manifest.carry.values() else task_id
+
+
+def _refusals(earlier: Handoff, manifest: RunManifest, from_run: str) -> list[str]:
+    """Why no task can be carried from `earlier`: another repository, or a carry map whose new
+    name is another task of the earlier run."""
+    found = []
+    if earlier.manifest.source.repository != manifest.source.repository:
+        found.append(
+            f"run {from_run} is of {earlier.manifest.source.repository}, "
+            f"not {manifest.source.repository}"
+        )
+    kept = {task.id for task in earlier.manifest.tasks} - set(manifest.carry.values())
+    found += [
+        f"carry maps {old} to {new}, which run {from_run} has as another task"
+        for new, old in manifest.carry.items()
+        if new in kept
+    ]
+    return found
+
+
+def _renamed(handoff: Handoff, names: Mapping[str, str]) -> Handoff:
+    """The handoff with each task called by the name the new run gives it."""
+    tasks = tuple(
+        task.model_copy(
+            update={
+                "id": names.get(task.id, task.id),
+                "depends_on": tuple(names.get(each, each) for each in task.depends_on),
+            }
+        )
+        for task in handoff.manifest.tasks
+    )
+    return Handoff(
+        handoff.manifest.model_copy(update={"tasks": tasks}), handoff.acceptance, handoff.files
+    )
+
+
+def _bare(origin: CarriedFrom) -> CarriedFrom:
+    return origin.model_copy(update={"fingerprint": "0" * 64, "check_fingerprints": {}})
+
+
+def _origin(records: Records, run_id: str, record: TaskRecord) -> CarriedFrom | None:
+    """Where the accepted task `record` of `run_id` came from, with the fingerprints left empty,
+    or None when its records do not show an accepted attempt that produced its commit."""
+    if record.carried is not None:
+        return _bare(record.carried)
+    candidate = records.candidate(run_id)
+    steps = [
+        item
+        for item in (candidate.integrated if candidate else ())
+        if item.task_id == record.task_id
+    ]
+    if len(steps) != 1 or steps[0].candidate_commit != record.accepted_commit:
+        return None
+    for attempt in records.attempts(run_id, record.task_id):
+        if attempt.attempt_id == steps[0].attempt_id and attempt.state is AttemptState.ACCEPTED:
+            checks = tuple(
+                item for item in attempt.checks if item.commit == steps[0].candidate_commit
+            )
+            return CarriedFrom(
+                run_id=run_id,
+                task_id=record.task_id,
+                attempt_id=attempt.attempt_id,
+                commit=steps[0].candidate_commit,
+                base_commit=attempt.base_commit,
+                fingerprint="0" * 64,
+                check_fingerprints={},
+                checks=checks,
+            )
+    return None
+
+
+def _differs(
+    old: Task, new: Task, old_checks: Mapping[str, str], new_checks: Mapping[str, str]
+) -> str | None:
+    """The first part of the task that is not what the earlier run was accepted under, or None when
+    only what it depends on changed."""
+    for name, same in (
+        ("kind", old.kind == new.kind),
+        ("goal", old.goal == new.goal),
+        ("writable paths", sorted(old.writable_paths) == sorted(new.writable_paths)),
+        ("trusted target", old.trusted_target == new.trusted_target),
+    ):
+        if not same:
+            return f"its {name} changed"
+    for check_id in dict.fromkeys((*old.acceptance_checks, *new.acceptance_checks)):
+        if old_checks.get(check_id) != new_checks.get(check_id):
+            return f"check {check_id} changed"
+    return None
+
+
+@dataclass(frozen=True)
+class Source:
+    """The new run's handoff and where its source can be read."""
+
+    handoff: Handoff
+    commit: str
+    bundle: Path
+    acceptance_sha256: str
+
+
+def resolve(
+    records: Records,
+    inputs: Inputs,
+    bundles: Bundles,
+    evidence: EvidenceStore,
+    from_run: str,
+    source: Source,
+) -> CarryRecord:
+    """The tasks of `from_run` the new run takes over, and each other task with its reason.
+
+    A task is carried when `from_run` has it accepted with a kept bundle, its fingerprint is the
+    one the new run gives it, every task it depends on is carried, and its commit applies onto the
+    new source. A task is paired with the earlier one of the same id, or the one the manifest's
+    carry map names.
+    """
+    run = records.run(from_run)
+    earlier = read_inputs(inputs, run.input_revision)
+    new = source.handoff
+    if blocked := _refusals(earlier, new.manifest, from_run):
+        raise CarryRefusedError("; ".join(blocked))
+    names = {old: found for found, old in new.manifest.carry.items()}
+    old_tasks = {task.id: task for task in earlier.manifest.tasks}
+    old_prints = _renamed(earlier, names).tasks()
+    old_checks, new_prints, new_checks = earlier.checks(), new.tasks(), new.checks()
+    held = {record.task_id: record for record in records.tasks(from_run)}
+    open_: dict[str, OpenTask] = {}
+    found: dict[str, tuple[TaskRecord, CarriedFrom]] = {}
+    for task in in_order(new.manifest):
+        old_id = _paired(new.manifest, task.id)
+        old, record = old_tasks.get(old_id or ""), held.get(old_id or "")
+        away = next((name for name in task.depends_on if name in open_), None)
+        reason, changed = f"run {from_run} has no task {old_id}", False
+        if old_id is None:
+            reason = f"the carry map gives task {task.id} of run {from_run} to another task"
+        if old is not None and record is not None:
+            reason, changed = f"it was {record.state.value} in run {from_run}", False
+            if record.state is TaskState.ACCEPTED:
+                changed = True
+                if record.bundle is None or record.accepted_commit is None:
+                    reason = "no bundle of its commit was kept"
+                elif old_prints[task.id] != new_prints[task.id]:
+                    reason = _differs(old, task, old_checks, new_checks) or (
+                        f"its dependency {away} reopens" if away else "an upstream task changed"
+                    )
+                elif away is not None:
+                    reason = f"its dependency {away} reopens"
+                elif (origin := _origin(records, from_run, record)) is None:
+                    reason = "no accepted attempt produced its commit"
+                else:
+                    found[task.id] = (record, origin)
+                    continue
+        open_[task.id] = OpenTask(id=task.id, reason=reason, changed=changed)
+    candidates = [
+        Candidate(
+            task_id,
+            from_run,
+            record.bundle,
+            origin.commit,
+            origin.base_commit,
+            tuple(name for name in new.manifest.task(task_id).depends_on if name in found),
+        )
+        for task_id, (record, origin) in found.items()
+        if record.bundle is not None
+    ]
+    refused = screen(source.bundle, source.commit, candidates, bundles, new.acceptance.checks)
+    for task_id, reason in refused.items():
+        open_[task_id] = OpenTask(id=task_id, reason=reason, changed=True)
+    spent = {
+        row.task_id: row.spent_usd for row in run_rows(records, inputs, evidence, from_run) or ()
+    }
+    carried = []
+    for task in new.manifest.tasks:
+        if task.id in found and task.id not in refused:
+            record, origin = found[task.id]
+            assert record.bundle is not None
+            old_id = _paired(new.manifest, task.id) or task.id
+            carried.append(
+                CarriedTask(
+                    id=task.id,
+                    source=_stamped(origin, task, new_prints, new_checks),
+                    bundle=record.bundle,
+                    spent_usd=spent.get(old_id),
+                )
+            )
+    return CarryRecord(
+        schema_version="1.0",
+        from_run=from_run,
+        commit=source.commit,
+        acceptance_sha256=source.acceptance_sha256,
+        manifest_sha256=manifest_hash(new.manifest),
+        carried=tuple(carried),
+        open=tuple(open_[task.id] for task in new.manifest.tasks if task.id in open_),
+    )
+
+
+def _stamped(
+    origin: CarriedFrom, task: Task, prints: Mapping[str, str], checks: Mapping[str, str]
+) -> CarriedFrom:
+    """`origin` with the fingerprints the new run gives the task and its checks."""
+    return origin.model_copy(
+        update={
+            "fingerprint": prints[task.id],
+            "check_fingerprints": {name: checks[name] for name in task.acceptance_checks},
+        }
+    )
+
+
+def problems(
+    records: Records, inputs: Inputs, index: BundleIndex, manifest: RunManifest
+) -> list[str]:
+    """What is wrong with the carry record the bundle holds when read against the store, as
+    problems for the owner. A bundle that holds none has none."""
+    entry = next((item for item in index.files if item.path == CARRY_FILE), None)
+    if entry is None:
+        return []
+    data = inputs.input_file(index.content_sha256, CARRY_FILE).read_bytes()
+    checks = manifest.acceptance.checks_manifest
+    found = carry_problems(data, manifest, next(f.sha256 for f in index.files if f.path == checks))
+    if found:
+        return found
+    try:
+        return _unbacked(records, inputs, index, manifest, data)
+    except UnknownRunError as error:
+        return [f"{CARRY_FILE}: {error}"]
+    except (ValueError, KeyError, DamagedRecordError) as error:
+        return [f"{CARRY_FILE}: the records it names cannot be read: {type(error).__name__}"]
+
+
+def _unbacked(
+    records: Records, inputs: Inputs, index: BundleIndex, manifest: RunManifest, data: bytes
+) -> list[str]:
+    """What the store's records do not back in the carry record `data`. A store that cannot
+    answer raises, and the caller tries again."""
+    record = CarryRecord.model_validate(load_json(data.decode("utf-8")))
+    run = records.run(record.from_run)
+    earlier = read_inputs(inputs, run.input_revision)
+    if refused := _refusals(earlier, manifest, record.from_run):
+        return [f"{CARRY_FILE}: {item}" for item in refused]
+    held = {item.task_id: item for item in records.tasks(record.from_run)}
+    new = read_inputs(inputs, index.content_sha256)
+    names = {old: each for each, old in manifest.carry.items()}
+    old_prints = _renamed(earlier, names).tasks()
+    new_prints, new_checks = new.tasks(), new.checks()
+    carried = {item.id for item in record.carried}
+    out = []
+    for item in record.carried:
+        task = manifest.task(item.id)
+        paired = _paired(manifest, item.id)
+        old = held.get(paired or "")
+        origin = None if old is None else _origin(records, record.from_run, old)
+        said = _bare(item.source)
+        wanted = {name: new_checks[name] for name in task.acceptance_checks}
+        if (
+            old is None
+            or old.state is not TaskState.ACCEPTED
+            or old.bundle != item.bundle
+            or old.accepted_commit != item.source.commit
+            or origin is None
+            or origin != said
+        ):
+            out.append(
+                f"{CARRY_FILE}: task {item.id} is not accepted in run {record.from_run} as it says"
+            )
+        elif not (
+            item.source.fingerprint == new_prints[item.id] == old_prints.get(item.id)
+            and item.source.check_fingerprints == wanted
+        ):
+            out.append(f"{CARRY_FILE}: task {item.id} does not have the fingerprint it says")
+        elif not set(task.depends_on) <= carried:
+            out.append(f"{CARRY_FILE}: task {item.id} is carried without a dependency")
+    return out

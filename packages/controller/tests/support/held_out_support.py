@@ -7,6 +7,7 @@ from typing import Any
 
 from slice_support import T0
 
+from relay_cli.carry import CarryFrom
 from relay_cli.prepare import prepare
 from relay_cli.submit import submit
 from relay_controller.scripted import ScriptedWorker, load_script
@@ -28,6 +29,8 @@ def submit_held_out(
     store: LocalStore,
     acceptance: Callable[[dict[str, Any]], None] | None = None,
     at: datetime = T0,
+    carry_from: CarryFrom | None = None,
+    held: Callable[[Path], None] | None = None,
 ) -> str:
     """Prepare and submit the held-out handoff from a real checkout, optionally altered."""
     directory = repo.root / ".relay" / "handoffs" / "held"
@@ -37,11 +40,13 @@ def submit_held_out(
         checks = json.loads(path.read_text())
         acceptance(checks)
         path.write_text(json.dumps(checks))
+    if held is not None:
+        held(directory)
     (directory / "brief.md").write_text("# Goal\n\nDescribe reach in the API notes.\n")
     (directory / "context.json").write_text('{"schema_version": "1.0", "tasks": {}}')
     decision = {"id": "wording", "summary": "Call it reach.", "status": "decided"}
     (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
-    prepared = prepare(directory, repo.root)
+    prepared = prepare(directory, repo.root, carry_from=carry_from)
     assert prepared.ready, prepared.problems
     run_id = submit(directory, store, store, OWNER, at).run.run_id
     shutil.rmtree(directory)

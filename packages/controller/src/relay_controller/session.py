@@ -304,14 +304,19 @@ class Session:
         return None if head is None else Merged(head, onto)
 
     def _integrate(self, attempt: AttemptRecord, candidate: str, merged: Merged) -> None:
+        self._integrate_step(attempt.task_id, attempt.attempt_id, candidate, merged)
+
+    def _integrate_step(
+        self, task_id: str, attempt_id: str, candidate: str, merged: Merged
+    ) -> None:
         current = self._candidate()
         if current.head != merged.onto:
             raise ControllerError(
                 f"the run branch moved from {merged.onto} to {current.head} during a merge"
             )
         step = Integration(
-            task_id=attempt.task_id,
-            attempt_id=attempt.attempt_id,
+            task_id=task_id,
+            attempt_id=attempt_id,
             candidate_commit=candidate,
             head=merged.head,
         )

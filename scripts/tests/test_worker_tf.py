@@ -329,6 +329,7 @@ def test_the_instance_role_has_exactly_these_grants() -> None:
         "ReadInputs": {"s3:GetObject"},
         "ReadWriteRunEvidence": {"s3:GetObject", "s3:PutObject"},
         "WriteRunBundles": {"s3:PutObject"},
+        "ReadRunBundles": {"s3:GetObject"},
         "ProbeConditionalWrites": {"s3:PutObject", "s3:DeleteObject"},
         "SessionManagerAgent": SESSION_MANAGER,
         "InvokeGitHubTokenFunction": {"lambda:InvokeFunction"},
@@ -343,6 +344,7 @@ def test_the_instance_role_has_exactly_these_grants() -> None:
         "ReadInputs": {"s3:GetObject"},
         "ReadWriteRunEvidence": {"s3:GetObject", "s3:PutObject"},
         "WriteRunBundles": {"s3:PutObject"},
+        "ReadRunBundles": {"s3:GetObject"},
         "ProbeConditionalWrites": {"s3:PutObject", "s3:DeleteObject"},
     }
     parts = statements(policy)
@@ -400,6 +402,9 @@ def test_both_buckets_are_listable_without_a_condition_so_a_missing_key_answers_
     assert resources(parts["WriteRunBundles"]) == (
         '["${aws_s3_bucket.data["evidence"].arn}/bundles/*"]'
     )
+    assert resources(parts["ReadRunBundles"]) == (
+        '["${aws_s3_bucket.data["evidence"].arn}/bundles/*"]'
+    )
     assert resources(parts["ProbeConditionalWrites"]) == (
         '["${aws_s3_bucket.data["evidence"].arn}/probe/*"]'
     )
@@ -413,11 +418,16 @@ def test_commit_bundles_expire_sixty_days_after_they_are_written() -> None:
     assert re.search(r"expiration \{\s+days = 60\s+\}", rule)
 
 
-def test_the_controller_role_writes_bundles_and_nothing_else_under_them() -> None:
+def test_the_controller_role_writes_and_reads_bundles_and_nothing_else_under_them() -> None:
     parts = statements(block("data", POLICY, "controller", ALL))
-    assert grants(block("data", POLICY, "controller", ALL))["WriteRunBundles"] == {"s3:PutObject"}
-    assert resources(parts["WriteRunBundles"]) == (
-        '["${aws_s3_bucket.data["evidence"].arn}/bundles/*"]'
+    found = grants(block("data", POLICY, "controller", ALL))
+    assert found["WriteRunBundles"] == {"s3:PutObject"}
+    assert found["ReadRunBundles"] == {"s3:GetObject"}
+    for sid in ("WriteRunBundles", "ReadRunBundles"):
+        assert resources(parts[sid]) == '["${aws_s3_bucket.data["evidence"].arn}/bundles/*"]'
+    assert not any(
+        "bundles" in resources(part) and sid not in ("WriteRunBundles", "ReadRunBundles")
+        for sid, part in parts.items()
     )
 
 
