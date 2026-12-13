@@ -19,9 +19,8 @@ from typer.testing import CliRunner, Result
 from api_server import access_token, call
 from relay_cli.main import app
 from relay_domain.states import AttemptState, RunState
-from relay_store.backend import Backend
+from relay_store.backend import Backend, file_backend
 from relay_store.bundles import FileBundles
-from relay_store.local import LocalStore
 from repo_fixture import Repo
 
 WRONG = "nothing to see here\n"
@@ -44,6 +43,10 @@ class Opening:
         return CliRunner().invoke(app, ["attempt", "open", *words, *flags])
 
     @property
+    def through_api(self) -> bool:
+        return self.via != "store"
+
+    @property
     def commit(self) -> str:
         first = self.backend.records.attempts(self.run_id, "api")[0]
         assert first.result is not None
@@ -58,30 +61,32 @@ def git(directory: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
-@pytest.fixture(params=["store", "api"])
+@pytest.fixture(params=["store", "api", "cloud-api"])
 def opening(
     request: pytest.FixtureRequest,
-    backend: Backend,
     repo: Repo,
     clock: Clock,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[Opening]:
-    via: str = request.param
-    if via == "store" and not isinstance(backend.records, LocalStore):
-        pytest.skip("the file store is read directly only when it is the store")
+    """The file store read directly, the file store through the API, and the cloud store
+    through the API."""
+    cloud: bool = request.param == "cloud-api"
+    backend: Backend = (
+        request.getfixturevalue("cloud") if cloud else file_backend(tmp_path / "store")
+    )
     run_id = submit_slice_to(repo, backend.records, backend.inputs)
     script = altered(api=(write("src/api.txt", WRONG), write("src/api.txt", RIGHT)))
     work(backend, run_id, clock, scripted(script))
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     with ExitStack() as stack:
         args = ["--store", str(backend.scratch.root)]
-        if via == "api":
+        if request.param != "store":
             idp = stack.enter_context(FakeIdp())
             url = stack.enter_context(api_over(backend, idp))
             configure(monkeypatch, idp, url, tmp_path / "auth", access_token(idp))
             args = []
-        yield Opening(backend, repo, run_id, tmp_path / "opened", via, args)
+        yield Opening(backend, repo, run_id, tmp_path / "opened", request.param, args)
 
 
 def test_the_commit_that_failed_is_checked_out_on_top_of_its_base(opening: Opening) -> None:
@@ -111,8 +116,8 @@ def test_the_record_names_the_failed_check_its_command_and_its_image(opening: Op
     assert "docker run --rm --network none" in record
     assert f"agentctl attempt open {opening.run_id} api 1 --run-check api-has-reach" in record
     logged = (opening.directory / ".relay-attempt" / "logs" / "api-has-reach.log").exists()
-    assert logged == (opening.via == "store")
-    assert ("not kept" in record) == (opening.via == "api")
+    assert logged == (not opening.through_api)
+    assert ("not kept" in record) == opening.through_api
     assert git(opening.directory, "status", "--porcelain") == ""
 
 
@@ -166,7 +171,6 @@ def test_nothing_is_left_when_the_repository_lacks_the_source_commit(
     [
         (["api", "9"], 2, "no attempt 9"),
         (["nope", "1"], 2, "no task nope"),
-        (["Not A Task"], 2, "is not a task id"),
     ],
 )
 def test_an_attempt_that_is_not_there_is_refused_plainly(
@@ -174,7 +178,14 @@ def test_an_attempt_that_is_not_there_is_refused_plainly(
 ) -> None:
     done = opening.invoke(opening.run_id, *words, into=opening.directory)
     assert done.exit_code == code
-    assert said in done.output or opening.via == "api"
+    assert (said if not opening.through_api else "no such task or attempt") in done.output
+    assert not opening.directory.exists()
+
+
+def test_a_task_id_that_is_not_one_is_refused_before_anything_is_read(opening: Opening) -> None:
+    done = opening.invoke(opening.run_id, "Not A Task", into=opening.directory)
+    assert done.exit_code == 2
+    assert "is not a task id" in done.output
     assert not opening.directory.exists()
 
 
@@ -191,7 +202,7 @@ def test_an_attempt_whose_bundle_is_gone_says_so_and_leaves_nothing(opening: Ope
         )
     done = opening.invoke(opening.run_id, "api", "1", into=opening.directory)
     assert done.exit_code != 0
-    assert "no longer stored" in done.output or opening.via == "api"
+    assert "no longer stored" in done.output
     assert not opening.directory.exists()
 
 
