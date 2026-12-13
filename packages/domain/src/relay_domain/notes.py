@@ -106,7 +106,7 @@ def check_text(text: str, kind: NoteKind) -> str:
         raise NoteRefusedError(
             "note_too_long", f"A note is at most {MAX_TEXT} characters; this one is {len(cleaned)}."
         )
-    if "\n" in cleaned or "\x00" in cleaned:
+    if len(cleaned.splitlines()) != 1 or not cleaned.isprintable():
         raise NoteRefusedError("note_not_one_line", "A note is one line of text.")
     found = credential_start(cleaned)
     if found is not None:

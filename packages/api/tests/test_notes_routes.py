@@ -74,7 +74,12 @@ def test_a_repository_with_no_notes_reads_empty_with_the_limits(
 ) -> None:
     body = send(served, idp, "GET").json()
     assert (body["repository"], body["version"], body["notes"]) == (REPO, 0, [])
-    assert body["limits"] == {"max_active": 50, "max_brief_chars": 2000, "max_text": 300}
+    assert body["limits"] == {
+        "max_active": 50,
+        "max_brief_chars": 2000,
+        "max_text": 300,
+        "max_stored": 200,
+    }
     assert body["brief_chars"] == 0
 
 
@@ -213,3 +218,42 @@ def test_a_damaged_record_is_reported_and_left_alone(served: Served, idp: FakeId
     served.damage()
     assert code(send(served, idp, "GET"), 409) == "damaged_notes"
     assert code(send(served, idp, "POST", json={"text": "two"}), 409) == "damaged_notes"
+
+
+def test_an_edit_that_adds_a_credential_is_refused_and_the_note_stays(
+    served: Served, idp: FakeIdp
+) -> None:
+    note = send(served, idp, "POST", json={"text": "one"}).json()["note"]
+    edit = {"text": "use ghp_abcdefghijklmnopqrstuvwxyz0123456789"}
+    refused = send(served, idp, "PUT", f"{PATH}/{note['id']}", json=edit)
+    assert code(refused, 422) == "note_has_credential"
+    assert served.notes.read(REPO).notes[0].text == "one"
+
+
+def test_accepting_a_note_at_the_cap_is_refused_and_it_stays_proposed(
+    served: Served, idp: FakeIdp
+) -> None:
+    for number in range(MAX_ACTIVE):
+        send(served, idp, "POST", json={"text": f"note {number}"})
+    waiting = served.notes.change(
+        REPO,
+        lambda held: rules.add(
+            held,
+            "waiting",
+            NoteKind.INFORM,
+            NoteStatus.PROPOSED,
+            NoteOrigin(kind=OriginKind.PROVE),
+            datetime.now(UTC),
+        ),
+    )[1]
+    refused = send(served, idp, "POST", f"{PATH}/{waiting.id}/accept")
+    assert code(refused, 409) == "too_many_active"
+    assert served.notes.read(REPO).notes[-1].status is NoteStatus.PROPOSED
+
+
+def test_a_repository_in_another_case_is_the_same_record(served: Served, idp: FakeIdp) -> None:
+    assert (
+        send(served, idp, "POST", "/repos/Octo-Org/Example/notes", json={"text": "one"}).status_code
+        == 201
+    )
+    assert [n["text"] for n in send(served, idp, "GET").json()["notes"]] == ["one"]

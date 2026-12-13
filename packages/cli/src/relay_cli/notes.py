@@ -26,6 +26,7 @@ from relay_store.local import default_root
 from relay_store.notes import NoteRecords
 
 _REPOSITORY = TypeAdapter(Repository)
+RECORD_FIELDS = ("schema_version", "repository", "version", "notes")
 ACTIONS = ("list", "add", "edit", "accept", "drop")
 REFUSED_STATUSES = (404, 409, 422)
 READ_SECONDS = 10
@@ -73,8 +74,12 @@ def _usage(action: str) -> typer.Exit:
 def _parsed(data: object) -> RepoNotes:
     if not isinstance(data, dict):
         raise RemoteError(200, "bad_reply", "the API answered with something other than a record")
-    fields = {key: data[key] for key in ("schema_version", "repository", "version", "notes")}
-    return RepoNotes.model_validate(fields)
+    try:
+        return RepoNotes.model_validate({key: data[key] for key in RECORD_FIELDS})
+    except (KeyError, ValidationError):
+        raise RemoteError(
+            200, "bad_reply", "the API answered with a record that is not notes"
+        ) from None
 
 
 def _remote(

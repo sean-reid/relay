@@ -96,6 +96,8 @@ def test_a_note_that_is_empty_long_or_several_lines_is_refused() -> None:
         ("   ", "empty_note"),
         ("x" * (rules.MAX_TEXT + 1), "note_too_long"),
         ("one\ntwo", "note_not_one_line"),
+        ("one\rtwo", "note_not_one_line"),
+        ("one\u2028two", "note_not_one_line"),
     ):
         with pytest.raises(NoteRefusedError) as error:
             put(held, text)
@@ -175,3 +177,19 @@ def test_an_edit_that_would_pass_the_brief_cap_is_refused_and_shortening_is_not(
         rules.edit(held, last.id, "y" * 300, NOW)
     assert refusal(error) == "brief_too_long"
     assert rules.edit(held, last.id, "shorter", NOW)[1].text == "shorter"
+
+
+def test_an_edit_that_adds_a_credential_is_refused() -> None:
+    held = put(rules.empty("octo-org/example"), "one")
+    with pytest.raises(NoteRefusedError) as error:
+        rules.edit(held, held.notes[0].id, "ghp_abcdefghijklmnopqrstuvwxyz0123456789", NOW)
+    assert refusal(error) == "note_has_credential"
+
+
+def test_a_repository_holds_at_most_two_hundred_notes_proposed_ones_included() -> None:
+    held = rules.empty("octo-org/example")
+    for number in range(rules.MAX_STORED):
+        held = put(held, f"p{number}", status=NoteStatus.PROPOSED, origin=FROM_RUN)
+    with pytest.raises(NoteRefusedError) as error:
+        put(held, "one more", status=NoteStatus.PROPOSED, origin=FROM_RUN)
+    assert refusal(error) == "too_many_notes"

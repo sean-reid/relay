@@ -50,6 +50,7 @@ def _view(held: RepoNotes) -> dict[str, Any]:
             "max_active": rules.MAX_ACTIVE,
             "max_brief_chars": rules.MAX_BRIEF_CHARS,
             "max_text": rules.MAX_TEXT,
+            "max_stored": rules.MAX_STORED,
         },
         "brief_chars": len(rules.brief_text(held.notes)),
     }
@@ -68,7 +69,7 @@ def _change(stores: Stores, repository: str, edit: Any, status: int) -> JSONResp
 
 
 @router.get("/repos/{owner}/{name}/notes")
-def read(owner: str, name: str, stores: Stores) -> dict[str, Any]:
+def read(owner: str, name: str, stores: Stores, caller: Owner) -> dict[str, Any]:
     return _view(stores.notes.read(_name(owner, name)))
 
 
@@ -92,7 +93,9 @@ def add(owner: str, name: str, body: NewNote, stores: Stores, caller: Owner) -> 
 
 
 @router.put("/repos/{owner}/{name}/notes/{note_id}")
-def edit(owner: str, name: str, note_id: str, body: EditedNote, stores: Stores) -> JSONResponse:
+def edit(
+    owner: str, name: str, note_id: str, body: EditedNote, stores: Stores, caller: Owner
+) -> JSONResponse:
     return _change(
         stores,
         _name(owner, name),
@@ -113,5 +116,5 @@ def accept(owner: str, name: str, note_id: str, stores: Stores, caller: Owner) -
 
 
 @router.delete("/repos/{owner}/{name}/notes/{note_id}")
-def drop(owner: str, name: str, note_id: str, stores: Stores) -> JSONResponse:
+def drop(owner: str, name: str, note_id: str, stores: Stores, caller: Owner) -> JSONResponse:
     return _change(stores, _name(owner, name), lambda held: rules.drop(held, note_id), 200)
