@@ -29,6 +29,7 @@ from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
 from relay_store import (
     dynamo_advice,
+    dynamo_asks,
     dynamo_listing,
     dynamo_questions,
     dynamo_requests,
@@ -365,6 +366,12 @@ class DynamoRecords:
 
     def advice(self, run_id: str) -> AdviceRecord | None:
         return dynamo_advice.get(self, run_id)
+
+    def take_ask(self, owner: str, day: str, limit: int) -> int | None:
+        return dynamo_asks.take(self, owner, day, limit)
+
+    def add_ask_cost(self, owner: str, day: str, cost_nanos: int) -> None:
+        dynamo_asks.add_cost(self, owner, day, cost_nanos)
 
     def save_summary(self, summary: RunSummary) -> None:
         dynamo_summary.save(self.client, self.table_name, summary, self._deadline())
