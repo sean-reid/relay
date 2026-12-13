@@ -1,9 +1,5 @@
-"""The gross ceiling above which a run needs its owner's approval, and the one comparison."""
+"""The gross ceiling above which a run needs its owner's approval."""
 
-from decimal import Decimal
+from relay_domain.approval import RUN_APPROVAL_USD, over_line
 
-RUN_APPROVAL_USD = Decimal("25")
-
-
-def over_line(ceiling: Decimal) -> bool:
-    return ceiling > RUN_APPROVAL_USD
+__all__ = ["RUN_APPROVAL_USD", "over_line"]

@@ -211,8 +211,8 @@ class _Session(Stopping, Enduring, TakingOver, Questioning):
     def _carry_tasks(self) -> RunRecord:
         self._warn_if_identity_changed()
         self._prepare()
-        if (refused := self._take_over()) is not None:
-            return self._move_run(RunState.FAILED, refused)
+        if (ended := self._take_over()) is not None:
+            return ended
         self._reconcile()
         if self._stopped_for_deadline():
             return self._stop()
@@ -244,7 +244,7 @@ class _Session(Stopping, Enduring, TakingOver, Questioning):
 
     def _reconcile(self) -> None:
         """Settle attempts an interrupted controller left open."""
-        integrated = {step.attempt_id for step in self._candidate().integrated}
+        integrated = {(step.task_id, step.attempt_id) for step in self._candidate().integrated}
         for record in self._tasks().values():
             if record.state not in HELD:
                 continue
@@ -253,7 +253,7 @@ class _Session(Stopping, Enduring, TakingOver, Questioning):
             if last is None:
                 self._retry_infrastructure(record, "the controller stopped mid-attempt")
             elif last.state is AttemptState.ACCEPTED:
-                self._finish(record, last, last.attempt_id in integrated)
+                self._finish(record, last, (last.task_id, last.attempt_id) in integrated)
             elif last.state is AttemptState.REJECTED:
                 self._after_rejection(record, last)
             elif last.state is AttemptState.SUBMITTED and last.result and last.result.asks:
