@@ -47,7 +47,7 @@ describe("taskEstimateText", () => {
 describe("sourceText", () => {
   it("names the model and the day, and says the chances are not measured", () => {
     expect(sourceText(ESTIMATE)).toBe(
-      "Chances of passing are estimates from jev-1.14.0 (wording version 1), asked 2026-12-12. They are not measured.",
+      "Chances of passing are estimates from jev-1.14.0, asked 2026-12-12. They are not measured.",
     );
   });
 

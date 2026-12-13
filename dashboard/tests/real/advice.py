@@ -8,7 +8,7 @@ from seed import Seeder
 
 from relay_cli.estimate import Ask, estimate
 from relay_cli.prepare import prepare
-from relay_domain.advice import NoAdvice, PassChanceReply, TierEstimate
+from relay_domain.advice import AdviceUsage, NoAdvice, PassChanceReply, TierEstimate
 from relay_domain.estimate import SpentHistory, SpentRow
 from relay_domain.manifest import RunManifest, TaskKind
 
@@ -36,6 +36,9 @@ def answer(manifest: RunManifest, brief: str) -> PassChanceReply:
         wording_version="1",
         asked_at=datetime.now(UTC),
         model=MODEL,
+        usage=AdviceUsage(
+            input_tokens=510, output_tokens=7, cost_nanos=21_420, latency_seconds=0.8, attempts=1
+        ),
         estimates=tuple(
             TierEstimate(task_id=task, policy="standard-code@1", probability=chance)
             for task, chance in CHANCES.items()

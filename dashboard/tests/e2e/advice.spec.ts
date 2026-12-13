@@ -25,7 +25,7 @@ test("a run submitted with an estimate shows each task's chance of passing and c
   await signIn(page, `/runs/${ids.advised}`);
   const state = page.getByRole("region", { name: "State" });
   await expect(state.locator('[data-key="estimate-source"]')).toHaveText(
-    /^Chances of passing are estimates from jev-1\.14\.0 \(wording version 1\), asked \d{4}-\d{2}-\d{2}\. They are not measured\.$/,
+    /^Chances of passing are estimates from jev-1\.14\.0, asked \d{4}-\d{2}-\d{2}\. They are not measured\.$/,
   );
   await expect(task(page, "api").locator('[data-key="estimate:api"]')).toHaveText(
     "82% chance of passing · likely $0.18 to $0.31 of $1.00 budget",

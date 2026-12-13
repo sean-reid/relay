@@ -27,7 +27,7 @@ export function taskEstimateText(task: TaskEstimate, estimate: RunEstimate): str
 export function sourceText(estimate: RunEstimate): string | null {
   const { advice, advice_note: note } = estimate;
   if (advice !== null) {
-    return `Chances of passing are estimates from ${advice.model} (wording version ${advice.wording_version}), asked ${advice.asked_at.slice(0, 10)}. They are not measured.`;
+    return `Chances of passing are estimates from ${advice.model}, asked ${advice.asked_at.slice(0, 10)}. They are not measured.`;
   }
   return note === null ? null : `No chance of passing: ${note}.`;
 }
