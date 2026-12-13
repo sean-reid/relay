@@ -32,7 +32,9 @@ from relay_cli.init_files import (
     typescript_inputs_missing,
     typescript_protected,
     vendors_crates_io,
+    without_locks,
 )
+from relay_cli.init_installs import change_notes, install_warnings
 from relay_cli.init_lean import (
     held_dir,
     proof_checks,
@@ -275,6 +277,7 @@ def _protection(
             found[check.id] = tofu_protected()
         elif check.held_out is not None or looks_python(paths):
             found[check.id] = default_protected(paths, left_out)
+        warnings += _opened_locks(spec, check.id, found)
         if found.get(check.id):
             warnings += _left_unprotected(spec, check.id, found, derived)
             used = ", ".join(found[check.id])
@@ -288,6 +291,22 @@ def _protection(
             warnings += _blocked(spec, check.id, found[check.id])
             problems += _unwritable(spec, check.id, found[check.id])
     return found
+
+
+def _opened_locks(spec: HandoffSpec, check_id: str, found: dict[str, tuple[str, ...]]) -> list[str]:
+    """Take the lock files out of a check's default protected paths when a task that changes
+    dependencies uses it, and say which other tasks of the check can then write them."""
+    users = [task for task in spec.tasks if check_id in task.check_ids]
+    if check_id not in found or not any(task.dependencies == "change" for task in users):
+        return []
+    found[check_id] = without_locks(found[check_id])
+    others = [task.id for task in users if task.dependencies != "change"]
+    if not others:
+        return []
+    return [
+        f"check {check_id} no longer protects the lock files, and task {', '.join(others)} uses "
+        "it too, so it may write them"
+    ]
 
 
 def _vendoring(spec: HandoffSpec, repo: Path) -> list[str]:
@@ -643,7 +662,11 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
     if result.problems:
         return result
     result.warnings += (
-        _vendoring(spec, repo) + _packages(spec, repo) + _links(spec, repo, protection)
+        _vendoring(spec, repo)
+        + _packages(spec, repo)
+        + install_warnings(spec, repo)
+        + _links(spec, repo, protection)
+        + change_notes(spec)
     )
     files = {
         RUN_FILE: _yaml(_manifest(spec, repository, commit, branch, project)).encode(),

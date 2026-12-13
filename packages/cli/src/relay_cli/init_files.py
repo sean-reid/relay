@@ -11,6 +11,13 @@ from pydantic import TypeAdapter, ValidationError
 from relay_cli.source import looks_secret
 from relay_domain import cargo_lock
 from relay_domain.cargo_lock import LockError
+from relay_domain.dependency_files import (
+    GO_LOCKS,
+    NODE_LOCKS,
+    PYTHON_LOCKS,
+    RUST_LOCKS,
+    TOFU_LOCK,
+)
 from relay_domain.identifiers import RelativeGlob, RelativePath
 from relay_store.gitio import git
 
@@ -71,7 +78,8 @@ def literal_pattern(path: str) -> bool:
 def default_protected(paths: frozenset[str], left_out: list[str] | None = None) -> tuple[str, ...]:
     """The test and configuration paths that decide how Python tests run. pytest reads the files
     only it uses, and conftest.py, in the directory of each path it is given and above it, so
-    those are covered at any depth. pyproject.toml, tox.ini and setup.cfg are covered at the root
+    those are covered at any depth. The lock files uv.lock and requirements.txt are covered at the
+    root. pyproject.toml, tox.ini and setup.cfg are covered at the root
     and by path wherever the commit has one, since pytest takes the nearest; one inside a vendored
     directory is covered by that directory's own pattern, as the Go and Rust defaults cover
     vendor/. All of these are covered in a Python project whether or not the commit has them, so a
@@ -91,6 +99,7 @@ def default_protected(paths: frozenset[str], left_out: list[str] | None = None) 
                 found.append(path)
             elif left_out is not None:
                 left_out.append(path)
+    found += PYTHON_LOCKS
     found += [f"**/{name}/**" for name in VENDORED if name in vendored]
     return tuple(found)
 
@@ -236,6 +245,16 @@ def tofu_protected() -> tuple[str, ...]:
     test, the tflint and trivy configuration and ignore files, the dependency lock and a committed
     provider mirror, at any depth."""
     return TOFU_FILES
+
+
+LOCK_PATTERNS = frozenset(
+    {*PYTHON_LOCKS} | {f"**/{name}" for name in (*NODE_LOCKS, *GO_LOCKS, *RUST_LOCKS, TOFU_LOCK)}
+)
+
+
+def without_locks(protected: tuple[str, ...]) -> tuple[str, ...]:
+    """The protected paths, less the lock files a task that changes dependencies must write."""
+    return tuple(pattern for pattern in protected if pattern not in LOCK_PATTERNS)
 
 
 FOREIGN_LOCKS = ("pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb")
