@@ -46,6 +46,7 @@ def run(
     compiler: str = "exit 0",
     exporter: str = "exit 0",
     seconds: int = 60,
+    proof_export: Path | None = None,
 ) -> Finished:
     files = {name: IMAGE_DIR / name for name in MODULES}
     files |= {"lean": stand_in(tmp_path / "lean", compiler)}
@@ -53,6 +54,9 @@ def run(
     for name, text in {"Proof.lean": "", "Trusted.lean": "", "Targets.json": '[["t"]]'}.items():
         (tmp_path / name).write_text(text)
         files[name] = tmp_path / name
+    if proof_export is not None:
+        files["proof.export"] = proof_export
+        (tmp_path / "Targets.json").write_text('[["Nat", "add_comm"]]')
     (tmp_path / "trusted-oleans").mkdir()
     files["trusted-oleans"] = tmp_path / "trusted-oleans"
     out = tmp_path / "out"
@@ -156,5 +160,27 @@ def test_a_trusted_export_that_kills_itself_is_an_unusable_trusted_side(
     docker_image: str, tmp_path: Path
 ) -> None:
     finished = run(docker_image, tmp_path, ["verify", "60"], exporter=KILL_SELF)
+    assert finished.status == EXIT_TRUSTED_UNUSABLE
+    assert _ended(finished, 60, "verify").ended is Ended.BROKEN
+
+
+CLOSURE = "if [ -e /relay/out/first ]; then {second}; fi; touch /relay/out/first; cat /relay/in/proof.export"
+REAL = Path(__file__).parent / "lean_exports" / "add_comm.ndjson"
+
+
+def test_a_closure_export_the_limit_kills_is_out_of_memory(
+    docker_image: str, tmp_path: Path
+) -> None:
+    exporter = CLOSURE.format(second=ALLOCATE)
+    finished = run(docker_image, tmp_path, ["verify", "60"], exporter=exporter, proof_export=REAL)
+    assert finished.status == EXIT_COMPILE_KILLED
+    assert memory_step(finished, "verify") == (Ended.OUT_OF_MEMORY, MEMORY_KILLED)
+
+
+def test_a_closure_export_that_kills_itself_is_an_unusable_trusted_side(
+    docker_image: str, tmp_path: Path
+) -> None:
+    exporter = CLOSURE.format(second=KILL_SELF)
+    finished = run(docker_image, tmp_path, ["verify", "60"], exporter=exporter, proof_export=REAL)
     assert finished.status == EXIT_TRUSTED_UNUSABLE
     assert _ended(finished, 60, "verify").ended is Ended.BROKEN

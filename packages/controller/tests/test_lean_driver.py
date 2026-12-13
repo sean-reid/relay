@@ -482,6 +482,7 @@ def test_an_export_killed_while_the_oom_kill_count_rose_ends_the_build_as_killed
     monkeypatch.setattr(driver, "LEAN", checker(tmp_path, "exit 0"))
     monkeypatch.setattr(driver, "EXPORTER", checker(tmp_path, raise_count(events), "export.sh"))
     assert driver.build() == driver.EXIT_COMPILE_KILLED
+    assert not (driver.OUT / driver.EXPORT_REPORT).exists()
     monkeypatch.setattr(driver, "EXPORTER", checker(tmp_path, "kill -KILL $$", "export.sh"))
     assert driver.build() == driver.EXIT_EXPORT_FAILED
 
@@ -676,3 +677,42 @@ def test_the_names_sent_to_the_trusted_side_keep_every_character_as_utf8(
     assert json.loads(seen[0]) == [["\U0001d538", "xé", 3]]
     assert "\\ud835" not in seen[0]
     assert "\U0001d538" in seen[0]
+
+
+def test_a_step_out_of_time_while_the_oom_kill_count_rose_is_a_spent_budget_not_a_kill(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events = counter(tmp_path, driver, monkeypatch)
+    bump = f"echo 'oom_kill 2' > {events}; sleep 30"
+    (driver.IN / "Trusted.lean").write_text("")
+    monkeypatch.setattr(driver, "LEAN", checker(tmp_path, f'if [ "$1" = --run ]; then {bump}; fi'))
+    assert driver.trust(6) == driver.EXIT_BUDGET_SPENT
+    events.write_text("oom_kill 1\n")
+    give_targets(driver, [["Nat", "add_comm"]])
+    monkeypatch.setattr(driver, "EXPORTER", checker(tmp_path, bump, "export.sh"))
+    assert driver.verify(6, []) == driver.EXIT_BUDGET_SPENT
+
+
+def test_a_kill_is_judged_against_the_count_its_own_program_started_with(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (driver.IN / "Proof.lean").write_text("")
+    give_targets(driver, [["t"]])
+    events = counter(tmp_path, driver, monkeypatch)
+    monkeypatch.setattr(driver, "LEAN", checker(tmp_path, f"echo 'oom_kill 2' > {events}; exit 0"))
+    monkeypatch.setattr(driver, "EXPORTER", checker(tmp_path, "kill -KILL $$", "export.sh"))
+    assert driver.build() == driver.EXIT_EXPORT_FAILED
+
+
+def test_a_closure_export_that_kills_itself_after_an_earlier_count_rise_is_a_trusted_fault(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    give_targets(driver, [["Nat", "add_comm"]])
+    shutil.copyfile(REAL, driver.IN / "proof.export")
+    events = counter(tmp_path, driver, monkeypatch)
+    body = (
+        f"if [ -e {tmp_path}/first ]; then kill -KILL $$; fi; touch {tmp_path}/first; "
+        f"echo 'oom_kill 2' > {events}; cat {REAL}"
+    )
+    monkeypatch.setattr(driver, "EXPORTER", checker(tmp_path, body, "export.sh"))
+    assert driver.verify(60, []) == driver.EXIT_TRUSTED_UNUSABLE
