@@ -28,7 +28,7 @@ from relay_controller.notices import FileNotifier, Notice
 from relay_controller.questions import heal, workability
 from relay_controller.sandbox_labels import sandbox_labels
 from relay_controller.scripted import Script
-from relay_controller.worker import Assignment, AttemptHeldError, Worker
+from relay_controller.worker import Assignment, AttemptHeldError, Planner, Worker
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.catalog import load_catalog
@@ -36,6 +36,7 @@ from relay_domain.loading import load_json
 from relay_domain.results import TaskResult
 from relay_domain.routes import DEFAULT_ROUTES
 from relay_domain.runs import RunRecord
+from relay_domain.splitting import SplitPlan
 from relay_domain.states import RunState
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_gateway.serve import serving
@@ -240,6 +241,15 @@ class _MonthWatch:
     def work(self, assignment: Assignment) -> TaskResult:
         try:
             return self._inner.work(assignment)
+        except MonthClosedError as error:
+            self._closed.append(str(error))
+            raise AttemptHeldError(str(error)) from error
+
+    def plan(self, assignment: Assignment) -> SplitPlan:
+        planner = self._inner
+        assert isinstance(planner, Planner)
+        try:
+            return planner.plan(assignment)
         except MonthClosedError as error:
             self._closed.append(str(error))
             raise AttemptHeldError(str(error)) from error

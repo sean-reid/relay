@@ -136,12 +136,15 @@ def _plan_rules(assignment: dict[str, Any]) -> str:
     checks = ", ".join(assignment.get("acceptance_checks") or ()) or "none"
     return "\n".join(
         [
-            "The plan must meet these rules, or it is refused:",
+            "The plan must meet these rules, or it is turned down or put to the owner:",
             f'- parent is "{assignment["task_id"]}". tasks has 2 to 8 steps in the order they '
             "run. Each step has an id (a short lower-case slug; the step is named after the "
             f'task, "{assignment["task_id"]}-<id>", and that name is at most 63 characters), a '
             "goal, writable_paths, and depends_on, which names earlier steps only.",
-            f"- Every writable path of every step lies inside the task's own: {_paths(assignment)}.",
+            f"- Every writable path of every step lies inside the task's own: {_paths(assignment)}. "
+            "A path outside them does not run until the owner allows it: use one only when the "
+            "task cannot be split without it, and say so in proposed_decisions with "
+            "changes_scope true.",
             "- The last step is the join. It depends, directly or through other steps, on every "
             f"other step, and its approved_checks are exactly: {checks}. No other step has "
             "approved_checks.",

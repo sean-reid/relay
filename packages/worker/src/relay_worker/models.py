@@ -1,7 +1,7 @@
 """The files the host and the sandboxed agent exchange, and what the worker keeps as evidence."""
 
 import json
-from typing import Any, Literal, Self
+from typing import Any, Literal
 
 from pydantic import Field, model_validator
 
@@ -57,11 +57,13 @@ class Report(Contract):
         ),
     )
 
-    @model_validator(mode="after")
-    def _only_a_failure_is_too_big(self) -> Self:
-        if self.too_big and self.status is not ResultStatus.FAILED:
-            raise ValueError("only a failed result is too big")
-        return self
+    @model_validator(mode="before")
+    @classmethod
+    def _only_a_failure_is_too_big(cls, data: Any) -> Any:
+        """A flag on any other status means nothing, so the attempt is an ordinary one."""
+        if isinstance(data, dict) and data.get("too_big") and data.get("status") != "failed":
+            return {**data, "too_big": False}
+        return data
 
 
 class ShownReport(Report):

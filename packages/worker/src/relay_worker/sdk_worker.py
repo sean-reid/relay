@@ -404,7 +404,7 @@ class SdkWorker:
                 answers=assignment.answers,
                 environment_note=assignment.environment_note,
                 planning=planning,
-                may_split=task.may_split,
+                may_split=assignment.can_split,
                 acceptance_checks=task.acceptance_checks,
                 environment=task.environment,
                 model=route.model,
