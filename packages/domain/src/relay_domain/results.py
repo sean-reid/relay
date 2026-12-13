@@ -1,9 +1,9 @@
 """What a worker hands back. Its claims are inputs to verification, never acceptance."""
 
 from enum import StrEnum
-from typing import Self
+from typing import Any, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.base import Contract
@@ -43,7 +43,8 @@ class TaskResult(Contract):
     `flagged` holds decisions the worker raised that the controller checked past instead of
     asking about. `reported_status` is the status the worker gave when the controller stored
     another, and `unsent` the text of each question that was not put to the owner.
-    `budget_spent` says a limit later attempts share is used up.
+    `budget_spent` says a limit later attempts share is used up. `too_big` says the worker
+    could not finish the task in one attempt and wants it split; only a failed result says so.
     """
 
     status: ResultStatus
@@ -60,9 +61,20 @@ class TaskResult(Contract):
     budget_spent: bool = False
     reported_status: ResultStatus | None = None
     unsent: tuple[str, ...] = ()
+    too_big: bool = False
+
+    @model_serializer(mode="wrap")
+    def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A result that is not too big serializes as before the flag existed."""
+        data: dict[str, Any] = handler(self)
+        if not data.get("too_big"):
+            data.pop("too_big", None)
+        return data
 
     @model_validator(mode="after")
     def _candidate_has_commit(self) -> Self:
+        if self.too_big and self.status is not ResultStatus.FAILED:
+            raise ValueError("only a failed result is too big")
         if (self.status is ResultStatus.CANDIDATE) != (self.candidate_commit is not None):
             raise ValueError("a candidate result names its commit, and only a candidate does")
         claimed = [claim.check_id for claim in self.checks_claimed]

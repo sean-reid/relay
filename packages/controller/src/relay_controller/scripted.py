@@ -12,6 +12,7 @@ from relay_domain.identifiers import RelativePath, Slug
 from relay_domain.loading import explain, load_json
 from relay_domain.questions import AskedQuestion
 from relay_domain.results import ProposedDecision, ResultStatus, TaskResult
+from relay_domain.splitting import SplitPlan
 
 
 class Step(Contract):
@@ -24,10 +25,12 @@ class Step(Contract):
     questions: tuple[AskedQuestion, ...] = ()
     proposed_decisions: tuple[ProposedDecision, ...] = ()
     crash: bool = False  # the worker is cut off, as by an outage
+    too_big: bool = False
 
 
 class Script(Contract):
     tasks: dict[Slug, tuple[Step, ...]]
+    plans: dict[Slug, SplitPlan] = Field(default_factory=dict)
 
 
 class ScriptError(Exception):
@@ -130,7 +133,14 @@ class ScriptedWorker:
             step.next_context,
             step.questions,
             step.proposed_decisions,
+            step.too_big,
         )
+
+    def plan(self, assignment: Assignment) -> SplitPlan:
+        plan = self._script.plans.get(assignment.task.id)
+        if plan is None:
+            raise ScriptError(f"the script has no plan for {assignment.task.id}")
+        return plan
 
     @staticmethod
     def _result(
@@ -141,6 +151,7 @@ class ScriptedWorker:
         next_context: str,
         questions: tuple[AskedQuestion, ...],
         decisions: tuple[ProposedDecision, ...] = (),
+        too_big: bool = False,
     ) -> TaskResult:
         return TaskResult(
             status=status,
@@ -152,4 +163,5 @@ class ScriptedWorker:
             proposed_decisions=decisions,
             next_context=next_context,
             questions=questions,
+            too_big=too_big,
         )

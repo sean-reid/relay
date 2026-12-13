@@ -32,6 +32,7 @@ function summary(over: Partial<RunSummary> = {}): RunSummary {
       running: 0,
       verifying: 0,
       blocked: 1,
+      splitting: 0,
       accepted: 1,
       failed: 0,
       cancelled: 0,

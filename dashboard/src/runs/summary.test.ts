@@ -11,6 +11,7 @@ function summary(counts: Partial<Record<TaskState, number>>, settled = "0.0792")
       running: 0,
       verifying: 0,
       blocked: 0,
+      splitting: 0,
       accepted: 0,
       failed: 0,
       cancelled: 0,

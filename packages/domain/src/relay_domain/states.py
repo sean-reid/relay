@@ -26,6 +26,7 @@ class TaskState(StrEnum):
     RUNNING = "running"
     VERIFYING = "verifying"
     BLOCKED = "blocked"
+    SPLITTING = "splitting"
     ACCEPTED = "accepted"
     FAILED = "failed"
     CANCELLED = "cancelled"
@@ -108,6 +109,7 @@ TASK_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
             TaskState.VERIFYING,
             TaskState.READY,
             TaskState.BLOCKED,
+            TaskState.SPLITTING,
             TaskState.FAILED,
             TaskState.CANCELLED,
         }
@@ -117,11 +119,17 @@ TASK_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
             TaskState.ACCEPTED,
             TaskState.READY,
             TaskState.BLOCKED,
+            TaskState.SPLITTING,
             TaskState.FAILED,
             TaskState.CANCELLED,
         }
     ),
-    TaskState.BLOCKED: frozenset({TaskState.READY, TaskState.FAILED, TaskState.CANCELLED}),
+    TaskState.BLOCKED: frozenset(
+        {TaskState.READY, TaskState.SPLITTING, TaskState.FAILED, TaskState.CANCELLED}
+    ),
+    TaskState.SPLITTING: frozenset(
+        {TaskState.ACCEPTED, TaskState.BLOCKED, TaskState.FAILED, TaskState.CANCELLED}
+    ),
     TaskState.ACCEPTED: frozenset(),
     TaskState.FAILED: frozenset(),
     TaskState.CANCELLED: frozenset(),

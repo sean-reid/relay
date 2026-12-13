@@ -12,7 +12,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 TESTS = ROOT / "packages" / "cloud" / "tests"
-SIZES = (8, 11)
+SIZES = (10, 11)
 
 
 def jobs() -> dict[str, Any]:
@@ -100,6 +100,27 @@ def test_the_groups_are_balanced_by_seconds() -> None:
         assert max(sums) - min(sums) <= max(runner.SECONDS.values())
 
 
+def finish(units: list[str]) -> int:
+    """When a group ends if its longest units start first on `SIDE_BY_SIDE` lanes."""
+    lanes = [0] * min(runner.SIDE_BY_SIDE, len(units))
+    for took in sorted((runner.weight(unit) for unit in units), reverse=True):
+        lanes[lanes.index(min(lanes))] += took
+    return max(lanes)
+
+
+@pytest.mark.parametrize("count", [10, 11])
+def test_every_pinned_group_ends_before_the_deadline_with_room_to_spare(count: int) -> None:
+    command = next(
+        step["run"]
+        for step in jobs()["cloud"]["steps"]
+        if "ci_cloud_tests.py" in step.get("run", "")
+    )
+    deadline = int(re.search(r"--deadline (\d+)", command)[1])  # type: ignore[index]
+    for row in rows(count):
+        if row["tofu"] == times()["pinned"]["tofu"]:
+            assert finish(row["paths"].split()) <= deadline - 20, row["group"]
+
+
 def test_a_list_that_cannot_fill_the_groups_or_misses_a_joined_file_is_an_error(
     tmp_path: Path,
 ) -> None:
@@ -110,7 +131,7 @@ def test_a_list_that_cannot_fill_the_groups_or_misses_a_joined_file_is_an_error(
     path = tmp_path / "times.json"
     path.write_text(json.dumps(broken))
     with pytest.raises(ValueError, match=r"test_up_refusals\.py have no seconds"):
-        runner.matrix(8, path)
+        runner.matrix(10, path)
     with pytest.raises(ValueError, match="share a process"):
         runner.merged({"test_up_changes.py": 1}, times()["joined"])
 
@@ -121,7 +142,7 @@ def test_seconds_for_a_file_that_is_not_there_are_an_error(tmp_path: Path) -> No
     path = tmp_path / "times.json"
     path.write_text(json.dumps(extra))
     with pytest.raises(ValueError, match=r"test_gone\.py in ci_times\.json are not"):
-        runner.matrix(8, path)
+        runner.matrix(10, path)
 
 
 def test_asking_for_a_matrix_prints_json_and_a_failure_prints_nothing() -> None:
@@ -138,12 +159,12 @@ def test_asking_for_a_matrix_prints_json_and_a_failure_prints_nothing() -> None:
     assert failed.stdout == ""
 
 
-def test_the_changes_job_picks_nine_cloud_jobs_for_a_heavy_change_and_eleven_otherwise() -> None:
+def test_the_changes_job_picks_ten_cloud_jobs_for_a_heavy_change_and_eleven_otherwise() -> None:
     steps = jobs()["changes"]["steps"]
     step = next(step for step in steps if step.get("id") == "matrix")
     assert step["env"] == {"HEAVY": "${{ steps.paths.outputs.heavy }}"}
     script = step["run"]
-    assert "jobs=9" in script
+    assert "jobs=10" in script
     assert 'if [ "$HEAVY" != true ]; then jobs=11; fi' in script
     assert 'matrix="$(python3 scripts/ci_cloud_tests.py --matrix "$jobs")"' in script
     assert 'test -n "$matrix"' in script
@@ -151,7 +172,7 @@ def test_the_changes_job_picks_nine_cloud_jobs_for_a_heavy_change_and_eleven_oth
     assert (
         jobs()["changes"]["outputs"]["cloud_matrix"] == "${{ steps.matrix.outputs.cloud_matrix }}"
     )
-    assert len(runner.matrix(9)["include"]) == 10
+    assert len(runner.matrix(10)["include"]) == 11
     assert len(runner.matrix(11)["include"]) == 12
 
 
