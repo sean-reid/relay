@@ -59,7 +59,7 @@ class CheckRecord(Contract):
 
 
 class KeptBundle(Contract):
-    """A git bundle of an accepted commit: its name within the run, and what it must read back as."""
+    """A git bundle of an accepted task's commit, or of a rejected attempt's: its name within the run, and what it must read back as."""
 
     name: RelativePath
     size: int = Field(ge=0)
@@ -130,14 +130,16 @@ class AttemptRecord(Contract):
     route_policy: VersionedRef | None = None
     rung: int = Field(default=0, ge=0)
     plan: SplitPlan | None = None
+    bundle: KeptBundle | None = None
     updated_at: UtcDatetime
 
     @model_serializer(mode="wrap")
-    def _omit_no_plan(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """An attempt that planned nothing serializes as before the field existed."""
+    def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A record with no plan and no kept bundle serializes as before those fields existed."""
         data: dict[str, Any] = handler(self)
-        if data.get("plan") is None:
-            data.pop("plan", None)
+        for name in ("plan", "bundle"):
+            if data.get(name) is None:
+                data.pop(name, None)
         return data
 
 

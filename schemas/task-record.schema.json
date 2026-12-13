@@ -208,7 +208,7 @@
     },
     "KeptBundle": {
       "additionalProperties": false,
-      "description": "A git bundle of an accepted commit: its name within the run, and what it must read back as.",
+      "description": "A git bundle of an accepted task's commit, or of a rejected attempt's: its name within the run, and what it must read back as.",
       "properties": {
         "name": {
           "title": "Name",

@@ -461,6 +461,33 @@
       "title": "FailureCategory",
       "type": "string"
     },
+    "KeptBundle": {
+      "additionalProperties": false,
+      "description": "A git bundle of an accepted task's commit, or of a rejected attempt's: its name within the run, and what it must read back as.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "size": {
+          "minimum": 0,
+          "title": "Size",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "size",
+        "sha256"
+      ],
+      "title": "KeptBundle",
+      "type": "object"
+    },
     "ProposedDecision": {
       "additionalProperties": false,
       "properties": {
@@ -812,6 +839,17 @@
       "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
       "title": "Base Commit",
       "type": "string"
+    },
+    "bundle": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KeptBundle"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "checks": {
       "default": [],
