@@ -20,9 +20,21 @@ def source_problem(text: str) -> str | None:
     a paper section (FILE.tex#LABEL), at most `MAX_SOURCE` characters."""
     if len(text) > MAX_SOURCE:
         return f"is {len(text)} characters, over the limit of {MAX_SOURCE}"
-    if any(pattern.fullmatch(text) for pattern in (ISSUE_URL, ISSUE_REF, PAPER_SECTION)):
+    paper = PAPER_SECTION.fullmatch(text)
+    if paper:
+        parts = paper["file"].split("/")
+        if paper["file"].startswith("/") or any(part in ("", "..") for part in parts):
+            return "names a paper file outside the repository or with an empty path segment"
+        return None
+    if ISSUE_URL.fullmatch(text) or ISSUE_REF.fullmatch(text):
         return None
     return "is not a GitHub issue (a URL or OWNER/NAME#N) or a paper section (FILE.tex#LABEL)"
+
+
+def paper_file(text: str) -> str | None:
+    """The file of a paper section source, or None for an issue."""
+    found = PAPER_SECTION.fullmatch(text)
+    return found["file"] if found else None
 
 
 def issue_of(text: str) -> tuple[str, int] | None:
