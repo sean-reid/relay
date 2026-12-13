@@ -5,7 +5,7 @@ import textwrap
 from typing import Any
 
 from relay_cli.text import shown
-from relay_domain.carry import UNTRIED
+from relay_domain.carry import UNINSTALLED, UNTRIED
 
 WIDTH = 100
 INDENT = "  "
@@ -235,6 +235,7 @@ def _carry(found: dict[str, Any]) -> list[str]:
             INDENT,
         ),
         *block("CARRIED", carried),
+        *(_wrap(UNINSTALLED, INDENT) if carried else []),
         *_untried(found),
         *block("CHANGED", reasons(found["changed"])),
         *block("OPEN", reasons(found["open"])),
