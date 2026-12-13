@@ -90,9 +90,48 @@ export interface AttemptRecord {
   evidence?: AttemptEvidence | null;
 }
 
+/** The attempt of an earlier run a task was accepted from without running. */
+export interface TaskOrigin {
+  run_id: string;
+  task_id: string;
+  attempt_id: string;
+}
+
 export interface TaskRecord {
   state: string;
   blocker: string;
+  /** Set when the task was taken over from an earlier run. */
+  carried?: TaskOrigin;
+  /** The sub-task whose commit the task was accepted with, once a split task is joined. */
+  joined_by?: string;
+}
+
+/** The accepted plan of a task that split: its sub-tasks in plan order, the last of which joins. */
+export interface SplitSummary {
+  summary: string;
+  tasks: string[];
+}
+
+export interface CarriedTask {
+  id: string;
+  from_run: string;
+  from_task: string;
+  attempt: string;
+  /** What the earlier run settled on the task; null when nothing or not known. */
+  spent_usd: string | null;
+}
+
+export interface ReopenedTask {
+  id: string;
+  reason: string;
+}
+
+/** What the run's carry record says: sent only for a run that carries from an earlier one. */
+export interface RunCarry {
+  from_run: string;
+  merge_untried: boolean;
+  carried: CarriedTask[];
+  reopened: ReopenedTask[];
 }
 
 /** A task's rung and settled spend on each rung; the API sends it when the manifest has an escalation block. */
@@ -130,6 +169,7 @@ export interface RunTask {
   record: TaskRecord | null;
   attempts: AttemptRecord[];
   escalation?: TaskEscalation;
+  plan?: SplitSummary;
 }
 
 export interface Candidate {
@@ -146,6 +186,8 @@ export interface RunDetail {
   pull_request: string | null;
   /** Null when the run's manifest has no escalation block. */
   escalation: RunEscalation | null;
+  /** Null when the run carries nothing or the block was not understood. */
+  carry: RunCarry | null;
   publish_request: PublishRequest | null;
   control: RunControl | null;
   control_damaged: boolean;
