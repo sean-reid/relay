@@ -18,12 +18,13 @@ When they are not on the PATH, put `relay` before `agentctl` and `relay-controll
 
 If RELAY is empty and you know the folder this skill was loaded from, set RELAY to the folder two levels above it, links resolved. If RELAY is empty, stop and ask the owner where relay is.
 
-Five files sit beside this one. Open each only when its condition holds. A handoff that mixes kinds opens every file whose condition holds.
+Six files sit beside this one. Open each only when its condition holds. A handoff that mixes kinds opens every file whose condition holds.
 
 | File | Open it when |
 | --- | --- |
 | `checks.md` | a task is code or documentation: before you write a check, and when prove reports one of its checks as weak, unproven or the wrong reason |
 | `bugfix.md` | the work fixes a reported bug, an issue or a stack trace, before you write its check |
+| `refactor.md` | the work changes structure and not behavior, before you write its check |
 | `lean.md` | a task is a Lean proof (`kind: lean_proof`) |
 | `large.md` | the work is several parts that build on each other, before you split it into tasks |
 | `problems.md` | a command refuses or exits other than 0, the review screen says a submit could not sign in, or `git status` shows uncommitted work |
