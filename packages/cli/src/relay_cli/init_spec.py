@@ -340,6 +340,7 @@ class HandoffSpec(Contract):
     escalation_task_budget_usd: Usd | None = None
     escalation_max_attempts: int | None = Field(default=None, ge=1, le=5)
     escalation_pool_usd: Usd | None = None
+    carry: dict[Slug, Slug] = Field(default_factory=dict)
 
     @field_validator("escalate_to", mode="before")
     @classmethod
