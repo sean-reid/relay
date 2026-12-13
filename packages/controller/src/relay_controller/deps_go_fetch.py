@@ -18,8 +18,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import local
 
-from relay_domain.dependency_files import GO_MODULE
-
 PROXY = "https://proxy.golang.org"
 LIST = "/relay/in/list"
 OUT = "/relay/fetched"
@@ -34,7 +32,9 @@ MAX_MOD = 1 << 20
 CHUNK = 1 << 20
 INFO = {"Time": "1970-01-01T00:00:00Z"}
 
-MODULE = GO_MODULE
+MODULE = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*"
+)
 VERSION = re.compile(
     r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
     r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+incompatible)?"
