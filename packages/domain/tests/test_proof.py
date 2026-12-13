@@ -165,7 +165,7 @@ def test_a_caution_on_a_check_that_does_not_fail_needs_the_newer_schema() -> Non
     assert ProofDocument.model_validate(data).schema_version == "3.1"
 
 
-@pytest.mark.parametrize("version", ["3.2", "4.0", "10.0"])
+@pytest.mark.parametrize("version", ["3.3", "4.0", "10.0"])
 def test_a_newer_schema_version_is_said_to_be_newer_and_not_corrupt(version: str) -> None:
     with pytest.raises(ValidationError, match="newer format"):
         ProofDocument.model_validate(document(schema_version=version))
@@ -176,3 +176,33 @@ def test_an_unknown_older_or_malformed_schema_version_is_refused_plainly(version
     with pytest.raises(ValidationError) as error:
         ProofDocument.model_validate(document(schema_version=version))
     assert "newer format" not in str(error.value)
+
+
+def test_rejects_need_the_newest_schema_and_must_add_up() -> None:
+    tried = {"rejected": 7, "total": 9, "accepted": ["every function returns True", "identity"]}
+    data = document()
+    data["tasks"][0]["checks"] = [check(rejects=tried)]
+    with pytest.raises(ValidationError, match=r"need schema 3\.2"):
+        ProofDocument.model_validate(data)
+    data["schema_version"] = "3.2"
+    assert ProofDocument.model_validate(data).tasks[0].checks[0].rejects is not None
+    data["tasks"][0]["checks"] = [check(rejects=tried | {"rejected": 8})]
+    with pytest.raises(ValidationError, match="add up"):
+        ProofDocument.model_validate(data)
+
+
+def test_a_check_that_accepts_a_fake_may_be_unproven_and_one_that_rejects_all_may_not() -> None:
+    accepted = {"rejected": 8, "total": 9, "accepted": ["every function returns True"]}
+    clean = {"rejected": 9, "total": 9, "accepted": []}
+    sole = check(rejects=accepted, strength="unproven", ok=False)
+    data = document(schema_version="3.2", proven=False)
+    data["tasks"][0] |= {"strength": "unproven", "checks": [sole]}
+    assert not ProofDocument.model_validate(data).proven
+    data["tasks"][0]["checks"] = [sole | {"strength": "strong", "ok": True}]
+    data["tasks"][0]["strength"] = "strong"
+    with pytest.raises(ValidationError, match="strong"):
+        ProofDocument.model_validate(data)
+    data["tasks"][0]["checks"] = [sole | {"rejects": clean}]
+    data["tasks"][0]["strength"] = "unproven"
+    with pytest.raises(ValidationError, match="unproven"):
+        ProofDocument.model_validate(data | {"proven": False})
