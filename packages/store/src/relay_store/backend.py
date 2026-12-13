@@ -95,7 +95,7 @@ def cloud_backend(
         records = DynamoRecords(table, dynamodb_client(dynamodb_endpoint, limits))
         inputs = S3Inputs(bucket, s3_client(s3_endpoint, limits), work / "inputs")
         evidence = S3Evidence(evidence_bucket, s3_evidence_client(s3_endpoint, limits))
-        bundles = S3Bundles(evidence_bucket, s3_client(s3_endpoint, limits))
+        bundles = S3Bundles(evidence_bucket, s3_evidence_client(s3_endpoint, limits))
     return Backend(
         records,
         inputs,

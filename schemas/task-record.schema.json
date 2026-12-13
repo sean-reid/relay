@@ -1,5 +1,32 @@
 {
   "$defs": {
+    "KeptBundle": {
+      "additionalProperties": false,
+      "description": "A git bundle of an accepted commit: its name within the run, and what it must read back as.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "size": {
+          "minimum": 0,
+          "title": "Size",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "size",
+        "sha256"
+      ],
+      "title": "KeptBundle",
+      "type": "object"
+    },
     "Lease": {
       "additionalProperties": false,
       "properties": {
@@ -71,14 +98,13 @@
     "bundle": {
       "anyOf": [
         {
-          "type": "string"
+          "$ref": "#/$defs/KeptBundle"
         },
         {
           "type": "null"
         }
       ],
-      "default": null,
-      "title": "Bundle"
+      "default": null
     },
     "infrastructure_retries": {
       "default": 0,
