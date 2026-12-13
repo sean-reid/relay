@@ -1,5 +1,6 @@
 """The other cases of the move plan, and that every resource of the base layout has a move into the
-module. The first cases are in test_platform_moves.py."""
+module. The first cases are in test_platform_moves.py
+and test_platform_moves_domain.py."""
 
 from pathlib import Path
 

@@ -1,5 +1,6 @@
-"""An error around the API, a check that cannot be asked, and an install whose API runs the
-package of a commit from before a manifest field existed, with the worker stopped."""
+"""An error around the API, and an install whose API runs the package of a commit from before a
+manifest field existed, with the worker stopped. The other cases are in
+test_update_edges_checks.py."""
 
 from pathlib import Path
 
@@ -10,8 +11,6 @@ from update_support import (
     ORDER,
     REFUSED,
     RELEASE,
-    TOKEN,
-    UP_ARGS,
     WORKER_AT,
     Installed,
     first_api_zip,
@@ -27,7 +26,7 @@ from update_support import (
 )
 
 from relay_cloud import lambdas
-from stand_in_world import Terminal, run_with_yes
+from stand_in_world import Terminal
 
 pytestmark = pytest.mark.tofu
 
@@ -64,20 +63,6 @@ def test_an_error_around_the_api_that_is_not_its_check_says_where_it_and_the_rel
     assert again.code == 0, again.output[-3000:]
 
 
-def test_a_check_that_could_not_be_asked_puts_the_function_back_after_a_move(
-    installed: Installed,
-) -> None:
-    moto = installed.moto
-    moto.deny("lambda:Invoke")
-    moved = update(installed)
-    text = moved.output.replace("\r", "")
-    assert moved.code == 1, text[-3000:]
-    assert "it could not be checked" in text
-    assert f"I moved its live alias back to version {installed.old[TOKEN]}." in text
-    assert live(moto)[TOKEN]["version"] == installed.old[TOKEN]
-    assert "FAILING" not in text
-
-
 def test_a_mixed_install_with_a_stopped_worker_ends_at_one_commit(
     installed: Installed, first_api: Path, tmp_path: Path
 ) -> None:
@@ -105,23 +90,3 @@ def test_a_mixed_install_with_a_stopped_worker_ends_at_one_commit(
     machine_untouched(installed, mark)
     for name in ORDER:
         assert record(moto, name) == installed.head
-
-
-def test_up_does_not_say_nothing_to_change_when_the_api_runs_another_commit(
-    installed: Installed, first_api: Path
-) -> None:
-    moto = installed.moto
-    assert update(installed).code == 0
-    before = live(moto)[API]["version"]
-    put_api_package(moto, first_api)
-    mark = len(moto.writes())
-    done = run_with_yes(installed.sandbox, UP_ARGS)
-    assert done.code == 1, done.output[-3000:]
-    assert "Nothing to change" not in done.output
-    assert "API runs another commit than" in done.output
-    assert "Run `uv run relay-cloud update` to bring every part to it." in done.output
-    assert moto.writes()[mark:] == []
-    moto.client("lambda").update_alias(FunctionName=API, Name="live", FunctionVersion=before)
-    again = run_with_yes(installed.sandbox, UP_ARGS)
-    assert again.code == 0, again.output[-3000:]
-    assert "Nothing to change" in again.output

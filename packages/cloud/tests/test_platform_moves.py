@@ -1,6 +1,6 @@
 """The files of this checkout, with their moves into the module, plan no difference for what the
 files before the move made, with the variable values such an install already has. The other cases
-are in test_platform_moves_options.py."""
+are in test_platform_moves_domain.py and test_platform_moves_options.py."""
 
 from pathlib import Path
 
@@ -12,7 +12,7 @@ from stand_in_world import Moto
 
 pytestmark = pytest.mark.tofu
 
-CASES = ("worker off", "the dashboard on its own domain", "the old lifecycle names")
+CASES = ("worker off", "the old lifecycle names")
 
 
 @pytest.mark.parametrize("case", CASES)
