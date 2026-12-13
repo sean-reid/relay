@@ -25,8 +25,9 @@ Before it runs any code of the candidate's the build step prints PHASE_LINE, so 
 the container after that is the candidate's doing.
 
 Exit codes: 0 done, 3 the trusted side is not usable, 4 the time budget ran out, 5 the export
-could not be made, 6 the export reached the size limit, 20 the proof does not compile. Any
-other code is a fault of the image.
+could not be made, 6 the export reached the size limit, 7 the proof checker was killed, 8 the
+compiler was killed by SIGKILL while the container's out-of-memory kill count rose, which is the
+memory limit's doing, 20 the proof does not compile. Any other code is a fault of the image.
 """
 
 import json
@@ -56,6 +57,7 @@ EXIT_CHECKER_KILLED = 7
 EXIT_COMPILE_KILLED = 8
 EXIT_COMPILE_FAILED = 20
 
+OOM_COUNTERS = ("/sys/fs/cgroup/memory.events", "/sys/fs/cgroup/memory/memory.oom_control")
 LEAN = "/usr/local/bin/lean"
 EXPORTER = "/usr/local/bin/relay-export"
 CHECKER = "/opt/lean/bin/nanoda_bin"
@@ -102,8 +104,8 @@ class CheckerKilledError(Exception):
 
 
 class CompileKilledError(Exception):
-    """The compiler was killed by SIGKILL, which is the memory limit's doing and no verdict on
-    the proof."""
+    """The compiler was killed by SIGKILL while the container's out-of-memory kill count rose,
+    which is the memory limit's doing and no verdict on the proof."""
 
 
 class Budget:
@@ -120,6 +122,20 @@ class Budget:
 
     def remaining(self) -> float:
         return max(self.end - time.monotonic(), 0.0)
+
+
+def _oom_kills() -> int | None:
+    """The container's count of processes the memory limit killed, or None when the cgroup does
+    not say."""
+    for path in OOM_COUNTERS:
+        try:
+            for line in Path(path).read_text().splitlines():
+                name, _, value = line.partition(" ")
+                if name == "oom_kill":
+                    return int(value)
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 def _peak() -> int:
@@ -195,9 +211,12 @@ def _compile(root: Path, module: str, budget: Budget | None = None, quiet: bool 
     path = module.replace(".", "/")
     argv = [LEAN, *FLAGS, "-R", str(root), "-o", f"{path}.olean", f"{path}.lean"]
     sink = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL} if quiet else {}
+    before = _oom_kills()
     status = _run(argv, str(root), budget, cwd=root, **sink).returncode
-    if status == -signal.SIGKILL:
-        raise CompileKilledError
+    if status == -signal.SIGKILL and before is not None:
+        after = _oom_kills()
+        if after is not None and after > before:
+            raise CompileKilledError
     return status == 0
 
 
@@ -414,7 +433,7 @@ def trust(seconds: int) -> int:
         except BudgetSpentError:
             return EXIT_BUDGET_SPENT
         except CompileKilledError:
-            return EXIT_TRUSTED_UNUSABLE
+            return EXIT_COMPILE_KILLED
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
 

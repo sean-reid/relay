@@ -56,6 +56,14 @@ def test_a_build_whose_compiler_the_limit_kills_is_out_of_memory_whatever_docker
     assert (step.ended, step.detail) == (Ended.OUT_OF_MEMORY, MEMORY_KILLED)
 
 
+def test_a_build_whose_compiler_kills_itself_without_the_limit_is_a_compile_failure(
+    docker_image: str, tmp_path: Path
+) -> None:
+    finished = build(docker_image, tmp_path, "kill -KILL $$")
+    assert finished.status == EXIT_COMPILE_FAILED
+    assert _ended(finished, 60, "build").ended is Ended.FAILED
+
+
 def test_a_build_whose_compiler_exits_nonzero_is_still_a_compile_failure(
     docker_image: str, tmp_path: Path
 ) -> None:

@@ -407,13 +407,56 @@ def test_the_driver_refuses_arguments_it_does_not_know(driver: Any) -> None:
     assert driver.main(["trust", "soon"]) == 2
 
 
-def test_a_compiler_killed_by_sigkill_ends_the_build_with_its_own_status(
+def counter(tmp_path: Path, driver: Any, monkeypatch: pytest.MonkeyPatch) -> Path:
+    events = tmp_path / "memory.events"
+    events.write_text("low 0\nhigh 0\nmax 3\noom 1\noom_kill 1\n")
+    monkeypatch.setattr(driver, "OOM_COUNTERS", (str(events),))
+    return events
+
+
+def raise_count(events: Path) -> str:
+    return f"echo 'oom_kill 2' > {events}; kill -KILL $$"
+
+
+def test_a_compiler_killed_while_the_oom_kill_count_rose_ends_the_build_with_its_own_status(
     driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (driver.IN / "Proof.lean").write_text("")
     give_targets(driver, [["t"]])
-    monkeypatch.setattr(driver, "LEAN", checker(tmp_path, "kill -KILL $$"))
+    events = counter(tmp_path, driver, monkeypatch)
+    monkeypatch.setattr(driver, "LEAN", checker(tmp_path, raise_count(events)))
     assert driver.build() == driver.EXIT_COMPILE_KILLED
+
+
+def test_a_compiler_that_kills_itself_without_the_limit_is_a_failed_compile(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (driver.IN / "Proof.lean").write_text("")
+    give_targets(driver, [["t"]])
+    counter(tmp_path, driver, monkeypatch)
+    monkeypatch.setattr(driver, "LEAN", checker(tmp_path, "kill -KILL $$"))
+    assert driver.build() == driver.EXIT_COMPILE_FAILED
+
+
+def test_a_kill_with_no_readable_counter_is_a_failed_compile(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (driver.IN / "Proof.lean").write_text("")
+    give_targets(driver, [["t"]])
+    monkeypatch.setattr(driver, "OOM_COUNTERS", (str(tmp_path / "absent"),))
+    monkeypatch.setattr(driver, "LEAN", checker(tmp_path, "kill -KILL $$"))
+    assert driver.build() == driver.EXIT_COMPILE_FAILED
+
+
+def test_a_trusted_compiler_killed_while_the_oom_kill_count_rose_ends_the_trust_step_as_killed(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (driver.IN / "Trusted.lean").write_text("")
+    events = counter(tmp_path, driver, monkeypatch)
+    monkeypatch.setattr(driver, "LEAN", checker(tmp_path, raise_count(events)))
+    assert driver.trust(60) == driver.EXIT_COMPILE_KILLED
+    monkeypatch.setattr(driver, "LEAN", checker(tmp_path, "kill -KILL $$"))
+    assert driver.trust(60) == driver.EXIT_TRUSTED_UNUSABLE
 
 
 @pytest.mark.parametrize("body", ["exit 1", "kill -SEGV $$"])
