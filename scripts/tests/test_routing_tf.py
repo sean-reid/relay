@@ -75,7 +75,13 @@ def test_the_pass_chance_route_is_off_until_the_owner_turns_it_on_and_needs_no_n
     assert "type        = bool" in variable
     assert re.search(r"default\s*=\s*false", variable)
     function = block("resource", "aws_lambda_function", "api", ALL)
-    assert 'var.pass_chance_enabled ? { RELAY_PASS_CHANCE = "1" } : {}' in function
+    assert (
+        'var.pass_chance_enabled ? { RELAY_PASS_CHANCE = "1", RELAY_PASS_CHANCE_DAILY_LIMIT '
+        "= tostring(var.pass_chance_daily_limit) } : {}"
+    ) in function
+    limit = ALL[ALL.index('variable "pass_chance_daily_limit"') :].split("\n}\n")[0]
+    assert re.search(r"default\s*=\s*50", limit)
+    assert "type        = number" in limit
     platform = (ROOT / "infra" / "platform").glob("*.tf")
     text = "".join(path.read_text("utf-8") for path in platform)
     assert "pass_chance_enabled        = var.pass_chance_enabled" in text

@@ -49,7 +49,7 @@ resource "aws_lambda_function" "api" {
       },
       var.month_limit_usd == null ? {} : { RELAY_MONTH_LIMIT_USD = var.month_limit_usd },
       var.worker_enabled ? { RELAY_LIFECYCLE_FUNCTION = local.lifecycle_name } : {},
-      var.pass_chance_enabled ? { RELAY_PASS_CHANCE = "1" } : {},
+      var.pass_chance_enabled ? { RELAY_PASS_CHANCE = "1", RELAY_PASS_CHANCE_DAILY_LIMIT = tostring(var.pass_chance_daily_limit) } : {},
     )
   }
 
