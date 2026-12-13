@@ -57,6 +57,12 @@ data "aws_iam_policy_document" "controller" {
   }
 
   statement {
+    sid       = "WriteRunBundles"
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.data["evidence"].arn}/bundles/*"]
+  }
+
+  statement {
     sid       = "ProbeConditionalWrites"
     actions   = ["s3:PutObject", "s3:DeleteObject"]
     resources = ["${aws_s3_bucket.data["evidence"].arn}/probe/*"]

@@ -195,6 +195,19 @@ resource "aws_s3_bucket_lifecycle_configuration" "evidence" {
   bucket = aws_s3_bucket.data["evidence"].id
 
   rule {
+    id     = "expire-commit-bundles"
+    status = "Enabled"
+
+    filter {
+      prefix = "bundles/"
+    }
+
+    expiration {
+      days = 60
+    }
+  }
+
+  rule {
     id     = "expire-after-a-year"
     status = "Enabled"
 
