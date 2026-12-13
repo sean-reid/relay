@@ -70,6 +70,7 @@ def prepare_slice(
     *,
     unfunded: bool = False,
     carry_from: CarryFrom | None = None,
+    ready: bool = True,
 ) -> tuple[Path, Prepared]:
     """Prepare the local-slice handoff from a real checkout, optionally altered, and leave the
     directory for the caller.
@@ -95,7 +96,7 @@ def prepare_slice(
     skipped = patch.object(relay_cli.prepare, "funding_problems", return_value=[])
     with skipped if unfunded else nullcontext():
         prepared = prepare(directory, repo.root, carry_from=carry_from)
-    assert prepared.ready, prepared.problems
+    assert prepared.ready == ready, prepared.problems
     assert prepared.manifest is not None
     return directory, prepared
 

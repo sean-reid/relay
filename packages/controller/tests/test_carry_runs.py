@@ -1,34 +1,27 @@
 """A run takes over the tasks an earlier run accepted, through the real stores and controller, and
 runs the rest on top of them."""
 
-import json
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
 
 import pytest
 from carry_support import (
-    OWNER,
     WITHOUT_GUIDE,
     Clock,
-    Edit,
     again,
     first,
+    queue_tampered,
     record_of,
+    remove_bundle,
     show,
     states,
     work,
 )
 from carry_support import backend as backend
 from control_support import playing
-from slice_support import GOOD, metered, prepare_slice, submit_slice_to
+from slice_support import GOOD, metered, submit_slice_to
 
-from relay_cli.carry import CarryFrom
-from relay_cli.gates import gross_ceiling
-from relay_cli.prepare import prepare
-from relay_cli.submit import SubmitError, submit
-from relay_domain.carry import CARRY_FILE
-from relay_domain.loading import load_json
+from relay_cli.submit import SubmitError
 from relay_domain.states import RunState, TaskState
 from relay_store.backend import Backend
 from relay_store.bundles import S3Bundles, bundle_name
@@ -205,26 +198,11 @@ def test_tasks_accepted_without_a_bundle_are_not_carried(
     assert all(item.changed for item in found.open)
 
 
-def corrupt(directory: Path, change: Edit) -> None:
-    path = directory / CARRY_FILE
-    data = load_json(path.read_text("utf-8"))
-    change(data)
-    path.write_text(json.dumps(data))
-
-
 def test_a_carry_record_that_the_store_does_not_back_is_refused_at_queue(
     backend: Backend, repo: Repo, clock: Clock
 ) -> None:
     earlier = first(backend, repo, clock)
     runs = len(backend.records.runs().runs)
-
-    def queue(change: Edit) -> None:
-        directory, prepared = prepare_slice(repo, carry_from=CarryFrom(earlier, backend))
-        assert prepared.manifest is not None
-        corrupt(directory, change)
-        assert prepare(directory, repo.root).ready
-        ceiling = str(gross_ceiling(prepared.manifest, prepared.carried))
-        submit(directory, backend.records, backend.inputs, OWNER, clock(), approve_ceiling=ceiling)
 
     def other_bundle(data: dict[str, Any]) -> None:
         data["carried"][0]["bundle"]["sha256"] = "e" * 64
@@ -241,17 +219,8 @@ def test_a_carry_record_that_the_store_does_not_back_is_refused_at_queue(
         (other_commit, "task api is not accepted in run"),
     ):
         with pytest.raises(SubmitError, match=said):
-            queue(change)
+            queue_tampered(backend, repo, clock, earlier, change)
     assert len(backend.records.runs().runs) == runs
-
-
-def remove_bundle(backend: Backend, run_id: str, task_id: str) -> None:
-    if isinstance(backend.bundles, S3Bundles):
-        backend.bundles.client.delete_object(
-            Bucket=backend.bundles.bucket, Key=f"bundles/{run_id}/{task_id}.bundle"
-        )
-    else:
-        (backend.scratch.run_directory(run_id) / bundle_name(task_id)).unlink()
 
 
 def test_a_bundle_gone_after_queue_leaves_its_task_and_what_builds_on_it_to_run(
