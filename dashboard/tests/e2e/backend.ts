@@ -269,3 +269,15 @@ export interface Sample {
 
 /** Six runs of a made-up project, for the public screenshots. */
 export const seedSample = (): Promise<Sample> => seeded<Sample>("sample");
+
+export interface Carrying {
+  carrying: string;
+  reopening: string;
+  split: string;
+  splitting: string;
+}
+
+/** The default runs and four made by real carries: one that took two tasks from an earlier run,
+ * one whose changed check reopened two and whose carry was not tried, a task that split and joined,
+ * and one left splitting with its first sub-task accepted. */
+export const seedCarrying = (): Promise<Seeded & Carrying> => seeded<Seeded & Carrying>("carrying");

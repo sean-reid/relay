@@ -942,18 +942,10 @@ a.card:hover {
   gap: 6px;
 }
 
-.origin {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  column-gap: 4px;
-}
-
 .origin a {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
-  padding: 0 4px;
 }
 
 .subs {
