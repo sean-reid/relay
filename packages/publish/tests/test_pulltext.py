@@ -50,7 +50,7 @@ def _task(
     )
 
 
-def _manifest(*tasks: Task, **text: str) -> RunManifest:
+def _manifest(*tasks: Task, **text: Any) -> RunManifest:
     base = RunManifest.model_validate(load_yaml(RUN_FILE.read_text()))
     return base.model_copy(update={"tasks": tuple(tasks), **text})
 
@@ -302,6 +302,33 @@ def test_a_check_that_was_not_run_on_a_task_is_said_and_all_passed_is_not() -> N
     _attempt(data)["checks"] = []
     text = body(data, manifest, "")
     assert text == f"Check unit was not run on task parser.\n\nDone.\n\n{LAST}"
+
+
+def test_the_source_and_the_closed_issues_follow_the_description() -> None:
+    manifest = _manifest(
+        *TASKS, pull_description="Done.", work_source="octo-org/example#7", closes=(7, 9)
+    )
+    assert body(_data(*TASKS), manifest, "") == (
+        "Done.\n\nSource: https://github.com/octo-org/example/issues/7\n\n"
+        f"Closes #7\nCloses #9\n\n{ALL_PASSED}\n\n{LAST}"
+    )
+
+
+def test_a_paper_source_names_the_file_and_the_section() -> None:
+    manifest = _manifest(*TASKS, pull_description="Done.", work_source="paper/main.tex#sec:intro")
+    assert "\n\nSource: paper/main.tex, section sec:intro\n\n" in body(_data(*TASKS), manifest, "")
+
+
+def test_no_issue_is_closed_by_a_pull_request_that_is_missing_a_task_or_failed_a_check() -> None:
+    manifest = _manifest(*TASKS, pull_description="Done.", closes=(7,), work_source="o/r#7")
+    lost = _data(*TASKS)
+    _lose(lost, "printer", "failed")
+    failing = _data(*TASKS)
+    _attempt(failing)["checks"] = [_check("unit", "failed")]
+    for data in (lost, failing):
+        text = body(data, manifest, "")
+        assert "Closes" not in text
+        assert "Source: https://github.com/o/r/issues/7" in text
 
 
 @pytest.mark.parametrize(
