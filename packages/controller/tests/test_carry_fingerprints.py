@@ -1,8 +1,9 @@
 """What a check holds out, and the statement a Lean task proves, decide whether it carries."""
 
+import json
 from pathlib import Path
 
-from held_out_support import HIDDEN, SCRIPT, submit_held_out
+from held_out_support import HIDDEN, SCRIPT, prepare_held_out, submit_held_out
 from lean_reuse_support import (
     CODE_TASK,
     FILES,
@@ -21,6 +22,8 @@ from bundle_fixture import seam
 from relay_cli.carry import CarryFrom
 from relay_cli.init import initialize
 from relay_cli.prepare import prepare
+from relay_cli.review import build
+from relay_cli.review_text import render
 from relay_cli.submit import submit
 from relay_controller.local import carry
 from relay_controller.scripted import ScriptedWorker
@@ -93,3 +96,32 @@ def test_a_proof_task_reopens_when_the_statement_it_proves_changes_and_the_other
     assert reasons["one"][0] == "check one-statement changed"
     assert reasons["two"][1] is True
     assert reasons["docs"] == (f"run {earlier} has no task docs", False)
+
+
+MARK = "the new hidden case names the sink twice"
+
+
+def test_a_held_out_file_that_changed_is_named_in_review_and_its_content_is_not(
+    store: LocalStore, repo: Repo
+) -> None:
+    earlier = submit_held_out(repo, store)
+    carry(
+        *seam(store),
+        earlier,
+        lambda workspace: ScriptedWorker(SCRIPT, workspace.commit_all),
+        Ticking(),
+        scripted=True,
+    )
+
+    def edit(directory: Path) -> None:
+        hidden = directory / HIDDEN
+        hidden.write_text(hidden.read_text() + f"# {MARK}\n")
+
+    directory = prepare_held_out(
+        repo, carry_from=CarryFrom(earlier, file_backend(store.root)), held=edit
+    )
+    data = build(directory, repo.root)
+
+    assert data["carry"]["changed"] == [{"id": "api", "reason": "check api-held-out changed"}]
+    assert MARK not in render(data)
+    assert MARK not in json.dumps(data)

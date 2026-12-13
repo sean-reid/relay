@@ -128,6 +128,10 @@ def init_handoff(
     Neither may hold a credential. agentctl review shows both as the pull request will have
     them; without them the pull request names the tasks.
 
+    carry maps a task to the earlier task it replaces, new name first (carry: {console: cli}), for
+    agentctl prepare --from-run: a task is paired with the earlier one of the same id unless this
+    names another.
+
     A documentation task with a document block (path, sections, word bounds, optionally a claims
     map and its sources) runs in generic@1 and gets one relay-doc check for each.
 
@@ -386,8 +390,15 @@ def review(
     as_json: Annotated[
         bool, typer.Option("--json", help="Print the same content as JSON.")
     ] = False,
+    from_run: FromRunOption = None,
 ) -> None:
     """Show everything a submit agrees to, on one screen. Writes nothing and calls nothing.
+
+    A handoff prepared with --from-run has CARRIED, CHANGED and OPEN blocks: the tasks taken over
+    from that run, the ones it had accepted that run again and why, and the rest with why. The
+    ceiling counts the tasks that run only, and what the earlier run spent on the carried ones is
+    shown beside it. With --from-run RUN here, the screen is refused when the bundle carries from
+    another run.
 
     Every listed file is read once and checked against bundle.json, then the store's own
     pre-queue checks run over the same bytes, so a directory submit would refuse is not shown.
@@ -416,7 +427,7 @@ def review(
     repo = absolute(repo) if repo is not None else None
     store = absolute(store) if store is not None else None
     auth_dir = absolute(auth_dir) if auth_dir is not None else None
-    data = build_review(path, repo, destination(context, store, api_url, auth_dir))
+    data = build_review(path, repo, destination(context, store, api_url, auth_dir), from_run)
     typer.echo(json.dumps(data, indent=2) if as_json else render_review(data), nl=as_json)
     raise typer.Exit(data["exit_code"])
 
