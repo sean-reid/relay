@@ -10,7 +10,14 @@ from botocore.awsrequest import AWSResponse
 
 import s3_server
 from relay_domain.tasks import KeptBundle
-from relay_store.bundles import BundleDamagedError, Bundles, FileBundles, S3Bundles, bundle_name
+from relay_store.bundles import (
+    BundleDamagedError,
+    Bundles,
+    FileBundles,
+    S3Bundles,
+    attempt_bundle_name,
+    bundle_name,
+)
 from relay_store.errors import StoreError
 from relay_store.scratch import Scratch
 
@@ -101,6 +108,46 @@ def test_ids_and_names_that_are_not_a_run_and_a_task_are_refused(
         bundles.fetch("../run", kept, tmp_path / "out.bundle")
     with pytest.raises(StoreError):
         bundles.fetch(RUN, kept.model_copy(update={"name": "bundles/../x.bundle"}), tmp_path / "o")
+
+
+def test_an_attempt_and_a_task_of_the_same_name_keep_separate_bundles(
+    bundles: Bundles, tmp_path: Path
+) -> None:
+    source = tmp_path / "in.bundle"
+    source.write_bytes(b"the task")
+    task = bundles.keep(RUN, "api-2", source)
+    source.write_bytes(b"the attempt")
+    attempt = bundles.keep_attempt(RUN, "api-2", source)
+    assert attempt.name == attempt_bundle_name("api-2")
+    assert task.name != attempt.name
+    for kept, expected in ((task, b"the task"), (attempt, b"the attempt")):
+        target = tmp_path / "out" / f"{kept.sha256}.bundle"
+        assert bundles.fetch(RUN, kept, target)
+        assert target.read_bytes() == expected
+
+
+def test_damaged_attempt_bytes_fail_the_fetch_and_a_bad_id_is_refused(
+    bundles: Bundles, tmp_path: Path
+) -> None:
+    source = tmp_path / "in.bundle"
+    source.write_bytes(b"z" * 3000)
+    kept = bundles.keep_attempt(RUN, "api-1", source)
+    if isinstance(bundles, FileBundles):
+        (bundles.scratch.run_directory(RUN) / kept.name).write_bytes(b"other")
+    else:
+        assert isinstance(bundles, S3Bundles)
+        bundles.client.put_object(
+            Bucket=bundles.bucket, Key=f"bundles/{RUN}/attempts/api-1.bundle", Body=b"other"
+        )
+    with pytest.raises(BundleDamagedError):
+        bundles.fetch(RUN, kept, tmp_path / "out.bundle")
+    assert not (tmp_path / "out.bundle").exists()
+    with pytest.raises(StoreError):
+        bundles.keep_attempt(RUN, "api", source)
+    with pytest.raises(StoreError):
+        bundles.fetch(
+            RUN, kept.model_copy(update={"name": "bundles/attempts/../x.bundle"}), tmp_path / "o"
+        )
 
 
 def test_a_throttled_upload_is_retried_and_lands(

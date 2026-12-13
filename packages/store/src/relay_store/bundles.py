@@ -1,8 +1,10 @@
-"""A git bundle of each accepted task's commit, kept so the work outlives the machine that did it.
+"""A git bundle of each accepted task's commit and of each rejected attempt's, kept so the work
+outlives the machine that did it.
 
-The file store keeps `runs/<run id>/bundles/<task id>.bundle` under the scratch root. The cloud
-store keeps `bundles/<run id>/<task id>.bundle` in the evidence bucket, where a lifecycle rule
-on the `bundles/` prefix expires it.
+The file store keeps `runs/<run id>/bundles/<task id>.bundle` and
+`runs/<run id>/bundles/attempts/<attempt id>.bundle` under the scratch root. The cloud store keeps
+`bundles/<run id>/<task id>.bundle` and `bundles/<run id>/attempts/<attempt id>.bundle` in the
+evidence bucket, where a lifecycle rule on the `bundles/` prefix expires them.
 """
 
 import os
@@ -18,7 +20,7 @@ from botocore.exceptions import ClientError
 
 from relay_domain.tasks import KeptBundle
 from relay_store.errors import StoreError
-from relay_store.evidence import TASK_ID, check_ids
+from relay_store.evidence import ATTEMPT_ID, TASK_ID, check_ids
 from relay_store.fsio import sync
 from relay_store.s3_errors import ObjectMissingError
 from relay_store.s3_objects import S3Objects
@@ -33,7 +35,11 @@ BUNDLES_DIRECTORY = "bundles"
 SUFFIX = ".bundle"
 _TRANSFER = TransferConfig(multipart_threshold=PART, multipart_chunksize=PART)
 _DEADLINE_SECONDS = 120.0
-_NAME = re.compile(f"{BUNDLES_DIRECTORY}/(?P<task>{TASK_ID.pattern}){re.escape(SUFFIX)}")
+ATTEMPTS_DIRECTORY = "attempts"
+_NAME = re.compile(
+    f"{BUNDLES_DIRECTORY}/((?P<task>{TASK_ID.pattern})"
+    f"|{ATTEMPTS_DIRECTORY}/(?P<attempt>{ATTEMPT_ID.pattern})){re.escape(SUFFIX)}"
+)
 
 
 def bundle_name(task_id: str) -> str:
@@ -41,28 +47,36 @@ def bundle_name(task_id: str) -> str:
     return f"{BUNDLES_DIRECTORY}/{task_id}{SUFFIX}"
 
 
+def attempt_bundle_name(attempt_id: str) -> str:
+    """Where a rejected attempt's bundle sits within its run, as its attempt record names it."""
+    return f"{BUNDLES_DIRECTORY}/{ATTEMPTS_DIRECTORY}/{attempt_id}{SUFFIX}"
+
+
 class BundleDamagedError(StoreError):
     """The stored bytes are not the ones that were kept."""
 
 
 class Bundles(Protocol):
-    """Where accepted commits are kept."""
+    """Where accepted and rejected commits are kept."""
 
     def keep(self, run_id: str, task_id: str, source: Path) -> KeptBundle:
         """Store the bundle file `source` for the task, replacing an earlier one, and return
         what the task record keeps to find and check it."""
+
+    def keep_attempt(self, run_id: str, attempt_id: str, source: Path) -> KeptBundle:
+        """Store the bundle file `source` for the attempt, replacing an earlier one, and return
+        what the attempt record keeps to find and check it."""
 
     def fetch(self, run_id: str, kept: KeptBundle, target: Path) -> bool:
         """Write the bundle `kept` names to `target`. False when none is stored; a StoreError
         when the stored bytes are not the size and SHA-256 recorded."""
 
 
-def _task_of(run_id: str, kept: KeptBundle) -> str:
+def _check_name(run_id: str, kept: KeptBundle) -> None:
     found = _NAME.fullmatch(kept.name)
     if found is None:
         raise StoreError(f"{kept.name[:80]!r} is not a bundle name")
-    check_ids(run_id, found["task"])
-    return found["task"]
+    check_ids(run_id, found["task"], found["attempt"])
 
 
 class FileBundles:
@@ -73,12 +87,19 @@ class FileBundles:
 
     def keep(self, run_id: str, task_id: str, source: Path) -> KeptBundle:
         check_ids(run_id, task_id)
+        return self._keep(run_id, bundle_name(task_id), source)
+
+    def keep_attempt(self, run_id: str, attempt_id: str, source: Path) -> KeptBundle:
+        check_ids(run_id, attempt_id=attempt_id)
+        return self._keep(run_id, attempt_bundle_name(attempt_id), source)
+
+    def _keep(self, run_id: str, name: str, source: Path) -> KeptBundle:
         size, sha256 = measure(source)
-        _copy(source, self.scratch.run_directory(run_id) / bundle_name(task_id))
-        return KeptBundle(name=bundle_name(task_id), size=size, sha256=sha256)
+        _copy(source, self.scratch.run_directory(run_id) / name)
+        return KeptBundle(name=name, size=size, sha256=sha256)
 
     def fetch(self, run_id: str, kept: KeptBundle, target: Path) -> bool:
-        _task_of(run_id, kept)
+        _check_name(run_id, kept)
         stored = self.scratch.run_directory(run_id) / kept.name
         if not stored.is_file() or stored.is_symlink():
             return False
@@ -119,6 +140,13 @@ class S3Bundles:
 
     def keep(self, run_id: str, task_id: str, source: Path) -> KeptBundle:
         check_ids(run_id, task_id)
+        return self._keep(run_id, bundle_name(task_id), source)
+
+    def keep_attempt(self, run_id: str, attempt_id: str, source: Path) -> KeptBundle:
+        check_ids(run_id, attempt_id=attempt_id)
+        return self._keep(run_id, attempt_bundle_name(attempt_id), source)
+
+    def _keep(self, run_id: str, name: str, source: Path) -> KeptBundle:
         size, sha256 = measure(source)
         extra = checksum_args(size, bytes.fromhex(sha256))
 
@@ -127,7 +155,7 @@ class S3Bundles:
                 self.client.upload_file(
                     str(source),
                     self.bucket,
-                    _key(run_id, task_id),
+                    _key(run_id, name),
                     ExtraArgs=extra,
                     Config=_TRANSFER,
                 )
@@ -138,17 +166,17 @@ class S3Bundles:
 
         with self._objects.bounded():
             self._objects.call(upload)
-        return KeptBundle(name=bundle_name(task_id), size=size, sha256=sha256)
+        return KeptBundle(name=name, size=size, sha256=sha256)
 
     def fetch(self, run_id: str, kept: KeptBundle, target: Path) -> bool:
-        task_id = _task_of(run_id, kept)
+        _check_name(run_id, kept)
         target.parent.mkdir(parents=True, exist_ok=True)
         descriptor, draft = tempfile.mkstemp(dir=target.parent, prefix=".")
         os.close(descriptor)
         try:
             with open(draft, "wb") as sink, self._objects.bounded():
                 try:
-                    size, sha256, _ = self._objects.measure(_key(run_id, task_id), sink)
+                    size, sha256, _ = self._objects.measure(_key(run_id, kept.name), sink)
                 except ObjectMissingError:
                     return False
             if (size, sha256) != (kept.size, kept.sha256):
@@ -159,5 +187,5 @@ class S3Bundles:
             Path(draft).unlink(missing_ok=True)
 
 
-def _key(run_id: str, task_id: str) -> str:
-    return f"{BUNDLES_DIRECTORY}/{run_id}/{task_id}{SUFFIX}"
+def _key(run_id: str, name: str) -> str:
+    return f"{BUNDLES_DIRECTORY}/{run_id}/{name.removeprefix(f'{BUNDLES_DIRECTORY}/')}"
