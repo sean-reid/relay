@@ -12,6 +12,8 @@ import typer
 
 from relay_cli.config import ENV_FILE_FLAG_META_KEY, ENV_FILE_META_KEY
 from relay_cli.control import cancel, pause, resume, status_notes, store_pause
+from relay_cli.estimate import estimate as estimate_handoff
+from relay_cli.estimate import next_step
 from relay_cli.init import initialize
 from relay_cli.login_commands import AuthDirOption, login, logout, whoami
 from relay_cli.options import (
@@ -24,7 +26,7 @@ from relay_cli.options import (
 )
 from relay_cli.prepare import prepare as prepare_bundle
 from relay_cli.questions import answer, questions
-from relay_cli.remote import ApiClient
+from relay_cli.remote import ApiClient, spend_history
 from relay_cli.remote import detail as remote_detail
 from relay_cli.remote import report as remote_report
 from relay_cli.remote import runs as remote_runs
@@ -36,6 +38,7 @@ from relay_cli.review_text import render as render_review
 from relay_cli.scope import scope as scope_handoff
 from relay_cli.submit import GateError, SubmitError
 from relay_cli.submit import submit as submit_bundle
+from relay_domain.estimate import SpentHistory
 from relay_domain.events import Actor, ActorKind, StaleVersionError
 from relay_domain.loading import explain
 from relay_domain.states import RunState
@@ -46,6 +49,7 @@ from relay_store import report as reports
 from relay_store.backend import Backend, file_backend, open_backend
 from relay_store.errors import DamagedRecordError, IdempotencyConflictError, StoreError
 from relay_store.gitio import GitError
+from relay_store.history import spent_history
 from relay_store.local import default_root
 from relay_store.records import LIST_LIMIT_MAX, resolve
 
@@ -289,6 +293,47 @@ def scope(
         raise typer.Exit(1)
     again = prepare_command(path, None)
     typer.echo(f"wrote {result.path}; run {again} again so the bundle lists it")
+
+
+@app.command()
+def estimate(
+    context: typer.Context,
+    path: Annotated[Path, typer.Argument(help="Handoff directory that prepare made ready.")],
+    store: StoreOption = None,
+    api_url: ApiUrlOption = None,
+    auth_dir: AuthDirOption = None,
+) -> None:
+    """Record what past runs say each task is likely to cost, as attachments/estimate.json.
+
+    Reads finished tasks from the store a submit from this shell would go to, groups their
+    settled spend by tier and task kind, and keeps the middle half of it (first to third
+    quartile) beside each task's budget. A tier and kind with fewer than five past tasks has no
+    history, and review says so. Nothing is sent and no model is called. Run agentctl prepare
+    DIR --repo REPO again afterwards, so the bundle lists the file.
+    """
+    path = absolute(path)
+    if not (path / "run.yaml").is_file():
+        typer.echo(f"{path} has no run.yaml", err=True)
+        raise typer.Exit(2)
+    try:
+        history = _spent(client_for(context, store, api_url, auth_dir), store)
+        result = estimate_handoff(path, history)
+    except (StoreError, OSError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(2) from None
+    for problem in result.problems:
+        typer.echo(f"problem: {problem}", err=True)
+    if result.problems or result.path is None:
+        raise typer.Exit(1)
+    typer.echo(f"wrote {result.path}; {next_step(path)}")
+
+
+def _spent(client: ApiClient | None, store: Path | None) -> SpentHistory:
+    if client is not None:
+        with refused():
+            return spend_history(client)
+    backend = _open(store)
+    return spent_history(backend.records, backend.inputs, backend.evidence)
 
 
 @app.command()

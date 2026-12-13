@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 
 from relay_auth import strictjson
 from relay_auth.netio import Reply, TooLargeError, send
+from relay_domain.estimate import SpentHistory
 from relay_domain.identifiers import RUN_ID_PATTERN
 from relay_store.records import LIST_LIMIT_MAX, choose
 
@@ -183,3 +184,13 @@ def detail(client: ApiClient, reference: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise RemoteError(200, "bad_reply", "the API answered with something other than a run")
     return data
+
+
+def spend_history(client: ApiClient) -> SpentHistory:
+    """The API's rows of what finished tasks of past runs cost."""
+    try:
+        return SpentHistory.model_validate(client.json("GET", "/history/spend"))
+    except ValueError:
+        raise RemoteError(
+            200, "bad_reply", "the API answered with something other than a spend history"
+        ) from None
