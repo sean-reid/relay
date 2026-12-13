@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -54,7 +55,7 @@ def estimate_tasks(manifest: RunManifest, history: SpentHistory) -> tuple[Estima
     return tuple(found)
 
 
-def estimate(directory: Path, history: SpentHistory) -> Estimated:
+def estimate(directory: Path, history: SpentHistory, as_of: date) -> Estimated:
     """Write the estimate for the handoff in `directory`, read as it is now."""
     result = Estimated()
     manifest, acceptance, acceptance_sha256, result.problems = read_handoff(directory)
@@ -67,6 +68,8 @@ def estimate(directory: Path, history: SpentHistory) -> Estimated:
         acceptance_sha256=acceptance_sha256,
         manifest_sha256=manifest_hash(manifest),
         min_history=MIN_HISTORY,
+        runs_read=history.runs_read,
+        as_of=as_of,
         tasks=result.tasks,
     )
     data = (record.model_dump_json(indent=2) + "\n").encode()

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,6 @@ from typer.testing import CliRunner
 
 from relay_cli.main import app
 from relay_domain.estimate import ESTIMATE_FILE
-from relay_domain.routes import TOP_CODE
 from relay_domain.states import TaskState
 from relay_store.backend import file_backend
 from repo_fixture import Repo
@@ -56,15 +56,13 @@ def submit_runs(prepared: Path, store: Path, count: int) -> list[str]:
 @pytest.fixture
 def history(prepared: Path, tmp_path: Path) -> Path:
     """Six past runs of the handoff. The `api` task of five finished at the amounts above, one
-    of them over two attempts; the sixth was still running with $9 spent. `cli` runs on the same
-    tier and kind as `api`; its one finished task on the top tier is no comparison for it."""
+    of them over two attempts; the sixth was still running with $9 spent."""
     store = tmp_path / "store"
     backend = file_backend(store)
     ids = submit_runs(prepared, store, 6)
     for run_id, spent in zip(ids, API_SPENDS, strict=False):
         split = ["0.05", "0.05"] if spent == "0.10" else [spent]
         finish(backend, run_id, "api", split)
-    finish(backend, ids[0], "cli", ["7.00"], route_policy=TOP_CODE)
     finish(backend, ids[5], "api", ["9.00"], TaskState.RUNNING)
     return store
 
@@ -83,10 +81,20 @@ def test_review_prints_the_range_beside_the_ceiling_and_no_history_where_there_i
     before = tree(prepared)
     code, output = agentctl("review", str(prepared))
     assert code == 0, output
+    today = datetime.now(UTC).date().isoformat()
     money = " ".join(output.split("MONEY")[1].split("PUBLICATION")[0].split())
-    assert "task api: likely $0.20 to $0.50 of $1.00 budget, from 5 past tasks" in money
-    assert "task cli: likely $0.20 to $0.50 of $1.00 budget, from 5 past tasks" in money
-    assert "task guide: no history (0 of 5 past tasks of this tier and kind)" in money
+    assert (
+        f"task api: likely $0.20 to $0.50 of $1.00 budget, from 5 past tasks in the last 6 runs, as of {today}"
+        in money
+    )
+    assert (
+        f"task cli: likely $0.20 to $0.50 of $1.00 budget, from 5 past tasks in the last 6 runs, as of {today}"
+        in money
+    )
+    assert (
+        "task guide: no history (0 of 5 past tasks of this tier and kind in the last 6 runs)"
+        in money
+    )
     assert "gross ceiling" in money
     assert tree(prepared) == before
     data = json.loads(agentctl("review", str(prepared), "--json")[1])
@@ -130,6 +138,7 @@ def test_a_handoff_with_no_past_runs_has_no_history_for_every_task(
     prepare(repo, prepared)
     output = agentctl("review", str(prepared))[1]
     assert output.count("no history (0 of 5") == 3
+    assert output.count("in the last 0 runs)") == 3
     assert "likely" not in output
 
 
@@ -155,3 +164,43 @@ def test_estimate_refuses_a_directory_without_a_handoff(tmp_path: Path) -> None:
     code, output = agentctl("estimate", str(tmp_path), "--store", str(tmp_path / "s"))
     assert code == 2
     assert "has no run.yaml" in output
+
+
+def estimates(prepared: Path, repo: Repo, store: Path) -> dict[str, dict[str, str | None]]:
+    estimate(prepared, store)
+    prepare(repo, prepared)
+    data = json.loads(agentctl("review", str(prepared), "--json")[1])["money"]["estimate"]
+    return {task["id"]: task for task in data["tasks"]}
+
+
+def test_an_escalated_task_counts_its_whole_spend_under_the_tier_it_started_on(
+    repo: Repo, prepared: Path, tmp_path: Path
+) -> None:
+    store = tmp_path / "store"
+    backend = file_backend(store)
+    ids = submit_runs(prepared, store, 5)
+    for number, run_id in enumerate(ids):
+        if number < 3:
+            finish(backend, run_id, "api", ["0.20"])
+        else:
+            finish(backend, run_id, "api", ["0.20", "0.80"], escalated_after=1)
+    found = estimates(prepared, repo, store)
+    assert (found["api"]["low_usd"], found["api"]["high_usd"]) == ("0.20", "1.00")
+    assert found["api"]["history"] == 5
+
+
+def test_failed_tasks_count_and_cancelled_ones_and_unreadable_costs_do_not(
+    repo: Repo, prepared: Path, tmp_path: Path
+) -> None:
+    store = tmp_path / "store"
+    backend = file_backend(store)
+    ids = submit_runs(prepared, store, 7)
+    for run_id in ids[:3]:
+        finish(backend, run_id, "api", ["0.10"])
+    finish(backend, ids[3], "api", ["0.90"], TaskState.FAILED)
+    finish(backend, ids[4], "api", ["0.90"], TaskState.FAILED)
+    finish(backend, ids[5], "api", ["5.00"], TaskState.CANCELLED)
+    finish(backend, ids[6], "api", ["5.00"], unreadable=True)
+    found = estimates(prepared, repo, store)
+    assert found["api"]["history"] == 5
+    assert (found["api"]["low_usd"], found["api"]["high_usd"]) == ("0.10", "0.90")

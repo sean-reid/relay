@@ -38,7 +38,7 @@ from relay_cli.review_text import render as render_review
 from relay_cli.scope import scope as scope_handoff
 from relay_cli.submit import GateError, SubmitError
 from relay_cli.submit import submit as submit_bundle
-from relay_domain.estimate import SpentHistory
+from relay_domain.estimate import ASK_RUNS, SpentHistory
 from relay_domain.events import Actor, ActorKind, StaleVersionError
 from relay_domain.loading import explain
 from relay_domain.states import RunState
@@ -305,8 +305,8 @@ def estimate(
 ) -> None:
     """Record what past runs say each task is likely to cost, as attachments/estimate.json.
 
-    Reads finished tasks from the store a submit from this shell would go to, groups their
-    settled spend by tier and task kind, and keeps the middle half of it (first to third
+    Reads accepted and failed tasks from the store a submit from this shell would go to, groups their
+    settled spend by tier and task kind (the newest 25 runs), and keeps the middle half of it (first to third
     quartile) beside each task's budget. A tier and kind with fewer than five past tasks has no
     history, and review says so. Nothing is sent and no model is called. Run agentctl prepare
     DIR --repo REPO again afterwards, so the bundle lists the file.
@@ -317,7 +317,7 @@ def estimate(
         raise typer.Exit(2)
     try:
         history = _spent(client_for(context, store, api_url, auth_dir), store)
-        result = estimate_handoff(path, history)
+        result = estimate_handoff(path, history, datetime.now(UTC).date())
     except (StoreError, OSError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None
@@ -331,9 +331,9 @@ def estimate(
 def _spent(client: ApiClient | None, store: Path | None) -> SpentHistory:
     if client is not None:
         with refused():
-            return spend_history(client)
+            return spend_history(client, ASK_RUNS)
     backend = _open(store)
-    return spent_history(backend.records, backend.inputs, backend.evidence)
+    return spent_history(backend.records, backend.inputs, backend.evidence, ASK_RUNS)
 
 
 @app.command()

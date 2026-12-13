@@ -1,6 +1,7 @@
 """The estimate `agentctl estimate` keeps: what comparable past tasks cost, beside each task's budget."""
 
 from collections.abc import Sequence
+from datetime import date
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Literal, Self
 
@@ -18,6 +19,7 @@ MAX_TASKS = 200
 ESTIMATE_FILE = "attachments/estimate.json"
 ESTIMATE_MAX_BYTES = 128 * 1024
 MIN_HISTORY = 5
+ASK_RUNS = 25
 AGAIN = "run agentctl estimate and agentctl prepare again"
 NANO = Decimal(1).scaleb(-9)
 
@@ -88,6 +90,8 @@ class EstimateRecord(Contract):
     acceptance_sha256: Sha256
     manifest_sha256: Sha256
     min_history: int = Field(ge=1)
+    runs_read: int = Field(ge=0)
+    as_of: date
     tasks: tuple[EstimatedTask, ...] = Field(min_length=1, max_length=MAX_TASKS)
 
     @model_validator(mode="after")

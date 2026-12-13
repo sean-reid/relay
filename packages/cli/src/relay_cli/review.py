@@ -196,6 +196,8 @@ def _estimate(record: EstimateRecord | None, state: dict[str, Any]) -> dict[str,
     return {
         **state,
         "min_history": record.min_history if record else None,
+        "runs_read": record.runs_read if record else None,
+        "as_of": record.as_of.isoformat() if record else None,
         "tasks": [
             {
                 "id": task.id,

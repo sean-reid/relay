@@ -186,10 +186,12 @@ def detail(client: ApiClient, reference: str) -> dict[str, Any]:
     return data
 
 
-def spend_history(client: ApiClient) -> SpentHistory:
-    """The API's rows of what finished tasks of past runs cost."""
+def spend_history(client: ApiClient, runs: int) -> SpentHistory:
+    """The API's rows of what finished tasks of the newest `runs` runs cost."""
     try:
-        return SpentHistory.model_validate(client.json("GET", "/history/spend"))
+        return SpentHistory.model_validate(
+            client.json("GET", "/history/spend", params={"runs": runs})
+        )
     except ValueError:
         raise RemoteError(
             200, "bad_reply", "the API answered with something other than a spend history"
