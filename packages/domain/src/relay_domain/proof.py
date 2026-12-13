@@ -77,20 +77,26 @@ def _known_version(value: object, known: tuple[str, ...]) -> object:
 
 
 class Rejects(Contract):
-    """How many of the trivial wrong implementations a check failed with, and the ones it
-    passed with."""
+    """How a check fared against the trivial wrong implementations tried: the ones it failed
+    with as a test, the ones that broke it some other way, and the ones it passed with."""
 
     rejected: int = Field(ge=0, le=MAX_FAKES)
     total: int = Field(ge=1, le=MAX_FAKES)
+    errored: int = Field(default=0, ge=0, le=MAX_FAKES)
     accepted: tuple[Annotated[str, StringConstraints(max_length=80)], ...] = Field(
         default=(), max_length=MAX_FAKES
     )
 
     @model_validator(mode="after")
     def _agree(self) -> Self:
-        if self.rejected + len(self.accepted) != self.total:
-            raise ValueError("rejected and accepted do not add up to the fakes tried")
+        if self.rejected + self.errored + len(self.accepted) != self.total:
+            raise ValueError("rejected, errored and accepted do not add up to the fakes tried")
         return self
+
+    @property
+    def summary(self) -> str:
+        errored = f", {self.errored} errored" if self.errored else ""
+        return f"rejects {self.rejected}/{self.total}{errored}"
 
 
 def _accepts_a_fake(rejects: Rejects | None) -> bool:
@@ -117,6 +123,10 @@ def _contradiction(
 ) -> str | None:
     if classification == "not_executed" and guard:
         return "a check that was not executed is not a guard"
+    if rejects is not None and (guard or classification != "fails"):
+        return "only a check that fails now and is not a guard is tried against fakes"
+    if rejects is not None and not rejects.accepted and strength is Strength.UNPROVEN:
+        return "a check that accepted no fake is not unproven because of them"
     if strength not in _allowed(classification, guard, rejects):
         return f"a {classification} check that is{'' if guard else ' not'} a guard is not {strength.value}"
     if caution is not None and classification == "fails" and strength is Strength.STRONG:

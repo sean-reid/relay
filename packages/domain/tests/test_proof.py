@@ -206,3 +206,40 @@ def test_a_check_that_accepts_a_fake_may_be_unproven_and_one_that_rejects_all_ma
     data["tasks"][0]["strength"] = "unproven"
     with pytest.raises(ValidationError, match="unproven"):
         ProofDocument.model_validate(data | {"proven": False})
+
+
+def test_rejects_are_refused_on_a_guard_and_on_a_check_that_does_not_fail() -> None:
+    tried = {"rejected": 9, "total": 9, "accepted": []}
+    data = document(schema_version="3.2")
+    data["tasks"][0]["checks"] = [
+        check(
+            "g", classification="passes", strength="guard", guard=True, exit_status=0, rejects=tried
+        )
+    ]
+    data["tasks"][0]["strength"] = "unproven"
+    with pytest.raises(ValidationError, match="tried against fakes"):
+        ProofDocument.model_validate(data)
+
+
+def test_unproven_by_a_fake_needs_a_fake_that_was_accepted() -> None:
+    tried = {"rejected": 9, "total": 9, "accepted": []}
+    data = document(schema_version="3.2", proven=False)
+    data["tasks"][0] |= {
+        "strength": "unproven",
+        "checks": [check(rejects=tried, strength="unproven", ok=False)],
+    }
+    with pytest.raises(ValidationError, match="accepted no fake"):
+        ProofDocument.model_validate(data)
+
+
+def test_errored_runs_are_counted_apart() -> None:
+    data = document(schema_version="3.2")
+    data["tasks"][0]["checks"] = [
+        check(rejects={"rejected": 5, "errored": 4, "total": 9, "accepted": []})
+    ]
+    found = ProofDocument.model_validate(data).tasks[0].checks[0].rejects
+    assert found is not None
+    assert found.summary == "rejects 5/9, 4 errored"
+    data["tasks"][0]["checks"] = [check(rejects={"rejected": 5, "errored": 3, "total": 9})]
+    with pytest.raises(ValidationError, match="add up"):
+        ProofDocument.model_validate(data)

@@ -77,7 +77,7 @@ def _task(task: dict[str, Any]) -> list[str]:
         )
         line = f"check {check['id']}  {check['kind']}  {state}"
         if check["rejects"]:
-            line += f"  rejects {check['rejects']}"
+            line += f"  {check['rejects']}"
         if check["caution"]:
             line += f"; caution: {check['caution']}"
         lines += _wrap(line, INDENT, INDENT * 2)

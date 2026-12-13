@@ -463,7 +463,7 @@ def test_rejects_reach_the_record_and_the_review_screen(
     record = json.loads((out / SCOPING_FILE).read_text())
     assert record["schema_version"] == "1.2"
     kept = next(c for t in record["tasks"] for c in t["checks"] if c["id"] == "has-reach")
-    assert kept["rejects"] == {"rejected": 9, "total": 9, "accepted": []}
+    assert kept["rejects"] == {"rejected": 9, "errored": 0, "total": 9, "accepted": []}
     assert agentctl("prepare", str(out), "--repo", str(repo.root))[0] == 0
     code, screen = agentctl("review", str(out), "--repo", str(repo.root))
     assert code == 0, screen
