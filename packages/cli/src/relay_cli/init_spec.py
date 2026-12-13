@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal, Self
 import yaml
 from pydantic import BeforeValidator, Field, field_validator, model_validator
 
-from relay_domain.acceptance import theorem_name
+from relay_domain.acceptance import MAX_REQUIREMENTS, Requirement, theorem_name
 from relay_domain.base import Contract
 from relay_domain.environments import GENERIC, GO, LEAN, NODE, OPS, RUST, SHELL, TOFU
 from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug, may_write
@@ -105,6 +105,7 @@ class CheckSpec(Contract):
     )
     regression_guard: bool = False
     expected_failure: str | None = Field(default=None, min_length=1, max_length=500)
+    covers: tuple[Slug, ...] = ()
 
     @model_validator(mode="after")
     def _supported(self) -> Self:
@@ -304,6 +305,7 @@ class HandoffSpec(Contract):
     brief: RelativePath
     tasks: tuple[TaskSpec, ...] = Field(min_length=1)
     checks: tuple[CheckSpec, ...] = ()
+    requirements: tuple[Requirement, ...] = Field(default=(), max_length=MAX_REQUIREMENTS)
     escalate_to: Tier | None = None
     escalation_task_budget_usd: Usd | None = None
     escalation_max_attempts: int | None = Field(default=None, ge=1, le=5)
@@ -368,6 +370,17 @@ def _spec_problems(spec: HandoffSpec) -> list[str]:
         f"duplicate check id {name}" for name in _duplicates([c.id for c in spec.checks] + derived)
     ]
     problems += _escalation_problems(spec)
+    problems += [
+        f"duplicate requirement id {name}"
+        for name in _duplicates([item.id for item in spec.requirements])
+    ]
+    wanted = {item.id for item in spec.requirements}
+    problems += [
+        f"check {check.id} covers the unknown requirement {name}"
+        for check in spec.checks
+        for name in check.covers
+        if name not in wanted
+    ]
     tasks = {task.id for task in spec.tasks}
     checks = {check.id for check in spec.checks}
     for check in spec.checks:
