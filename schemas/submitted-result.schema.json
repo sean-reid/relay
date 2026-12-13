@@ -152,7 +152,7 @@
     },
     "TaskResult": {
       "additionalProperties": false,
-      "description": "What the controller stores of a worker's result.\n\n`flagged` holds decisions the worker raised that the controller checked past instead of\nasking about. `reported_status` is the status the worker gave when the controller stored\nanother, and `unsent` the text of each question that was not put to the owner.\n`budget_spent` says a limit later attempts share is used up.",
+      "description": "What the controller stores of a worker's result.\n\n`flagged` holds decisions the worker raised that the controller checked past instead of\nasking about. `reported_status` is the status the worker gave when the controller stored\nanother, and `unsent` the text of each question that was not put to the owner.\n`budget_spent` says a limit later attempts share is used up. `too_big` says the worker\ncould not finish the task in one attempt and wants it split; only a failed result says so.",
       "properties": {
         "artifacts": {
           "items": {
@@ -243,6 +243,11 @@
           "minLength": 1,
           "title": "Summary",
           "type": "string"
+        },
+        "too_big": {
+          "default": false,
+          "title": "Too Big",
+          "type": "boolean"
         },
         "uncertainties": {
           "items": {

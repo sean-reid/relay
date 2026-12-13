@@ -86,6 +86,218 @@
       "title": "CheckAdapter",
       "type": "string"
     },
+    "CheckDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "$ref": "#/$defs/CheckAdapter"
+        },
+        "allowed_axioms": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Axioms",
+          "type": "array"
+        },
+        "argv": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Argv",
+          "type": "array"
+        },
+        "covers": {
+          "default": [],
+          "description": "The ids of the requirements this check enforces.",
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "title": "Covers",
+          "type": "array"
+        },
+        "environment": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}@[a-z0-9][a-z0-9.-]{0,62}$",
+          "title": "Environment",
+          "type": "string"
+        },
+        "expected_failure": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A regular expression the output of a failing run must match on one line, so the check fails for the failure it was written to reproduce.",
+          "title": "Expected Failure"
+        },
+        "feedback_pattern": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Feedback Pattern"
+        },
+        "feedback_shows_output": {
+          "default": false,
+          "description": "Show the text a feedback pattern matches to the worker when no declared test name can be read from the held-out files; declared names are shown instead whenever they can be read. The worker's code can print the held-out files in the pattern's shape, so this leaks them.",
+          "title": "Feedback Shows Output",
+          "type": "boolean"
+        },
+        "held_out": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Held Out"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "known_diffs": {
+          "default": [],
+          "description": "Regular expressions for the lines the owner expects to differ between the recorded and the replayed output; a replay check ignores them. The check's process reads them as a JSON list in RELAY_KNOWN_DIFFS.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Known Diffs",
+          "type": "array"
+        },
+        "normalize": {
+          "default": [],
+          "description": "Regular expressions a replay check removes from the recorded and the replayed output before it compares them. The check's process reads them as a JSON list in RELAY_NORMALIZE.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Normalize",
+          "type": "array"
+        },
+        "proof_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Proof File"
+        },
+        "protected_paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Protected Paths",
+          "type": "array"
+        },
+        "regression_guard": {
+          "default": false,
+          "title": "Regression Guard",
+          "type": "boolean"
+        },
+        "required_outputs": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Required Outputs",
+          "type": "array"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target"
+        },
+        "target_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Sha256"
+        },
+        "theorem": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "pattern": "^\\S+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Theorem"
+        },
+        "timeout_seconds": {
+          "maximum": 21600,
+          "minimum": 1,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        },
+        "upstream": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/UpstreamFile"
+          },
+          "maxItems": 64,
+          "title": "Upstream",
+          "type": "array"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "adapter",
+        "version",
+        "environment",
+        "timeout_seconds"
+      ],
+      "title": "CheckDefinition",
+      "type": "object"
+    },
     "CheckOutcome": {
       "enum": [
         "passed",
@@ -306,9 +518,109 @@
       "title": "ResultStatus",
       "type": "string"
     },
+    "SplitPlan": {
+      "additionalProperties": false,
+      "description": "What a planning attempt returns: sub-tasks in order, with the decisions it raises.",
+      "properties": {
+        "parent": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "title": "Parent",
+          "type": "string"
+        },
+        "proposed_decisions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ProposedDecision"
+          },
+          "title": "Proposed Decisions",
+          "type": "array"
+        },
+        "summary": {
+          "minLength": 1,
+          "title": "Summary",
+          "type": "string"
+        },
+        "tasks": {
+          "items": {
+            "$ref": "#/$defs/SubTask"
+          },
+          "maxItems": 8,
+          "minItems": 2,
+          "title": "Tasks",
+          "type": "array"
+        }
+      },
+      "required": [
+        "parent",
+        "summary",
+        "tasks"
+      ],
+      "title": "SplitPlan",
+      "type": "object"
+    },
+    "SubTask": {
+      "additionalProperties": false,
+      "description": "One step of a plan. The last step of a plan is its join, the only one that may carry the\nparent's approved checks; every other step proves itself by a check the plan adds.",
+      "properties": {
+        "added_check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckDefinition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "approved_checks": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "title": "Approved Checks",
+          "type": "array"
+        },
+        "depends_on": {
+          "default": [],
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "title": "Depends On",
+          "type": "array"
+        },
+        "goal": {
+          "minLength": 1,
+          "title": "Goal",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "writable_paths": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Writable Paths",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "goal",
+        "writable_paths"
+      ],
+      "title": "SubTask",
+      "type": "object"
+    },
     "TaskResult": {
       "additionalProperties": false,
-      "description": "What the controller stores of a worker's result.\n\n`flagged` holds decisions the worker raised that the controller checked past instead of\nasking about. `reported_status` is the status the worker gave when the controller stored\nanother, and `unsent` the text of each question that was not put to the owner.\n`budget_spent` says a limit later attempts share is used up.",
+      "description": "What the controller stores of a worker's result.\n\n`flagged` holds decisions the worker raised that the controller checked past instead of\nasking about. `reported_status` is the status the worker gave when the controller stored\nanother, and `unsent` the text of each question that was not put to the owner.\n`budget_spent` says a limit later attempts share is used up. `too_big` says the worker\ncould not finish the task in one attempt and wants it split; only a failed result says so.",
       "properties": {
         "artifacts": {
           "items": {
@@ -400,6 +712,11 @@
           "title": "Summary",
           "type": "string"
         },
+        "too_big": {
+          "default": false,
+          "title": "Too Big",
+          "type": "boolean"
+        },
         "uncertainties": {
           "items": {
             "type": "string"
@@ -427,6 +744,45 @@
         "next_context"
       ],
       "title": "TaskResult",
+      "type": "object"
+    },
+    "UpstreamFile": {
+      "additionalProperties": false,
+      "description": "A project file a proof file imports, directly or through another upstream file.\n\n`owner` is the task whose proof file it is, and `sha256` then pins that task's trusted\nstatement file. Without an owner no task writes the file and `sha256` pins the file itself.\n`path` is where the file lives in the repository.",
+      "properties": {
+        "module": {
+          "title": "Module",
+          "type": "string"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Owner"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "module",
+        "path",
+        "sha256"
+      ],
+      "title": "UpstreamFile",
       "type": "object"
     }
   },
@@ -485,6 +841,17 @@
       "minimum": 1,
       "title": "Number",
       "type": "integer"
+    },
+    "plan": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SplitPlan"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "result": {
       "anyOf": [
