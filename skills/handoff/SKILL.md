@@ -43,7 +43,7 @@ Steps:
 4. Write `$WORK/brief.md`. A worker sees only the brief, the context files and the tree, never this conversation. State: the files and exact names and signatures to build, every rule and error case in plain words, which task goes first, the commands that must pass when done, that further hidden checks exist and it should build to the rules, and what is out of scope. Do not paste the held-out tests. Do not write "as we discussed". Context paths must exist at HEAD, and a secret-looking name is refused.
 5. Write the checks. Read checks.md before you write a check. A `lean_proof` task needs none. For a reported bug, also read bugfix.md. Commit a stub that fails by assertion or `NotImplementedError`, not by a missing import, or the check fails for the wrong reason.
 6. Scan `brief.md`, the context files and the held-out files for credentials: `grep -nEi 'token|secret|password|api[_-]?key|BEGIN [A-Z ]*PRIVATE' $WORK/brief.md`, and the same over each context file. A hit is read, not a stop: a word in prose is fine, a value is not. Never open `.dev.vars`, `~/.relay/env`, key files or token stores. The tool refuses secret file names but cannot read what is inside a file.
-7. Write `$WORK/spec.yaml`. `pull_title` says what the whole run achieves, as a Conventional Commit subject of at most 72 characters. `pull_description` says it in one to three sentences for someone who has not seen the plan. Neither lists tasks. Run init:
+7. Write `$WORK/spec.yaml`. `pull_title` says what the whole run achieves, as a Conventional Commit subject of at most 72 characters. `pull_description` says it in one to three sentences for someone who has not seen the plan. Neither lists tasks. List `requirements` from the plan, an `id` and one sentence each, and put `covers` on every check naming the requirements it enforces. Run init:
 
    ```
    agentctl init $WORK/spec.yaml --out $WORK/handoff --repo $REPO
@@ -62,6 +62,7 @@ Steps:
    ```
    relay-controller prove $WORK/handoff --fakes
    relay-controller prove $WORK/handoff --fakes --json > $WORK/proof.json
+   relay-controller vet $WORK/handoff
    ```
 
    `--fakes` also reruns each failing check against trivial wrong implementations of the Python files its task may write (an empty module, constant returns, identity, `NotImplementedError`) and prints `rejects k/n` for it. A check that passes with one is weak, and a task is unproven when one fake passes every check of it that fails now: tighten the assertions until no fake does. Tasks in other languages print `fakes skipped`.
@@ -69,6 +70,8 @@ Steps:
    Each command check runs in the image of its environment, as a worker runs it, so Docker must be running (a Lean-only handoff needs none); the first run builds the images. Without Docker, prove exits 4 and says so. Only then pass `--runner local` to both commands, which runs the checks on this machine with its own tools, and the table says so.
 
    Read the table. Exit 0 and a closing line of `every check fails as a check` is the goal; a handoff with Lean checks closes with how many were not executed (lean.md has the line). Fix every `unproven` and `wrong_reason` line; checks.md says what each strength means. Weak is allowed; tell the owner which task is weak and why.
+
+   `vet` is free and offline and never blocks a submit. It writes the trace of requirements to checks that the review screen shows, and prints each requirement no check covers and each check that covers none. Fix those in the spec, run init again from step 8, and name any gap you leave in your reply.
 10. Scope. The tier is small unless the owner chose another. Leave `--chosen-by` off when you used small by default. When the owner named the tier of one task, pass `--chosen-by TASK=owner` for that task; a bare `--chosen-by owner` claims every task.
 
     ```
@@ -101,6 +104,13 @@ brief: brief.md
 project_id: kvlib
 pull_title: "feat: read key=value files and print them"
 pull_description: "Adds a parser for key=value files and a command that prints what it read. Nothing existing changes."
+requirements:
+  - id: parses-pairs
+    text: A file of key=value lines parses to a mapping.
+  - id: prints-pairs
+    text: The command prints the pairs it read.
+  - id: text-unchanged
+    text: The existing text helpers behave as before.
 tasks:
   - id: parser
     kind: code
@@ -120,20 +130,24 @@ checks:
     argv: [pytest, -q, tests/test_parser.py]
     timeout_seconds: 120
     protected_paths: ["tests/**", "pyproject.toml"]
+    covers: [parses-pairs]
   - id: parser-edge
     argv: [pytest, -q, checks/test_parser_edge.py]
     timeout_seconds: 120
     held_out: held-parser
     feedback_pattern: "FAILED checks/test_parser_edge.py::test_[a-z_]+"
+    covers: [parses-pairs]
   - id: existing-tests
     argv: [pytest, -q, tests/test_text.py]
     timeout_seconds: 120
     protected_paths: ["tests/**", "pyproject.toml"]
     regression_guard: true
+    covers: [text-unchanged]
   - id: cli-basic
     argv: [pytest, -q, tests/test_cli.py]
     timeout_seconds: 120
     protected_paths: ["tests/**", "pyproject.toml"]
+    covers: [prints-pairs]
 ```
 
 A spec naming a tier other than `small`, `standard` or `top`, an `environment`, or a task kind other than `code`, `lean_proof` or `documentation` is refused with the field named. The spec has no `environment` key. A Go, Rust, TypeScript, shell or tofu task sets `language: go`, `rust`, `typescript`, `shell` or `tofu`, and `agentctl init --help` says what each one protects and needs committed. Sandboxes have no network.
