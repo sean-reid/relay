@@ -10,6 +10,7 @@ from relay_cli.bundle_read import plain, read_text, verify
 from relay_cli.gates import (
     flags,
     gross_ceiling,
+    read_carry,
     read_estimate,
     read_scoping,
     unproven_tasks,
@@ -33,6 +34,7 @@ from relay_domain.bundle import (
     SourceRecord,
     parse_decisions,
 )
+from relay_domain.carry import CARRY_FILE
 from relay_domain.estimate import ESTIMATE_FILE, EstimateRecord
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import Escalation, RunManifest, Task, publishes_automatically
@@ -213,9 +215,11 @@ def _estimate(record: EstimateRecord | None, state: dict[str, Any]) -> dict[str,
     }
 
 
-def _money(manifest: RunManifest, estimate: dict[str, Any]) -> dict[str, Any]:
+def _money(
+    manifest: RunManifest, estimate: dict[str, Any], carried: tuple[str, ...] = ()
+) -> dict[str, Any]:
     budget = manifest.budget
-    ceiling = gross_ceiling(manifest)
+    ceiling = gross_ceiling(manifest, carried)
     money: dict[str, Any] = {
         "model_usd": str(budget.model_usd),
         "verification_reserve_usd": str(budget.verification_model_reserve_usd),
@@ -374,7 +378,13 @@ def _screen(
     warnings = [*own, *(item for item in prepared_warnings if item not in own)]
     estimated = any(entry.path == ESTIMATE_FILE for entry in index.files)
     likely, state = read_estimate(kept, manifest, checks_sha, estimated)
-    money = _money(manifest, _estimate(likely, state))
+    taken, found = read_carry(
+        kept, manifest, checks_sha, any(entry.path == CARRY_FILE for entry in index.files)
+    )
+    if found["reasons"]:
+        return _not_current(directory, found["reasons"])
+    carried = tuple(item.id for item in taken.carried) if taken else ()
+    money = _money(manifest, _estimate(likely, state), carried)
     mode = manifest.policy.publication
     sandbox = manifest.policy.sandbox_deployment_profile
     settle = [
@@ -439,7 +449,7 @@ def _screen(
             "milestones": len(manifest.milestones),
             "weak_or_unproven_tasks": sum(1 for t in tasks if t["strength"] in (*UNPROVEN, None)),
             "settle": settle,
-            "submit_flags": shlex.split(flags(gross_ceiling(manifest), record))
+            "submit_flags": shlex.split(flags(gross_ceiling(manifest, carried), record))
             + (destination or {}).get("flags", []),
         },
         "prove_steps": [step.format(dir=directory) for step in PROVE_STEPS],
