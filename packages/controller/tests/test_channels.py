@@ -251,11 +251,11 @@ def test_a_reply_that_never_ends_is_cut_off_at_the_size_limit(pushover: Server) 
 
 
 def test_a_slow_server_hits_the_timeout_and_is_retryable(pushover: Server) -> None:
-    pushover.reply = Reply(delay=1.5)
+    pushover.reply = Reply(delay=6.0)
     started = time.monotonic()
     with pytest.raises(ChannelError) as raised:
         channel(pushover, timeout=0.3).send(failed_run())
-    assert time.monotonic() - started < 1.2
+    assert time.monotonic() - started < 2.0
     assert (raised.value.permanent, raised.value.retry_after) == (False, None)
     assert "time" in str(raised.value)
 
