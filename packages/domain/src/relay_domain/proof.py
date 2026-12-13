@@ -20,13 +20,16 @@ from relay_domain.routes import SMALL_CODE, STANDARD_CODE, TOP_CODE
 
 PROOF_SCHEMA_VERSION = "3.0"
 PROOF_CAUTION_VERSION = "3.1"
+PROOF_FAKES_VERSION = "3.2"
 SCOPING_SCHEMA_VERSION = "1.0"
 SCOPING_CAUTION_VERSION = "1.1"
+SCOPING_FAKES_VERSION = "1.2"
 SCOPING_FILE = "attachments/scoping.json"
 SCOPING_MAX_BYTES = 256 * 1024
 TEXT_CHARS = 300
 MAX_TASKS = 200
 MAX_CHECKS_PER_TASK = 50
+MAX_FAKES = 20
 AGAIN = "run relay-controller prove and agentctl scope again"
 
 TIERS = {SMALL_CODE: "small", STANDARD_CODE: "standard", TOP_CODE: "top"}
@@ -73,8 +76,42 @@ def _known_version(value: object, known: tuple[str, ...]) -> object:
     return value
 
 
-def _allowed(classification: str, guard: bool) -> set[Strength]:
+class Rejects(Contract):
+    """How a check fared against the trivial wrong implementations tried: the ones it failed
+    with as a test, the ones that broke it some other way, and the ones it passed with."""
+
+    rejected: int = Field(ge=0, le=MAX_FAKES)
+    total: int = Field(ge=1, le=MAX_FAKES)
+    errored: int = Field(default=0, ge=0, le=MAX_FAKES)
+    not_run: int = Field(default=0, ge=0, le=MAX_FAKES)
+    accepted: tuple[Annotated[str, StringConstraints(max_length=80)], ...] = Field(
+        default=(), max_length=MAX_FAKES
+    )
+
+    @model_validator(mode="after")
+    def _agree(self) -> Self:
+        counted = self.rejected + self.errored + self.not_run + len(self.accepted)
+        if counted != self.total:
+            raise ValueError(
+                "rejected, errored, not run and accepted do not add up to the fakes planned"
+            )
+        return self
+
+    @property
+    def summary(self) -> str:
+        errored = f", {self.errored} errored" if self.errored else ""
+        not_run = f", {self.not_run} not run" if self.not_run else ""
+        return f"rejects {self.rejected}/{self.total - self.not_run}{errored}{not_run}"
+
+
+def _accepts_a_fake(rejects: Rejects | None) -> bool:
+    return rejects is not None and bool(rejects.accepted)
+
+
+def _allowed(classification: str, guard: bool, rejects: Rejects | None = None) -> set[Strength]:
     if classification == "fails" and not guard:
+        if _accepts_a_fake(rejects):
+            return {Strength.WEAK, Strength.UNPROVEN}
         return set(PROVING)
     if classification == "passes" and guard:
         return {Strength.GUARD, Strength.UNPROVEN}
@@ -82,11 +119,20 @@ def _allowed(classification: str, guard: bool) -> set[Strength]:
 
 
 def _contradiction(
-    classification: str, strength: Strength, guard: bool, caution: str | None, ok: bool | None
+    classification: str,
+    strength: Strength,
+    guard: bool,
+    caution: str | None,
+    ok: bool | None,
+    rejects: Rejects | None = None,
 ) -> str | None:
     if classification == "not_executed" and guard:
         return "a check that was not executed is not a guard"
-    if strength not in _allowed(classification, guard):
+    if rejects is not None and (guard or classification != "fails"):
+        return "only a check that fails now and is not a guard is tried against fakes"
+    if rejects is not None and not rejects.accepted and strength is Strength.UNPROVEN:
+        return "a check that accepted no fake is not unproven because of them"
+    if strength not in _allowed(classification, guard, rejects):
         return f"a {classification} check that is{'' if guard else ' not'} a guard is not {strength.value}"
     if caution is not None and classification == "fails" and strength is Strength.STRONG:
         return "a strong check that fails has no caution"
@@ -112,11 +158,12 @@ class ProofCheck(Contract):
     caution: Text | None
     advice: Text | None
     structure: Text | None = None
+    rejects: Rejects | None = None
 
     @model_validator(mode="after")
     def _agree(self) -> Self:
         found = _contradiction(
-            self.classification, self.strength, self.guard, self.caution, self.ok
+            self.classification, self.strength, self.guard, self.caution, self.ok, self.rejects
         )
         if found is not None:
             raise ValueError(f"check {self.id}: {found}")
@@ -133,6 +180,7 @@ class ProofTask(Contract):
     strength: Strength
     strength_reason: Text
     checks: tuple[ProofCheck, ...] = Field(min_length=1, max_length=MAX_CHECKS_PER_TASK)
+    fakes: Text | None = None
 
     @model_validator(mode="after")
     def _agree(self) -> Self:
@@ -147,7 +195,7 @@ class ProofTask(Contract):
 class ProofDocument(Contract):
     """What `relay-controller prove --json` prints, and `agentctl scope` reads."""
 
-    schema_version: Literal["3.0", "3.1"]
+    schema_version: Literal["3.0", "3.1", "3.2"]
     commit: CommitId
     acceptance_sha256: Sha256
     manifest_sha256: Sha256
@@ -159,18 +207,22 @@ class ProofDocument(Contract):
     @field_validator("schema_version", mode="before")
     @classmethod
     def _readable(cls, value: object) -> object:
-        return _known_version(value, ("3.0", "3.1"))
+        return _known_version(value, ("3.0", "3.1", "3.2"))
 
     @model_validator(mode="after")
     def _agree(self) -> Self:
+        checks = [check for task in self.tasks for check in task.checks]
         if self.schema_version == "3.0" and any(
-            cautioned(check.classification, check.caution)
-            for task in self.tasks
-            for check in task.checks
+            cautioned(check.classification, check.caution) for check in checks
         ):
             raise ValueError(
                 f"a caution on a check that does not fail needs schema {PROOF_CAUTION_VERSION}"
             )
+        if self.schema_version != PROOF_FAKES_VERSION and (
+            any(check.rejects is not None for check in checks)
+            or any(task.fakes is not None for task in self.tasks)
+        ):
+            raise ValueError(f"rejects and fakes notes need schema {PROOF_FAKES_VERSION}")
         ids = [task.id for task in self.tasks]
         if len(set(ids)) != len(ids):
             raise ValueError("the proof lists a task twice")
@@ -187,10 +239,13 @@ class ScopedCheck(Contract):
     guard: bool
     exit_status: ExitStatus | None
     caution: Text | None
+    rejects: Rejects | None = None
 
     @model_validator(mode="after")
     def _agree(self) -> Self:
-        found = _contradiction(self.classification, self.strength, self.guard, self.caution, None)
+        found = _contradiction(
+            self.classification, self.strength, self.guard, self.caution, None, self.rejects
+        )
         if found is not None:
             raise ValueError(f"check {self.id}: {found}")
         return self
@@ -206,6 +261,7 @@ class ScopedTask(Contract):
     strength: Strength
     strength_reason: Text
     checks: tuple[ScopedCheck, ...] = Field(min_length=1, max_length=MAX_CHECKS_PER_TASK)
+    fakes: Text | None = None
 
     @model_validator(mode="after")
     def _agree(self) -> Self:
@@ -220,7 +276,7 @@ class ScopedTask(Contract):
 class ScopingRecord(Contract):
     """`attachments/scoping.json`: how a handoff was scoped and what proving it found."""
 
-    schema_version: Literal["1.0", "1.1"]
+    schema_version: Literal["1.0", "1.1", "1.2"]
     commit: CommitId
     acceptance_sha256: Sha256
     manifest_sha256: Sha256
@@ -230,18 +286,22 @@ class ScopingRecord(Contract):
     @field_validator("schema_version", mode="before")
     @classmethod
     def _readable(cls, value: object) -> object:
-        return _known_version(value, ("1.0", "1.1"))
+        return _known_version(value, ("1.0", "1.1", "1.2"))
 
     @model_validator(mode="after")
     def _unique(self) -> Self:
+        checks = [check for task in self.tasks for check in task.checks]
         if self.schema_version == "1.0" and any(
-            cautioned(check.classification, check.caution)
-            for task in self.tasks
-            for check in task.checks
+            cautioned(check.classification, check.caution) for check in checks
         ):
             raise ValueError(
                 f"a caution on a check that does not fail needs schema {SCOPING_CAUTION_VERSION}"
             )
+        if self.schema_version != SCOPING_FAKES_VERSION and (
+            any(check.rejects is not None for check in checks)
+            or any(task.fakes is not None for task in self.tasks)
+        ):
+            raise ValueError(f"rejects and fakes notes need schema {SCOPING_FAKES_VERSION}")
         ids = [task.id for task in self.tasks]
         if len(set(ids)) != len(ids):
             raise ValueError("the record lists a task twice")

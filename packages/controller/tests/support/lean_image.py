@@ -3,7 +3,7 @@
 import hashlib
 import os
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -44,9 +44,10 @@ def derive(base: str, tag: str, replacements: Mapping[str, str] | None = None) -
     return tag
 
 
-def sandboxes() -> Sandboxes:
-    """Sandboxes whose Lean image is built on first use, or a skip unless the switch is set. With
-    RELAY_REQUIRE_LEAN_IMAGE=1 a missing switch or base image fails instead."""
+def builder() -> Callable[[Path, str, float], str]:
+    """The image build for tests, or a skip unless the switch is set. With a base image named,
+    the Lean image is the base with this checkout's scripts copied in; every other environment
+    builds normally. With RELAY_REQUIRE_LEAN_IMAGE=1 a missing switch or base image fails."""
     required = os.environ.get(REQUIRE) == "1"
     if os.environ.get(SWITCH) != "1":
         if required:
@@ -56,7 +57,7 @@ def sandboxes() -> Sandboxes:
     if required and not (base and image_exists(base)):
         pytest.fail(f"{REQUIRE}=1 but {BASE} does not name an image that exists")
     if not base:
-        return Sandboxes()
+        return build_image
     spec = environment(LEAN)
     derived = image_tag(spec.image_dir / "Dockerfile", DERIVED)
     tag = f"{DERIVED}:{hashlib.sha256((base + derived).encode()).hexdigest()[:16]}"
@@ -68,7 +69,11 @@ def sandboxes() -> Sandboxes:
             derive(base, tag)
         return tag
 
-    return Sandboxes(build=build)
+    return build
+
+
+def sandboxes() -> Sandboxes:
+    return Sandboxes(build=builder())
 
 
 @pytest.fixture(scope="module")

@@ -446,6 +446,58 @@ def test_a_caution_on_a_passing_guard_reaches_the_record_and_the_review_screen(
     assert f"caution: {said}" in " ".join(screen.split())
 
 
+def test_rejects_reach_the_record_and_the_review_screen(
+    repo: Repo, made: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    out, proof = made
+    document = json.loads(prove(out, capsys)[1])
+    reach = next(
+        item for task in document["tasks"] for item in task["checks"] if item["id"] == "has-reach"
+    )
+    reach["rejects"] = {"rejected": 9, "total": 9, "accepted": []}
+    proof.write_text(json.dumps(document))
+    assert "need schema 3.2" in scope(out, proof)[1]
+    document["schema_version"] = "3.2"
+    proof.write_text(json.dumps(document))
+    assert scope(out, proof)[0] == 0
+    record = json.loads((out / SCOPING_FILE).read_text())
+    assert record["schema_version"] == "1.2"
+    kept = next(c for t in record["tasks"] for c in t["checks"] if c["id"] == "has-reach")
+    assert kept["rejects"] == {
+        "rejected": 9,
+        "errored": 0,
+        "not_run": 0,
+        "total": 9,
+        "accepted": [],
+    }
+    assert agentctl("prepare", str(out), "--repo", str(repo.root))[0] == 0
+    code, screen = agentctl("review", str(out), "--repo", str(repo.root))
+    assert code == 0, screen
+    assert "rejects 9/9" in screen
+
+
+def test_a_fakes_note_reaches_the_record_and_the_review_screen(
+    repo: Repo, made: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    out, proof = made
+    document = json.loads(prove(out, capsys)[1])
+    said = (
+        "fakes skipped: no file the task may write, other than tests, exists at the pinned commit"
+    )
+    document["tasks"][0]["fakes"] = said
+    document["schema_version"] = "3.2"
+    proof.write_text(json.dumps(document))
+    assert scope(out, proof)[0] == 0
+    record = json.loads((out / SCOPING_FILE).read_text())
+    assert record["schema_version"] == "1.2"
+    assert record["tasks"][0]["fakes"] == said
+    assert "fakes" not in record["tasks"][1]
+    assert agentctl("prepare", str(out), "--repo", str(repo.root))[0] == 0
+    code, screen = agentctl("review", str(out), "--repo", str(repo.root))
+    assert code == 0, screen
+    assert said in " ".join(screen.split())
+
+
 def test_a_check_that_did_not_fail_as_a_check_may_carry_a_caution() -> None:
     fields: dict[str, Any] = {
         "id": "unit",
