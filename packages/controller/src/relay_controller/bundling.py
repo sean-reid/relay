@@ -1,11 +1,11 @@
-"""Keeping and reading back the bundle of an accepted task's commit."""
+"""Keeping and reading back the bundles of accepted and rejected commits."""
 
 import sys
 import tempfile
 from pathlib import Path
 
 from relay_controller.workspace import Workspace, WorkspaceError
-from relay_domain.tasks import KeptBundle, TaskRecord
+from relay_domain.tasks import AttemptRecord, KeptBundle, TaskRecord
 from relay_store.bundles import BundleDamagedError, Bundles
 from relay_store.errors import StoreError
 from relay_store.gitio import GitError
@@ -29,6 +29,30 @@ def keep_bundle(
         print(
             f"run {run_id}: no bundle of task {task_id} was kept, so it cannot be carried "
             f"into a later run: {error}",
+            file=sys.stderr,
+        )
+        return None
+
+
+def keep_attempt_bundle(
+    workspace: Workspace, bundles: Bundles, run_id: str, attempt: AttemptRecord, source: str
+) -> KeptBundle | None:
+    """Store a bundle of the attempt's candidate commit and what it needs beyond `source`, and
+    return what the attempt record keeps of it. None when the attempt has no candidate, or when
+    a failure is told on stderr: the attempt is rejected all the same, and cannot be opened
+    locally."""
+    commit = attempt.result.candidate_commit if attempt.result else None
+    if commit is None:
+        return None
+    try:
+        with tempfile.TemporaryDirectory(dir=_staging(workspace)) as staging:
+            path = Path(staging) / "attempt.bundle"
+            workspace.write_bundle(f"attempt/{attempt.attempt_id}", commit, source, path)
+            return bundles.keep_attempt(run_id, attempt.attempt_id, path)
+    except (StoreError, GitError, WorkspaceError, OSError) as error:
+        print(
+            f"run {run_id}: no bundle of attempt {attempt.attempt_id} was kept, so it cannot be "
+            f"opened locally: {error}",
             file=sys.stderr,
         )
         return None

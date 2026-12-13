@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from relay_controller import feedback
+from relay_controller.bundling import keep_attempt_bundle
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER, let_go
@@ -370,6 +371,9 @@ class Session:
             failure_category=category,
             detail=detail,
             checks=verdict.checks if verdict else (),
+            bundle=keep_attempt_bundle(
+                self.workspace, self.bundles, self.run_id, attempt, self.record.source_commit
+            ),
         )
 
     def _limit(self, record: TaskRecord) -> int:
