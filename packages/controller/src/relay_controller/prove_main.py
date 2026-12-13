@@ -2,7 +2,6 @@
 
 import argparse
 import contextlib
-import os
 import signal
 import sys
 import tempfile
@@ -29,6 +28,7 @@ from relay_controller.prove_runner import (
     LOCAL_RUNNER,
     RUNNERS,
     DockerUnavailableError,
+    cache_root,
     runner_for,
 )
 from relay_controller.workspace import WorkspaceError
@@ -43,12 +43,6 @@ STOPPERS = (signal.SIGTERM, signal.SIGHUP)
 
 def _say(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
-
-
-def _cache_root() -> Path:
-    """Where this machine keeps what it has installed, apart from the scratch prove removes."""
-    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    return Path(base, "relay")
 
 
 def add_prove_options(parser: argparse.ArgumentParser) -> None:
@@ -101,7 +95,7 @@ def prove_command(args: argparse.Namespace) -> int:
                         handoff,
                         Path(scratch),
                         runner,
-                        None if prepare is None else prepare(_cache_root(), _say),
+                        None if prepare is None else prepare(cache_root(), _say),
                         args.fakes,
                     ),
                     runner=recorded,
