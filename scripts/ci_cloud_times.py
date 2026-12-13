@@ -11,6 +11,8 @@ what their partners are already pinned at. A test file with no pin yet gets one 
 measurement, and a pin for a file that is gone is dropped. Failed runs and files with no
 measurement are left as they are, and the newer version only re-times the files it already has.
 
+With --raise-only a measurement below a file's pin leaves the pin as it is, for logs of one run.
+
 The logs must come from runs of the current tree: a log from before a file was split would pin
 the split file to its whole-file time.
 """
@@ -42,6 +44,7 @@ def pin(
     joined: Sequence[Sequence[str]],
     measured: dict[str, int],
     files: set[str],
+    raise_only: bool = False,
 ) -> dict[str, int]:
     pinned = {name: took for name, took in seconds.items() if name in files}
     partners = {name: names for names in joined for name in names}
@@ -50,7 +53,8 @@ def pin(
         if names[0] not in files:
             continue
         rest = sum(pinned.get(name, 0) for name in partners.get(names[0], names)[1:])
-        pinned[names[0]] = max(took - rest, 1)
+        found = max(took - rest, 1)
+        pinned[names[0]] = max(found, pinned.get(names[0], 0)) if raise_only else found
     return pinned
 
 
@@ -64,6 +68,9 @@ def main(argv: Sequence[str]) -> int:
     )
     parser.add_argument("--pinned", nargs="+", default=[], metavar="LOG")
     parser.add_argument("--newer", nargs="+", default=[], metavar="LOG")
+    parser.add_argument(
+        "--raise-only", action="store_true", help="never lower a pin, for a log of few runs"
+    )
     arguments = parser.parse_args(argv)
     if not arguments.pinned and not arguments.newer:
         parser.error("name the logs of at least one OpenTofu version")
@@ -74,10 +81,13 @@ def main(argv: Sequence[str]) -> int:
             data["joined"],
             read(arguments.pinned),
             runner.marked_files(),
+            arguments.raise_only,
         )
     if arguments.newer:
         newer = data["newer"]["seconds"]
-        data["newer"]["seconds"] = pin(newer, data["joined"], read(arguments.newer), set(newer))
+        data["newer"]["seconds"] = pin(
+            newer, data["joined"], read(arguments.newer), set(newer), arguments.raise_only
+        )
     runner.TIMES.write_text(json.dumps(data, indent=1) + "\n", "utf-8")
     return 0
 

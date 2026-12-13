@@ -73,6 +73,16 @@ def test_a_newer_job_line_leaves_the_pin_alone_and_only_re_times_the_newer_files
     assert after["newer"]["tofu"] == before["newer"]["tofu"]
 
 
+def test_raise_only_keeps_the_higher_of_the_pin_and_the_measurement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "log.txt"
+    log.write_text(f"{G}test_down.py (100 s, exit 0)\n{G}test_down_race.py (900 s, exit 0)\n")
+    before, after = run(tmp_path, monkeypatch, "--raise-only", "--pinned", str(log))
+    assert after["pinned"]["seconds"]["test_down.py"] == before["pinned"]["seconds"]["test_down.py"]
+    assert after["pinned"]["seconds"]["test_down_race.py"] == 900
+
+
 def test_the_help_says_the_logs_must_come_from_the_current_tree(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
