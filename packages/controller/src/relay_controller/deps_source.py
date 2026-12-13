@@ -25,3 +25,9 @@ class CommitSource:
 
     def committed(self, path: str) -> bool:
         return self._workspace.has_path(self._commit, path)
+
+    def tree(self, path: str) -> str | None:
+        try:
+            return self._workspace.tree_id(self._commit, path)
+        except WorkspaceError as error:
+            raise DependencyError(str(error)) from error

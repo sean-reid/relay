@@ -611,4 +611,6 @@ GO = Ecosystem(
     why_not=why_not,
     more_what="nested go.mod and go.sum files",
     more_optional=True,
+    locks=("go.sum", "go.work.sum"),
+    copies=("vendor",),
 )

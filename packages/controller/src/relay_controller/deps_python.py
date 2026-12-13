@@ -345,4 +345,5 @@ PYTHON = Ecosystem(
     note=NOTE,
     optional=OPTIONAL,
     why_not=why_not,
+    locks=("uv.lock", "requirements.txt"),
 )

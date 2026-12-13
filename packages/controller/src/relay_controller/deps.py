@@ -8,6 +8,7 @@ ecosystem found a lock, and holds each in use until the block ends.
 import contextlib
 import hashlib
 import json
+import posixpath
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 
@@ -29,6 +30,7 @@ from relay_controller.deps_types import (
     DependencyTimeoutError,
     Ecosystem,
     Installed,
+    Installs,
     Prepare,
     Resolved,
     Source,
@@ -137,12 +139,40 @@ def lock_hashes(files: Mapping[str, bytes]) -> list[tuple[str, str]]:
     return sorted((name, hashlib.sha256(data).hexdigest()) for name, data in files.items())
 
 
+def _locks(ecosystem: Ecosystem, files: Mapping[str, bytes]) -> dict[str, bytes]:
+    return {
+        name: data for name, data in files.items() if posixpath.basename(name) in ecosystem.locks
+    }
+
+
 def install_digest(ecosystem: Ecosystem, files: Mapping[str, bytes], listed: str) -> str:
     """What an install is, apart from the machine it was made on: the ecosystem, each lock file's
-    name and content, and the digest of the list they resolve to. The image and the platform are
-    not in it."""
-    parts = [ecosystem.name, lock_hashes(files), listed]
+    name and content, and the digest of the list they resolve to, which is where a manifest's
+    part shows. The image and the platform are not in it."""
+    parts = [ecosystem.name, lock_hashes(_locks(ecosystem, files)), listed]
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+
+def kept_digest(ecosystem: Ecosystem, files: Mapping[str, bytes], source: Source) -> str | None:
+    """The digest of what an environment is left with when no install is made: the lock files
+    found and the object id of each committed copy that is used as it is. None when there are
+    neither."""
+    held: set[str] = set()
+    if ecosystem.copies:
+        for path in source.paths():
+            parts = path.split("/")[:-1]
+            held |= {
+                "/".join(parts[: i + 1]) for i, part in enumerate(parts) if part in ecosystem.copies
+            }
+    trees = sorted(
+        (name, source.tree(name))
+        for name in held
+        if not any(name.startswith(f"{other}/") for other in held)
+    )
+    locks = _locks(ecosystem, files)
+    if not locks and not trees:
+        return None
+    return install_digest(ecosystem, locks, hashlib.sha256(json.dumps(trees).encode()).hexdigest())
 
 
 def cache_key(
@@ -187,17 +217,17 @@ class Dependencies:
         sandboxes: Sandboxes,
         source: Source,
         environments: Iterable[str],
-    ) -> Iterator[dict[str, Installed]]:
+    ) -> Iterator[Installs]:
         """The install for each environment of `environments` whose ecosystem finds a lock among
         the files `source` holds.
 
         Raises DependencyError for a lock that cannot be used, and DependencyOutageError when
         the registry, the network or the machine was away."""
         wanted = set(environments)
-        found: dict[str, Installed] = {}
+        found = Installs()
         with contextlib.ExitStack() as stack:
             for ecosystem in self._ecosystems:
-                found |= self._ecosystem(stack, sandboxes, ecosystem, source, wanted)
+                found |= self._ecosystem(stack, sandboxes, ecosystem, source, wanted, found.kept)
             self.cache.prune(frozenset(i.key for i in found.values()))
             yield found
 
@@ -208,6 +238,7 @@ class Dependencies:
         ecosystem: Ecosystem,
         source: Source,
         wanted: set[str],
+        kept: dict[str, str],
     ) -> dict[str, Installed]:
         names = sorted(ecosystem.environments & wanted)
         if not names:
@@ -218,6 +249,8 @@ class Dependencies:
         if chosen is None:
             if why := guarded(what, lambda: ecosystem.why_not(files, source.committed)):
                 self.say(why)
+            if (left := guarded(what, lambda: kept_digest(ecosystem, files, source))) is not None:
+                kept |= dict.fromkeys(names, left)
             return {}
         found: dict[str, Installed] = {}
         for name in names:

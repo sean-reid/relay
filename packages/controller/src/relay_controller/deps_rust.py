@@ -519,4 +519,6 @@ RUST = Ecosystem(
     optional=("Cargo.toml", *CONFIGS),
     why_not=why_not,
     more_what="workspace member Cargo.toml files",
+    locks=("Cargo.lock",),
+    copies=("vendor",),
 )

@@ -104,17 +104,18 @@ class TakingOver(Combining, Questioning):
         return None
 
     def _dependencies_changed(self, item: CarriedTask) -> str | None:
-        """Why the install the carried task was accepted under is not this run's, or None when each
-        check it passed ran against the same dependencies."""
+        """Why the installs the carried task was accepted under are not this run's, or None when
+        each check that accepted it ran against the same dependencies."""
+        if not self.bound:
+            return "dependencies not checked"
         environments = {check.id: check.environment for check in self.acceptance.checks}
-        for check in item.source.checks:
-            if check.dependency_digest is None:
+        recorded = {check.check_id: check for check in item.source.checks}
+        for name in self.manifest.task(item.id).acceptance_checks:
+            check = recorded.get(name)
+            if check is None or check.dependency_digest is None:
                 return "its dependencies were not recorded"
-            environment = environments.get(check.check_id)
-            if environment is None or check.dependency_digest != self.dependency_digest(
-                environment
-            ):
-                return f"dependencies changed in environment {environment}"
+            if check.dependency_digest != self.dependency_digest(environments[name]):
+                return f"dependencies changed in environment {environments[name]}"
         return None
 
     def _approved(

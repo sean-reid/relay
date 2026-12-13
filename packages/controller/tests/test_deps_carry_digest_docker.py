@@ -162,3 +162,14 @@ def test_a_new_image_with_the_same_lock_still_carries(project: Project, derived:
 
     assert project.work(later, derived) == []
     assert project.digests(later) == project.digests(earlier)
+
+
+def test_a_change_to_pyproject_alone_still_carries(project: Project) -> None:
+    earlier = project.submit()
+    project.work(earlier)
+    project.repo.write("pyproject.toml", PYPROJECT + b"\n[tool.example]\nkey = 1\n")
+    project.repo.commit("edit the manifest")
+    later = project.submit(earlier)
+
+    assert project.work(later) == []
+    assert project.digests(later) == project.digests(earlier)

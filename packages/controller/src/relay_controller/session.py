@@ -104,6 +104,8 @@ class Session:
         self.dependencies = dependencies
         self.bundles = bundles or FileBundles(scratch)
         self.installed: dict[str, Installed] = {}
+        self.kept: dict[str, str] = {}
+        self.bound = False
         self.scripted = scripted
         self.enduring = enduring
         self.notifier = notifier or FileNotifier(scratch.root)
@@ -144,13 +146,18 @@ class Session:
         return self.dependencies(source, names_in(self.manifest, self.acceptance))
 
     def dependency_digest(self, environment: str) -> str:
-        """The install digest of `environment` in this run: that of its install, or the empty one
-        when it has none."""
-        found = self.installed.get(environment)
-        return NO_DEPENDENCIES if found is None else found.dependency_digest
+        """The install digest of `environment` in this run: that of its install, that of the lock
+        or committed copy it is left with, or the empty one when it has none. Only once the run's
+        installs are bound."""
+        assert self.bound, "the installs of the run are not bound"
+        if (found := self.installed.get(environment)) is not None:
+            return found.dependency_digest
+        return self.kept.get(environment, NO_DEPENDENCIES)
 
     def install_digests(self) -> dict[str, str]:
-        """The install digest of each check's environment, by check id."""
+        """The install digest of each check's environment, by check id; none until bound."""
+        if not self.bound:
+            return {}
         return {
             check.id: self.dependency_digest(check.environment) for check in self.acceptance.checks
         }
@@ -158,6 +165,8 @@ class Session:
     def bind(self, installed: dict[str, Installed]) -> None:
         """Give the checks and the attempts of this run the installs."""
         self.installed = installed
+        self.kept = dict(getattr(installed, "kept", {}))
+        self.bound = True
         bound = getattr(self.runner, "bound", None)
         if installed and bound is not None:
             self.runner = bound(installed)
