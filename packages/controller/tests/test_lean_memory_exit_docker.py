@@ -1,6 +1,5 @@
 """The real driver's build step in a memory-limited container, with a stand-in for the compiler."""
 
-import stat
 from pathlib import Path
 
 import pytest
@@ -26,7 +25,7 @@ def build(docker_image: str, tmp_path: Path, compiler: str, seconds: int = 60) -
     files = {name: IMAGE_DIR / name for name in MODULES}
     fake = tmp_path / "lean"
     fake.write_text(f"#!/bin/sh\n{compiler}\n")
-    fake.chmod(fake.stat().st_mode | stat.S_IXOTH | stat.S_IROTH)
+    fake.chmod(0o755)
     (tmp_path / "Proof.lean").write_text("")
     (tmp_path / "Targets.json").write_text('[["t"]]')
     files |= {"lean": fake, "Proof.lean": tmp_path / "Proof.lean"}
@@ -35,7 +34,7 @@ def build(docker_image: str, tmp_path: Path, compiler: str, seconds: int = 60) -
     out.mkdir()
     work = tmp_path / "work"
     work.mkdir()
-    return DockerSandbox(docker_image, memory="64m").run_finished(
+    finished = DockerSandbox(docker_image, memory="64m").run_finished(
         ["python", "-c", RUN],
         work,
         env={},
@@ -45,6 +44,9 @@ def build(docker_image: str, tmp_path: Path, compiler: str, seconds: int = 60) -
         timeout_seconds=seconds,
         log=tmp_path / "log",
     )
+    if finished.status == 1:
+        pytest.fail(f"the driver crashed:\n{(tmp_path / 'log').read_text(errors='replace')}")
+    return finished
 
 
 def test_a_build_whose_compiler_the_limit_kills_is_out_of_memory_whatever_docker_flags(
