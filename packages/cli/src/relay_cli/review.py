@@ -183,7 +183,7 @@ def _task(
         "fakes": shown(found.fakes) if found and found.fakes else None,
         "unproven": unproven is not None,
         "refactor": task.refactor,
-        "guards": sum(1 for item in checks if item["guard"]),
+        "guards": sum(1 for item in checks if item["strength"] == Strength.GUARD.value),
         "checks": checks,
     }
     if escalation is not None and escalation.to != task.route_policy:
