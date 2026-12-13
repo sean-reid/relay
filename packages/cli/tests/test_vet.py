@@ -41,7 +41,7 @@ SPEC: dict[str, Any] = {
         },
         {
             "id": "parser-edge",
-            "argv": ["sh", "tests/check.sh"],
+            "argv": ["sh", "checks/hidden-edge.sh"],
             "timeout_seconds": 30,
             "held_out": "held-parser",
             "covers": ["reads-pairs"],
@@ -71,8 +71,8 @@ def build(repo: Repo, tmp_path: Path, plan: dict[str, Any]) -> Path:
     repo.git("remote", "set-url", "origin", "git@github.com:example-org/example.git")
     repo.write("tests/check.sh", "exit 1\n")
     repo.commit("add the check")
-    (tmp_path / "spec" / "held-parser").mkdir(parents=True)
-    (tmp_path / "spec" / "held-parser" / "edge.sh").write_text("exit 1\n")
+    (tmp_path / "spec" / "held-parser" / "checks").mkdir(parents=True)
+    (tmp_path / "spec" / "held-parser" / "checks" / "hidden-edge.sh").write_text("exit 1\n")
     (tmp_path / "spec" / "brief.md").write_text("# Goal\n\nRead pairs.\n")
     spec = tmp_path / "spec" / "spec.yaml"
     spec.write_text(yaml.safe_dump(plan, sort_keys=False))
@@ -108,7 +108,8 @@ def test_a_full_trace_shows_each_requirement_beside_its_checks_and_no_flag(
     out = build(repo, tmp_path, SPEC)
     assert "Not vetted" in review(out, repo)
     screen = vetted(out, repo)
-    assert "REQUIREMENTS\n  task parser\n" in screen
+    assert "REQUIREMENTS\n  Requirements belong to the whole handoff" in screen
+    assert "  task parser\n" in screen
     assert "reads-pairs  parser-basic, parser-edge (held out)" in screen
     assert "keeps-text   text-guard" in screen
     assert "UNTRACED" not in screen
@@ -202,6 +203,18 @@ def test_a_spec_without_requirements_says_so(
     assert "UNTRACED" not in screen
 
 
+def test_a_changed_requirement_text_makes_the_trace_stale(repo: Repo, tmp_path: Path) -> None:
+    out = build(repo, tmp_path, SPEC)
+    vetted(out, repo)
+    path = out / "acceptance.json"
+    found = json.loads(path.read_text())
+    found["requirements"][0]["text"] = "Reads key=value pairs and comments."
+    path.write_text(json.dumps(found))
+    code, output = agentctl("prepare", str(out), "--repo", str(repo.root))
+    assert code == 0, output
+    assert traced(out, repo)["state"] == "stale"
+
+
 def test_the_trace_is_hash_covered_and_review_changes_nothing(
     repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -219,7 +232,42 @@ def test_the_trace_is_hash_covered_and_review_changes_nothing(
     traced(out, repo)
     assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
     (out / VETTING_FILE).write_text("{}\n")
-    assert "not current" in review(out, repo)
+    assert "changed since prepare" in review(out, repo) or "not current" in review(out, repo)
+    code, output = agentctl("prepare", str(out), "--repo", str(repo.root))
+    assert code == 0, output
+    found = traced(out, repo)
+    assert found["state"] == "stale"
+    assert found["reasons"][0].startswith(f"{VETTING_FILE}:")
+
+
+def test_vet_can_be_run_again_before_prepare(repo: Repo, tmp_path: Path) -> None:
+    out = build(repo, tmp_path, SPEC)
+    assert controller(["vet", str(out)]) == 0
+    assert controller(["vet", str(out)]) == 0
+
+
+def test_nothing_about_a_held_out_check_but_its_id_reaches_the_trace(
+    repo: Repo, tmp_path: Path
+) -> None:
+    plan = SPEC | {"checks": checks({**SPEC["checks"][1], "covers": []})}
+    out = build(repo, tmp_path, plan)
+    screen = vetted(out, repo)
+    data = agentctl("review", str(out), "--repo", str(repo.root), "--json")[1]
+    section = screen[screen.index("REQUIREMENTS") : screen.index("\nTASKS")]
+    shown = [
+        (out / VETTING_FILE).read_text(),
+        section,
+        json.dumps(json.loads(data)["vetting"]),
+    ]
+    assert "UNTRACED check parser-edge (held out) covers no requirement" in section
+    for text in shown:
+        for secret in (
+            "heldout/parser-edge",
+            "hidden-edge",
+            "checks/hidden-edge.sh",
+            "held-parser",
+        ):
+            assert secret not in text
 
 
 def test_vet_refuses_a_directory_that_is_not_prepared(

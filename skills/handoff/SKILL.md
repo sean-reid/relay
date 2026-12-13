@@ -43,7 +43,7 @@ Steps:
 4. Write `$WORK/brief.md`. A worker sees only the brief, the context files and the tree, never this conversation. State: the files and exact names and signatures to build, every rule and error case in plain words, which task goes first, the commands that must pass when done, that further hidden checks exist and it should build to the rules, and what is out of scope. Do not paste the held-out tests. Do not write "as we discussed". Context paths must exist at HEAD, and a secret-looking name is refused.
 5. Write the checks. Read checks.md before you write a check. A `lean_proof` task needs none. For a reported bug, also read bugfix.md. Commit a stub that fails by assertion or `NotImplementedError`, not by a missing import, or the check fails for the wrong reason.
 6. Scan `brief.md`, the context files and the held-out files for credentials: `grep -nEi 'token|secret|password|api[_-]?key|BEGIN [A-Z ]*PRIVATE' $WORK/brief.md`, and the same over each context file. A hit is read, not a stop: a word in prose is fine, a value is not. Never open `.dev.vars`, `~/.relay/env`, key files or token stores. The tool refuses secret file names but cannot read what is inside a file.
-7. Write `$WORK/spec.yaml`. `pull_title` says what the whole run achieves, as a Conventional Commit subject of at most 72 characters. `pull_description` says it in one to three sentences for someone who has not seen the plan. Neither lists tasks. List `requirements` from the plan, an `id` and one sentence each, and put `covers` on every check naming the requirements it enforces. Run init:
+7. Write `$WORK/spec.yaml`. `pull_title` says what the whole run achieves, as a Conventional Commit subject of at most 72 characters. `pull_description` says it in one to three sentences for someone who has not seen the plan. Neither lists tasks. List `requirements` from the plan, an `id` and one sentence each, and put `covers` on every check naming the requirements it enforces (a document or `lean_proof` task takes `covers` itself). Run init:
 
    ```
    agentctl init $WORK/spec.yaml --out $WORK/handoff --repo $REPO
@@ -71,7 +71,7 @@ Steps:
 
    Read the table. Exit 0 and a closing line of `every check fails as a check` is the goal; a handoff with Lean checks closes with how many were not executed (lean.md has the line). Fix every `unproven` and `wrong_reason` line; checks.md says what each strength means. Weak is allowed; tell the owner which task is weak and why.
 
-   `vet` is free and offline and never blocks a submit. It writes the trace of requirements to checks that the review screen shows, and prints each requirement no check covers and each check that covers none. Fix those in the spec, run init again from step 8, and name any gap you leave in your reply.
+   `vet` is free and offline and never blocks a submit. It writes the trace of requirements to checks that the review screen shows, and prints each requirement no check covers and each check that covers none. Fix those in the spec, run init again from step 8, and name any gap you leave in your reply. Run `vet` last, just before the final prepare; after a re-prove, run prepare first.
 10. Scope. The tier is small unless the owner chose another. Leave `--chosen-by` off when you used small by default. When the owner named the tier of one task, pass `--chosen-by TASK=owner` for that task; a bare `--chosen-by owner` claims every task.
 
     ```

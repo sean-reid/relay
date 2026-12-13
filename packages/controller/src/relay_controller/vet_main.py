@@ -18,7 +18,7 @@ def add_vet_options(parser: argparse.ArgumentParser) -> None:
 
 def vet_command(args: argparse.Namespace) -> int:
     try:
-        handoff = load_handoff(args.directory)
+        handoff = load_handoff(args.directory, (VETTING_FILE,))
     except NotReadyError as error:
         print(f"not a ready handoff: {error}", file=sys.stderr)
         return NOT_READY

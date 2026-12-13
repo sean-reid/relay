@@ -137,20 +137,22 @@ def _vetting(found: dict[str, Any], directory: str) -> list[str]:
         return lines + _wrap("Not vetted; run relay-controller vet again.", INDENT)
     if not found["requirements_listed"]:
         return _wrap("No requirements listed in the spec, so nothing is traced.", INDENT)
-    lines = []
+    lines = _wrap(
+        "Requirements belong to the whole handoff; each task shows the ones its checks cover.",
+        INDENT,
+    )
     for task in found["tasks"]:
+        if not (task["requirements"] or task["untraced"]):
+            continue
         lines.append(f"{INDENT}task {task['id']}")
         width = max((len(item["id"]) for item in task["requirements"]), default=0)
         for item in task["requirements"]:
             row = f"{item['id']:<{width}}  {_traced(item['checks'])}"
             lines += _wrap(row, INDENT * 2, INDENT * 2 + " " * (width + 2))
-        lines += [
-            line
-            for check in task["untraced"]
-            for line in _wrap(
-                f"UNTRACED check {check['id']} covers no requirement", INDENT * 2, INDENT * 3
-            )
-        ]
+        for check in task["untraced"]:
+            held = " (held out)" if check["held_out"] else ""
+            note = f"UNTRACED check {check['id']}{held} covers no requirement"
+            lines += _wrap(note, INDENT * 2, INDENT * 3)
     lines += [
         line
         for item in found["uncovered"]
