@@ -10,12 +10,14 @@ from typing import Any
 
 import pytest
 from scripted import ScriptedSandbox, writes
+from slice_support import PLANNED
 
 from relay_controller.environments import Sandboxes
-from relay_controller.worker import Assignment
+from relay_controller.worker import Assignment, AttemptHeldError, Planner
 from relay_controller.workspace import Workspace
 from relay_domain.manifest import RunManifest
 from relay_domain.routes import DEFAULT_ROUTES
+from relay_domain.splitting import SplitPlan
 from relay_gateway.admission import month_scope, task_scope
 from relay_gateway.fake_provider import COUNTED_TOKENS, FakeUpstream
 from relay_gateway.serve import Serving, run_app, serving
@@ -23,6 +25,7 @@ from relay_store.evidence import EVIDENCE_DIRECTORY, FileEvidence
 from relay_store.local import LocalStore
 from relay_worker.loop_worker import LoopWorker
 from relay_worker.request_journal import SUFFIX, AttemptJournals
+from relay_worker.sdk_worker import MonthClosedError, SdkWorker
 from relay_worker.spend import Seeding, tally
 
 NOW = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
@@ -46,7 +49,11 @@ def journaled_gateway(store: LocalStore, monkeypatch: pytest.MonkeyPatch) -> Ite
 
 
 def worker_for(
-    store: LocalStore, gateway: Serving, commit: Callable[[Path, str], str], clock: Any
+    store: LocalStore,
+    gateway: Serving,
+    commit: Callable[[Path, str], str],
+    clock: Any,
+    **options: Any,
 ) -> LoopWorker:
     evidence = FileEvidence(store.scratch)
     seeding = Seeding(
@@ -68,6 +75,7 @@ def worker_for(
         evidence=evidence,
         routes=DEFAULT_ROUTES,
         clock=clock,
+        **options,
     )
 
 
@@ -117,3 +125,67 @@ def test_attempts_of_two_runs_get_their_own_budget_directory_and_month(
         assert journaled_gateway.ledger.allowance(task_scope(run_id, "api")).limit == limit
     assert journaled_gateway.ledger.allowance(month_scope("2026-12")).settled == 0
     assert journaled_gateway.ledger.allowance(month_scope("2026-11")).settled == 0
+
+
+def test_the_loop_worker_plans_through_its_runs_own_sdk_worker(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    journaled_gateway: Serving,
+    tmp_path: Path,
+    tree: Path,
+) -> None:
+    run_id = submit_one()
+    plan = PLANNED.plans["api"].model_dump(mode="json", exclude_none=True, exclude={"budget_usd"})
+    evidence = FileEvidence(store.scratch)
+    seeding = Seeding(
+        journaled_gateway,
+        evidence,
+        tally(evidence.read_every(), "2026-11", lambda line: None),
+        "2026-11",
+        lambda line: None,
+        False,
+    )
+    worker = LoopWorker(
+        store,
+        store,
+        store.scratch,
+        Sandboxes(ScriptedSandbox(writes(plan))),
+        lambda: (journaled_gateway, seeding),
+        Workspace(tmp_path / "w", NOW).commit_all,
+        month_limit_usd=Decimal("50.00"),
+        evidence=evidence,
+        routes=DEFAULT_ROUTES,
+        clock=lambda: NOW,
+    )
+    assert isinstance(worker, Planner)
+    shutil.copytree(tree, tmp_path / "plan-tree", symlinks=True)
+    found = worker.plan(assign(store, run_id, tmp_path / "plan-tree"))
+    assert found == SplitPlan.model_validate(plan)
+    directory = store.scratch.run_directory(run_id) / EVIDENCE_DIRECTORY
+    (record,) = [json.loads(path.read_text()) for path in directory.rglob("*.json")]
+    assert record["outcome"] == "planned"
+
+
+def test_a_month_that_closes_during_a_plan_holds_the_attempt_and_is_told(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    journaled_gateway: Serving,
+    tmp_path: Path,
+    tree: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def closed(self: SdkWorker, assignment: Assignment) -> SplitPlan:
+        raise MonthClosedError("the limit for 2026-11 is reached")
+
+    monkeypatch.setattr(SdkWorker, "plan", closed)
+    told: list[str] = []
+    worker = worker_for(
+        store,
+        journaled_gateway,
+        Workspace(tmp_path / "w", NOW).commit_all,
+        lambda: NOW,
+        month_closed=told.append,
+    )
+    with pytest.raises(AttemptHeldError, match="limit for 2026-11"):
+        worker.plan(assign(store, submit_one(), tree))
+    assert told == ["2026-11"]

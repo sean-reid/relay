@@ -11,6 +11,7 @@ from relay_controller.environments import Sandboxes
 from relay_controller.scripted import ModelDeniedError, OutageError
 from relay_controller.worker import Assignment, AttemptHeldError
 from relay_domain.results import TaskResult
+from relay_domain.splitting import SplitPlan
 from relay_gateway.admission import attempt_scope
 from relay_gateway.runtime import ANSWERED, AWAY, DENIED, LIMITED, REFUSED
 from relay_gateway.serve import Serving
@@ -74,6 +75,16 @@ class LoopWorker:
         self._docker_failed = docker_failed
 
     def work(self, assignment: Assignment) -> TaskResult:
+        found = self._attempt(assignment, planning=False)
+        assert isinstance(found, TaskResult)
+        return found
+
+    def plan(self, assignment: Assignment) -> SplitPlan:
+        found = self._attempt(assignment, planning=True)
+        assert isinstance(found, SplitPlan)
+        return found
+
+    def _attempt(self, assignment: Assignment, *, planning: bool) -> TaskResult | SplitPlan:
         gateway, seeding = self._serve()
         manifest = self._inputs.manifest(self._records.run(assignment.run_id).input_revision)
         month = self._clock().strftime("%Y-%m")
@@ -95,7 +106,7 @@ class LoopWorker:
         )
         scope = attempt_scope(assignment.run_id, assignment.task.id, assignment.attempt_id)
         try:
-            result = worker.work(assignment)
+            result = worker.plan(assignment) if planning else worker.work(assignment)
         except MonthClosedError as closed:
             self._month_closed(month)
             raise AttemptHeldError(str(closed)) from closed
@@ -112,7 +123,7 @@ class LoopWorker:
                 raise
             self._note_provider(gateway, scope)
             raise
-        if result.candidate_commit is None:
+        if isinstance(result, TaskResult) and result.candidate_commit is None:
             self._note_provider(gateway, scope)
         else:
             self._note_served(gateway, scope)
