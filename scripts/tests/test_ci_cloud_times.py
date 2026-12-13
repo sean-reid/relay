@@ -1,8 +1,10 @@
 import json
 from pathlib import Path
+from typing import Any
 
 import ci_cloud_tests as runner
 import ci_cloud_times as times
+import pytest
 
 G = "1 ##[group]packages/cloud/tests/"
 
@@ -35,21 +37,45 @@ def test_a_new_file_is_pinned_and_a_file_that_is_gone_is_dropped() -> None:
     assert pinned == {"test_new.py": 120}
 
 
-def test_the_script_rewrites_the_pinned_seconds_and_leaves_the_rest(
-    tmp_path: Path, monkeypatch: object
-) -> None:
+def run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *arguments: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
     before = json.loads(runner.TIMES.read_text("utf-8"))
     copy = tmp_path / "ci_times.json"
     copy.write_text(json.dumps(before))
+    monkeypatch.setattr(runner, "TIMES", copy)
+    assert times.main(list(arguments)) == 0
+    return before, json.loads(copy.read_text("utf-8"))
+
+
+def test_pinned_logs_rewrite_the_pinned_seconds_and_leave_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     log = tmp_path / "log.txt"
     log.write_text(f"{G}test_down.py (999 s, exit 0)\n")
-    monkeypatch.setattr(runner, "TIMES", copy)  # type: ignore[attr-defined]
-    assert times.main([str(log)]) == 0
-    after = json.loads(copy.read_text("utf-8"))
+    before, after = run(tmp_path, monkeypatch, "--pinned", str(log))
     assert after["pinned"]["seconds"]["test_down.py"] == 999
     assert after["newer"] == before["newer"]
     assert after["joined"] == before["joined"]
-    assert (
-        after["pinned"]["seconds"]["test_down_race.py"]
-        == before["pinned"]["seconds"]["test_down_race.py"]
-    )
+    other = "test_down_race.py"
+    assert after["pinned"]["seconds"][other] == before["pinned"]["seconds"][other]
+
+
+def test_a_newer_job_line_leaves_the_pin_alone_and_only_re_times_the_newer_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = tmp_path / "newer.txt"
+    log.write_text(f"{G}test_up_apply_failures.py (111 s, exit 0)\n{G}test_down.py (5 s, exit 0)\n")
+    before, after = run(tmp_path, monkeypatch, "--newer", str(log))
+    assert after["pinned"] == before["pinned"]
+    assert after["newer"]["seconds"]["test_up_apply_failures.py"] == 111
+    assert "test_down.py" not in after["newer"]["seconds"]
+    assert after["newer"]["tofu"] == before["newer"]["tofu"]
+
+
+def test_the_help_says_the_logs_must_come_from_the_current_tree(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        times.main(["--help"])
+    assert "current tree" in capsys.readouterr().out

@@ -1,15 +1,21 @@
 """Pins the cloud test times in packages/cloud/ci_times.json to what CI runs measured.
 
-    python3 scripts/ci_cloud_times.py LOG...
+    python3 scripts/ci_cloud_times.py [--pinned LOG...] [--newer LOG...]
 
 Each LOG is the text of a green cloud job, with lines like
-`1234 ##[group]packages/cloud/tests/test_down.py (534 s, exit 0)`. A file's pinned seconds become
-the longest it took in any log. Files that share a process take the process's longest time less
+`1234 ##[group]packages/cloud/tests/test_down.py (534 s, exit 0)`. The job's OpenTofu decides the
+option: the logs of the pinned version go after --pinned and those of the newer version after
+--newer, because the lines do not say which job wrote them. A file's seconds become the longest it
+took in any log of its version. Files that share a process take the process's longest time less
 what their partners are already pinned at. A test file with no pin yet gets one from its
-measurement, and a pin for a file that is gone is dropped. Failed runs, files with no
-measurement, and the newer OpenTofu's times are left as they are.
+measurement, and a pin for a file that is gone is dropped. Failed runs and files with no
+measurement are left as they are, and the newer version only re-times the files it already has.
+
+The logs must come from runs of the current tree: a log from before a file was split would pin
+the split file to its whole-file time.
 """
 
+import argparse
 import json
 import re
 import sys
@@ -48,15 +54,30 @@ def pin(
     return pinned
 
 
+def read(paths: Iterable[str]) -> dict[str, int]:
+    return longest(line for path in paths for line in Path(path).read_text("utf-8").splitlines())
+
+
 def main(argv: Sequence[str]) -> int:
-    if not argv:
-        print("name the logs to read", file=sys.stderr)
-        return 2
-    measured = longest(line for path in argv for line in Path(path).read_text("utf-8").splitlines())
-    data = json.loads(runner.TIMES.read_text("utf-8"))
-    data["pinned"]["seconds"] = pin(
-        data["pinned"]["seconds"], data["joined"], measured, runner.marked_files()
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawTextHelpFormatter
     )
+    parser.add_argument("--pinned", nargs="+", default=[], metavar="LOG")
+    parser.add_argument("--newer", nargs="+", default=[], metavar="LOG")
+    arguments = parser.parse_args(argv)
+    if not arguments.pinned and not arguments.newer:
+        parser.error("name the logs of at least one OpenTofu version")
+    data = json.loads(runner.TIMES.read_text("utf-8"))
+    if arguments.pinned:
+        data["pinned"]["seconds"] = pin(
+            data["pinned"]["seconds"],
+            data["joined"],
+            read(arguments.pinned),
+            runner.marked_files(),
+        )
+    if arguments.newer:
+        newer = data["newer"]["seconds"]
+        data["newer"]["seconds"] = pin(newer, data["joined"], read(arguments.newer), set(newer))
     runner.TIMES.write_text(json.dumps(data, indent=1) + "\n", "utf-8")
     return 0
 
