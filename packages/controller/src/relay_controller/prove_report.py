@@ -8,6 +8,7 @@ from relay_controller.prove_expected import Expectation
 from relay_domain.proof import (
     PROOF_CAUTION_VERSION,
     PROOF_FAKES_VERSION,
+    PROOF_REFACTOR_VERSION,
     PROOF_SCHEMA_VERSION,
     ProofCheck,
     ProofDocument,
@@ -27,7 +28,8 @@ LEGEND = (
     "adequate: fails now, and protected paths cover every file it runs or reads",
     "weak: fails now, but it runs or reads a file the worker may write, or what it runs "
     "cannot be told, or no file it runs is protected, or its exit status is not 1",
-    "guard: a regression guard that passes now beside a check that fails now",
+    "guard: a regression guard that passes now beside a check that fails now, or on a refactor "
+    "task alone",
     "unproven: a Lean check not executed, or a check that did not fail as a check",
 )
 
@@ -58,6 +60,7 @@ class TaskLine:
     strength: Strength
     reason: str
     fakes: str | None = None
+    refactor: bool = False
 
 
 @dataclass(frozen=True)
@@ -83,14 +86,18 @@ def _caution(line: CheckLine) -> str | None:
 
 
 def document(report: Report) -> ProofDocument:
-    """The proof document: schema 3.1 when a check that does not fail carries a caution, and 3.2
-    when a check was tried against trivial wrong implementations."""
+    """The proof document: schema 3.1 when a check that does not fail carries a caution, 3.2
+    when a check was tried against trivial wrong implementations, and 3.3 when a task is a
+    refactor."""
     newer = any(cautioned(line.classification.value, _caution(line)) for line in report.lines)
     fakes = any(line.rejects is not None for line in report.lines) or any(
         found.fakes is not None for found in report.tasks.values()
     )
+    refactor = any(found.refactor for found in report.tasks.values())
     return ProofDocument(
-        schema_version=PROOF_FAKES_VERSION
+        schema_version=PROOF_REFACTOR_VERSION
+        if refactor
+        else PROOF_FAKES_VERSION
         if fakes
         else PROOF_CAUTION_VERSION
         if newer
@@ -107,6 +114,7 @@ def document(report: Report) -> ProofDocument:
                 strength=found.strength,
                 strength_reason=found.reason,
                 fakes=found.fakes,
+                refactor=found.refactor,
                 checks=tuple(
                     ProofCheck(
                         id=line.check,
@@ -139,6 +147,8 @@ def as_json(report: Report) -> str:
     for task in data["tasks"]:
         if task["fakes"] is None:
             del task["fakes"]
+        if not task["refactor"]:
+            del task["refactor"]
         for check in task["checks"]:
             if check["structure"] is None:
                 del check["structure"]

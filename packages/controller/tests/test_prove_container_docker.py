@@ -96,6 +96,32 @@ def test_a_check_sees_the_tools_of_its_image_and_not_this_machines(
     assert code == 0
 
 
+def test_a_container_check_reads_normalize_and_known_diffs_from_its_environment(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = (
+        """test "$RELAY_NORMALIZE" = '["\\\\d\\\\d:\\\\d\\\\d"]' """
+        """&& test "$RELAY_KNOWN_DIFFS" = '["^pid: "]'"""
+    )
+
+    def edit(checks: dict[str, Any]) -> None:
+        checks["schema_version"] = "1.1"
+        replace(
+            checks,
+            "report-replay",
+            argv=["sh", "-c", script],
+            normalize=[r"\d\d:\d\d"],
+        )
+
+    directory = prepared(repo, "refactor", acceptance=edit)
+    code, document = proved(directory, capsys)
+    task = document["tasks"][0]
+    assert document["runner"] == "container"
+    assert task["checks"][0]["classification"] == "passes"
+    assert task["strength"] == "guard"
+    assert code == 0
+
+
 def live(marker: str) -> list[str]:
     """The ids of the containers, in any state, whose command holds `marker`."""
     listing = docker("ps", "--all", "--no-trunc", "--format", "{{.ID}}\t{{.Command}}")

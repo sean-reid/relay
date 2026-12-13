@@ -4,6 +4,7 @@ import contextlib
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+from relay_controller.check_replay import replay_variables
 from relay_controller.check_result import (
     SIGNALS,
     Executed,
@@ -95,7 +96,7 @@ class ContainerRunner:
         finished = sandbox.run_in_place(
             definition.argv,
             tree,
-            env=ENVIRONMENT,
+            env=ENVIRONMENT | replay_variables(definition),
             timeout_seconds=definition.timeout_seconds,
             log=log,
         )
