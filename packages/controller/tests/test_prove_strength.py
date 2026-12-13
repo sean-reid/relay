@@ -108,3 +108,39 @@ def test_a_sole_check_that_accepts_a_fake_is_unproven() -> None:
         False,
         Strength.UNPROVEN,
     )
+
+
+def test_a_refactor_of_guards_alone_is_a_guard_task() -> None:
+    guards = [("g", Facts(Kind.PASSES, guard=True)), ("h", Facts(Kind.PASSES, guard=True))]
+    judged, strength, reason = judge_task(guards, refactor=True)
+    assert [(j.strength, j.ok) for j in judged] == [(Strength.GUARD, True)] * 2
+    assert (strength, reason) == (Strength.GUARD, "behavior held by 2 regression guards")
+    judged, strength, _ = judge_task(guards)
+    assert [(j.strength, j.ok) for j in judged] == [(Strength.UNPROVEN, False)] * 2
+    assert strength is Strength.UNPROVEN
+
+
+@pytest.mark.parametrize(
+    "other",
+    [Facts(Kind.PASSES), Facts(Kind.WRONG_REASON), Facts(Kind.FAILS, guard=True)],
+)
+def test_a_refactor_with_a_check_that_is_not_sound_is_unproven(other: Facts) -> None:
+    _, strength, _ = judge_task(
+        [("g", Facts(Kind.PASSES, guard=True)), ("o", other)], refactor=True
+    )
+    assert strength is Strength.UNPROVEN
+
+
+def test_a_refactor_with_no_guard_is_unproven() -> None:
+    judged, strength, _ = judge_task([("p", Facts(Kind.PASSES))], refactor=True)
+    assert (judged[0].strength, judged[0].ok, strength) == (
+        Strength.UNPROVEN,
+        False,
+        Strength.UNPROVEN,
+    )
+
+
+def test_a_refactor_with_a_failing_check_takes_that_checks_strength() -> None:
+    both = [("g", Facts(Kind.PASSES, guard=True)), ("f", Facts(Kind.FAILS, covered=True))]
+    _, strength, _ = judge_task(both, refactor=True)
+    assert strength is Strength.ADEQUATE

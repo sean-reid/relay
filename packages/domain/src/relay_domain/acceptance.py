@@ -56,6 +56,8 @@ EXECUTABLE_ADAPTERS = frozenset({CheckAdapter.COMMAND}) | LEAN_ADAPTERS
 
 
 MAX_THEOREM_CHARS = 512
+MAX_REQUIREMENT_CHARS = 500
+MAX_REQUIREMENTS = 100
 
 
 def theorem_name(value: str) -> str:
@@ -77,6 +79,8 @@ def theorem_name(value: str) -> str:
 
 
 HOLDS_OUT = frozenset({CheckAdapter.COMMAND, CheckAdapter.LEAN_CHALLENGE})
+MAX_PATTERNS = 20
+MAX_PATTERN_CHARS = 200
 
 
 class CheckDefinition(Contract):
@@ -113,6 +117,29 @@ class CheckDefinition(Contract):
         description=(
             "A regular expression the output of a failing run must match on one line, "
             "so the check fails for the failure it was written to reproduce."
+        ),
+    )
+    covers: tuple[Slug, ...] = Field(
+        default=(),
+        description="The ids of the requirements this check enforces.",
+    )
+
+    normalize: tuple[str, ...] = Field(
+        default=(),
+        max_length=MAX_PATTERNS,
+        description=(
+            "Regular expressions a replay check removes from the recorded and the replayed "
+            "output before it compares them. The check's process reads them as a JSON list in "
+            "RELAY_NORMALIZE."
+        ),
+    )
+    known_diffs: tuple[str, ...] = Field(
+        default=(),
+        max_length=MAX_PATTERNS,
+        description=(
+            "Regular expressions for the lines the owner expects to differ between the recorded "
+            "and the replayed output; a replay check ignores them. The check's process reads "
+            "them as a JSON list in RELAY_KNOWN_DIFFS."
         ),
     )
 
@@ -158,6 +185,21 @@ class CheckDefinition(Contract):
                 raise ValueError(
                     f"check {self.id} has an expected failure that does not compile: {error}"
                 ) from error
+        for name, patterns in (("normalize", self.normalize), ("known_diffs", self.known_diffs)):
+            if patterns and self.adapter is not CheckAdapter.COMMAND:
+                raise ValueError(f"check {self.id} has {name} but is not a command check")
+            for pattern in patterns:
+                if not pattern or len(pattern) > MAX_PATTERN_CHARS:
+                    raise ValueError(
+                        f"check {self.id} has a {name} pattern that is empty or over "
+                        f"{MAX_PATTERN_CHARS} characters"
+                    )
+                try:
+                    re.compile(pattern)
+                except re.error as error:
+                    raise ValueError(
+                        f"check {self.id} has a {name} pattern that does not compile: {error}"
+                    ) from error
         if self.allowed_axioms and self.adapter is not CheckAdapter.LEAN_AXIOMS:
             raise ValueError(f"check {self.id} lists allowed axioms but is not an axioms check")
         if forbidden := sorted(set(self.allowed_axioms) & set(FORBIDDEN_AXIOMS)):
@@ -181,16 +223,42 @@ class CheckDefinition(Contract):
 UNMOUNTABLE = frozenset(',"\n\r')
 
 
+class Requirement(Contract):
+    """One thing the work must do, stated by the owner and traced to the checks that enforce it."""
+
+    id: Slug
+    text: str = Field(
+        min_length=1, max_length=MAX_REQUIREMENT_CHARS, pattern=r"^[^\x00-\x1f\x7f]*$"
+    )
+
+
 class AcceptanceManifest(Contract):
-    schema_version: Literal["1.0"]
+    schema_version: Literal["1.0", "1.1"]
     checks: tuple[CheckDefinition, ...] = Field(min_length=1)
+    requirements: tuple[Requirement, ...] = Field(default=(), max_length=MAX_REQUIREMENTS)
 
     @model_validator(mode="after")
     def _unique(self) -> Self:
+        if self.schema_version == "1.0" and any(c.normalize or c.known_diffs for c in self.checks):
+            raise ValueError("normalize and known_diffs need schema_version 1.1")
         ids = [check.id for check in self.checks]
         duplicates = sorted({check_id for check_id in ids if ids.count(check_id) > 1})
         if duplicates:
             raise ValueError(f"duplicate check ids: {', '.join(duplicates)}")
+        return self
+
+    @model_validator(mode="after")
+    def _covered_requirements_exist(self) -> Self:
+        wanted = [item.id for item in self.requirements]
+        repeated = sorted({name for name in wanted if wanted.count(name) > 1})
+        if repeated:
+            raise ValueError(f"duplicate requirement ids: {', '.join(repeated)}")
+        for check in self.checks:
+            unknown = [name for name in check.covers if name not in wanted]
+            if unknown:
+                raise ValueError(
+                    f"check {check.id} covers the unknown requirements: {', '.join(unknown)}"
+                )
         return self
 
     def check(self, check_id: str) -> CheckDefinition:
@@ -240,11 +308,12 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
 
 
 def _guard_problems(manifest: RunManifest, defined: dict[str, CheckDefinition]) -> list[str]:
-    """One problem for each task whose checks are all regression guards."""
+    """One problem for each task, other than a refactor, whose checks are all regression guards."""
     return [
         f"task {task.id} has only regression guards, which pass now; give it a check that fails now"
         for task in manifest.tasks
-        if task.acceptance_checks
+        if not task.refactor
+        and task.acceptance_checks
         and all(
             check_id in defined and defined[check_id].regression_guard
             for check_id in task.acceptance_checks
@@ -490,6 +559,16 @@ def bundle_warnings(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
         if check.adapter is CheckAdapter.COMMAND
         and not check.protected_paths
         and check.held_out is None
+    ]
+    warnings += [
+        f"task {task.id} is a refactor but none of its checks is a regression guard"
+        for task in manifest.tasks
+        if task.refactor
+        and not any(
+            check.regression_guard
+            for check in acceptance.checks
+            if check.id in task.acceptance_checks
+        )
     ]
     used = {check_id for task in manifest.tasks for check_id in task.acceptance_checks}
     for check in acceptance.checks:

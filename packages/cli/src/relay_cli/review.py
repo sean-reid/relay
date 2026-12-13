@@ -12,6 +12,7 @@ from relay_cli.gates import (
     gross_ceiling,
     read_estimate,
     read_scoping,
+    read_vetting,
     unproven_tasks,
 )
 from relay_cli.prepare import (
@@ -39,6 +40,8 @@ from relay_domain.manifest import Escalation, RunManifest, Task, publishes_autom
 from relay_domain.money import format_usd
 from relay_domain.proof import SCOPING_FILE, TIERS, ScopedTask, Strength
 from relay_domain.routes import CODE_TIERS
+from relay_domain.vetting import VETTING_FILE, VettingRecord
+from relay_domain.vetting import flags as vetting_flags
 from relay_publish.pulltext import rendered_description, rendered_title
 from relay_store.gitio import GitError, text
 from relay_store.verify import input_problems
@@ -141,6 +144,7 @@ def _check(check_id: str, kinds: dict[str, CheckDefinition], item: Any) -> dict[
         "rejects": item.rejects.summary if item and item.rejects else None,
         "command": shlex.join(argv) if argv else None,
         "held_out": bool(found and found.held_out),
+        "guard": bool(found and found.regression_guard),
         "feedback_shows_output": bool(found and found.feedback_shows_output),
         "reported_failure": _reported_failure(found, item),
         "timeout_seconds": found.timeout_seconds if found else None,
@@ -181,6 +185,8 @@ def _task(
         "strength_reason": unproven or (found.strength_reason if found else None),
         "fakes": shown(found.fakes) if found and found.fakes else None,
         "unproven": unproven is not None,
+        "refactor": task.refactor,
+        "guards": sum(1 for item in checks if item["strength"] == Strength.GUARD.value),
         "checks": checks,
     }
     if escalation is not None and escalation.to != task.route_policy:
@@ -207,6 +213,34 @@ def _estimate(record: EstimateRecord | None, state: dict[str, Any]) -> dict[str,
                 "low_usd": None if task.low_usd is None else format_usd(task.low_usd),
                 "high_usd": None if task.high_usd is None else format_usd(task.high_usd),
                 "budget_usd": format_usd(task.budget_usd),
+            }
+            for task in (record.tasks if record else ())
+        ],
+    }
+
+
+def _vetting(record: VettingRecord | None, state: dict[str, Any]) -> dict[str, Any]:
+    """Each requirement beside the checks that enforce it, and what the trace found wanting."""
+    return {
+        **state,
+        "requirements_listed": record.requirements_listed if record else None,
+        "flags": [shown(item) for item in vetting_flags(record)] if record else [],
+        "uncovered": [
+            {"id": item.id, "text": shown(item.text)}
+            for item in (record.uncovered if record else ())
+        ],
+        "tasks": [
+            {
+                "id": task.id,
+                "requirements": [
+                    {
+                        "id": item.id,
+                        "text": shown(item.text),
+                        "checks": [{"id": c.id, "held_out": c.held_out} for c in item.checks],
+                    }
+                    for item in task.requirements
+                ],
+                "untraced": [{"id": c.id, "held_out": c.held_out} for c in task.untraced],
             }
             for task in (record.tasks if record else ())
         ],
@@ -370,6 +404,8 @@ def _screen(
         )
         for task in manifest.tasks
     ]
+    vetted = any(entry.path == VETTING_FILE for entry in index.files)
+    trace, trace_state = read_vetting(kept, manifest, checks_sha, vetted)
     own = [*acceptance_warnings(manifest, acceptance), *manifest_warnings(manifest)]
     warnings = [*own, *(item for item in prepared_warnings if item not in own)]
     estimated = any(entry.path == ESTIMATE_FILE for entry in index.files)
@@ -405,6 +441,7 @@ def _screen(
         },
         "where": _where(manifest, source, index, kept, repo, destination),
         "proof": proof,
+        "vetting": _vetting(trace, trace_state),
         "tasks": tasks,
         "money": money,
         "publication": {

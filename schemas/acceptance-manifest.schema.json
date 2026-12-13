@@ -35,6 +35,16 @@
           "title": "Argv",
           "type": "array"
         },
+        "covers": {
+          "default": [],
+          "description": "The ids of the requirements this check enforces.",
+          "items": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "title": "Covers",
+          "type": "array"
+        },
         "environment": {
           "pattern": "^[a-z0-9][a-z0-9-]{0,62}@[a-z0-9][a-z0-9.-]{0,62}$",
           "title": "Environment",
@@ -91,6 +101,26 @@
           "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
           "title": "Id",
           "type": "string"
+        },
+        "known_diffs": {
+          "default": [],
+          "description": "Regular expressions for the lines the owner expects to differ between the recorded and the replayed output; a replay check ignores them. The check's process reads them as a JSON list in RELAY_KNOWN_DIFFS.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Known Diffs",
+          "type": "array"
+        },
+        "normalize": {
+          "default": [],
+          "description": "Regular expressions a replay check removes from the recorded and the replayed output before it compares them. The check's process reads them as a JSON list in RELAY_NORMALIZE.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Normalize",
+          "type": "array"
         },
         "proof_file": {
           "anyOf": [
@@ -195,6 +225,30 @@
       "title": "CheckDefinition",
       "type": "object"
     },
+    "Requirement": {
+      "additionalProperties": false,
+      "description": "One thing the work must do, stated by the owner and traced to the checks that enforce it.",
+      "properties": {
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 500,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "title": "Requirement",
+      "type": "object"
+    },
     "UpstreamFile": {
       "additionalProperties": false,
       "description": "A project file a proof file imports, directly or through another upstream file.\n\n`owner` is the task whose proof file it is, and `sha256` then pins that task's trusted\nstatement file. Without an owner no task writes the file and `sha256` pins the file itself.\n`path` is where the file lives in the repository.",
@@ -245,8 +299,20 @@
       "title": "Checks",
       "type": "array"
     },
+    "requirements": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Requirement"
+      },
+      "maxItems": 100,
+      "title": "Requirements",
+      "type": "array"
+    },
     "schema_version": {
-      "const": "1.0",
+      "enum": [
+        "1.0",
+        "1.1"
+      ],
       "title": "Schema Version",
       "type": "string"
     }

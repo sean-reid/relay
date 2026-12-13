@@ -9,7 +9,13 @@ from typing import Annotated, Any, Literal, Self
 import yaml
 from pydantic import BeforeValidator, Field, field_validator, model_validator
 
-from relay_domain.acceptance import theorem_name
+from relay_domain.acceptance import (
+    MAX_PATTERN_CHARS,
+    MAX_PATTERNS,
+    MAX_REQUIREMENTS,
+    Requirement,
+    theorem_name,
+)
 from relay_domain.base import Contract
 from relay_domain.environments import GENERIC, GO, LEAN, NODE, OPS, RUST, SHELL, TOFU
 from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug, may_write
@@ -105,6 +111,9 @@ class CheckSpec(Contract):
     )
     regression_guard: bool = False
     expected_failure: str | None = Field(default=None, min_length=1, max_length=500)
+    normalize: tuple[str, ...] = Field(default=(), max_length=MAX_PATTERNS)
+    known_diffs: tuple[str, ...] = Field(default=(), max_length=MAX_PATTERNS)
+    covers: tuple[Slug, ...] = ()
 
     @model_validator(mode="after")
     def _supported(self) -> Self:
@@ -137,6 +146,19 @@ class CheckSpec(Contract):
                 raise ValueError(
                     f"check {self.id}: expected_failure does not compile: {error}"
                 ) from error
+        for name, patterns in (("normalize", self.normalize), ("known_diffs", self.known_diffs)):
+            for pattern in patterns:
+                if not pattern or len(pattern) > MAX_PATTERN_CHARS:
+                    raise ValueError(
+                        f"check {self.id}: a {name} pattern is empty or over "
+                        f"{MAX_PATTERN_CHARS} characters"
+                    )
+                try:
+                    re.compile(pattern)
+                except re.error as error:
+                    raise ValueError(
+                        f"check {self.id}: a {name} pattern does not compile: {error}"
+                    ) from error
         return self
 
 
@@ -222,6 +244,8 @@ class TaskSpec(Contract):
     context: tuple[RelativePath, ...] = ()
     document: DocumentSpec | None = None
     language: Literal["go", "rust", "typescript", "shell", "tofu"] | None = None
+    refactor: bool = False
+    covers: tuple[Slug, ...] = ()
 
     @field_validator("theorem")
     @classmethod
@@ -236,6 +260,13 @@ class TaskSpec(Contract):
 
     @model_validator(mode="after")
     def _supported(self) -> Self:
+        if self.refactor and (self.kind is not TaskKind.CODE or self.document):
+            raise ValueError(f"task {self.id}: refactor belongs to a code task")
+        if self.covers and self.document is None and self.proof_file is None:
+            raise ValueError(
+                f"task {self.id}: covers on a task is for the checks init derives from a "
+                "document or a proof; a code task puts covers on its checks"
+            )
         if self.language is not None and (self.kind is not TaskKind.CODE or self.document):
             raise ValueError(f"task {self.id}: language {self.language} belongs to a code task")
         if self.document is not None:
@@ -304,6 +335,7 @@ class HandoffSpec(Contract):
     brief: RelativePath
     tasks: tuple[TaskSpec, ...] = Field(min_length=1)
     checks: tuple[CheckSpec, ...] = ()
+    requirements: tuple[Requirement, ...] = Field(default=(), max_length=MAX_REQUIREMENTS)
     escalate_to: Tier | None = None
     escalation_task_budget_usd: Usd | None = None
     escalation_max_attempts: int | None = Field(default=None, ge=1, le=5)
@@ -368,6 +400,23 @@ def _spec_problems(spec: HandoffSpec) -> list[str]:
         f"duplicate check id {name}" for name in _duplicates([c.id for c in spec.checks] + derived)
     ]
     problems += _escalation_problems(spec)
+    problems += [
+        f"duplicate requirement id {name}"
+        for name in _duplicates([item.id for item in spec.requirements])
+    ]
+    wanted = {item.id for item in spec.requirements}
+    problems += [
+        f"check {check.id} covers the unknown requirement {name}"
+        for check in spec.checks
+        for name in check.covers
+        if name not in wanted
+    ]
+    problems += [
+        f"task {task.id} covers the unknown requirement {name}"
+        for task in spec.tasks
+        for name in task.covers
+        if name not in wanted
+    ]
     tasks = {task.id for task in spec.tasks}
     checks = {check.id for check in spec.checks}
     for check in spec.checks:
