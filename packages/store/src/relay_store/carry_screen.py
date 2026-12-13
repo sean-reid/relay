@@ -1,5 +1,7 @@
 """Whether the commits of an earlier run's tasks apply onto a new source, before anything runs."""
 
+import contextlib
+import shutil
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -19,6 +21,11 @@ _ENV = {
     "GIT_AUTHOR_EMAIL": "relay@localhost",
     "GIT_COMMITTER_NAME": "relay",
     "GIT_COMMITTER_EMAIL": "relay@localhost",
+    "GIT_CONFIG_COUNT": "2",
+    "GIT_CONFIG_KEY_0": "gc.auto",
+    "GIT_CONFIG_VALUE_0": "0",
+    "GIT_CONFIG_KEY_1": "maintenance.auto",
+    "GIT_CONFIG_VALUE_1": "false",
 }
 
 
@@ -114,28 +121,41 @@ def screen(
     changed since its own base are neither reserved nor protected by a check of the new run.
     One that cannot be carried is named with the reason, and so is every candidate that builds on it.
     """
+    scratch = Path(tempfile.mkdtemp(prefix="relay-carry-"))
+    try:
+        return _decide(scratch, source_bundle, source, candidates, bundles, protecting)
+    finally:
+        with contextlib.suppress(OSError):
+            shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _decide(
+    root: Path,
+    source_bundle: Path,
+    source: str,
+    candidates: Sequence[Candidate],
+    bundles: Bundles,
+    protecting: Sequence[CheckDefinition],
+) -> dict[str, str]:
     refused: dict[str, str] = {}
-    with tempfile.TemporaryDirectory(prefix="relay-carry-") as scratch:
-        root = Path(scratch)
-        work = _Screen(root)
-        try:
-            work.fetch(source_bundle, "source")
-            if not work.has(source):
-                raise GitError(f"the source bundle does not hold {source}")
-        except GitError as error:
-            return {
-                item.task_id: f"the new source could not be read: {_last(error)}"
-                for item in candidates
-            }
-        head = source
-        for item in candidates:
-            missing = [name for name in item.depends_on if name in refused]
-            if missing:
-                refused[item.task_id] = f"its dependency {missing[0]} reopens"
-                continue
-            reason, head = _apply(work, root, bundles, item, head, protecting)
-            if reason is not None:
-                refused[item.task_id] = reason
+    work = _Screen(root)
+    try:
+        work.fetch(source_bundle, "source")
+        if not work.has(source):
+            raise GitError(f"the source bundle does not hold {source}")
+    except GitError as error:
+        return {
+            item.task_id: f"the new source could not be read: {_last(error)}" for item in candidates
+        }
+    head = source
+    for item in candidates:
+        missing = [name for name in item.depends_on if name in refused]
+        if missing:
+            refused[item.task_id] = f"its dependency {missing[0]} reopens"
+            continue
+        reason, head = _apply(work, root, bundles, item, head, protecting)
+        if reason is not None:
+            refused[item.task_id] = reason
     return refused
 
 
