@@ -6,6 +6,7 @@ const STATED: [TaskState[], string][] = [
   [["failed"], "failed"],
   [["running"], "running"],
   [["verifying"], "verifying"],
+  [["splitting"], "splitting"],
   [["pending", "ready"], "waiting"],
   [["cancelled"], "cancelled"],
 ];

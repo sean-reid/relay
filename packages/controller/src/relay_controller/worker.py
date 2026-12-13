@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from pydantic import Field
 
@@ -11,6 +11,7 @@ from relay_controller.deps_types import Installed
 from relay_domain.base import Contract
 from relay_domain.manifest import Task
 from relay_domain.results import TaskResult
+from relay_domain.splitting import SplitPlan
 
 
 class Feedback(Contract):
@@ -53,3 +54,11 @@ class AttemptHeldError(Exception):
 
 class Worker(Protocol):
     def work(self, assignment: Assignment) -> TaskResult: ...
+
+
+@runtime_checkable
+class Planner(Protocol):
+    """A worker that can plan the split of a task too big for one attempt. The assignment holds
+    the task, a read-only tree, and the check output of its attempts; the plan is all it returns."""
+
+    def plan(self, assignment: Assignment) -> SplitPlan: ...

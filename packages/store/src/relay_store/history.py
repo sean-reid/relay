@@ -10,6 +10,7 @@ from relay_store.budget import remaining
 from relay_store.errors import StoreError
 from relay_store.evidence import EvidenceStore
 from relay_store.inputs import Inputs
+from relay_store.plans import every_task, plans_of
 from relay_store.records import Records
 from relay_store.report import attempt_evidence
 from relay_store.summary import nanos_of
@@ -43,12 +44,13 @@ def run_rows(
         if manifest is None:
             manifest = manifests[run.input_revision] = inputs.manifest(run.input_revision)
         held = {task.task_id: task for task in records.tasks(run_id)}
-        attempts = records.attempts_by_task(run_id, [task.id for task in manifest.tasks])
+        every = every_task(manifest, plans_of(manifest, records, run_id))
+        attempts = records.attempts_by_task(run_id, [task.id for task in every])
         left_over = attempt_evidence(evidence, run_id)
     except (StoreError, ValueError):
         return None
     rows: list[SpentRow] = []
-    for task in manifest.tasks:
+    for task in every:
         record = held.get(task.id)
         if record is None or record.state not in COUNTED:
             continue

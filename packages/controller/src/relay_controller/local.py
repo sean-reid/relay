@@ -22,7 +22,6 @@ from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.kept import awaiting_checks
 from relay_controller.lean_reuse import stamped
 from relay_controller.notices import FileNotifier, Notifier
-from relay_controller.questioning import Questioning
 from relay_controller.questions import classified, gave_up, heal, workability
 from relay_controller.session import (
     CARRIED,
@@ -32,6 +31,7 @@ from relay_controller.session import (
     RetryError,
     run_branch,
 )
+from relay_controller.splitting import Splitting
 from relay_controller.stopped import DEPENDANT_CANCELLED
 from relay_controller.stopping import EXPIRING, Stopping
 from relay_controller.taking_over import TakingOver
@@ -164,7 +164,7 @@ def _recoverable(verdict: Verdict) -> bool:
     return all(is_sandbox_failure(c.detail) for c in faults)
 
 
-class _Session(Stopping, Enduring, TakingOver, Questioning):
+class _Session(Stopping, Enduring, TakingOver, Splitting):
     def carry(self) -> RunRecord:
         self.require_secrecy()
         self._resume()
@@ -246,6 +246,8 @@ class _Session(Stopping, Enduring, TakingOver, Questioning):
         """Settle attempts an interrupted controller left open."""
         integrated = {(step.task_id, step.attempt_id) for step in self._candidate().integrated}
         for record in self._tasks().values():
+            if record.state is TaskState.SPLITTING:
+                self._resume_split(record)
             if record.state not in HELD:
                 continue
             attempts = self.records.attempts(self.run_id, record.task_id)
@@ -266,7 +268,7 @@ class _Session(Stopping, Enduring, TakingOver, Questioning):
                 and last.result.candidate_commit is not None
                 and _spent(last)
             ):
-                self._verify(record, self.manifest.task(record.task_id), last, last.result)
+                self._verify(record, self._task(record.task_id), last, last.result)
             elif (
                 last.state is AttemptState.SUBMITTED
                 and last.result
@@ -325,9 +327,10 @@ class _Session(Stopping, Enduring, TakingOver, Questioning):
             self._retry_semantic(record, attempt.detail)
 
     def _next(self) -> TaskRecord | None:
+        self._settle_splits()
         tasks = self._tasks()
         now = self.clock()
-        for task in self.manifest.tasks:
+        for task in self._every_task():
             record = tasks[task.id]
             if record.state is TaskState.PENDING and all(
                 tasks[dependency].state is TaskState.ACCEPTED for dependency in task.depends_on
@@ -336,27 +339,12 @@ class _Session(Stopping, Enduring, TakingOver, Questioning):
                     record, TaskState.READY, "its dependencies are accepted"
                 )
         return next(
-            (
-                tasks[task.id]
-                for task in self.manifest.tasks
-                if self._startable(tasks[task.id], now)
-            ),
+            (tasks[task.id] for task in self._every_task() if self._startable(tasks[task.id], now)),
             None,
         )
 
-    def _base(self, task: Task) -> str | None:
-        """The source commit plus the accepted commit of each dependency."""
-        base: str | None = self.record.source_commit
-        tasks = self._tasks()
-        for dependency in task.depends_on:
-            accepted = tasks[dependency].accepted_commit
-            if base is None or accepted is None:
-                return None
-            base = self.workspace.merge(base, accepted, f"relay: base for {task.id}")
-        return base
-
     def _attempt(self, record: TaskRecord) -> None:
-        task = self.manifest.task(record.task_id)
+        task = self._task(record.task_id)
         waiting = awaiting_checks(record, self.records.attempts(self.run_id, task.id))
         if waiting is not None:
             self._verify_again(record, task, waiting)
@@ -533,6 +521,8 @@ class _Session(Stopping, Enduring, TakingOver, Questioning):
         if result.status is ResultStatus.FAILED or result.candidate_commit is None:
             detail = gave_up(result)
             self._reject(attempt, FailureCategory.SEMANTIC, detail)
+            if result.too_big and self._split(record, detail):
+                return
             if result.budget_spent:
                 self._out_of_budget(record, attempt, detail)
             else:
@@ -548,7 +538,7 @@ class _Session(Stopping, Enduring, TakingOver, Questioning):
             raise ControllerError(f"{attempt.attempt_id} has no candidate to verify")
         if record.state is TaskState.RUNNING:
             record = self._move(record, TaskState.VERIFYING, "a candidate was produced")
-        definitions = [self.acceptance.check(check_id) for check_id in task.acceptance_checks]
+        definitions = [self._check(check_id) for check_id in task.acceptance_checks]
         try:
             verdict = verify(
                 self.workspace,

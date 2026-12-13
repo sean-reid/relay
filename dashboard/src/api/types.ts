@@ -29,7 +29,15 @@ export interface RunRecord {
 }
 
 export type TaskState =
-  "pending" | "ready" | "running" | "verifying" | "blocked" | "accepted" | "failed" | "cancelled";
+  | "pending"
+  | "ready"
+  | "running"
+  | "verifying"
+  | "blocked"
+  | "splitting"
+  | "accepted"
+  | "failed"
+  | "cancelled";
 
 export interface RunSummary {
   run_id: string;
