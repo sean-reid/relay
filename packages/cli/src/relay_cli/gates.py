@@ -21,6 +21,7 @@ from relay_domain.proof import (
     Strength,
     scoping_problems,
 )
+from relay_store.records import MIN_PREFIX
 
 APPROVE_FLAG = "--approve-ceiling"
 UNPROVEN_FLAG = "--allow-unproven"
@@ -99,9 +100,16 @@ def read_carry(
     return None, {"state": "stale", "reasons": [shown(item) for item in faults]}
 
 
+def _names(run_id: str, reference: str) -> bool:
+    """Whether `reference` is `run_id` or a prefix of it long enough to name one run."""
+    return run_id == reference or (len(reference) >= MIN_PREFIX and run_id.startswith(reference))
+
+
 def carry_gate(record: CarryRecord | None, from_run: str | None) -> list[str]:
     """Why a submit asked to carry from `from_run` has no carry record of that run."""
-    if from_run is None or (record is not None and record.from_run.startswith(from_run)):
+    if from_run is not None and record is not None and _names(record.from_run, from_run):
+        return []
+    if from_run is None:
         return []
     held = f"it carries from run {record.from_run}" if record else "it has no carry record"
     return [f"--from-run {shown(from_run)}: {held}; run agentctl prepare --from-run again"]

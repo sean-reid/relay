@@ -55,7 +55,7 @@ def write_carry(
                 _acceptance_sha(manifest, files),
             ),
         )
-    except (StoreError, ValueError, OSError) as error:
+    except (StoreError, ValueError, KeyError, OSError) as error:
         return None, [f"--from-run {source.run}: {error}"]
     data = (record.model_dump_json(indent=2) + "\n").encode()
     if len(data) > CARRY_MAX_BYTES:

@@ -47,7 +47,7 @@ from relay_publish.publish import GitHubCli, PublishError, refuse_option_like
 from relay_publish.publish import publish as publish_run
 from relay_publish.requested import AppConfigError, publish_as_app, publish_requested
 from relay_store import report as reports
-from relay_store.backend import Backend, file_backend, open_backend
+from relay_store.backend import Backend, file_backend, open_backend, selects_cloud
 from relay_store.errors import DamagedRecordError, IdempotencyConflictError, StoreError
 from relay_store.gitio import GitError
 from relay_store.history import spent_history
@@ -262,6 +262,13 @@ def prepare(
         carry_from = None
         if from_run is not None:
             require_direct_store(context, store, "prepare --from-run")
+            if selects_cloud(store):
+                typer.echo(
+                    "prepare --from-run works on the file store only; the environment selects "
+                    "the cloud, so pass --store",
+                    err=True,
+                )
+                raise typer.Exit(2)
             carry_from = CarryFrom(from_run, _open(absolute(store) if store else None))
         result = prepare_bundle(
             path, repo, tuple(include or ()), tuple(exclude or ()), owners, carry_from
