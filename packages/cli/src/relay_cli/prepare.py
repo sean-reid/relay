@@ -12,6 +12,7 @@ from typing import Any
 import yaml
 
 from relay_cli.approval import RUN_APPROVAL_USD, over_line
+from relay_cli.carry import CarryFrom, kept_carry, write_carry
 from relay_cli.gates import gross_ceiling
 from relay_cli.held_out import held_out_problems
 from relay_cli.repository import repository_problems
@@ -72,6 +73,7 @@ class Prepared:
     decisions: tuple[Decision, ...] = ()
     problems: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    carried: tuple[str, ...] = ()
     reported: bool = False
 
     @property
@@ -85,6 +87,7 @@ def prepare(
     include: tuple[str, ...] = (),
     exclude: tuple[str, ...] = (),
     owner_emails: tuple[str, ...] = (),
+    carry_from: CarryFrom | None = None,
 ) -> Prepared:
     """Capture the source, validate every bundle file, and write the index and the report."""
     result = Prepared(directory=directory)
@@ -144,6 +147,16 @@ def prepare(
     (directory / SOURCE_FILE).write_text(_dump(record.model_dump(mode="json")))
 
     held = held_out_prefixes(acceptance) if acceptance is not None else ()
+    if acceptance is not None:
+        loose = list_files(directory, Prepared(directory, manifest=manifest), held)
+        if carry_from is not None:
+            found, faults = write_carry(
+                directory, carry_from, manifest, acceptance, captured.commit, loose
+            )
+        else:
+            found, faults = kept_carry(directory, manifest, loose)
+        result.problems += faults
+        result.carried = tuple(item.id for item in found.carried) if found else ()
     files = list_files(directory, result, held)
     if acceptance is not None:
         result.problems += held_out_problems(directory, repo, captured, manifest, acceptance, files)
@@ -420,7 +433,7 @@ def summarize(result: Prepared) -> dict[str, Any]:
         }
     manifest = result.manifest
     if manifest is not None:
-        total = gross_ceiling(manifest)
+        total = gross_ceiling(manifest, result.carried)
         report["run"] = {
             "project": manifest.project_id,
             "repository": manifest.source.repository,

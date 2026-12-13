@@ -20,6 +20,7 @@ from relay_domain.manifest import RunManifest
 from relay_domain.runs import IdempotencyKey, RunRecord
 from relay_routing.wording import MAX_BRIEF_BYTES
 from relay_store.budget import remaining, request_budget
+from relay_store.carry import problems as carry_problems
 from relay_store.errors import (
     IdempotencyConflictError,
     StoreError,
@@ -177,6 +178,7 @@ def _submit(
     sha = body.content_sha256
     if body.upload_id is None:
         kept = stores.inputs.kept(sha)
+        _require_carry(stores, kept)
         return stores.records.submit(kept.index, kept.manifest, key, actor, _now()), kept
     try:
         declared = stores.inputs.declared(body.upload_id)
@@ -191,12 +193,19 @@ def _submit(
             raise error from None
         return Submission(done, False), None
     try:
+        _require_carry(stores, kept)
         queued = stores.records.submit(kept.index, kept.manifest, key, actor, _now())
-    except IdempotencyConflictError:
+    except (IdempotencyConflictError, UploadError):
         _drop(stores, body.upload_id)
         raise
     _drop(stores, body.upload_id)
     return queued, kept
+
+
+def _require_carry(stores: Stores, kept: Kept) -> None:
+    faults = carry_problems(stores.records, stores.inputs, kept.index, kept.manifest)
+    if faults:
+        raise UploadError(faults)
 
 
 def _answer(queued: Submission) -> JSONResponse:
