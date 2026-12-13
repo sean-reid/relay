@@ -9,6 +9,7 @@ from relay_cli.bundle_read import verify
 from relay_cli.options import prepare_command
 from relay_cli.text import shown
 from relay_domain.bundle import RUN_FILE, BundleIndex
+from relay_domain.estimate import ESTIMATE_FILE, EstimateRecord, estimate_problems
 from relay_domain.loading import explain, load_json, load_yaml
 from relay_domain.manifest import RunManifest
 from relay_domain.proof import (
@@ -72,6 +73,25 @@ def read_vetting(
             return record, {"state": "current", "reasons": []}
         except ValueError as error:
             faults = [f"{VETTING_FILE}: {explain(error)}"]
+    return None, {"state": "stale", "reasons": [shown(item) for item in faults]}
+
+
+def read_estimate(
+    kept: dict[str, bytes], manifest: RunManifest, acceptance_sha256: str, listed: bool = False
+) -> tuple[EstimateRecord | None, dict[str, Any]]:
+    """The estimate when it describes this handoff, and how the screen reports it."""
+    data = kept.get(ESTIMATE_FILE)
+    if data is None and listed:
+        return None, {"state": "stale", "reasons": [f"{ESTIMATE_FILE} is too large to read"]}
+    if data is None:
+        return None, {"state": "absent", "reasons": []}
+    faults = estimate_problems(data, manifest, acceptance_sha256)
+    if not faults:
+        try:
+            record = EstimateRecord.model_validate(load_json(data.decode("utf-8")))
+            return record, {"state": "current", "reasons": []}
+        except ValueError as error:
+            faults = [f"{ESTIMATE_FILE}: {explain(error)}"]
     return None, {"state": "stale", "reasons": [shown(item) for item in faults]}
 
 

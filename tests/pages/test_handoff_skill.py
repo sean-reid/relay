@@ -176,6 +176,7 @@ def test_the_example_goes_from_init_to_a_queued_run(work: Path) -> None:
         "relay-controller prove",
         "relay-controller vet",
         "agentctl scope",
+        "agentctl estimate",
         "agentctl prepare",
         "agentctl review",
     ]
@@ -190,6 +191,9 @@ def test_the_example_goes_from_init_to_a_queued_run(work: Path) -> None:
     assert "every check fails as a check" in outputs[2]
     assert "no check that covers it" not in outputs[4]
     assert "covers no requirement" not in outputs[4]
+    assert "attachments/estimate.json" in outputs[6]
+    assert "No estimate was made" not in outputs[-1]
+    assert "no history" in outputs[-1]
     submit = outputs[-1].rstrip().splitlines()[-1].strip()
     assert submit.startswith("agentctl submit ")
     assert re.fullmatch(r"run [0-9a-f-]{36}  queued", run(submit).strip())

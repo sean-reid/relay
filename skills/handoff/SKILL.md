@@ -79,9 +79,10 @@ Steps:
     ```
 
     A proof that does not prove is refused: `the proof does not prove the handoff (tasks parser, cli); fix them, or pass --allow-unproven to record it anyway`. Do not pass `--allow-unproven` on your own. Only the owner can ask for an unproven handoff to be sent. The review screen then names the unproven tasks, and submit needs the same flag.
-11. Prepare again (the new attachment changes the bundle), with `--repo`:
+11. Record what past runs cost, then prepare again (the new attachments change the bundle), with `--repo`. Without the estimate the review screen says none was made:
 
     ```
+    agentctl estimate $WORK/handoff
     agentctl prepare $WORK/handoff --repo $REPO
     ```
 

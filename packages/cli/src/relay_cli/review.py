@@ -10,6 +10,7 @@ from relay_cli.bundle_read import plain, read_text, verify
 from relay_cli.gates import (
     flags,
     gross_ceiling,
+    read_estimate,
     read_scoping,
     read_vetting,
     unproven_tasks,
@@ -33,8 +34,10 @@ from relay_domain.bundle import (
     SourceRecord,
     parse_decisions,
 )
+from relay_domain.estimate import ESTIMATE_FILE, EstimateRecord
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import Escalation, RunManifest, Task, publishes_automatically
+from relay_domain.money import format_usd
 from relay_domain.proof import SCOPING_FILE, TIERS, ScopedTask, Strength
 from relay_domain.routes import CODE_TIERS
 from relay_domain.vetting import VETTING_FILE, VettingRecord
@@ -193,6 +196,26 @@ def _protected(kinds: dict[str, CheckDefinition], check_id: str) -> tuple[str, .
     return found.protected_paths if found else ()
 
 
+def _estimate(record: EstimateRecord | None, state: dict[str, Any]) -> dict[str, Any]:
+    """What past runs say the tasks cost, beside the budgets that bound them."""
+    return {
+        **state,
+        "min_history": record.min_history if record else None,
+        "runs_read": record.runs_read if record else None,
+        "as_of": record.as_of.isoformat() if record else None,
+        "tasks": [
+            {
+                "id": task.id,
+                "history": task.history,
+                "low_usd": None if task.low_usd is None else format_usd(task.low_usd),
+                "high_usd": None if task.high_usd is None else format_usd(task.high_usd),
+                "budget_usd": format_usd(task.budget_usd),
+            }
+            for task in (record.tasks if record else ())
+        ],
+    }
+
+
 def _vetting(record: VettingRecord | None, state: dict[str, Any]) -> dict[str, Any]:
     """Each requirement beside the checks that enforce it, and what the trace found wanting."""
     return {
@@ -221,7 +244,7 @@ def _vetting(record: VettingRecord | None, state: dict[str, Any]) -> dict[str, A
     }
 
 
-def _money(manifest: RunManifest) -> dict[str, Any]:
+def _money(manifest: RunManifest, estimate: dict[str, Any]) -> dict[str, Any]:
     budget = manifest.budget
     ceiling = gross_ceiling(manifest)
     money: dict[str, Any] = {
@@ -232,6 +255,7 @@ def _money(manifest: RunManifest) -> dict[str, Any]:
         "gross_ceiling_usd": str(ceiling),
         "approval_line_usd": str(RUN_APPROVAL_USD),
         "over_approval_line": over_line(ceiling),
+        "estimate": estimate,
     }
     if pool := escalation_money(manifest):
         money["escalation"] = pool
@@ -381,7 +405,9 @@ def _screen(
     trace, trace_state = read_vetting(kept, manifest, checks_sha, vetted)
     own = [*acceptance_warnings(manifest, acceptance), *manifest_warnings(manifest)]
     warnings = [*own, *(item for item in prepared_warnings if item not in own)]
-    money = _money(manifest)
+    estimated = any(entry.path == ESTIMATE_FILE for entry in index.files)
+    likely, state = read_estimate(kept, manifest, checks_sha, estimated)
+    money = _money(manifest, _estimate(likely, state))
     mode = manifest.policy.publication
     sandbox = manifest.policy.sandbox_deployment_profile
     settle = [

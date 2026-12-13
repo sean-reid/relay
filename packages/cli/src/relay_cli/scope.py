@@ -1,18 +1,16 @@
 """Write `attachments/scoping.json` from a proof document and the handoff it describes."""
 
-import contextlib
 import hashlib
 import json
 import os
 import stat
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import cast, get_args
 
 from relay_cli.options import prepare_command
 from relay_domain.acceptance import AcceptanceManifest
-from relay_domain.bundle import ATTACHMENTS_DIR, INDEX_FILE, RUN_FILE, BundleFile, BundleIndex
+from relay_domain.bundle import INDEX_FILE, RUN_FILE, BundleFile, BundleIndex
 from relay_domain.hashing import manifest_hash
 from relay_domain.loading import explain, load_json, load_yaml
 from relay_domain.manifest import RunManifest, Task
@@ -32,6 +30,7 @@ from relay_domain.proof import (
     coverage,
     held_out_digests,
 )
+from relay_store.attachment import write_attachment
 
 PROOF_MAX_BYTES = 4 << 20
 CHOICES = get_args(ChosenBy)
@@ -90,7 +89,7 @@ def _plain(directory: Path, relative: str) -> Path:
     return found
 
 
-def _read_handoff(
+def read_handoff(
     directory: Path,
 ) -> tuple[RunManifest | None, AcceptanceManifest | None, str, list[str]]:
     try:
@@ -168,23 +167,6 @@ def _task(task: Task, proof: ProofDocument, chosen: ChosenBy) -> ScopedTask:
     )
 
 
-def _write(directory: Path, data: bytes) -> Path:
-    folder = directory / ATTACHMENTS_DIR
-    target = directory / SCOPING_FILE
-    if folder.is_symlink() or target.is_symlink():
-        raise OSError(f"{ATTACHMENTS_DIR} and {SCOPING_FILE} must not be symlinks")
-    folder.mkdir(exist_ok=True)
-    handle, name = tempfile.mkstemp(prefix=".scoping-", dir=directory)
-    try:
-        with os.fdopen(handle, "wb") as out:
-            out.write(data)
-        os.replace(name, target)
-    finally:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(name)
-    return target
-
-
 def _dumped(record: ScopingRecord) -> str:
     """The record as JSON, without a `rejects` that older readers would refuse."""
     found = record.model_dump(mode="json")
@@ -206,7 +188,7 @@ def scope(
     proof, why = _read_proof(proof_path)
     if why is not None:
         result.problems.append(why)
-    manifest, acceptance, acceptance_sha256, faults = _read_handoff(directory)
+    manifest, acceptance, acceptance_sha256, faults = read_handoff(directory)
     result.problems += faults
     if proof is None or manifest is None or acceptance is None:
         return result
@@ -255,5 +237,5 @@ def scope(
             f"the scoping record is {len(data)} bytes, over the {SCOPING_MAX_BYTES} byte limit"
         )
         return result
-    result.path = _write(directory, data)
+    result.path = write_attachment(directory, SCOPING_FILE, data)
     return result
