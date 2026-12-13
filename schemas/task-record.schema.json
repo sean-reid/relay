@@ -1,5 +1,211 @@
 {
   "$defs": {
+    "CarriedFrom": {
+      "additionalProperties": false,
+      "description": "Where a task accepted without running came from: the attempt of an earlier run that was\naccepted, the commit it produced and the base that commit was built on, and the fingerprints\nand check records that attempt was accepted under.",
+      "properties": {
+        "attempt_id": {
+          "minLength": 1,
+          "title": "Attempt Id",
+          "type": "string"
+        },
+        "base_commit": {
+          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+          "title": "Base Commit",
+          "type": "string"
+        },
+        "check_fingerprints": {
+          "patternProperties": {
+            "^[a-z0-9][a-z0-9-]{0,62}$": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          "title": "Check Fingerprints",
+          "type": "object"
+        },
+        "checks": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CheckRecord"
+          },
+          "title": "Checks",
+          "type": "array"
+        },
+        "commit": {
+          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+          "title": "Commit",
+          "type": "string"
+        },
+        "fingerprint": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Fingerprint",
+          "type": "string"
+        },
+        "run_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{7,}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "task_id": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "title": "Task Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "task_id",
+        "attempt_id",
+        "commit",
+        "base_commit",
+        "fingerprint",
+        "check_fingerprints"
+      ],
+      "title": "CarriedFrom",
+      "type": "object"
+    },
+    "CheckAdapter": {
+      "enum": [
+        "command",
+        "lean_build",
+        "lean_axioms",
+        "lean_challenge",
+        "lean_recheck",
+        "document_build",
+        "claim_map"
+      ],
+      "title": "CheckAdapter",
+      "type": "string"
+    },
+    "CheckOutcome": {
+      "enum": [
+        "passed",
+        "failed",
+        "inconclusive",
+        "not_run",
+        "environment_error"
+      ],
+      "title": "CheckOutcome",
+      "type": "string"
+    },
+    "CheckRecord": {
+      "additionalProperties": false,
+      "description": "One check as the verifier ran it. `output` is an evidence path inside the run.\n\n`input_digest` is set by the controller on a Lean check whose inputs it could all account\nfor: one sha256 over everything the verification read. `fingerprint` is the check's\nfingerprint in the bundle the run was submitted with.",
+      "properties": {
+        "adapter": {
+          "$ref": "#/$defs/CheckAdapter"
+        },
+        "argv": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Argv",
+          "type": "array"
+        },
+        "check_id": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "title": "Check Id",
+          "type": "string"
+        },
+        "commit": {
+          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+          "title": "Commit",
+          "type": "string"
+        },
+        "detail": {
+          "default": "",
+          "title": "Detail",
+          "type": "string"
+        },
+        "exit_status": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exit Status"
+        },
+        "fingerprint": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fingerprint"
+        },
+        "held_out": {
+          "default": false,
+          "title": "Held Out",
+          "type": "boolean"
+        },
+        "input_digest": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Digest"
+        },
+        "outcome": {
+          "$ref": "#/$defs/CheckOutcome"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output"
+        },
+        "output_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Sha256"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "check_id",
+        "version",
+        "adapter",
+        "outcome",
+        "commit"
+      ],
+      "title": "CheckRecord",
+      "type": "object"
+    },
     "KeptBundle": {
       "additionalProperties": false,
       "description": "A git bundle of an accepted commit: its name within the run, and what it must read back as.",
@@ -99,6 +305,17 @@
       "anyOf": [
         {
           "$ref": "#/$defs/KeptBundle"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "carried": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CarriedFrom"
         },
         {
           "type": "null"

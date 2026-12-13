@@ -429,6 +429,17 @@
     "budget": {
       "$ref": "#/$defs/Budget"
     },
+    "carry": {
+      "maxProperties": 200,
+      "patternProperties": {
+        "^[a-z0-9][a-z0-9-]{0,62}$": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "title": "Carry",
+      "type": "object"
+    },
     "context": {
       "title": "Context",
       "type": "string"

@@ -57,6 +57,21 @@ class KeptBundle(Contract):
     sha256: Sha256
 
 
+class CarriedFrom(Contract):
+    """Where a task accepted without running came from: the attempt of an earlier run that was
+    accepted, the commit it produced and the base that commit was built on, and the fingerprints
+    and check records that attempt was accepted under."""
+
+    run_id: RunId
+    task_id: Slug
+    attempt_id: str = Field(min_length=1)
+    commit: CommitId
+    base_commit: CommitId
+    fingerprint: Sha256
+    check_fingerprints: dict[Slug, Sha256]
+    checks: tuple[CheckRecord, ...] = ()
+
+
 class TaskRecord(Contract):
     schema_version: Literal["1.0"]
     run_id: RunId
@@ -70,16 +85,18 @@ class TaskRecord(Contract):
     lease: Lease | None = None
     accepted_commit: CommitId | None = None
     bundle: KeptBundle | None = None
+    carried: CarriedFrom | None = None
     blocker: str = ""
     rung: int = Field(default=0, ge=0)
     updated_at: UtcDatetime
 
     @model_serializer(mode="wrap")
-    def _omit_unset_bundle(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A record with no kept bundle serializes as before the field existed."""
+    def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A record with no kept bundle and no origin serializes as before those fields existed."""
         data: dict[str, Any] = handler(self)
-        if data.get("bundle") is None:
-            data.pop("bundle", None)
+        for name in ("bundle", "carried"):
+            if data.get(name) is None:
+                data.pop(name, None)
         return data
 
 

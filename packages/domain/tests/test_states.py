@@ -74,7 +74,7 @@ def test_nothing_skips_verification_on_the_way_to_publishing() -> None:
     accepting = {
         state for state, targets in TASK_TRANSITIONS.items() if TaskState.ACCEPTED in targets
     }
-    assert accepting == {TaskState.VERIFYING}
+    assert accepting == {TaskState.PENDING, TaskState.VERIFYING}
 
 
 def test_a_changed_head_sends_publishing_back_to_verifying() -> None:

@@ -16,6 +16,7 @@ from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import (
     AttemptRecord,
     CandidateRecord,
+    CarriedFrom,
     CheckRecord,
     KeptBundle,
     TaskRecord,
@@ -103,7 +104,7 @@ def test_a_record_read_before_someone_else_moved_it_is_stale() -> None:
 
 def test_an_illegal_move_and_a_state_of_another_record_are_refused() -> None:
     with pytest.raises(IllegalTransitionError):
-        _advance(_task(), TaskState.ACCEPTED)
+        _advance(_task(), TaskState.RUNNING)
     with pytest.raises(TypeError):
         _advance(_task(), RunState.RUNNING)
 
@@ -187,3 +188,26 @@ def test_a_task_record_keeps_its_bundle_name_size_and_digest() -> None:
     data = record.model_dump(mode="json")
     assert data["bundle"] == {"name": "bundles/api.bundle", "size": 12, "sha256": "b" * 64}
     assert TaskRecord.model_validate(data).bundle == kept
+
+
+def test_a_task_record_keeps_where_a_carried_task_came_from() -> None:
+    plain = _task()
+    assert "carried" not in plain.model_dump(mode="json")
+    origin = CarriedFrom(
+        run_id="run-0000",
+        task_id="api",
+        attempt_id="api-1",
+        commit="2" * 40,
+        base_commit="1" * 40,
+        fingerprint="c" * 64,
+        check_fingerprints={"api-has-reach": "d" * 64},
+    )
+    record = plain.model_copy(update={"carried": origin})
+    assert TaskRecord.model_validate(record.model_dump(mode="json")).carried == origin
+
+
+def test_a_pending_task_can_be_accepted_as_carried_and_nothing_else_skips_ahead() -> None:
+    moved, _ = _advance(_task(), TaskState.ACCEPTED)
+    assert moved.state is TaskState.ACCEPTED
+    with pytest.raises(IllegalTransitionError):
+        _advance(_task(TaskState.READY), TaskState.ACCEPTED)

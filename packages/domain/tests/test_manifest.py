@@ -275,3 +275,19 @@ def test_pull_request_text_that_cannot_be_used_names_its_field(
     run_data[field] = value
     with pytest.raises(ValidationError, match=message):
         RunManifest.model_validate(run_data)
+
+
+def test_a_carry_map_names_tasks_of_the_run_once_and_changes_no_earlier_hash(
+    run_data: dict[str, Any],
+) -> None:
+    plain = manifest_hash(RunManifest.model_validate(run_data))
+    run_data["carry"] = {"documentation": "docs"}
+    carried = RunManifest.model_validate(run_data)
+    assert carried.carry == {"documentation": "docs"}
+    assert manifest_hash(carried) != plain
+    run_data["carry"] = {}
+    assert manifest_hash(RunManifest.model_validate(run_data)) == plain
+    with pytest.raises(ValidationError, match="unknown tasks"):
+        RunManifest.model_validate({**run_data, "carry": {"missing": "docs"}})
+    with pytest.raises(ValidationError, match="into two"):
+        RunManifest.model_validate({**run_data, "carry": {"documentation": "x", "lean-proof": "x"}})

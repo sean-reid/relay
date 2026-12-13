@@ -30,6 +30,7 @@ from relay_domain.money import Usd
 
 PLATFORM_WORKER_CEILING = 6
 PROJECT_PROFILE = "personal-standard@1"
+MAX_CARRY = 200
 
 
 def _pull_title(value: str) -> str:
@@ -207,15 +208,17 @@ class RunManifest(Contract):
     milestones: tuple[Milestone, ...] = Field(default=(), max_length=MAX_MILESTONES)
     pull_title: PullTitle | None = None
     pull_description: PullDescription | None = None
+    carry: dict[Slug, Slug] = Field(default_factory=dict, max_length=MAX_CARRY)
     acceptance: Acceptance
 
     @model_serializer(mode="wrap")
     def _omit_what_is_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A manifest without milestones or pull request text serializes as it did before those
-        fields existed, so the hash of every earlier manifest holds."""
+        """A manifest without milestones, a carry map or pull request text serializes as it did
+        before those fields existed, so the hash of every earlier manifest holds."""
         data: dict[str, Any] = handler(self)
-        if not data.get("milestones"):
-            data.pop("milestones", None)
+        for name in ("milestones", "carry"):
+            if not data.get(name):
+                data.pop(name, None)
         for name in ("pull_title", "pull_description"):
             if data.get(name) is None:
                 data.pop(name, None)
@@ -240,6 +243,11 @@ class RunManifest(Contract):
         )
         if problem:
             raise ValueError(problem)
+        unknown = sorted(set(self.carry) - known)
+        if unknown:
+            raise ValueError(f"carry names unknown tasks: {', '.join(unknown)}")
+        if len(set(self.carry.values())) != len(self.carry):
+            raise ValueError("carry takes one earlier task over into two")
 
         allocated = sum((task.model_budget_usd for task in self.tasks), Decimal(0))
         if allocated + self.budget.verification_model_reserve_usd > self.budget.model_usd:
