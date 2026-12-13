@@ -6,8 +6,9 @@ dependencies and of its checks.
 
 Left out on purpose: the model budget and route policy (they change what a task costs, not what
 it must deliver), the task id (identity is matched by the caller), the task environment (the worker
-image does not decide acceptance), change_type (it names the commit, not the result), and a
-check's feedback fields, regression_guard and expected_failure (they shape what a worker is told and how a check is
+image does not decide acceptance), change_type (it names the commit, not the result), refactor (it
+changes how prove grades the task, not what is accepted), and a check's feedback fields,
+regression_guard and expected_failure (they shape what a worker is told and how a check is
 scoped, not what it accepts).
 
 Fields left at their default are not hashed, so adding a field with a default changes nothing.
@@ -56,9 +57,15 @@ TASK_FIELDS = (
     "writable_paths",
     "trusted_target",
     "acceptance_checks",
+)
+TASK_NOT_DECIDING = (
+    "id",
+    "change_type",
+    "environment",
+    "model_budget_usd",
+    "route_policy",
     "refactor",
 )
-TASK_NOT_DECIDING = ("id", "change_type", "environment", "model_budget_usd", "route_policy")
 
 
 def _digest(kind: str, content: dict[str, Any]) -> str:
