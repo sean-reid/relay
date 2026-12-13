@@ -255,7 +255,7 @@ def _advice(found: dict[str, Any]) -> list[str]:
     if source is not None:
         asked = source["asked_at"][:10]
         return _wrap(
-            f"Chances of passing are estimates from {source['model']} (wording version {source['wording_version']}), asked {asked}. They are not measured.",
+            f"Chances of passing are estimates from {source['model']}, asked {asked}. They are not measured.",
             INDENT,
         )
     if found.get("advice_note"):

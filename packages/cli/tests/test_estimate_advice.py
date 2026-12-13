@@ -85,7 +85,7 @@ def test_the_chance_asked_of_the_route_is_written_and_review_prints_it_with_its_
         "task guide: no history (0 of 5 past tasks of this tier and kind in the last 0 runs) Chances"
         in money
     )
-    assert "Chances of passing are estimates from jev-1.14.0 (wording version 1)" in money
+    assert "Chances of passing are estimates from jev-1.14.0, asked" in money
     data = json.loads(agentctl("review", str(prepared), "--json")[1])
     shown = data["money"]["estimate"]
     assert shown["advice"]["model"] == "jev-1.14.0"
