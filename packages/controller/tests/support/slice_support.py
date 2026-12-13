@@ -13,7 +13,9 @@ import pytest
 import yaml
 
 import relay_cli.prepare
-from relay_cli.prepare import prepare
+from relay_cli.carry import CarryFrom
+from relay_cli.gates import gross_ceiling
+from relay_cli.prepare import Prepared, prepare
 from relay_cli.submit import submit
 from relay_controller.local import _Session
 from relay_controller.scripted import Script, ScriptedWorker, Step, load_script
@@ -61,21 +63,21 @@ def init_repo(root: Path) -> Repo:
     return Repo(root)
 
 
-def submit_slice_to(
+def prepare_slice(
     repo: Repo,
-    records: Records,
-    inputs: Inputs,
     manifest: Callable[[dict[str, Any]], None] | None = None,
     acceptance: Callable[[dict[str, Any]], None] | None = None,
-    at: datetime = T0,
     *,
     unfunded: bool = False,
-) -> str:
-    """Prepare and submit the local-slice handoff from a real checkout, optionally altered.
+    carry_from: CarryFrom | None = None,
+) -> tuple[Path, Prepared]:
+    """Prepare the local-slice handoff from a real checkout, optionally altered, and leave the
+    directory for the caller.
 
     `unfunded` skips prepare's check that a budget pays for one request on its route, for the
     tests of what the gateway does with a budget that does not."""
     directory = repo.root / ".relay" / "handoffs" / "slice"
+    shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir(parents=True)
     run = yaml.safe_load((SLICE / "run.yaml").read_text())
     checks = json.loads((SLICE / "acceptance.json").read_text())
@@ -92,10 +94,29 @@ def submit_slice_to(
     (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
     skipped = patch.object(relay_cli.prepare, "funding_problems", return_value=[])
     with skipped if unfunded else nullcontext():
-        prepared = prepare(directory, repo.root)
+        prepared = prepare(directory, repo.root, carry_from=carry_from)
     assert prepared.ready, prepared.problems
     assert prepared.manifest is not None
-    ceiling = str(prepared.manifest.budget.gross_ceiling_usd)
+    return directory, prepared
+
+
+def submit_slice_to(
+    repo: Repo,
+    records: Records,
+    inputs: Inputs,
+    manifest: Callable[[dict[str, Any]], None] | None = None,
+    acceptance: Callable[[dict[str, Any]], None] | None = None,
+    at: datetime = T0,
+    *,
+    unfunded: bool = False,
+    carry_from: CarryFrom | None = None,
+) -> str:
+    """Prepare and submit the local-slice handoff from a real checkout, optionally altered."""
+    directory, prepared = prepare_slice(
+        repo, manifest, acceptance, unfunded=unfunded, carry_from=carry_from
+    )
+    assert prepared.manifest is not None
+    ceiling = str(gross_ceiling(prepared.manifest, prepared.carried))
     run_id = submit(directory, records, inputs, OWNER, at, approve_ceiling=ceiling).run.run_id
     shutil.rmtree(directory)
     return run_id

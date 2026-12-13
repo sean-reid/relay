@@ -1,0 +1,92 @@
+"""Runs that carry tasks from earlier ones, on the file store and the cloud store."""
+
+import subprocess
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from slice_support import GOOD, metered, submit_slice_to
+
+from relay_cli.carry import CarryFrom
+from relay_controller.local import carry
+from relay_controller.scripted import Script
+from relay_domain.carry import CARRY_FILE, CarryRecord
+from relay_domain.events import Actor, ActorKind
+from relay_domain.loading import load_json
+from relay_domain.runs import RunRecord
+from relay_domain.states import TaskState
+from relay_store.backend import Backend, file_backend
+from relay_store.bundles import Bundles
+from repo_fixture import Repo
+
+OWNER = Actor(kind=ActorKind.OWNER, id="owner")
+WITHOUT_GUIDE = Script(tasks={name: steps for name, steps in GOOD.tasks.items() if name != "guide"})
+Clock = Callable[[], datetime]
+Edit = Callable[[dict[str, Any]], None]
+
+
+@pytest.fixture(params=["file", "cloud"])
+def backend(request: pytest.FixtureRequest, tmp_path: Path) -> Backend:
+    if request.param == "file":
+        return file_backend(tmp_path / "store")
+    chosen: Backend = request.getfixturevalue("cloud")
+    return chosen
+
+
+def work(
+    backend: Backend, run_id: str, clock: Clock, make: Any, bundles: Bundles | None = None
+) -> RunRecord:
+    return carry(
+        backend.records,
+        backend.inputs,
+        backend.scratch,
+        run_id,
+        make,
+        clock,
+        evidence=backend.evidence,
+        bundles=bundles or backend.bundles,
+    )
+
+
+def first(backend: Backend, repo: Repo, clock: Clock, script: Script = GOOD) -> str:
+    """Submit the local-slice handoff and work it, with each attempt costing $0.0125."""
+    run_id = submit_slice_to(repo, backend.records, backend.inputs)
+    work(backend, run_id, clock, metered(backend.evidence, script))
+    return run_id
+
+
+def again(
+    backend: Backend,
+    repo: Repo,
+    from_run: str,
+    manifest: Edit | None = None,
+    acceptance: Edit | None = None,
+) -> str:
+    return submit_slice_to(
+        repo,
+        backend.records,
+        backend.inputs,
+        manifest,
+        acceptance,
+        carry_from=CarryFrom(from_run, backend),
+    )
+
+
+def record_of(backend: Backend, run_id: str) -> CarryRecord:
+    run = backend.records.run(run_id)
+    path = backend.inputs.input_file(run.input_revision, CARRY_FILE)
+    return CarryRecord.model_validate(load_json(path.read_text("utf-8")))
+
+
+def states(backend: Backend, run_id: str) -> dict[str, TaskState]:
+    return {task.task_id: task.state for task in backend.records.tasks(run_id)}
+
+
+def show(backend: Backend, run_id: str, spec: str) -> str:
+    repo = backend.scratch.workspace(run_id) / "repo.git"
+    done = subprocess.run(
+        ["git", "-C", str(repo), "show", spec], capture_output=True, text=True, check=True
+    )
+    return done.stdout
