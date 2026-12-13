@@ -5,6 +5,7 @@ import json
 import re
 import tomllib
 from dataclasses import dataclass, field
+from typing import Any
 
 PYTHON_LOCKS = ("uv.lock", "requirements.txt")
 PYTHON_READS = ("uv.lock", "pyproject.toml", "requirements.txt")
@@ -47,23 +48,87 @@ class Unusable:
         return bool(self.git or self.sdist or self.other)
 
 
-def uv_lock(raw: bytes) -> Unusable:
-    """The packages of a uv.lock that come from git or have no wheel. A file that cannot be read
-    has none: the controller says why when it installs."""
+def _tables(value: Any) -> list[dict[str, Any]]:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _default_groups(pyproject: bytes | None) -> list[str] | None:
+    """The dependency groups uv installs by default: `dev`, else the pyproject's choice. None
+    means every group."""
+    try:
+        tool = tomllib.loads((pyproject or b"").decode("utf-8")).get("tool", {})
+        chosen = tool.get("uv", {}).get("default-groups", ["dev"])
+    except (
+        UnicodeDecodeError,
+        tomllib.TOMLDecodeError,
+        RecursionError,
+        ValueError,
+        AttributeError,
+    ):
+        return ["dev"]
+    if chosen == "all":
+        return None
+    return [g for g in chosen if isinstance(g, str)] if isinstance(chosen, list) else ["dev"]
+
+
+def _exported(packages: list[dict[str, Any]], groups: list[str] | None) -> list[dict[str, Any]]:
+    """The packages `uv export --no-emit-project` writes: what the root project depends on, in
+    its base dependencies and default groups, with no extras of its own."""
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for package in packages:
+        if isinstance(package.get("name"), str):
+            by_name.setdefault(package["name"], []).append(package)
+    roots = [
+        package
+        for package in packages
+        if isinstance(package.get("source"), dict)
+        and any(package["source"].get(kind) == "." for kind in ("editable", "virtual"))
+    ]
+    pending = [dep for root in roots for dep in _tables(root.get("dependencies"))]
+    for root in roots:
+        table = root.get("dev-dependencies")
+        for group, deps in table.items() if isinstance(table, dict) else []:
+            if groups is None or group in groups:
+                pending += _tables(deps)
+    seen: set[tuple[str, str]] = set()
+    reached: list[dict[str, Any]] = []
+    while pending:
+        dep = pending.pop()
+        name = dep.get("name")
+        extras = (
+            [e for e in dep.get("extra", []) if isinstance(e, str)]
+            if isinstance(dep.get("extra", []), list)
+            else []
+        )
+        for package in by_name.get(name, []) if isinstance(name, str) else []:
+            for extra in ("", *extras):
+                key = (f"{name} {package.get('version')}", extra)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if not extra:
+                    reached.append(package)
+                    pending += _tables(package.get("dependencies"))
+                else:
+                    optional = package.get("optional-dependencies")
+                    if isinstance(optional, dict):
+                        pending += _tables(optional.get(extra))
+    return reached
+
+
+def uv_lock(raw: bytes, pyproject: bytes | None = None) -> Unusable:
+    """The packages that `uv export` of a uv.lock would install which come from git or have no
+    wheel. A file that cannot be read has none: the controller says why when it installs."""
     found = Unusable()
     if len(raw) > MAX_READ:
         return found
     try:
-        packages = tomllib.loads(raw.decode("utf-8")).get("package", [])
+        data = tomllib.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError, RecursionError, ValueError):
         return found
-    for package in packages if isinstance(packages, list) else []:
-        if not isinstance(package, dict):
-            continue
+    for package in _exported(_tables(data.get("package")), _default_groups(pyproject)):
         name, source = package.get("name"), package.get("source", {})
-        if not isinstance(name, str) or not isinstance(source, dict):
-            continue
-        if not source or set(source) <= {"virtual", "editable"}:
+        if not isinstance(name, str) or not isinstance(source, dict) or not source:
             continue
         if "git" in source:
             found.git.append(name)
@@ -75,8 +140,12 @@ def uv_lock(raw: bytes) -> Unusable:
 
 
 def requirements(raw: bytes) -> Unusable:
-    """The lines of a requirements.txt that name a git source."""
+    """The lines of a requirements.txt that name a git source, when the controller would install
+    from it: it has --hash= lines. The controller refuses it whole in that case; a line with no
+    wheel cannot be told without the registry."""
     found = Unusable()
+    if b"--hash=" not in raw[:MAX_READ]:
+        return found
     for line in raw[:MAX_READ].decode("utf-8", errors="replace").splitlines():
         text = line.split(" #")[0].strip()
         if text and not text.startswith(("#", "-")) and ("git+" in text or "git@" in text):

@@ -14,11 +14,12 @@ from relay_domain.cargo_lock import LockError
 from relay_domain.dependency_files import (
     GO_LOCKS,
     NODE_LOCKS,
+    NODE_MANIFEST,
     PYTHON_LOCKS,
     RUST_LOCKS,
     TOFU_LOCK,
 )
-from relay_domain.identifiers import RelativeGlob, RelativePath
+from relay_domain.identifiers import RelativeGlob, RelativePath, glob_covers
 from relay_store.gitio import git
 
 REGULAR_MODES = ("100644", "100755")
@@ -250,11 +251,43 @@ def tofu_protected() -> tuple[str, ...]:
 LOCK_PATTERNS = frozenset(
     {*PYTHON_LOCKS} | {f"**/{name}" for name in (*NODE_LOCKS, *GO_LOCKS, *RUST_LOCKS, TOFU_LOCK)}
 )
+MANIFEST_PATTERNS = frozenset(
+    {"pyproject.toml"}
+    | {f"**/{name}" for name in (NODE_MANIFEST, "go.mod", "go.work", "Cargo.toml")}
+)
+DEPENDENCY_PATHS = (
+    *PYTHON_LOCKS,
+    "pyproject.toml",
+    NODE_MANIFEST,
+    *NODE_LOCKS,
+    "go.mod",
+    *GO_LOCKS,
+    "go.work",
+    "Cargo.toml",
+    *RUST_LOCKS,
+    TOFU_LOCK,
+)
 
 
-def without_locks(protected: tuple[str, ...]) -> tuple[str, ...]:
-    """The protected paths, less the lock files a task that changes dependencies must write."""
-    return tuple(pattern for pattern in protected if pattern not in LOCK_PATTERNS)
+def without_dependency_files(protected: tuple[str, ...]) -> tuple[str, ...]:
+    """The protected paths, less the lock files and manifests a task that changes dependencies
+    must write, wherever the commit has them."""
+    opened = LOCK_PATTERNS | MANIFEST_PATTERNS
+    return tuple(
+        pattern
+        for pattern in protected
+        if pattern not in opened and pattern.rsplit("/", 1)[-1] != "pyproject.toml"
+    )
+
+
+def opened_paths(before: tuple[str, ...], after: tuple[str, ...]) -> list[str]:
+    """The dependency files at the root that `before` protects and `after` does not."""
+    return [
+        path
+        for path in DEPENDENCY_PATHS
+        if any(glob_covers(p, path) for p in before)
+        and not any(glob_covers(p, path) for p in after)
+    ]
 
 
 FOREIGN_LOCKS = ("pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb")

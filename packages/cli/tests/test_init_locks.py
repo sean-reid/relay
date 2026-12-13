@@ -25,6 +25,7 @@ from relay_cli.source import write_bundle
 from relay_controller import deps_go, deps_node, deps_python, deps_rust, deps_tofu
 from relay_controller.verify import scope_problems
 from relay_controller.workspace import Workspace
+from relay_domain import dependency_files
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.identifiers import glob_covers
 from relay_domain.loading import load_json
@@ -106,11 +107,15 @@ source = "git+https://github.com/octo-org/example?rev=0123abc#0123abc"
 """
 
 
+HASH = "--hash=sha256:" + "0" * 64
+REQUIREMENTS = f"fine==1.0.0 {HASH}\nforked @ git+https://example.test/x\n"
+
+
 def python_project(repo: Repo, *names: str) -> None:
     repo.write("pyproject.toml", '[project]\nname = "demo"\nversion = "0.1.0"\n')
     repo.write("demo/__init__.py", "")
     for name in names:
-        repo.write(name, {"uv.lock": UV_LOCK}.get(name, "forked @ git+https://example.test/x\n"))
+        repo.write(name, {"uv.lock": UV_LOCK}.get(name, REQUIREMENTS))
     repo.commit("a python project")
 
 
@@ -161,14 +166,19 @@ def test_a_dependencies_change_task_may_write_the_lock_files_and_init_says_what_
     assert result.problems == []
     assert not covers(protected_in(out), "uv.lock")
     assert not covers(protected_in(out), "requirements.txt")
-    assert covers(protected_in(out), "pyproject.toml")
+    assert not covers(protected_in(out), "pyproject.toml")
+    assert covers(protected_in(out), "tox.ini")
     assert any(
-        w.startswith("task demo changes dependencies") and "re-submit from the new commit" in w
+        w.startswith("task demo changes dependencies")
+        and "lock files and the manifests" in w
+        and "re-submit from the new commit" in w
         for w in result.warnings
     )
 
 
-def test_a_check_shared_with_an_ordinary_task_says_so(origin: Repo, tmp_path: Path) -> None:
+def test_a_check_shared_with_a_task_that_cannot_reach_the_files_is_a_warning(
+    origin: Repo, tmp_path: Path
+) -> None:
     python_project(origin, "uv.lock")
     tasks = [
         task("one", writable_paths=["uv.lock"], dependencies="change"),
@@ -177,8 +187,47 @@ def test_a_check_shared_with_an_ordinary_task_says_so(origin: Repo, tmp_path: Pa
     _, result = run_init(tmp_path, origin, tasks=tasks)
     assert result.problems == []
     assert any(
-        "no longer protects the lock files, and task two uses it too" in w for w in result.warnings
+        "no longer protects the lock files and manifests, and task two uses it too" in w
+        for w in result.warnings
     )
+
+
+def test_a_check_shared_with_a_task_that_can_write_the_files_is_a_problem(
+    origin: Repo, tmp_path: Path
+) -> None:
+    python_project(origin, "uv.lock")
+    tasks = [
+        task("one", writable_paths=["uv.lock"], dependencies="change"),
+        task("two", writable_paths=["**"], depends_on=["one"]),
+    ]
+    _, result = run_init(tmp_path, origin, tasks=tasks)
+    assert any(
+        p.startswith("task two may write uv.lock") and "check has-reach" in p
+        for p in result.problems
+    )
+
+
+def test_a_changing_task_whose_check_states_protected_paths_over_a_lock_is_refused(
+    origin: Repo, tmp_path: Path
+) -> None:
+    python_project(origin, "uv.lock")
+    check = CHECK | {"protected_paths": ["uv.lock", "tests/**"]}
+    spec = [task("demo", writable_paths=["uv.lock"], dependencies="change")]
+    _, result = run_init(tmp_path, origin, tasks=spec, checks=[check])
+    assert any(
+        "task demo changes dependencies and may write uv.lock" in p and "check has-reach" in p
+        for p in result.problems
+    )
+
+
+def test_a_changing_task_with_stated_protected_paths_that_leave_the_files_out_is_fine(
+    origin: Repo, tmp_path: Path
+) -> None:
+    python_project(origin, "uv.lock")
+    check = CHECK | {"protected_paths": ["tests/**"]}
+    spec = [task("demo", writable_paths=["uv.lock"], dependencies="change")]
+    _, result = run_init(tmp_path, origin, tasks=spec, checks=[check])
+    assert result.problems == []
 
 
 def test_a_task_with_the_default_lock_protection_and_only_a_lock_to_write_is_refused(
@@ -338,3 +387,79 @@ def test_the_spec_reads_dependencies_change(tmp_path: Path) -> None:
     assert problems == []
     assert parsed is not None
     assert parsed.tasks[0].dependencies == "change"
+
+
+def test_only_the_packages_uv_export_installs_are_checked(origin: Repo, tmp_path: Path) -> None:
+    lock = UV_LOCK.replace(
+        'dependencies = [{ name = "fine" }, { name = "legacy" }, { name = "forked" }]\n',
+        'dependencies = [{ name = "fine" }]\n\n[package.optional-dependencies]\nextra = [{ name = "legacy" }]\n\n[package.dev-dependencies]\ndocs = [{ name = "forked" }]\n',
+    )
+    origin.write("pyproject.toml", '[project]\nname = "demo"\nversion = "0.1.0"\n')
+    origin.write("uv.lock", lock)
+    origin.commit("extras and a non-default group")
+    _, result = run_init(tmp_path, origin)
+    assert not any("uv.lock lists" in w for w in result.warnings)
+
+
+def test_a_default_group_package_is_checked(origin: Repo, tmp_path: Path) -> None:
+    lock = UV_LOCK.replace(
+        'dependencies = [{ name = "fine" }, { name = "legacy" }, { name = "forked" }]\n',
+        'dependencies = [{ name = "fine" }]\n\n[package.dev-dependencies]\ndev = [{ name = "legacy" }]\n',
+    )
+    origin.write("pyproject.toml", '[project]\nname = "demo"\nversion = "0.1.0"\n')
+    origin.write("uv.lock", lock)
+    origin.commit("a dev dependency")
+    _, result = run_init(tmp_path, origin)
+    assert (
+        "task api: uv.lock lists legacy with no wheel, and relay installs wheels only"
+        in result.warnings
+    )
+
+
+def test_a_requirements_file_without_hashes_or_beside_a_uv_lock_gets_no_warning(
+    origin: Repo, tmp_path: Path
+) -> None:
+    origin.write("pyproject.toml", '[project]\nname = "demo"\nversion = "0.1.0"\n')
+    origin.write("requirements.txt", "forked @ git+https://example.test/x\n")
+    origin.commit("an unhashed list")
+    _, result = run_init(tmp_path, origin)
+    assert not any("requirements.txt lists" in w for w in result.warnings)
+
+
+MALFORMED = [
+    b"",
+    b"\x00\xff\xfe not text \x80",
+    b"[[package",
+    b"[1, 2, 3]",
+    b'{"packages": [1, 2]}',
+    b'{"packages": {"node_modules/x": 5, "": null}}',
+    b"[" * 100_000,
+    b'{"a":' * 100_000,
+    b"package = 1\n",
+    b"[[package]]\nname = 3\nsource = 4\n",
+    b"module x\n)\n)\nrequire (\nreplace\n",
+    b"x" * ((24 << 20) + 1),
+]
+
+
+@pytest.mark.parametrize("raw", MALFORMED)
+def test_the_readers_survive_any_bytes(raw: bytes) -> None:
+    assert not dependency_files.uv_lock(raw, raw)
+    assert not dependency_files.npm_lock(raw)
+    assert not dependency_files.requirements(raw)
+    assert isinstance(dependency_files.go_module_file(raw), list)
+
+
+@pytest.mark.parametrize("raw", MALFORMED)
+def test_init_does_not_fail_on_a_damaged_lock(origin: Repo, tmp_path: Path, raw: bytes) -> None:
+    for name in ("uv.lock", "requirements.txt", "package-lock.json", "go.mod", "pyproject.toml"):
+        origin.write(name, raw)
+    origin.write("a.py", "x = 1\n")
+    origin.commit("damaged files")
+    for language in (None, "typescript", "go"):
+        fields = {} if language is None else {"language": language}
+        run_init(tmp_path / str(language), origin, tasks=[task("demo", **fields)])
+
+
+def test_a_stray_bracket_in_go_mod_is_ignored() -> None:
+    assert dependency_files.go_module_file(b"module x\n)\nrequire example.test/a v1.0.0\n") == []

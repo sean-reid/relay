@@ -32,13 +32,11 @@ def _problems(lock: str, found: files.Unusable) -> list[str]:
 
 
 def _python(repo: Path) -> list[str]:
-    said: list[str] = []
     lock = tracked_file(repo, "uv.lock")
     if lock is not None:
-        said += _problems("uv.lock", files.uv_lock(lock))
-    elif (raw := tracked_file(repo, "requirements.txt")) is not None:
-        said += _problems("requirements.txt", files.requirements(raw))
-    return said
+        return _problems("uv.lock", files.uv_lock(lock, tracked_file(repo, "pyproject.toml")))
+    raw = tracked_file(repo, "requirements.txt")
+    return _problems("requirements.txt", files.requirements(raw)) if raw is not None else []
 
 
 def _node(repo: Path) -> list[str]:
@@ -65,7 +63,9 @@ def _not_code(task: TaskSpec) -> bool:
 
 def _size(repo: Path, directory: str) -> int | None:
     """The bytes the commit holds under `directory`, or None when it holds nothing there."""
-    listed = git(repo, "ls-tree", "-r", "-l", "-z", "HEAD", "--", f"{directory}/", check=False)
+    listed = git(
+        repo, "ls-tree", "-r", "-l", "-z", "--full-tree", "HEAD", "--", f"{directory}/", check=False
+    )
     sizes = [
         int(entry.split(b"\t")[0].split()[-1])
         for entry in listed.stdout.split(b"\0")
@@ -105,9 +105,9 @@ def install_warnings(spec: HandoffSpec, repo: Path) -> list[str]:
 def change_notes(spec: HandoffSpec) -> list[str]:
     """What a `dependencies: change` task means for the run that carries it."""
     return [
-        f"task {task.id} changes dependencies: it may write the lock files, but the checks in "
-        "this run install the lock the commit already has, so re-submit from the new commit "
-        "once it lands"
+        f"task {task.id} changes dependencies: it may write the lock files and the manifests, "
+        "but the checks in this run install the lock the commit already has, so re-submit "
+        "from the new commit once it lands"
         for task in spec.tasks
         if task.dependencies == "change"
     ]
