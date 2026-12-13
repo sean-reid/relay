@@ -1,41 +1,19 @@
-"""POST /advice/estimate over the file store, through the real app and its guard, with the
-classification service played by the local wire fake."""
+"""POST /advice/estimate and the estimate a run view carries, over the file store, through the
+real app and its guard, with the classification service played by the local wire fake."""
 
 from pathlib import Path
-from typing import Any
 
-import httpx2
 from advice_fixture import KEY, advisor, ssm
 from idp_fixture import FakeIdp
 from local_api import local_api
+from pass_chance_fixture import ask, body, estimated, on, queue_run
 
 from api_server import call
 from bundle_fixture import Bundle
 from fake_jev import FakeJev, Reply
-from relay_api.advice import Advisor
-from relay_api.pass_chance import FLAG, PassChance, make_pass_chance
+from relay_api.pass_chance import FLAG, make_pass_chance
 from relay_domain.advice import NoAdvice, PassChanceReply
-from relay_domain.loading import load_yaml
-from relay_domain.manifest import RunManifest
 from relay_domain.routes import CODE_TIERS
-
-
-def body(bundle: Bundle, **changes: Any) -> dict[str, Any]:
-    manifest = RunManifest.model_validate(load_yaml(bundle.files["run.yaml"].decode()))
-    return {
-        "manifest": manifest.model_dump(mode="json"),
-        "brief": bundle.files["brief.md"].decode(),
-    } | changes
-
-
-def ask(api: str, idp: FakeIdp, bundle: Bundle, **changes: Any) -> httpx2.Response:
-    return call(api, idp, "POST", "/advice/estimate", json=body(bundle, **changes))
-
-
-def on(advising: Advisor) -> PassChance:
-    made = make_pass_chance({FLAG: "1"}, advising)
-    assert made is not None
-    return made
 
 
 def test_the_route_is_off_unless_the_deployment_sets_the_flag(
@@ -135,3 +113,43 @@ def test_a_request_with_too_little_time_left_is_answered_as_a_deadline_and_not_a
         found = ask(api, idp, bundle)
     assert PassChanceReply.model_validate(found.json()).reason is NoAdvice.DEADLINE
     assert jev.requests == []
+
+
+def test_a_run_view_carries_the_estimate_it_was_submitted_with_only_when_the_flag_is_on(
+    tmp_path: Path, idp: FakeIdp, bundle: Bundle, jev: FakeJev
+) -> None:
+    client, _ = ssm(KEY)
+    advising = advisor(jev, client)
+    with local_api(tmp_path / "store", idp, advisor=advising) as (api, _, store):
+        run_id = queue_run(api, idp, estimated(bundle).store_in(store))
+        quiet = call(api, idp, "GET", f"/runs/{run_id}")
+    assert "estimate" not in quiet.json()
+    with local_api(tmp_path / "store", idp, pass_chance=on(advising)) as (api, _, _):
+        shown = call(api, idp, "GET", f"/runs/{run_id}")
+    found = shown.json()["estimate"]
+    assert found["advice"]["model"] == "jev-1.14.0"
+    assert found["as_of"] == "2026-12-12"
+    assert [(t["id"], t["pass_chance"], t["low_usd"], t["high_usd"]) for t in found["tasks"]] == [
+        (task["id"], 0.8, "0.10", "0.40") for task in found["tasks"]
+    ]
+    assert len(found["tasks"]) == 3
+
+
+def test_a_run_view_leaves_out_an_estimate_for_another_handoff_and_a_run_without_one(
+    tmp_path: Path, idp: FakeIdp, bundle: Bundle, jev: FakeJev
+) -> None:
+    client, _ = ssm(KEY)
+    stale, bare = estimated(Bundle(), commit="f" * 40), Bundle()
+    bare.files["attachments/more.txt"] = b"x"
+    with local_api(tmp_path / "store", idp, pass_chance=on(advisor(jev, client))) as (
+        api,
+        _,
+        store,
+    ):
+        runs = [
+            queue_run(api, idp, stale.store_in(store), "k1"),
+            queue_run(api, idp, bare.store_in(store), "k2"),
+        ]
+        shown = [call(api, idp, "GET", f"/runs/{run_id}").json() for run_id in runs]
+    assert all("estimate" not in found for found in shown)
+    assert all(found["run"]["run_id"] == run_id for found, run_id in zip(shown, runs, strict=True))

@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from datetime import date
 from decimal import ROUND_HALF_EVEN, Decimal
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import Field, model_validator
 
@@ -13,7 +13,7 @@ from relay_domain.hashing import manifest_hash
 from relay_domain.identifiers import CommitId, Sha256, Slug
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import RunManifest, TaskKind
-from relay_domain.money import Usd
+from relay_domain.money import Usd, format_usd
 from relay_domain.proof import TIERS
 
 MAX_TASKS = 200
@@ -116,6 +116,34 @@ class EstimateRecord(Contract):
         if self.advice is not None and self.advice_note is not None:
             raise ValueError("an estimate holds pass chances or the reason for none, and not both")
         return self
+
+
+def estimate_data(record: EstimateRecord) -> dict[str, Any]:
+    """The estimate as the review screen and the API show it: amounts spelled, ranges as strings."""
+    return {
+        "min_history": record.min_history,
+        "runs_read": record.runs_read,
+        "as_of": record.as_of.isoformat(),
+        "advice": None
+        if record.advice is None
+        else {
+            "model": record.advice.model,
+            "wording_version": record.advice.wording_version,
+            "asked_at": record.advice.asked_at.isoformat(),
+        },
+        "advice_note": record.advice_note,
+        "tasks": [
+            {
+                "id": task.id,
+                "history": task.history,
+                "low_usd": None if task.low_usd is None else format_usd(task.low_usd),
+                "high_usd": None if task.high_usd is None else format_usd(task.high_usd),
+                "budget_usd": format_usd(task.budget_usd),
+                "pass_chance": task.pass_chance,
+            }
+            for task in record.tasks
+        ],
+    }
 
 
 def estimate_problems(data: bytes, manifest: RunManifest, acceptance_sha256: str) -> list[str]:

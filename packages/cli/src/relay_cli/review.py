@@ -38,7 +38,7 @@ from relay_domain.bundle import (
     parse_decisions,
 )
 from relay_domain.carry import CARRY_FILE, CarryRecord
-from relay_domain.estimate import ESTIMATE_FILE, EstimateRecord
+from relay_domain.estimate import ESTIMATE_FILE, EstimateRecord, estimate_data
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import Escalation, RunManifest, Task, publishes_automatically
 from relay_domain.money import format_usd
@@ -204,23 +204,19 @@ def _protected(kinds: dict[str, CheckDefinition], check_id: str) -> tuple[str, .
 
 
 def _estimate(record: EstimateRecord | None, state: dict[str, Any]) -> dict[str, Any]:
-    """What past runs say the tasks cost, beside the budgets that bound them."""
-    return {
-        **state,
-        "min_history": record.min_history if record else None,
-        "runs_read": record.runs_read if record else None,
-        "as_of": record.as_of.isoformat() if record else None,
-        "tasks": [
-            {
-                "id": task.id,
-                "history": task.history,
-                "low_usd": None if task.low_usd is None else format_usd(task.low_usd),
-                "high_usd": None if task.high_usd is None else format_usd(task.high_usd),
-                "budget_usd": format_usd(task.budget_usd),
-            }
-            for task in (record.tasks if record else ())
-        ],
-    }
+    """What past runs say the tasks cost, beside the budgets that bound them, and the chance each
+    has of passing when one was asked for."""
+    if record is None:
+        return {
+            **state,
+            "min_history": None,
+            "runs_read": None,
+            "as_of": None,
+            "advice": None,
+            "advice_note": None,
+            "tasks": [],
+        }
+    return {**state, **estimate_data(record)}
 
 
 def _spent(amount: Decimal | None) -> str | None:

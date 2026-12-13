@@ -55,10 +55,12 @@ def detail(
     asked: dict[str, Any],
     control: RunControl | None,
     control_damaged: bool,
+    estimate: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run detail: the report's parts, the publish request, the control, and the questions.
 
-    The escalation settings and pool are there only when the manifest has the block.
+    The escalation settings and pool are there only when the manifest has the block, and `estimate`
+    only when the deployment shows pass chances and the run was submitted with one.
 
     A control that cannot be read is null and flagged in `control_damaged`; `damaged` names
     questions only.
@@ -67,6 +69,7 @@ def detail(
     return {
         **found,
         **({"escalation": data["escalation"]} if "escalation" in data else {}),
+        **({} if estimate is None else {"estimate": estimate}),
         "publish_request": None if request is None else request.model_dump(mode="json"),
         "control": None
         if control is None

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Header, Query, Response
 
 from relay_api.deps import Stores
 from relay_api.errors import ApiError
+from relay_api.estimate_view import estimate_of
 from relay_api.reports import build_report, detail, held_control, render_report, run_questions
 from relay_domain.events import Event
 from relay_domain.identifiers import RUN_ID_PATTERN, Sha256
@@ -87,12 +88,13 @@ def lookup(stores: Stores, key: IdempotencyKey, content_sha256: Sha256) -> dict[
 
 @router.get("/runs/{run_id}")
 def get_run(run_id: str, stores: Stores) -> dict[str, Any]:
-    known = known_run(stores, run_id)
+    run = known_record(stores, run_id)
     return detail(
-        build_report(stores, known, brief=True),
-        stores.records.publish_request(known),
-        run_questions(stores, known),
-        *held_control(stores, known),
+        build_report(stores, run.run_id, brief=True),
+        stores.records.publish_request(run.run_id),
+        run_questions(stores, run.run_id),
+        *held_control(stores, run.run_id),
+        estimate_of(stores, run) if stores.pass_chance is not None else None,
     )
 
 
