@@ -2,6 +2,7 @@
 
 import contextlib
 import hashlib
+import json
 import os
 import stat
 import tempfile
@@ -17,6 +18,7 @@ from relay_domain.loading import explain, load_json, load_yaml
 from relay_domain.manifest import RunManifest, Task
 from relay_domain.proof import (
     SCOPING_CAUTION_VERSION,
+    SCOPING_FAKES_VERSION,
     SCOPING_FILE,
     SCOPING_MAX_BYTES,
     SCOPING_SCHEMA_VERSION,
@@ -158,6 +160,7 @@ def _task(task: Task, proof: ProofDocument, chosen: ChosenBy) -> ScopedTask:
                 guard=check.guard,
                 exit_status=check.exit_status,
                 caution=check.caution,
+                rejects=check.rejects,
             )
             for check in proved.checks
         ),
@@ -179,6 +182,16 @@ def _write(directory: Path, data: bytes) -> Path:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(name)
     return target
+
+
+def _dumped(record: ScopingRecord) -> str:
+    """The record as JSON, without a `rejects` that older readers would refuse."""
+    found = record.model_dump(mode="json")
+    for task in found["tasks"]:
+        for check in task["checks"]:
+            if check["rejects"] is None:
+                del check["rejects"]
+    return json.dumps(found, indent=2, ensure_ascii=False)
 
 
 def scope(
@@ -218,15 +231,20 @@ def scope(
     newer = any(
         cautioned(check.classification, check.caution) for task in tasks for check in task.checks
     )
+    fakes = any(check.rejects is not None for task in tasks for check in task.checks)
     record = ScopingRecord(
-        schema_version=SCOPING_CAUTION_VERSION if newer else SCOPING_SCHEMA_VERSION,
+        schema_version=SCOPING_FAKES_VERSION
+        if fakes
+        else SCOPING_CAUTION_VERSION
+        if newer
+        else SCOPING_SCHEMA_VERSION,
         commit=proof.commit,
         acceptance_sha256=proof.acceptance_sha256,
         manifest_sha256=proof.manifest_sha256,
         proven=proof.proven,
         tasks=tasks,
     )
-    data = (record.model_dump_json(indent=2) + "\n").encode()
+    data = (_dumped(record) + "\n").encode()
     if len(data) > SCOPING_MAX_BYTES:
         result.problems.append(
             f"the scoping record is {len(data)} bytes, over the {SCOPING_MAX_BYTES} byte limit"
