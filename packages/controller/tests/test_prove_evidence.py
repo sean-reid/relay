@@ -7,8 +7,9 @@ import pytest
 from go_handoff import ASSERTION_STUB, go_handoff, go_repo
 
 from relay_controller.check_result import Executed
-from relay_controller.prove import Recording, prove
+from relay_controller.prove import prove
 from relay_controller.prove_classify import Kind
+from relay_controller.prove_recording import Recording
 from relay_controller.prove_report import CheckLine, Report, TaskLine, as_json, as_table
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.proof import ProofDocument, Strength
@@ -146,7 +147,7 @@ def test_recording_keeps_the_status_and_seconds_of_the_first_run(
 ) -> None:
     results = iter([Executed(CheckOutcome.PASSED, 0, ""), Executed(CheckOutcome.FAILED, 1, "x")])
     clock = iter([10.0, 12.0, 20.0, 50.0])
-    monkeypatch.setattr("relay_controller.prove.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("relay_controller.prove_recording.time.monotonic", lambda: next(clock))
 
     class Runner:
         def execute(self, check: CheckDefinition, tree: Path, log: Path) -> Executed:

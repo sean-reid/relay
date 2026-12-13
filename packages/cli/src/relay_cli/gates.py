@@ -76,6 +76,8 @@ def read_estimate(
 
 
 def _why(check: ScopedCheck) -> str:
+    if check.rejects is not None and check.rejects.accepted:
+        return f"check {check.id} passes with {check.rejects.accepted[0]} laid over the code"
     return f"check {check.id} {WHY.get(check.classification, check.classification)}"
 
 

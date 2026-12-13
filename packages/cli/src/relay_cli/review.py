@@ -138,6 +138,7 @@ def _check(check_id: str, kinds: dict[str, CheckDefinition], item: Any) -> dict[
         "classification": item.classification if item else None,
         "strength": item.strength.value if item else None,
         "caution": shown(item.caution) if item and item.caution else None,
+        "rejects": item.rejects.summary if item and item.rejects else None,
         "command": shlex.join(argv) if argv else None,
         "held_out": bool(found and found.held_out),
         "feedback_shows_output": bool(found and found.feedback_shows_output),
@@ -178,6 +179,7 @@ def _task(
         if found
         else None,
         "strength_reason": unproven or (found.strength_reason if found else None),
+        "fakes": shown(found.fakes) if found and found.fakes else None,
         "unproven": unproven is not None,
         "checks": checks,
     }
