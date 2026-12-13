@@ -298,7 +298,8 @@ def resolve(earlier_run: EarlierRun, source: Source, bundles: Bundles | None) ->
                 )
             )
     return CarryRecord(
-        schema_version="1.0",
+        schema_version="1.1" if bundles is None else "1.0",
+        merge_untried=bundles is None,
         from_run=from_run,
         commit=source.commit,
         acceptance_sha256=source.acceptance_sha256,

@@ -19,6 +19,10 @@ CARRY_FILE = "attachments/carry.json"
 CARRY_MAX_BYTES = 1 << 20
 MAX_TASKS = 200
 AGAIN = "run agentctl prepare --from-run again"
+UNTRIED = (
+    "The carried commits were not tried against this source; that is checked when the run "
+    "starts, and a task that doesn't merge runs instead."
+)
 
 
 class CarriedTask(Contract):
@@ -55,16 +59,19 @@ class OpenTask(Contract):
 
 
 class CarryRecord(Contract):
-    schema_version: Literal["1.0"]
+    schema_version: Literal["1.0", "1.1"]
     from_run: RunId
     commit: CommitId
     acceptance_sha256: Sha256
     manifest_sha256: Sha256
     carried: tuple[CarriedTask, ...] = Field(max_length=MAX_TASKS)
     open: tuple[OpenTask, ...] = Field(max_length=MAX_TASKS)
+    merge_untried: bool = False
 
     @model_validator(mode="after")
     def _once(self) -> Self:
+        if self.merge_untried != (self.schema_version == "1.1"):
+            raise ValueError("merge_untried is set exactly when schema_version is 1.1")
         ids = [item.id for item in self.carried] + [item.id for item in self.open]
         if len(set(ids)) != len(ids):
             raise ValueError("a task is listed twice")
