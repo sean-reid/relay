@@ -207,7 +207,19 @@ def test_a_task_record_keeps_where_a_carried_task_came_from() -> None:
 
 
 def test_a_pending_task_can_be_accepted_as_carried_and_nothing_else_skips_ahead() -> None:
-    moved, _ = _advance(_task(), TaskState.ACCEPTED)
+    origin = CarriedFrom(
+        run_id="run-0000",
+        task_id="api",
+        attempt_id="api-1",
+        commit="2" * 40,
+        base_commit="1" * 40,
+        fingerprint="c" * 64,
+        check_fingerprints={},
+    )
+    carried = _task().model_copy(update={"carried": origin, "accepted_commit": "2" * 40})
+    moved, _ = _advance(carried, TaskState.ACCEPTED)
     assert moved.state is TaskState.ACCEPTED
+    with pytest.raises(IllegalTransitionError):
+        _advance(_task(), TaskState.ACCEPTED)
     with pytest.raises(IllegalTransitionError):
         _advance(_task(TaskState.READY), TaskState.ACCEPTED)

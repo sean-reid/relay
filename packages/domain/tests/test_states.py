@@ -22,6 +22,7 @@ from relay_domain.states import (
     TaskState,
     is_terminal,
 )
+from relay_domain.tasks import CarriedFrom, TaskRecord, advance
 
 NOW = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 CONTROLLER = Actor(kind=ActorKind.CONTROLLER, id="controller-1")
@@ -71,10 +72,6 @@ def test_nothing_skips_verification_on_the_way_to_publishing() -> None:
         state for state, targets in RUN_TRANSITIONS.items() if RunState.PUBLISHING in targets
     }
     assert sources == {RunState.VERIFYING}
-    accepting = {
-        state for state, targets in TASK_TRANSITIONS.items() if TaskState.ACCEPTED in targets
-    }
-    assert accepting == {TaskState.PENDING, TaskState.VERIFYING}
 
 
 def test_a_changed_head_sends_publishing_back_to_verifying() -> None:
@@ -209,3 +206,46 @@ def test_events_are_utc_and_scoped() -> None:
             input_revision=REVISION,
             rationale="start",
         )
+
+
+def test_a_task_is_accepted_only_after_verifying_or_as_a_carried_pending_one() -> None:
+    bare = TaskRecord(
+        schema_version="1.0",
+        run_id="run-0001",
+        task_id="api",
+        input_revision=REVISION,
+        state=TaskState.PENDING,
+        version=0,
+        updated_at=NOW,
+    )
+    origin = CarriedFrom(
+        run_id="run-0000",
+        task_id="api",
+        attempt_id="api-1",
+        commit="2" * 40,
+        base_commit="1" * 40,
+        fingerprint="c" * 64,
+        check_fingerprints={},
+    )
+    carried = bare.model_copy(update={"carried": origin, "accepted_commit": "2" * 40})
+
+    def accept(record: TaskRecord) -> TaskRecord:
+        return advance(
+            record,
+            TaskState.ACCEPTED,
+            stored_version=record.version,
+            actor=CONTROLLER,
+            at=NOW,
+            event_id=EVENT_ID,
+            rationale="test",
+        )[0]
+
+    with pytest.raises(IllegalTransitionError):
+        accept(bare)
+    with pytest.raises(IllegalTransitionError):
+        accept(bare.model_copy(update={"carried": origin}))
+    assert accept(carried).state is TaskState.ACCEPTED
+    for state in TaskState:
+        if state not in (TaskState.PENDING, TaskState.VERIFYING):
+            with pytest.raises(IllegalTransitionError):
+                accept(carried.model_copy(update={"state": state}))

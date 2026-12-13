@@ -8,7 +8,15 @@ from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
 
 from relay_domain.acceptance import CheckAdapter, CheckOutcome
 from relay_domain.base import Contract
-from relay_domain.events import Actor, Event, StaleVersionError, UtcDatetime, transition
+from relay_domain.events import (
+    Actor,
+    EntityKind,
+    Event,
+    IllegalTransitionError,
+    StaleVersionError,
+    UtcDatetime,
+    transition,
+)
 from relay_domain.identifiers import CommitId, RelativePath, RunId, Sha256, Slug, VersionedRef
 from relay_domain.leases import Lease
 from relay_domain.results import TaskResult
@@ -166,6 +174,13 @@ def advance[R: (RunRecord, TaskRecord, AttemptRecord)](
     """
     if record.version != stored_version:
         raise StaleVersionError(record.version, stored_version)
+    if (
+        isinstance(record, TaskRecord)
+        and record.state is TaskState.PENDING
+        and target is TaskState.ACCEPTED
+        and (record.carried is None or record.accepted_commit is None)
+    ):
+        raise IllegalTransitionError(EntityKind.TASK, record.state.value, target.value)
     task_id = None if isinstance(record, RunRecord) else record.task_id
     attempt_id = record.attempt_id if isinstance(record, AttemptRecord) else None
     event = _event(
