@@ -90,3 +90,37 @@ class AdviceRecord(Contract):
         if len(set(keys)) != len(keys):
             raise ValueError("an estimate is given twice for one task and tier")
         return self
+
+
+class PassChanceReply(Contract):
+    """What the pass-chance route answers for a handoff: the chance of an accepted result for each
+    task and tier asked about, or the reason there is none. `cached` says the answer was asked
+    earlier for the same handoff and brief."""
+
+    wording_version: str = Field(min_length=1)
+    asked_at: UtcDatetime
+    model: str | None = None
+    estimates: tuple[TierEstimate, ...] = ()
+    reason: NoAdvice | None = None
+    reason_text: str | None = None
+    cached: bool = False
+
+    @model_validator(mode="after")
+    def _one_or_the_other(self) -> Self:
+        if (self.reason is None) != bool(self.model and self.estimates):
+            raise ValueError("a reply holds estimates or the reason for none, and not both")
+        if (self.reason is None) != (self.reason_text is None):
+            raise ValueError("a reason comes with its text")
+        return self
+
+    @classmethod
+    def of(cls, record: AdviceRecord, cached: bool = False) -> Self:
+        return cls(
+            wording_version=record.wording_version,
+            asked_at=record.asked_at,
+            model=record.model,
+            estimates=record.estimates,
+            reason=record.reason,
+            reason_text=None if record.reason is None else REASON_TEXT[record.reason],
+            cached=cached,
+        )

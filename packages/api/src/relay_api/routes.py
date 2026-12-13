@@ -2,13 +2,24 @@
 
 from fastapi import APIRouter
 
-from relay_api import budget, control, history, publishing, questions, runs, uploads, worker
+from relay_api import (
+    budget,
+    control,
+    history,
+    pass_chance_route,
+    publishing,
+    questions,
+    runs,
+    uploads,
+    worker,
+)
 
 router = APIRouter()
 router.include_router(runs.router)
 router.include_router(uploads.router)
 router.include_router(budget.router)
 router.include_router(history.router)
+router.include_router(pass_chance_route.router)
 router.include_router(publishing.router)
 router.include_router(questions.router)
 router.include_router(control.router)

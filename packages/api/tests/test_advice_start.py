@@ -6,7 +6,6 @@ import importlib
 import socket
 import subprocess
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -30,14 +29,6 @@ PARAMETER = "/relay/secrets/typesafe-api-key"
 KEY = "tsk-live-0123456789-SECRET"
 LISTED = {REPOSITORIES: "owner/repo", KEY_PARAMETER: PARAMETER}
 WATCHED = ("relay_routing", "typesafe_sdk")
-
-
-@pytest.fixture
-def jev() -> Iterator[FakeJev]:
-    fake = FakeJev()
-    fake.start()
-    yield fake
-    fake.stop()
 
 
 @pytest.fixture(autouse=True)

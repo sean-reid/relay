@@ -5,7 +5,6 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -14,7 +13,7 @@ from typing import Any
 import boto3
 import httpx2
 import pytest
-from botocore.stub import Stubber
+from advice_fixture import ASK_SECONDS, KEY, PARAMETER, SLOW_ASK_SECONDS, advisor, ssm
 from idp_fixture import FakeIdp
 from local_api import counting, local_api
 
@@ -28,47 +27,6 @@ from relay_routing.jev import input_cost_nanos
 from relay_routing.wording import WORDING_VERSION
 from relay_store.errors import StoreUnavailableError
 from relay_store.local import LocalStore
-
-KEY = "tsk-live-0123456789-SECRET"
-PARAMETER = "/relay/secrets/typesafe-api-key"
-ASK_SECONDS = 3.0
-SLOW_ASK_SECONDS = 0.6
-
-
-@pytest.fixture
-def jev() -> Iterator[FakeJev]:
-    fake = FakeJev()
-    fake.start()
-    yield fake
-    fake.stop()
-
-
-def ssm(*replies: str | None) -> tuple[Any, Stubber]:
-    """A real SSM client whose replies are scripted; None is a refused read."""
-    client = boto3.client(
-        "ssm", region_name="us-east-1", aws_access_key_id="id", aws_secret_access_key="secret"
-    )
-    stubber = Stubber(client)
-    expected = {"Name": PARAMETER, "WithDecryption": True}
-    for value in replies:
-        if value is None:
-            stubber.add_client_error(
-                "get_parameter", "AccessDeniedException", expected_params=expected
-            )
-        else:
-            stubber.add_response("get_parameter", {"Parameter": {"Value": value}}, expected)
-    stubber.activate()
-    return client, stubber
-
-
-def advisor(
-    jev: FakeJev,
-    client: Any = None,
-    repositories: tuple[str, ...] = ("owner/repo",),
-    seconds: float = ASK_SECONDS,
-) -> Advisor:
-    key = None if client is None else KeySource(PARAMETER, client)
-    return Advisor(frozenset(repositories), key, base_url=jev.url, ask_seconds=seconds)
 
 
 def post_run(api: str, idp: FakeIdp, sha: str, key: str = "k") -> httpx2.Response:

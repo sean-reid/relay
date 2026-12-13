@@ -14,6 +14,7 @@ from relay_api.advice import make_advisor
 from relay_api.app import create_app
 from relay_api.auth import Authenticate
 from relay_api.nudge import make_nudge
+from relay_api.pass_chance import make_pass_chance
 from relay_domain.money import Usd
 from relay_store.backend import WORK, open_backend
 from relay_store.clients import Limits
@@ -63,6 +64,7 @@ def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.enviro
     backend = open_backend(None, {**environ, WORK: work}, API_LIMITS)
     if isinstance(backend.inputs, S3Inputs):
         backend.inputs.keep_verified(INPUTS_KEPT)
+    advisor = make_advisor(environ)
     return create_app(
         backend.records,
         backend.inputs,
@@ -73,6 +75,7 @@ def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.enviro
         version("relay-api"),
         month_limit_usd=limit,
         nudge=make_nudge(environ),
-        advisor=make_advisor(environ),
+        advisor=advisor,
         digested=backend.digested,
+        pass_chance=make_pass_chance(environ, advisor),
     )
