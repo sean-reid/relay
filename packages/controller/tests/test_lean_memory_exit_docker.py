@@ -47,6 +47,7 @@ def run(
     exporter: str = "exit 0",
     seconds: int = 60,
     proof_export: Path | None = None,
+    upstream: str | None = None,
 ) -> Finished:
     files = {name: IMAGE_DIR / name for name in MODULES}
     files |= {"lean": stand_in(tmp_path / "lean", compiler)}
@@ -54,6 +55,9 @@ def run(
     for name, text in {"Proof.lean": "", "Trusted.lean": "", "Targets.json": '[["t"]]'}.items():
         (tmp_path / name).write_text(text)
         files[name] = tmp_path / name
+    if upstream is not None:
+        (tmp_path / "Upstream.json").write_text(upstream)
+        files["Upstream.json"] = tmp_path / "Upstream.json"
     if proof_export is not None:
         files["proof.export"] = proof_export
         (tmp_path / "Targets.json").write_text('[["Nat", "add_comm"]]')
@@ -184,3 +188,36 @@ def test_a_closure_export_that_kills_itself_is_an_unusable_trusted_side(
     finished = run(docker_image, tmp_path, ["verify", "60"], exporter=exporter, proof_export=REAL)
     assert finished.status == EXIT_TRUSTED_UNUSABLE
     assert ended(finished, 60, "verify").ended is Ended.BROKEN
+
+
+def test_an_evaluation_whose_lean_the_limit_kills_is_out_of_memory(
+    docker_image: str, tmp_path: Path
+) -> None:
+    finished = run(docker_image, tmp_path, ["eval", "60"], compiler=ALLOCATE)
+    assert finished.status == EXIT_COMPILE_KILLED
+    assert memory_step(finished, "evaluation") == (Ended.OUT_OF_MEMORY, MEMORY_KILLED)
+
+
+def test_an_evaluation_that_runs_out_of_time_is_a_timeout(
+    docker_image: str, tmp_path: Path
+) -> None:
+    finished = run(
+        docker_image, tmp_path, ["eval", str(TIMEOUT)], compiler="sleep 60", seconds=TIMEOUT
+    )
+    assert ended(finished, TIMEOUT, "evaluation").ended is Ended.TIMED_OUT
+
+
+def test_an_evaluation_with_an_unusable_module_list_is_an_unusable_trusted_file(
+    docker_image: str, tmp_path: Path
+) -> None:
+    finished = run(docker_image, tmp_path, ["eval", "60"], upstream='{"not": "a list"}')
+    assert finished.status == EXIT_TRUSTED_UNUSABLE
+    assert ended(finished, 60, "evaluation").ended is Ended.BROKEN
+
+
+def test_an_evaluation_whose_lean_exits_nonzero_still_leaves_its_messages(
+    docker_image: str, tmp_path: Path
+) -> None:
+    finished = run(docker_image, tmp_path, ["eval", "60"], compiler="echo oops; exit 1")
+    assert finished.status == 0
+    assert "oops" in (tmp_path / "out" / "eval.txt").read_text()
