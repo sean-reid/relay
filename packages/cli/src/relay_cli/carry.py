@@ -4,12 +4,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from relay_cli.scope import write_attachment
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.bundle import SOURCE_BUNDLE_FILE, BundleFile
 from relay_domain.carry import CARRY_FILE, CARRY_MAX_BYTES, CarryRecord, carry_problems
 from relay_domain.loading import load_json
 from relay_domain.manifest import RunManifest
+from relay_store.attachment import write_attachment
 from relay_store.backend import Backend
 from relay_store.carry import Handoff, Source, resolve
 from relay_store.errors import StoreError

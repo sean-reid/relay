@@ -15,6 +15,7 @@ from relay_controller.loop_main import add_loop_options, loop
 from relay_controller.prove_main import add_prove_options, prove_command
 from relay_controller.questions import waiting_lines, workability
 from relay_controller.scripted import ScriptedWorker, ScriptError, load_script
+from relay_controller.vet_main import add_vet_options, vet_command
 from relay_controller.watch_main import add_watch_options, watch
 from relay_domain.states import RunState
 from relay_publish.publish import PublishError
@@ -92,6 +93,12 @@ def main(argv: list[str] | None = None) -> int:
         help="run each check of a prepared handoff on its pinned commit and show that it fails",
     )
     add_prove_options(proving)
+    vetting = commands.add_parser(
+        "vet",
+        help="trace each requirement of a prepared handoff to the checks that cover it; "
+        "advisory, free, and offline",
+    )
+    add_vet_options(vetting)
     args = parser.parse_args(argv)
     if args.command in ("run", "loop", "prove"):
         try:
@@ -101,6 +108,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     if args.command == "prove":
         return prove_command(args)
+    if args.command == "vet":
+        return vet_command(args)
     if args.command == "summarise":
         try:
             return 1 if backfill(open_backend(args.store), args.all) else 0

@@ -120,6 +120,51 @@ def _proof(proof: dict[str, Any], steps: list[str], prepare: str) -> list[str]:
     return lines
 
 
+def _traced(checks: list[dict[str, Any]]) -> str:
+    return ", ".join(f"{c['id']} (held out)" if c["held_out"] else c["id"] for c in checks)
+
+
+def _vetting(found: dict[str, Any], directory: str) -> list[str]:
+    if found["state"] == "absent":
+        return _wrap(
+            f"Not vetted. relay-controller vet {shlex.quote(directory)} traces each requirement "
+            "to the checks that cover it.",
+            INDENT,
+        )
+    if found["state"] == "stale":
+        lines = _wrap("The trace describes another handoff, so it is ignored:", INDENT)
+        lines += [line for why in found["reasons"] for line in _wrap(why, INDENT * 2)]
+        return lines + _wrap("Not vetted; run relay-controller vet again.", INDENT)
+    if not found["requirements_listed"]:
+        return _wrap("No requirements listed in the spec, so nothing is traced.", INDENT)
+    lines = _wrap(
+        "Requirements belong to the whole handoff; each task shows the ones its checks cover.",
+        INDENT,
+    )
+    for task in found["tasks"]:
+        if not (task["requirements"] or task["untraced"]):
+            continue
+        lines.append(f"{INDENT}task {task['id']}")
+        width = max((len(item["id"]) for item in task["requirements"]), default=0)
+        for item in task["requirements"]:
+            row = f"{item['id']:<{width}}  {_traced(item['checks'])}"
+            lines += _wrap(row, INDENT * 2, INDENT * 2 + " " * (width + 2))
+        for check in task["untraced"]:
+            held = " (held out)" if check["held_out"] else ""
+            note = f"UNTRACED check {check['id']}{held} covers no requirement"
+            lines += _wrap(note, INDENT * 2, INDENT * 3)
+    lines += [
+        line
+        for item in found["uncovered"]
+        for line in _wrap(
+            f"NOT COVERED requirement {item['id']}: {item['text']}", INDENT, INDENT * 2
+        )
+    ]
+    if not found["flags"]:
+        lines.append(f"{INDENT}every requirement has a check, and every check covers a requirement")
+    return lines
+
+
 def _money(money: dict[str, Any]) -> list[str]:
     line = (
         f"model ${money['model_usd']} (reserve ${money['verification_reserve_usd']}), "
@@ -390,6 +435,7 @@ def render(data: dict[str, Any]) -> str:
     steps = [shown(step) for step in data["prove_steps"]]
     prepare = _prepare(directory, data["repo"])
     lines += _section("PROOF", _proof(data["proof"], steps, prepare))
+    lines += _section("REQUIREMENTS", _vetting(data["vetting"], directory))
     lines += _section("TASKS", [x for task in data["tasks"] for x in [*_task(task), ""]][:-1])
     lines += _section("MONEY", _money(data["money"]))
     lines += _section(

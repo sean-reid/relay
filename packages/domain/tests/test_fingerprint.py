@@ -1,4 +1,4 @@
-from relay_domain.acceptance import AcceptanceManifest, CheckDefinition
+from relay_domain.acceptance import AcceptanceManifest, CheckDefinition, Requirement
 from relay_domain.bundle import BundleFile
 from relay_domain.fingerprint import (
     CHECK_FIELDS,
@@ -38,8 +38,8 @@ def test_the_fingerprint_of_a_fixed_check_is_pinned() -> None:
     )
 
 
-def test_the_fingerprint_of_a_fixed_task_is_pinned() -> None:
-    manifest = RunManifest.model_validate(
+def _manifest() -> RunManifest:
+    return RunManifest.model_validate(
         {
             "schema_version": "1.0",
             "project_id": "demo",
@@ -91,7 +91,23 @@ def test_the_fingerprint_of_a_fixed_task_is_pinned() -> None:
             },
         }
     )
+
+
+def test_the_fingerprint_of_a_fixed_task_is_pinned() -> None:
     acceptance = AcceptanceManifest(schema_version="1.0", checks=(CHECK,))
-    assert task_fingerprints(manifest, acceptance, FILES) == {
+    assert task_fingerprints(_manifest(), acceptance, FILES) == {
+        "api": "3d6cb1f6c873d1d8fe1fd066bf77ed3ee0aab9fb947a4010058623d6ad57065f"
+    }
+
+
+def test_covering_a_requirement_changes_no_fingerprint() -> None:
+    covering = CHECK.model_copy(update={"covers": ("reach",)})
+    acceptance = AcceptanceManifest(
+        schema_version="1.0",
+        checks=(covering,),
+        requirements=(Requirement(id="reach", text="The reach function exists."),),
+    )
+    assert check_fingerprint(covering, FILES) == check_fingerprint(CHECK, FILES)
+    assert task_fingerprints(_manifest(), acceptance, FILES) == {
         "api": "3d6cb1f6c873d1d8fe1fd066bf77ed3ee0aab9fb947a4010058623d6ad57065f"
     }
