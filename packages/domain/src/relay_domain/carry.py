@@ -5,18 +5,24 @@ from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
+from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.base import Contract
+from relay_domain.bundle import BundleFile
 from relay_domain.hashing import manifest_hash
 from relay_domain.identifiers import CommitId, RunId, Sha256, Slug
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import RunManifest
 from relay_domain.money import Usd
-from relay_domain.tasks import CarriedFrom, KeptBundle
+from relay_domain.tasks import CarriedFrom, KeptBundle, TaskRecord
 
 CARRY_FILE = "attachments/carry.json"
 CARRY_MAX_BYTES = 1 << 20
 MAX_TASKS = 200
 AGAIN = "run agentctl prepare --from-run again"
+UNTRIED = (
+    "The carried commits were not tried against this source; that is checked when the run "
+    "starts, and a task that doesn't merge runs instead."
+)
 
 
 class CarriedTask(Contract):
@@ -29,6 +35,20 @@ class CarriedTask(Contract):
     spent_usd: Usd | None = None
 
 
+class EarlierRun(Contract):
+    """What deciding a carry reads of an earlier run: its inputs, its task records, where each
+    accepted task's commit came from (`origins`, fingerprints left empty) and what each settled
+    on (`spent_usd`). No bundle bytes."""
+
+    run_id: RunId
+    manifest: RunManifest
+    acceptance: AcceptanceManifest
+    files: tuple[BundleFile, ...]
+    tasks: tuple[TaskRecord, ...] = Field(max_length=MAX_TASKS)
+    origins: dict[Slug, CarriedFrom] = Field(default_factory=dict)
+    spent_usd: dict[Slug, Usd] = Field(default_factory=dict)
+
+
 class OpenTask(Contract):
     """A task that runs. `changed` is set when the earlier run had it accepted and something
     here, named by `reason`, reopens it."""
@@ -39,16 +59,19 @@ class OpenTask(Contract):
 
 
 class CarryRecord(Contract):
-    schema_version: Literal["1.0"]
+    schema_version: Literal["1.0", "1.1"]
     from_run: RunId
     commit: CommitId
     acceptance_sha256: Sha256
     manifest_sha256: Sha256
     carried: tuple[CarriedTask, ...] = Field(max_length=MAX_TASKS)
     open: tuple[OpenTask, ...] = Field(max_length=MAX_TASKS)
+    merge_untried: bool = False
 
     @model_validator(mode="after")
     def _once(self) -> Self:
+        if self.merge_untried != (self.schema_version == "1.1"):
+            raise ValueError("merge_untried is set exactly when schema_version is 1.1")
         ids = [item.id for item in self.carried] + [item.id for item in self.open]
         if len(set(ids)) != len(ids):
             raise ValueError("a task is listed twice")

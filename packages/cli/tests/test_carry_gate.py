@@ -1,12 +1,8 @@
-"""Which run a --from-run names, and that prepare reads the file store it is given."""
-
-from pathlib import Path
+"""Which run a --from-run names."""
 
 import pytest
-from typer.testing import CliRunner
 
 from relay_cli.gates import carry_gate
-from relay_cli.main import app
 from relay_domain.carry import CarriedTask, CarryRecord
 from relay_domain.tasks import CarriedFrom, KeptBundle
 
@@ -54,18 +50,3 @@ def test_a_bundle_with_no_carry_record_is_not_the_run_asked_for_and_none_asked_f
     assert "it has no carry record" in carry_gate(None, RUN)[0]
     assert carry_gate(None, None) == []
     assert carry_gate(record(), None) == []
-
-
-def test_prepare_from_a_run_refuses_a_cloud_environment_instead_of_reading_the_local_store(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    directory = tmp_path
-    (directory / "run.yaml").write_text("x: 1\n")
-    monkeypatch.delenv("RELAY_STORE", raising=False)
-    monkeypatch.setenv("RELAY_TABLE_NAME", "table")
-    done = CliRunner().invoke(
-        app, ["prepare", str(directory), "--repo", str(directory), "--from-run", RUN]
-    )
-    assert done.exit_code == 2
-    assert "works on the file store only" in done.output
-    assert "pass --store" in done.output

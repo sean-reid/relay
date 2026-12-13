@@ -1,4 +1,4 @@
-"""What finished tasks of past runs cost, for the estimate an owner reads before submitting."""
+"""What finished tasks of past runs cost, and what an earlier run holds to carry from."""
 
 from typing import Annotated, Any
 
@@ -6,6 +6,8 @@ from fastapi import APIRouter, Query
 
 from relay_api.deps import Stores
 from relay_api.pool import fan_out
+from relay_api.runs import known_run
+from relay_store.carry import read_earlier
 from relay_store.history import RUNS_READ_MAX, spent_history
 
 router = APIRouter()
@@ -22,3 +24,15 @@ def spend(stores: Stores, runs: Runs = RUNS_READ_MAX) -> dict[str, Any]:
     """
     history = spent_history(stores.records, stores.inputs, stores.evidence, runs, each=fan_out)
     return history.model_dump(mode="json")
+
+
+@router.get("/runs/{run_id}/carry-basis")
+def carry_basis(stores: Stores, run_id: str) -> dict[str, Any]:
+    """What a new run needs of this run to take over its accepted tasks: its manifest, checks
+    and file list, its task records, where each accepted commit came from and what each settled
+    on. No bundle bytes; the controller restores those when the run starts.
+    """
+    earlier = read_earlier(
+        stores.records, stores.inputs, stores.evidence, known_run(stores, run_id)
+    )
+    return earlier.model_dump(mode="json")
