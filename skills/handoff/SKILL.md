@@ -72,6 +72,8 @@ Steps:
 
    Read the table. Exit 0 and a closing line of `every check fails as a check` is the goal; a handoff with Lean checks closes with how many were not executed (lean.md has the line). Fix every `unproven` and `wrong_reason` line; checks.md says what each strength means. Weak is allowed; tell the owner which task is weak and why.
 
+   Say which lock each environment installs from (uv.lock or requirements.txt, package-lock.json, go.sum, Cargo.lock, .terraform.lock.hcl), and that a worker cannot change it: init protects those files by default, and its warnings name what the install refuses. If the work needs a different lock, commit the lock first and run init again from that commit, or mark the task `dependencies: change` and tell the owner its checks run against the old lock, so they re-submit from the new commit.
+
    `vet` is free and offline and never blocks a submit. It writes the trace of requirements to checks that the review screen shows, and prints each requirement no check covers and each check that covers none. Fix those in the spec, run init again from step 8, and name any gap you leave in your reply. Run `vet` last, just before the final prepare; after a re-prove, run prepare first.
 10. Scope. The tier is small unless the owner chose another. Leave `--chosen-by` off when you used small by default. When the owner named the tier of one task, pass `--chosen-by TASK=owner` for that task; a bare `--chosen-by owner` claims every task.
 
