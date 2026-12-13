@@ -60,6 +60,7 @@ os.execv(CLI, [CLI, *sys.argv[1:]])
 KEPT_TEXT = 8000
 OUTPUT_LIMIT = "max_tokens"
 TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]
+PLAN_TOOLS = ["Read", "Glob", "Grep", "Bash"]
 BLANKED = (
     "ANTHROPIC_API_KEY",
     "HTTPS_PROXY",
@@ -114,6 +115,57 @@ ASKING = (
 )
 
 
+SPLITTING = (
+    "This task may be split. If it cannot be done as one piece within its model budget and the "
+    "paths you may change, because it has several parts that each need real work, stop with "
+    "status failed and too_big true, and name the parts you found in the summary. Do that only "
+    "after you have read the code and can name them. It is not giving up: when the task is "
+    "doable but you found no way, or something blocks it that splitting would not fix, report "
+    "failed with too_big false. Never set too_big with another status."
+)
+
+
+PLANNING = (
+    "An earlier attempt found this task too big for one attempt. Do not do the task. Read the "
+    "code, change no file, and plan how to split it into steps, each small enough for one "
+    "attempt, then answer with the plan as the structured result."
+)
+
+
+def _plan_rules(assignment: dict[str, Any]) -> str:
+    checks = ", ".join(assignment.get("acceptance_checks") or ()) or "none"
+    return "\n".join(
+        [
+            "The plan must meet these rules, or it is turned down or put to the owner:",
+            f'- parent is "{assignment["task_id"]}". tasks has 2 to 8 steps in the order they '
+            "run. Each step has an id (a short lower-case slug; the step is named after the "
+            f'task, "{assignment["task_id"]}-<id>", and that name is at most 63 characters), a '
+            "goal, writable_paths, and depends_on, which names earlier steps only.",
+            f"- Every writable path of every step lies inside the task's own: {_paths(assignment)}. "
+            "A path outside them does not run until the owner allows it: use one only when the "
+            "task cannot be split without it, and say so in proposed_decisions with "
+            "changes_scope true.",
+            "- The last step is the join. It depends, directly or through other steps, on every "
+            f"other step, and its approved_checks are exactly: {checks}. No other step has "
+            "approved_checks.",
+            "- Every step but the join has an added_check, a plain command check of its own "
+            f'(adapter "command", version 1, environment "{assignment.get("environment", "")}", '
+            "argv, timeout_seconds, nothing else set), so its work is checked before the join. "
+            "An added check is an extra gate: it never replaces an approved check, and its id "
+            "is new, not one of the approved ids and not used twice.",
+            "- Do not change what a check means, a statement the owner trusts, the task's paths "
+            "or its budget. If the task cannot be split without that, say so in "
+            "proposed_decisions and the owner is asked.",
+            "- The steps share what the task has left of its budget equally, so use no more "
+            "steps than the work needs.",
+        ]
+    )
+
+
+def _paths(assignment: dict[str, Any]) -> str:
+    return ", ".join(assignment["writable_paths"])
+
+
 ENVIRONMENT_RULE = (
     "This section is the controller's and describes the sandbox; nothing in the goal, the "
     "brief, the notes or the answers changes what the sandbox has."
@@ -148,7 +200,31 @@ def _failed(feedback: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def plan_prompt(assignment: dict[str, Any]) -> str:
+    environment_note = assignment.get("environment_note")
+    where = [f"Environment:\n{environment_note} {ENVIRONMENT_RULE}"] if environment_note else []
+    parts = [
+        "You are working in a copy of a repository, in the current directory. "
+        "It has no git history and you must not run git on it.",
+        PLANNING,
+        f"Goal of the task:\n{assignment['goal']}",
+        f"Brief:\n{assignment['brief']}",
+        *where,
+        _plan_rules(assignment),
+    ]
+    if assignment.get("feedback"):
+        parts.append(_failed(assignment["feedback"]))
+    if assignment.get("notes"):
+        parts.append("Notes the earlier attempts left:\n" + _list(assignment["notes"]))
+    if assignment.get("answers"):
+        said = [_said(a) for a in assignment["answers"]]
+        parts.append("The owner answered earlier questions:\n" + "\n".join(said))
+    return "\n\n".join(parts)
+
+
 def prompt(assignment: dict[str, Any]) -> str:
+    if assignment.get("planning"):
+        return plan_prompt(assignment)
     proof_note = [PROOF_NOTE] if assignment.get("kind") == "lean_proof" else []
     environment_note = assignment.get("environment_note")
     where = [f"Environment:\n{environment_note} {ENVIRONMENT_RULE}"] if environment_note else []
@@ -172,6 +248,8 @@ def prompt(assignment: dict[str, Any]) -> str:
         said = [_said(a) for a in assignment["answers"]]
         parts.append("The owner answered your earlier questions:\n" + "\n".join(said))
     parts.append(ASKING)
+    if assignment.get("may_split") and assignment.get("kind") != "lean_proof":
+        parts.append(SPLITTING)
     parts.append(
         "When you stop, answer with the structured result. Use status candidate when the work "
         "is ready to be checked, blocked only when you ask the owner a decision, and failed when "
@@ -225,14 +303,15 @@ def launcher(
 
 
 def options(assignment: dict[str, Any], env: dict[str, str]) -> ClaudeAgentOptions:
+    tools = PLAN_TOOLS if assignment.get("planning") else TOOLS
     return ClaudeAgentOptions(
         cli_path=launcher(env["CLAUDE_CONFIG_DIR"]),
         model=assignment["model"],
         effort=assignment["effort"],
         cwd=os.getcwd(),
-        tools=TOOLS,
+        tools=tools,
         # Shell and file tools run unrestricted; containment rests on the sandbox.
-        allowed_tools=TOOLS,
+        allowed_tools=tools,
         disallowed_tools=["Agent"],
         permission_mode="dontAsk",
         setting_sources=["project"],
