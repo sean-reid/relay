@@ -15,7 +15,7 @@ from relay_domain.states import AttemptState, TaskState
 from relay_domain.tasks import CarriedFrom, TaskRecord
 from relay_store.bundles import Bundles
 from relay_store.carry_screen import Candidate, screen
-from relay_store.errors import StoreError
+from relay_store.errors import DamagedRecordError, StoreError, UnknownRunError
 from relay_store.evidence import EvidenceStore
 from relay_store.history import run_rows
 from relay_store.inputs import Inputs
@@ -56,6 +56,36 @@ def in_order(manifest: RunManifest) -> list[Task]:
         seen |= {task.id for task in ready}
         tasks = [task for task in tasks if task.id not in seen]
     return done
+
+
+class CarryRefusedError(StoreError):
+    """The earlier run cannot be carried from at all."""
+
+
+def _paired(manifest: RunManifest, task_id: str) -> str | None:
+    """The earlier task `task_id` takes over from: the one the carry map names, else the task of
+    the same id unless the map gives that id to another task."""
+    if task_id in manifest.carry:
+        return manifest.carry[task_id]
+    return None if task_id in manifest.carry.values() else task_id
+
+
+def _refusals(earlier: Handoff, manifest: RunManifest, from_run: str) -> list[str]:
+    """Why no task can be carried from `earlier`: another repository, or a carry map whose new
+    name is another task of the earlier run."""
+    found = []
+    if earlier.manifest.source.repository != manifest.source.repository:
+        found.append(
+            f"run {from_run} is of {earlier.manifest.source.repository}, "
+            f"not {manifest.source.repository}"
+        )
+    kept = {task.id for task in earlier.manifest.tasks} - set(manifest.carry.values())
+    found += [
+        f"carry maps {old} to {new}, which run {from_run} has as another task"
+        for new, old in manifest.carry.items()
+        if new in kept
+    ]
+    return found
 
 
 def _renamed(handoff: Handoff, names: Mapping[str, str]) -> Handoff:
@@ -156,6 +186,8 @@ def resolve(
     run = records.run(from_run)
     earlier = read_inputs(inputs, run.input_revision)
     new = source.handoff
+    if blocked := _refusals(earlier, new.manifest, from_run):
+        raise CarryRefusedError("; ".join(blocked))
     names = {old: found for found, old in new.manifest.carry.items()}
     old_tasks = {task.id: task for task in earlier.manifest.tasks}
     old_prints = _renamed(earlier, names).tasks()
@@ -164,10 +196,12 @@ def resolve(
     open_: dict[str, OpenTask] = {}
     found: dict[str, tuple[TaskRecord, CarriedFrom]] = {}
     for task in in_order(new.manifest):
-        old_id = new.manifest.carry.get(task.id, task.id)
-        old, record = old_tasks.get(old_id), held.get(old_id)
+        old_id = _paired(new.manifest, task.id)
+        old, record = old_tasks.get(old_id or ""), held.get(old_id or "")
         away = next((name for name in task.depends_on if name in open_), None)
         reason, changed = f"run {from_run} has no task {old_id}", False
+        if old_id is None:
+            reason = f"the carry map gives task {task.id} of run {from_run} to another task"
         if old is not None and record is not None:
             reason, changed = f"it was {record.state.value} in run {from_run}", False
             if record.state is TaskState.ACCEPTED:
@@ -209,7 +243,7 @@ def resolve(
         if task.id in found and task.id not in refused:
             record, origin = found[task.id]
             assert record.bundle is not None
-            old_id = new.manifest.carry.get(task.id, task.id)
+            old_id = _paired(new.manifest, task.id) or task.id
             carried.append(
                 CarriedTask(
                     id=task.id,
@@ -254,13 +288,25 @@ def problems(
     found = carry_problems(data, manifest, next(f.sha256 for f in index.files if f.path == checks))
     if found:
         return found
-    record = CarryRecord.model_validate(load_json(data.decode("utf-8")))
     try:
-        run = records.run(record.from_run)
-        earlier = read_inputs(inputs, run.input_revision)
-        held = {item.task_id: item for item in records.tasks(record.from_run)}
-    except StoreError as error:
-        return [f"{CARRY_FILE}: run {record.from_run} cannot be read: {error}"]
+        return _unbacked(records, inputs, index, manifest, data)
+    except UnknownRunError as error:
+        return [f"{CARRY_FILE}: {error}"]
+    except (ValueError, KeyError, DamagedRecordError) as error:
+        return [f"{CARRY_FILE}: the records it names cannot be read: {type(error).__name__}"]
+
+
+def _unbacked(
+    records: Records, inputs: Inputs, index: BundleIndex, manifest: RunManifest, data: bytes
+) -> list[str]:
+    """What the store's records do not back in the carry record `data`. A store that cannot
+    answer raises, and the caller tries again."""
+    record = CarryRecord.model_validate(load_json(data.decode("utf-8")))
+    run = records.run(record.from_run)
+    earlier = read_inputs(inputs, run.input_revision)
+    if refused := _refusals(earlier, manifest, record.from_run):
+        return [f"{CARRY_FILE}: {item}" for item in refused]
+    held = {item.task_id: item for item in records.tasks(record.from_run)}
     new = read_inputs(inputs, index.content_sha256)
     names = {old: each for each, old in manifest.carry.items()}
     old_prints = _renamed(earlier, names).tasks()
@@ -269,7 +315,8 @@ def problems(
     out = []
     for item in record.carried:
         task = manifest.task(item.id)
-        old = held.get(manifest.carry.get(item.id, item.id))
+        paired = _paired(manifest, item.id)
+        old = held.get(paired or "")
         origin = None if old is None else _origin(records, record.from_run, old)
         said = _bare(item.source)
         wanted = {name: new_checks[name] for name in task.acceptance_checks}
@@ -285,7 +332,7 @@ def problems(
                 f"{CARRY_FILE}: task {item.id} is not accepted in run {record.from_run} as it says"
             )
         elif not (
-            item.source.fingerprint == new_prints[item.id] == old_prints[item.id]
+            item.source.fingerprint == new_prints[item.id] == old_prints.get(item.id)
             and item.source.check_fingerprints == wanted
         ):
             out.append(f"{CARRY_FILE}: task {item.id} does not have the fingerprint it says")
