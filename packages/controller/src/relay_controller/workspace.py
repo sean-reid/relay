@@ -14,6 +14,7 @@ from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_store.gitio import GitError, git, text
 
 SOURCE_REFS = "refs/relay/source"
+ACCEPTED_REFS = "refs/relay/accepted"
 ZERO = "0" * 40
 COMMIT_ID = re.compile(r"[0-9a-f]{4,64}")
 CLEAN = ("-c", "core.hooksPath=/dev/null")
@@ -96,6 +97,16 @@ class Workspace:
             raise WorkspaceError(f"cannot read bundle {bundle}: {lines[-1]}") from error
         if not self.has_commit(commit):
             raise WorkspaceError(f"bundle {bundle} does not contain commit {commit}")
+
+    def write_bundle(self, name: str, commit: str, base: str, target: Path) -> None:
+        """Write `target` as a bundle of `commit` and the objects it needs beyond `base`."""
+        ref = f"{ACCEPTED_REFS}/{name}"
+        self._git(self.repo, "update-ref", ref, commit)
+        try:
+            self._git(self.repo, "bundle", "create", "--quiet", str(target), ref, f"^{base}")
+        except GitError as error:
+            lines = str(error).splitlines()
+            raise WorkspaceError(f"cannot bundle {commit}: {lines[-1]}") from error
 
     def author(self, commit: str) -> str:
         return self._text(self.repo, "log", "-1", "--format=%an <%ae>", commit)
