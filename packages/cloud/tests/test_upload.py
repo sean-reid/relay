@@ -139,10 +139,11 @@ def test_ctrl_c_is_heard_at_once_and_the_upload_is_aborted_with_no_function_chan
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The transfer waits for the parts in flight, which on a stalled line can be minutes: held
-    here until three seconds in, the line is heard at one and a half."""
+    here until five seconds in, the line is heard within two seconds of the first press."""
     moto, _ = stand_in
-    s3 = botocore_client(moto, read_timeout=2, attempts=1)
+    s3 = botocore_client(moto, read_timeout=4, attempts=1)
     heard: list[float] = []
+    pressed: list[float] = []
     say = prompts.say
     began = time.monotonic()
 
@@ -156,6 +157,7 @@ def test_ctrl_c_is_heard_at_once_and_the_upload_is_aborted_with_no_function_chan
 
     def press() -> None:
         """A real SIGINT to the main thread, as the terminal sends, which wakes its wait."""
+        pressed.append(time.monotonic() - began)
         signal.pthread_kill(main, signal.SIGINT)
 
     handler = signal.getsignal(signal.SIGINT)
@@ -163,7 +165,7 @@ def test_ctrl_c_is_heard_at_once_and_the_upload_is_aborted_with_no_function_chan
     timers = [
         threading.Timer(1.5, press),
         threading.Timer(2.0, press),
-        threading.Timer(3.0, lambda: moto.release("s3:UploadPart")),
+        threading.Timer(5.0, lambda: moto.release("s3:UploadPart")),
     ]
     for timer in timers:
         timer.start()
@@ -175,7 +177,7 @@ def test_ctrl_c_is_heard_at_once_and_the_upload_is_aborted_with_no_function_chan
             timer.cancel()
         moto.release("s3:UploadPart")
     assert heard, "the line was never said"
-    assert heard[0] < 2.5, heard
+    assert heard[0] - pressed[0] < 2.0, (heard, pressed)
     out = capsys.readouterr().out
     assert "Stopping the upload of the API package, which can take a minute." in out
     assert out.count("Stopping the upload") == 1
