@@ -58,6 +58,9 @@ EXECUTABLE_ADAPTERS = frozenset({CheckAdapter.COMMAND}) | LEAN_ADAPTERS
 MAX_THEOREM_CHARS = 512
 MAX_REQUIREMENT_CHARS = 500
 MAX_REQUIREMENTS = 100
+MAX_SOURCE_CHARS = 500
+MAX_INSTANCES = 50
+MAX_INSTANCE_CHARS = 200
 
 
 def theorem_name(value: str) -> str:
@@ -81,6 +84,18 @@ def theorem_name(value: str) -> str:
 HOLDS_OUT = frozenset({CheckAdapter.COMMAND, CheckAdapter.LEAN_CHALLENGE})
 MAX_PATTERNS = 20
 MAX_PATTERN_CHARS = 200
+
+
+class StatementInstance(Contract):
+    """Arguments to apply a theorem to, and whether its proposition should hold on them."""
+
+    args: str = Field(
+        min_length=1,
+        max_length=MAX_INSTANCE_CHARS,
+        pattern=r"^[^\x00-\x1f\x7f]*$",
+        description="Lean text for the theorem's explicit arguments, on one line.",
+    )
+    expect: bool = True
 
 
 class CheckDefinition(Contract):
@@ -122,6 +137,22 @@ class CheckDefinition(Contract):
     covers: tuple[Slug, ...] = Field(
         default=(),
         description="The ids of the requirements this check enforces.",
+    )
+
+    source: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_SOURCE_CHARS,
+        pattern=r"^[^\x00-\x1f\x7f]*$",
+        description="The sentence the trusted statement formalizes, shown beside it in review.",
+    )
+    instances: tuple[StatementInstance, ...] = Field(
+        default=(),
+        max_length=MAX_INSTANCES,
+        description=(
+            "Concrete arguments the statement's proposition is evaluated on before submit, "
+            "with the result the owner expects."
+        ),
     )
 
     normalize: tuple[str, ...] = Field(
@@ -214,6 +245,8 @@ class CheckDefinition(Contract):
             raise ValueError(f"check {self.id} names a theorem but is not a challenge")
         if self.upstream and self.adapter is not CheckAdapter.LEAN_CHALLENGE:
             raise ValueError(f"check {self.id} lists upstream files but is not a challenge")
+        if (self.source or self.instances) and self.adapter is not CheckAdapter.LEAN_CHALLENGE:
+            raise ValueError(f"check {self.id} has a source or instances but is not a challenge")
         modules = [item.module for item in self.upstream]
         if len(set(modules)) != len(modules):
             raise ValueError(f"check {self.id} lists an upstream module twice")
