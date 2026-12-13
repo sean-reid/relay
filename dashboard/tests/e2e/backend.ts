@@ -79,6 +79,15 @@ export interface Escalated {
 export const seedEscalation = (): Promise<Seeded & Escalated> =>
   seeded<Seeded & Escalated>("escalation");
 
+export interface Advised {
+  advised: string;
+  unadvised: string;
+}
+
+/** The default runs and two submitted with an estimate: one with chances of passing, one whose
+ * routing service said nothing. */
+export const seedAdvice = (): Promise<Seeded & Advised> => seeded<Seeded & Advised>("advice");
+
 /** The default runs, rebuilt for every test because the tests here ask to publish them. */
 export const seedPublish = (): Promise<Seeded> => seeded<Seeded>("publish");
 

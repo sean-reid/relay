@@ -2,6 +2,7 @@
 
 from typing import Any
 
+import advice
 import escalation
 import question_controls
 import sample
@@ -19,10 +20,13 @@ def build(seeder: Seeder, name: str) -> dict[str, Any]:
         "control",
         "escalation",
         "damaged-run",
+        "advice",
     ):
         ids = seeder.default()
     if name == "damaged-run":
         seeder.damage_record(ids["failed"])
+    if name == "advice":
+        ids |= advice.seed(seeder)
     if name == "escalation":
         ids |= escalation.seed(seeder)
     if name == "control":

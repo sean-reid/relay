@@ -3,12 +3,14 @@ import type {
   Candidate,
   CheckRecord,
   RunEscalation,
+  RunEstimate,
   RunEvent,
   RunTask,
 } from "../api/types.ts";
 import { h, type Child } from "../dom.ts";
 import { formatClock, formatCount, formatMoney, shortId } from "../format.ts";
 import { attemptEscalation, tierText } from "../runs/escalation.ts";
+import { taskEstimateText } from "../runs/estimate.ts";
 import type { Tone } from "../runs/group.ts";
 import { pill } from "./chrome.ts";
 
@@ -105,7 +107,9 @@ export function taskCard(
   task: RunTask,
   asked: Child = null,
   pool: RunEscalation | null = null,
+  estimate: RunEstimate | null = null,
 ): HTMLElement {
+  const figures = estimate?.tasks.find((item) => item.id === task.id);
   const state = task.record?.state ?? "not started";
   const latest = task.attempts.at(-1);
   const passed = latest?.checks.filter((check) => check.outcome === "passed").length ?? 0;
@@ -129,6 +133,13 @@ export function taskCard(
         .filter((part): part is string => part !== null)
         .join(" · "),
     ),
+    estimate !== null &&
+      figures !== undefined &&
+      h(
+        "p",
+        { class: "m", "data-key": `estimate:${task.id}` },
+        taskEstimateText(figures, estimate),
+      ),
     task.record !== null &&
       task.record.blocker !== "" &&
       h("p", { class: "blocker" }, `Blocked: ${task.record.blocker}`),

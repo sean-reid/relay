@@ -142,8 +142,10 @@ class Seeder:
         attempts: int | None = None,
         edit: Callable[[dict[str, Any]], None] | None = None,
         acceptance: dict[str, Any] | None = None,
+        before_prepare: Callable[[Path], None] | None = None,
     ) -> RunRecord:
-        """Prepare the local-slice handoff from the checkout under `project` and submit it."""
+        """Prepare the local-slice handoff from the checkout under `project` and submit it.
+        `before_prepare` is given the handoff directory once its files are written."""
         directory = self.repo.root / ".relay" / "handoffs" / "slice"
         shutil.rmtree(directory, ignore_errors=True)
         directory.mkdir(parents=True)
@@ -160,6 +162,8 @@ class Seeder:
         (directory / "context.json").write_text('{"schema_version": "1.0", "tasks": {}}')
         decision = {"id": "wording", "summary": "Call it reach.", "status": "decided"}
         (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
+        if before_prepare is not None:
+            before_prepare(directory)
         with self._git():
             prepared = prepare(directory, self.repo.root)
             if not prepared.ready:
@@ -192,6 +196,7 @@ class Seeder:
         worker: Callable[[Workspace], Worker] | None = None,
         acceptance: dict[str, Any] | None = None,
         enduring: bool = False,
+        before_prepare: Callable[[Path], None] | None = None,
     ) -> RunRecord:
         """Submit, then carry with the scripted worker, as `relay-controller run --script` does.
 
@@ -199,7 +204,7 @@ class Seeder:
         no stop choice, so the run holds one with no choices, as questions stored before choices
         were required do.
         """
-        run = self.submit(project, started, attempts, edit, acceptance)
+        run = self.submit(project, started, attempts, edit, acceptance, before_prepare)
         self.scripts[run.run_id] = script
         ticks = iter(range(1, 100_000))
 

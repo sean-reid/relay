@@ -13,6 +13,7 @@ import {
   type PublishView,
 } from "../publish/state.ts";
 import { poolText } from "../runs/escalation.ts";
+import { sourceText } from "../runs/estimate.ts";
 import { pillFor } from "../runs/group.ts";
 import { pageHeader, pill } from "./chrome.ts";
 import { publishPanel } from "./publish-panel.ts";
@@ -190,7 +191,8 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       );
       return;
     }
-    const { run, escalation: pool } = detail;
+    const { run, escalation: pool, estimate } = detail;
+    const source = estimate === null ? null : sourceText(estimate);
     const now = ctx.now();
     const { label, tone } = pillFor(run.state);
     const pr = safeHttpsUrl(detail.pull_request);
@@ -235,6 +237,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
             : `Gross ceiling ${formatMoney(run.budget_total_usd)}, pool included`,
         ),
         pool !== null && h("p", { class: "m", "data-key": "pool" }, poolText(pool)),
+        source !== null && h("p", { class: "m", "data-key": "estimate-source" }, source),
         ...publishPanel({
           view,
           repository: run.repository,
@@ -275,6 +278,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
                 now,
               ),
               pool,
+              estimate,
             ),
           )
         : [h("p", { class: "muted pad" }, "No tasks are recorded for this run.")]),

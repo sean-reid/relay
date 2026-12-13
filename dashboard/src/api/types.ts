@@ -119,6 +119,33 @@ export interface RunEscalation {
   can_escalate: boolean;
 }
 
+/** One task's cost range from past runs, and its chance of passing when the owner asked for it. */
+export interface TaskEstimate {
+  id: string;
+  history: number;
+  low_usd: string | null;
+  high_usd: string | null;
+  budget_usd: string;
+  pass_chance: number | null;
+}
+
+/** Who gave the chances of passing, and when. */
+export interface EstimateSource {
+  model: string;
+  wording_version: string;
+  asked_at: string;
+}
+
+/** What the run was submitted with as its estimate; the API sends it only when it shows pass chances. */
+export interface RunEstimate {
+  min_history: number;
+  runs_read: number;
+  as_of: string;
+  advice: EstimateSource | null;
+  advice_note: string | null;
+  tasks: TaskEstimate[];
+}
+
 export interface RunTask {
   id: string;
   kind: string;
@@ -146,6 +173,8 @@ export interface RunDetail {
   pull_request: string | null;
   /** Null when the run's manifest has no escalation block. */
   escalation: RunEscalation | null;
+  /** Null when the run has none or the API does not show it. */
+  estimate: RunEstimate | null;
   publish_request: PublishRequest | null;
   control: RunControl | null;
   control_damaged: boolean;
