@@ -30,6 +30,7 @@ UtcDatetime = Annotated[datetime, AfterValidator(require_utc)]
 
 class ActorKind(StrEnum):
     OWNER = "owner"
+    LINK = "link"
     API = "api"
     CONTROLLER = "controller"
     ROUTER = "router"
