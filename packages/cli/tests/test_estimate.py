@@ -4,6 +4,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -166,7 +167,7 @@ def test_estimate_refuses_a_directory_without_a_handoff(tmp_path: Path) -> None:
     assert "has no run.yaml" in output
 
 
-def estimates(prepared: Path, repo: Repo, store: Path) -> dict[str, dict[str, str | None]]:
+def estimates(prepared: Path, repo: Repo, store: Path) -> dict[str, dict[str, Any]]:
     estimate(prepared, store)
     prepare(repo, prepared)
     data = json.loads(agentctl("review", str(prepared), "--json")[1])["money"]["estimate"]

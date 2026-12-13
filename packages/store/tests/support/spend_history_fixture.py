@@ -46,8 +46,8 @@ def finish(
         attempt = make_attempt(
             backend.records, task, number, TOP_CODE if up else route_policy, int(up)
         )
-        for step, target in enumerate((AttemptState.RUNNING, AttemptState.SUBMITTED)):
-            attempt = move(backend.records, attempt, target, minutes=step)
+        for step, onward in enumerate((AttemptState.RUNNING, AttemptState.SUBMITTED)):
+            attempt = move(backend.records, attempt, onward, minutes=step)
         move(backend.records, attempt, AttemptState.ACCEPTED, minutes=3)
         nanos = ceil_nanos(Decimal(spent))
         item = Evidence(
