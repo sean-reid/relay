@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 import yaml
-from lean_image import sandboxes as skip_unless_switched_on
+from lean_image import builder
 from lean_support import HANDOFF, OWNER, PROOF_FILE, TRUSTED, candidate
 from sandbox_fixtures import leftovers, named_leftovers
 from slice_support import init_repo
@@ -37,7 +37,7 @@ CHECKS = ("builds", "statement", "axioms", "kernel")
 def containers(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, int]]:
     """How often the build container and the verify container ran, through the real methods."""
     seen = {"build": 0, "verify": 0}
-    build, verify = LeanContainers.build, LeanContainers.verify
+    build, verify = LeanContainers._build, LeanContainers._verify
 
     def counting_build(self: LeanContainers, *args: Any, **kwargs: Any) -> Any:
         seen["build"] += 1
@@ -47,9 +47,9 @@ def containers(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, int]]:
         seen["verify"] += 1
         return verify(self, *args, **kwargs)
 
-    skip_unless_switched_on()
-    monkeypatch.setattr(LeanContainers, "build", counting_build)
-    monkeypatch.setattr(LeanContainers, "verify", counting_verify)
+    monkeypatch.setattr("relay_worker.run.build_image", builder())
+    monkeypatch.setattr(LeanContainers, "_build", counting_build)
+    monkeypatch.setattr(LeanContainers, "_verify", counting_verify)
     monkeypatch.delenv("RELAY_PROVIDER_API_KEY", raising=False)
     yield seen
     assert [*leftovers(), *named_leftovers()] == []
