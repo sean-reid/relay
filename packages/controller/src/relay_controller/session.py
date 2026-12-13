@@ -26,6 +26,7 @@ from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.deadline_stop import past_deadline
 from relay_domain.escalation import FINISHED, EscalatedTask, pool_standing
 from relay_domain.events import Actor
+from relay_domain.fingerprint import check_fingerprints
 from relay_domain.loading import load_json
 from relay_domain.manifest import Escalation, Task
 from relay_domain.money import to_nanos
@@ -119,10 +120,10 @@ class Session:
         self.manifest = inputs.manifest(self.revision)
         checks = inputs.input_file(self.revision, self.manifest.acceptance.checks_manifest)
         self.acceptance = AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8")))
+        index = inputs.index(self.revision)
+        self.fingerprints = check_fingerprints(self.acceptance, index.files)
         self.held_out: HeldOutFiles = collect(
-            self.acceptance,
-            inputs.index(self.revision),
-            lambda path: inputs.input_file(self.revision, path),
+            self.acceptance, index, lambda path: inputs.input_file(self.revision, path)
         )
         self.brief = inputs.input_file(self.revision, self.manifest.brief).read_text("utf-8")
         self.directory = scratch.run_directory(self.run_id)

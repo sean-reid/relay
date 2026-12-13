@@ -26,6 +26,7 @@ from relay_controller.lean_digest import (
     input_digest,
     trusted_name,
 )
+from relay_controller.lean_limits import refusal
 from relay_controller.lean_steps import (
     EXIT_BUDGET_SPENT,
     EXIT_CHECKER_KILLED,
@@ -170,6 +171,8 @@ def _candidate_inputs(
             return {}, f"the upstream file {item.path} cannot be read"
         if item.owner is None and hashlib.sha256(data).hexdigest() != item.sha256:
             return {}, f"{item.path} differs from its pinned copy, and no task may change it"
+        if item.owner is not None and (reason := refusal(data.decode("utf-8", "replace"))):
+            return {}, f"the upstream file {item.path} {reason}"
         staged = root / candidate_name(index)
         staged.write_bytes(data)
         if observed is not None:
@@ -178,15 +181,25 @@ def _candidate_inputs(
     return files, None
 
 
+def _memory_ended(finished: Finished) -> bool:
+    """Whether the memory limit ended the container. In the compile phase the driver outlives a
+    compiler the limit killed and exits with the compile-failed status, so that status with the
+    flag counts."""
+    return finished.memory_killed or (
+        finished.oom_killed and finished.status == EXIT_COMPILE_FAILED
+    )
+
+
 def _ended(finished: Finished, seconds: int, what: str) -> Step:
     """How a container ended. The driver's exit status says what it found; any other status is
     the image's fault, never the candidate's, and a kill nobody asked for is too."""
     status = finished.status
     if status is None or status == EXIT_BUDGET_SPENT:
         return Step(Ended.TIMED_OUT, status, limit_line(seconds), seconds=seconds)
-    if finished.lowered_kill:
+    memory = _memory_ended(finished)
+    if memory and finished.limit is not None and finished.limit.lowered:
         return Step(Ended.BROKEN, status, finished.killed())
-    if finished.memory_killed:
+    if memory:
         return Step(Ended.OUT_OF_MEMORY, status, finished.killed())
     if status == 0:
         return Step(Ended.PASSED, 0)
@@ -264,12 +277,14 @@ def _stage_candidate(plan: Plan, tree: Path, root: Path, observed: Observed) -> 
     if source is None:
         prepared.blame = Step(Ended.FAILED, None, "the proof file is missing")
         return prepared
-    if source.stat().st_size > MAX_PROOF_BYTES:
-        prepared.blame = Step(Ended.FAILED, None, "the proof file is too large")
+    size = source.stat().st_size
+    text = source.read_bytes() if size <= MAX_PROOF_BYTES else b""
+    if size > MAX_PROOF_BYTES or len(text) > MAX_PROOF_BYTES:
+        detail = f"the proof file is too large: {size} bytes, the limit is {MAX_PROOF_BYTES} bytes"
+        prepared.blame = Step(Ended.FAILED, None, detail)
         return prepared
-    text = source.read_bytes()
-    if len(text) > MAX_PROOF_BYTES:
-        prepared.blame = Step(Ended.FAILED, None, "the proof file is too large")
+    if (reason := refusal(text.decode("utf-8", errors="replace"))) is not None:
+        prepared.blame = Step(Ended.FAILED, None, f"the proof file {reason}")
         return prepared
     proof = root / PROOF
     proof.write_bytes(text)

@@ -83,6 +83,11 @@ def _task(task: dict[str, Any]) -> list[str]:
             held = "held out, " if check["held_out"] else ""
             run = f"runs: {check['command']}  ({held}timeout {check['timeout_seconds']}s)"
             lines += _wrap(run, INDENT * 2, INDENT * 3)
+        if check["reported_failure"] == "reproduced":
+            lines += _wrap("reproduces the reported failure", INDENT * 2, INDENT * 3)
+        elif check["reported_failure"]:
+            note = "must fail with the reported failure; the proof has not shown that it does"
+            lines += _wrap(note, INDENT * 2, INDENT * 3)
         if check["feedback_shows_output"]:
             note = "feedback shows the worker matched output when no test name can be read"
             lines += _wrap(note, INDENT * 2, INDENT * 3)

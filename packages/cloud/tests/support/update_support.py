@@ -247,6 +247,18 @@ def current_of(standard: Standard) -> Installed:
     return Installed(moto, standard.sandbox, None, root, head, head, {}, {})
 
 
+def advice_applied(i: Installed) -> str:
+    config = i.moto.client("lambda").get_function_configuration(FunctionName=API)
+    return str(config["Environment"]["Variables"]["RELAY_ROUTING_REPOSITORIES"])
+
+
+def settings_versions(i: Installed) -> int:
+    found = i.moto.client("s3").list_object_versions(
+        Bucket=STATE_BUCKET, Prefix="settings/platform.json"
+    )
+    return len(found["Versions"])
+
+
 def match_dashboard(moto: Moto, root: Path) -> None:
     """Puts this checkout's dashboard in the older install's bucket, so that the one stale page
     is the only difference whatever the dashboard's sources did since the older commit."""

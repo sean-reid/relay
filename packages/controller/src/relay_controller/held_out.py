@@ -1,17 +1,20 @@
 """Each check's own copy of the export, the held-out files laid over it, and the feedback they may give."""
 
 import contextlib
+import errno
 import json
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
+from relay_controller import copy_room
 from relay_controller.check_result import Fault, held_out_sandbox_line, held_out_setup_line
 from relay_controller.held_out_names import Declared
 from relay_controller.sandbox_tree import open_up
@@ -149,6 +152,27 @@ class OverlayError(Exception):
     pass
 
 
+OUT_OF_ROOM = (errno.ENOSPC, errno.EDQUOT)
+
+
+def _free_after(directory: Path) -> int | None:
+    try:
+        return copy_room.free(directory)
+    except OSError:
+        return None
+
+
+def _ran_out(directory: Path, size: copy_room.Size) -> str:
+    try:
+        return copy_room.ran_out(directory, copy_room.free(directory), copy_room.needed(size))
+    except OSError:
+        return f"the copy ran out of room in {directory}"
+
+
+class ShortOfRoomError(OverlayError):
+    """The directory the copy lands in has less room than the copy needs: the machine's fault."""
+
+
 def collect(
     acceptance: AcceptanceManifest, index: BundleIndex, resolve: Callable[[str], Path]
 ) -> dict[str, dict[str, Path]]:
@@ -191,15 +215,42 @@ def _lay(tree: Path, files: Mapping[str, Path]) -> None:
 
 
 @contextlib.contextmanager
-def _scratch_copy(tree: Path, files: Mapping[str, Path]) -> Iterator[Path]:
+def _scratch_copy(
+    tree: Path,
+    files: Mapping[str, Path],
+    report: Callable[[copy_room.Took], None] | None = None,
+) -> Iterator[Path]:
     copy: Path | None = None
+    directory = tree.parent
+    size: copy_room.Size | None = None
+    full: list[OSError] = []
+
+    def copy_file(source: Any, target: Any, **options: Any) -> Any:
+        try:
+            return shutil.copy2(source, target, **options)
+        except OSError as error:
+            if error.errno in OUT_OF_ROOM:
+                full.append(error)
+            raise
+
     try:
         try:
+            size = copy_room.measure(tree)
+            before = copy_room.free(directory)
+            wanted = copy_room.needed(size)
+            if before < wanted:
+                raise ShortOfRoomError(copy_room.shortage(directory, before, wanted))
             # Beside the tree and no longer than its name, so no path fits in the tree but not here.
-            copy = Path(tempfile.mkdtemp(prefix=tree.name[:-8], dir=tree.parent))
-            shutil.copytree(tree, copy, symlinks=True, dirs_exist_ok=True)
+            copy = Path(tempfile.mkdtemp(prefix=tree.name[:-8], dir=directory))
+            started = time.monotonic()
+            shutil.copytree(tree, copy, symlinks=True, dirs_exist_ok=True, copy_function=copy_file)
+            seconds = time.monotonic() - started
             _lay(copy, files)
+            if report is not None:
+                report(copy_room.Took(size, seconds, before, _free_after(directory), directory))
         except OSError as error:
+            if (error.errno in OUT_OF_ROOM or full) and size is not None:
+                raise ShortOfRoomError(_ran_out(directory, size)) from error
             raise OverlayError(error.strerror or str(error)) from error
         yield copy
     except BaseException:
@@ -210,14 +261,21 @@ def _scratch_copy(tree: Path, files: Mapping[str, Path]) -> Iterator[Path]:
         raise OverlayError("the overlay copy could not be removed")
 
 
-def laid_over(tree: Path, files: Mapping[str, Path]) -> AbstractContextManager[Path]:
-    """A copy of `tree` with `files` laid over it, removed on exit; `tree` is not changed."""
-    return _scratch_copy(tree, files)
+def laid_over(
+    tree: Path,
+    files: Mapping[str, Path],
+    report: Callable[[copy_room.Took], None] | None = None,
+) -> AbstractContextManager[Path]:
+    """A copy of `tree` with `files` laid over it, removed on exit; `tree` is not changed.
+    `report` is given the copy's size, time and free bytes once it is made."""
+    return _scratch_copy(tree, files, report)
 
 
-def copied(tree: Path) -> AbstractContextManager[Path]:
+def copied(
+    tree: Path, report: Callable[[copy_room.Took], None] | None = None
+) -> AbstractContextManager[Path]:
     """A copy of `tree`, removed on exit; `tree` is not changed."""
-    return _scratch_copy(tree, {})
+    return _scratch_copy(tree, {}, report)
 
 
 def _discard(scratch: Path) -> bool:

@@ -2,7 +2,8 @@
 
 A group is reused only if every one of its checks has a PASSED record, from one attempt of the
 same run that was accepted and whose candidate the run branch integrated, and each of those
-records holds the digest the group would have now. An absent digest matches nothing.
+records holds the digest the group would have now and the fingerprint its check has now. An
+absent digest or fingerprint matches nothing.
 """
 
 from collections import Counter
@@ -54,9 +55,15 @@ def earlier_passes(
 class Reuse:
     """The earlier passes a combined check may stand on, and the task that owns each check."""
 
-    def __init__(self, earlier: Mapping[str, Earlier], owners: Mapping[str, str]) -> None:
+    def __init__(
+        self,
+        earlier: Mapping[str, Earlier],
+        owners: Mapping[str, str],
+        fingerprints: Mapping[str, str],
+    ) -> None:
         self._earlier = earlier
         self._owners = owners
+        self._fingerprints = fingerprints
 
     def for_group(
         self, group: Sequence[CheckDefinition]
@@ -75,8 +82,8 @@ class Reuse:
                     record is None
                     or record.outcome is not CheckOutcome.PASSED
                     or record.input_digest != digest
-                    or record.adapter is not item.adapter
-                    or record.version != item.version
+                    or record.fingerprint is None
+                    or record.fingerprint != self._fingerprints.get(item.id)
                 ):
                     return None
                 note = f"{REUSED_FROM} {earlier.attempt_id}: every input is unchanged"
@@ -86,3 +93,12 @@ class Reuse:
             return found
 
         return standing
+
+
+def stamped(
+    fingerprints: Mapping[str, str], checks: Sequence[CheckRecord]
+) -> tuple[CheckRecord, ...]:
+    """`checks`, each with the fingerprint its check has in the bundle."""
+    return tuple(
+        item.model_copy(update={"fingerprint": fingerprints.get(item.check_id)}) for item in checks
+    )
