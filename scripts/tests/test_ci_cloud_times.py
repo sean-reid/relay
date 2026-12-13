@@ -21,10 +21,18 @@ def test_the_longest_passing_run_of_each_unit_is_kept() -> None:
 def test_a_joined_unit_pins_its_first_file_to_the_rest_of_the_unit_time() -> None:
     seconds = {"test_b.py": 30, "test_c.py": 10, "test_d.py": 5, "test_e.py": 7}
     joined = [["test_b.py", "test_c.py"]]
+    files = set(seconds)
     pinned = times.pin(
-        seconds, joined, {"test_b.py,test_c.py": 60, "test_d.py": 9, "test_gone.py": 400}
+        seconds, joined, {"test_b.py,test_c.py": 60, "test_d.py": 9, "test_gone.py": 400}, files
     )
     assert pinned == {"test_b.py": 50, "test_c.py": 10, "test_d.py": 9, "test_e.py": 7}
+
+
+def test_a_new_file_is_pinned_and_a_file_that_is_gone_is_dropped() -> None:
+    pinned = times.pin(
+        {"test_old.py": 90}, [], {"test_new.py": 120, "test_old.py": 80}, {"test_new.py"}
+    )
+    assert pinned == {"test_new.py": 120}
 
 
 def test_the_script_rewrites_the_pinned_seconds_and_leaves_the_rest(
