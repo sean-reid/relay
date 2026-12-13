@@ -31,6 +31,7 @@ from relay_controller.lean_steps import (
     EXIT_BUDGET_SPENT,
     EXIT_CHECKER_KILLED,
     EXIT_COMPILE_FAILED,
+    EXIT_COMPILE_KILLED,
     EXIT_EXPORT_FAILED,
     EXIT_EXPORT_TOO_LARGE,
     EXIT_TRUSTED_UNUSABLE,
@@ -182,12 +183,9 @@ def _candidate_inputs(
 
 
 def _memory_ended(finished: Finished) -> bool:
-    """Whether the memory limit ended the container. In the compile phase the driver outlives a
-    compiler the limit killed and exits with the compile-failed status, so that status with the
-    flag counts."""
-    return finished.memory_killed or (
-        finished.oom_killed and finished.status == EXIT_COMPILE_FAILED
-    )
+    """Whether the memory limit ended the container. The driver reports a compiler that SIGKILL
+    ended with its own status, since Docker does not always flag the container."""
+    return finished.memory_killed or finished.status == EXIT_COMPILE_KILLED
 
 
 def _ended(finished: Finished, seconds: int, what: str) -> Step:

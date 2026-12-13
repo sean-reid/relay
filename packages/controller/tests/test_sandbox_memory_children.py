@@ -20,6 +20,7 @@ from relay_controller.lean_container import _by_phase, _ended
 from relay_controller.lean_steps import (
     EXIT_CHECKER_KILLED,
     EXIT_COMPILE_FAILED,
+    EXIT_COMPILE_KILLED,
     EXIT_EXPORT_FAILED,
     EXIT_TRUSTED_UNUSABLE,
     Ended,
@@ -133,18 +134,22 @@ def test_a_lean_step_whose_child_the_limit_killed_keeps_the_drivers_exit() -> No
     assert checker.detail == "the proof checker was killed by the machine"
 
 
-def test_a_lean_build_the_driver_ended_as_compile_failed_after_a_kill_is_a_memory_kill() -> None:
-    lowered = _ended(Finished(EXIT_COMPILE_FAILED, True, None, limit=LOWERED), 60, "build")
-    assert lowered.ended is Ended.BROKEN
-    assert lowered.detail == LOWERED.killed()
-    assert lowered.detail.startswith(MEMORY_KILLED)
-    standing = _ended(Finished(EXIT_COMPILE_FAILED, True), 60, "build")
-    assert (standing.ended, standing.detail) == (Ended.OUT_OF_MEMORY, MEMORY_KILLED)
-    assert _ended(Finished(EXIT_COMPILE_FAILED, False), 60, "build").ended is Ended.FAILED
+def test_a_lean_build_whose_compiler_was_killed_is_a_memory_kill_with_or_without_the_flag() -> None:
+    for flagged in (True, False):
+        lowered = _ended(Finished(EXIT_COMPILE_KILLED, flagged, None, limit=LOWERED), 60, "build")
+        assert lowered.ended is Ended.BROKEN
+        assert lowered.detail == LOWERED.killed()
+        standing = _ended(Finished(EXIT_COMPILE_KILLED, flagged), 60, "build")
+        assert (standing.ended, standing.detail) == (Ended.OUT_OF_MEMORY, MEMORY_KILLED)
 
 
-def test_a_compile_failed_exit_after_a_kill_is_the_candidates_once_its_code_ran() -> None:
-    step = _ended(Finished(EXIT_COMPILE_FAILED, True), 60, "build")
+def test_a_compile_failed_exit_is_a_failure_whatever_the_flag_says() -> None:
+    for flagged in (True, False):
+        assert _ended(Finished(EXIT_COMPILE_FAILED, flagged), 60, "build").ended is Ended.FAILED
+
+
+def test_a_compiler_kill_is_the_candidates_once_its_code_ran() -> None:
+    step = _ended(Finished(EXIT_COMPILE_KILLED, False), 60, "build")
     assert _by_phase(step, True) == step
     early = _by_phase(step, False)
     assert early.detail == "the build was killed by the memory limit before the proof compiled"
