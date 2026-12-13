@@ -93,7 +93,7 @@
 <div class="cols"><div>
 <p>The agent can run any command it likes, so the container is what limits it. It gets a copy of your files and one network port, which leads to the gateway. It has no other network access.</p>
 <p>The real API key stays with the gateway. The agent holds a token that works for one attempt and one model, and it&rsquo;s revoked when the attempt ends.</p>
-</div><aside><p>Dependencies come from the lockfile in your commit. Relay fetches them before the task starts and checks each one against the lock&rsquo;s hashes. The agent still has no network.</p></aside></div>
+</div><aside><p>Dependencies come from the lockfile in your commit. Relay fetches them before the task starts and checks each one against the lock&rsquo;s hashes. The agent itself never reaches the network.</p></aside></div>
 <figure id="fig-2">
 <div class="wide"><svg viewBox="0 0 960 402" role="img" aria-label="The agent runs in a container on the worker machine. Its only connection is one port to the gateway, which holds the real API key and forwards allowed requests to the model provider. The internet, GitHub and cloud credentials cannot be reached. Files come back through a filter, and relay makes the commit outside the sandbox.">
 <rect class="f " x="1" y="12" width="738" height="378" rx="3"/><text class="fl" x="15" y="35">Worker machine</text>
