@@ -20,8 +20,8 @@ from relay_controller import lean_steps
 REAL = Path(__file__).parent / "lean_exports" / "add_comm.ndjson"
 
 
-def checker(tmp_path: Path, body: str) -> str:
-    path = tmp_path / "checker.sh"
+def checker(tmp_path: Path, body: str, name: str = "checker.sh") -> str:
+    path = tmp_path / name
     path.write_text(f"#!/bin/sh\n{body}\n")
     path.chmod(0o755)
     return str(path)
@@ -457,6 +457,68 @@ def test_a_trusted_compiler_killed_while_the_oom_kill_count_rose_ends_the_trust_
     assert driver.trust(60) == driver.EXIT_COMPILE_KILLED
     monkeypatch.setattr(driver, "LEAN", checker(tmp_path, "kill -KILL $$"))
     assert driver.trust(60) == driver.EXIT_TRUSTED_UNUSABLE
+
+
+def test_a_target_read_killed_while_the_oom_kill_count_rose_ends_the_trust_step_as_killed(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (driver.IN / "Trusted.lean").write_text("")
+    events = counter(tmp_path, driver, monkeypatch)
+    read = f'[ "$1" = --run ] && {{ {raise_count(events)}; }}; exit 0'
+    monkeypatch.setattr(driver, "LEAN", checker(tmp_path, read))
+    assert driver.trust(60) == driver.EXIT_COMPILE_KILLED
+    monkeypatch.setattr(
+        driver, "LEAN", checker(tmp_path, '[ "$1" = --run ] && kill -KILL $$; exit 0')
+    )
+    assert driver.trust(60) == driver.EXIT_TRUSTED_UNUSABLE
+
+
+def test_an_export_killed_while_the_oom_kill_count_rose_ends_the_build_as_killed(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (driver.IN / "Proof.lean").write_text("")
+    give_targets(driver, [["t"]])
+    events = counter(tmp_path, driver, monkeypatch)
+    monkeypatch.setattr(driver, "LEAN", checker(tmp_path, "exit 0"))
+    monkeypatch.setattr(driver, "EXPORTER", checker(tmp_path, raise_count(events), "export.sh"))
+    assert driver.build() == driver.EXIT_COMPILE_KILLED
+    monkeypatch.setattr(driver, "EXPORTER", checker(tmp_path, "kill -KILL $$", "export.sh"))
+    assert driver.build() == driver.EXIT_EXPORT_FAILED
+
+
+def test_an_export_with_no_readable_counter_is_a_failed_export(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (driver.IN / "Proof.lean").write_text("")
+    give_targets(driver, [["t"]])
+    monkeypatch.setattr(driver, "OOM_COUNTERS", (str(tmp_path / "absent"),))
+    monkeypatch.setattr(driver, "LEAN", checker(tmp_path, "exit 0"))
+    monkeypatch.setattr(driver, "EXPORTER", checker(tmp_path, "kill -KILL $$", "export.sh"))
+    assert driver.build() == driver.EXIT_EXPORT_FAILED
+
+
+def test_a_trusted_export_killed_while_the_oom_kill_count_rose_ends_the_verify_step_as_killed(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    give_targets(driver, [["Nat", "add_comm"]])
+    events = counter(tmp_path, driver, monkeypatch)
+    monkeypatch.setattr(driver, "EXPORTER", checker(tmp_path, raise_count(events)))
+    assert driver.verify(60, []) == driver.EXIT_COMPILE_KILLED
+    assert verdict_of(driver) is None
+    monkeypatch.setattr(driver, "EXPORTER", checker(tmp_path, "kill -KILL $$"))
+    assert driver.verify(60, []) == driver.EXIT_TRUSTED_UNUSABLE
+
+
+def test_a_closure_export_killed_while_the_oom_kill_count_rose_ends_the_verify_step_as_killed(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    give_targets(driver, [["Nat", "add_comm"]])
+    shutil.copyfile(REAL, driver.IN / "proof.export")
+    events = counter(tmp_path, driver, monkeypatch)
+    copy = f"if [ -e {tmp_path}/first ]; then {raise_count(events)}; fi; touch {tmp_path}/first; cat {REAL}"
+    monkeypatch.setattr(driver, "EXPORTER", checker(tmp_path, copy))
+    assert driver.verify(60, []) == driver.EXIT_COMPILE_KILLED
+    assert verdict_of(driver) is None
 
 
 @pytest.mark.parametrize("body", ["exit 1", "kill -SEGV $$"])
