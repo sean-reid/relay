@@ -279,15 +279,16 @@ def _named(present: Sequence[_Standing], total: int) -> list[str]:
     return [head, *lines]
 
 
-def body(data: dict[str, Any], manifest: RunManifest, moved: str) -> str:
+def body(data: dict[str, Any], manifest: RunManifest, moved: str, closing: bool = True) -> str:
     """What the owner has to read first, then what the run did, then where the record is.
 
     The sentences about a moved base, a task that is not here, a check that did not pass and a
     decision a worker flagged come first, so nothing that needs a decision is hidden. Then
     comes the owner's description, or a line for each task, and "All checks passed" only when
     the records say it: every task is here, every check a task or the run names has a passed
-    record, on the commit that is in the pull request. The source line follows, and a "Closes #N"
-    line for each issue the owner named, only when every task is here and every check passed. At most `flagging.MAX_LISTED` sentences
+    record, on the commit that is in the pull request. The source line follows, then a "Closes #N"
+    line for each issue the owner named, only when `closing` is set (the pull request targets the
+    default branch), every task is here and every check passed. At most `flagging.MAX_LISTED` sentences
     are written for each kind, so the body stays far under GitHub's size limit.
     """
     standing = _standing(data, manifest.tasks)
@@ -309,7 +310,7 @@ def body(data: dict[str, Any], manifest: RunManifest, moved: str) -> str:
     blocks.append([description] if description else _named(present, len(standing)))
     if manifest.work_source:
         blocks.append([source_line(manifest.work_source)])
-    if manifest.closes and not missing and not problems:
+    if closing and manifest.closes and not missing and not problems:
         blocks.append([f"Closes #{number}" for number in manifest.closes])
     if not missing and not problems:
         each = "the task" if len(standing) == 1 else "each task"

@@ -70,6 +70,9 @@ def machine(
         remote = tmp_path / "remote.git"
         subprocess.run(["git", "init", "--quiet", "--bare", str(remote)], check=True)
         repo.git("push", "--quiet", str(remote), "HEAD:refs/heads/main")
+        subprocess.run(
+            ["git", "-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/main"], check=True
+        )
         fake = FakeGitHub()
         fake.installed.add("OWNER/REPO")
         fake.start()
@@ -617,6 +620,7 @@ def test_a_damaged_request_of_the_owner_with_the_pull_request_open_gives_its_add
 
 
 def _sourced(manifest: dict[str, Any]) -> None:
+    manifest["schema_version"] = "1.2"
     manifest["work_source"] = "OWNER/REPO#384"
     manifest["closes"] = [384, 385]
 
@@ -639,3 +643,19 @@ def test_a_pull_request_without_them_says_neither(machine: Machine) -> None:
     (pull,) = machine.github.pulls
     assert "Closes" not in pull["body"]
     assert "Source:" not in pull["body"]
+
+
+@pytest.mark.parametrize("machine", [_sourced], indirect=True)
+def test_no_issue_is_closed_when_the_pull_request_does_not_target_the_default_branch(
+    machine: Machine,
+) -> None:
+    machine.repo.git("push", "--quiet", str(machine.remote), "HEAD:refs/heads/dev")
+    subprocess.run(
+        ["git", "-C", str(machine.remote), "symbolic-ref", "HEAD", "refs/heads/dev"], check=True
+    )
+    ask(machine, machine.store.run(machine.carried))
+    failed, _, _ = go(machine)
+    assert not failed
+    (pull,) = machine.github.pulls
+    assert "Closes" not in pull["body"]
+    assert "Source: https://github.com/OWNER/REPO/issues/384" in pull["body"]
