@@ -23,6 +23,10 @@ UNTRIED = (
     "The carried commits were not tried against this source; that is checked when the run "
     "starts, and a task that doesn't merge runs instead."
 )
+UNINSTALLED = (
+    "Each carried task's dependencies are compared when the run starts, and a task whose lock "
+    "changed runs instead."
+)
 
 
 class CarriedTask(Contract):
@@ -58,8 +62,18 @@ class OpenTask(Contract):
     changed: bool = False
 
 
+def schema_of(
+    carried: tuple[CarriedTask, ...], merge_untried: bool
+) -> Literal["1.0", "1.1", "1.2"]:
+    """The schema version a record with these carried tasks has: 1.2 when a carried check records
+    its dependencies, else 1.1 when the commits were not tried, else 1.0."""
+    if any(check.dependency_digest for item in carried for check in item.source.checks):
+        return "1.2"
+    return "1.1" if merge_untried else "1.0"
+
+
 class CarryRecord(Contract):
-    schema_version: Literal["1.0", "1.1"]
+    schema_version: Literal["1.0", "1.1", "1.2"]
     from_run: RunId
     commit: CommitId
     acceptance_sha256: Sha256
@@ -70,8 +84,11 @@ class CarryRecord(Contract):
 
     @model_validator(mode="after")
     def _once(self) -> Self:
-        if self.merge_untried != (self.schema_version == "1.1"):
-            raise ValueError("merge_untried is set exactly when schema_version is 1.1")
+        if self.schema_version != schema_of(self.carried, self.merge_untried):
+            raise ValueError(
+                "schema_version is 1.2 when a carried check records its dependencies, else 1.1 "
+                "when merge_untried is set, else 1.0"
+            )
         ids = [item.id for item in self.carried] + [item.id for item in self.open]
         if len(set(ids)) != len(ids):
             raise ValueError("a task is listed twice")
