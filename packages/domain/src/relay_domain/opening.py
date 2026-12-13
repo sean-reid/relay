@@ -1,5 +1,7 @@
 """What a person needs, beyond the bundle, to open one attempt of a run on their own machine."""
 
+from collections.abc import Container
+
 from pydantic import Field
 
 from relay_domain.acceptance import AcceptanceManifest, CheckAdapter, CheckDefinition
@@ -45,15 +47,28 @@ def withheld(definition: CheckDefinition) -> CheckDefinition:
         environment=definition.environment,
         timeout_seconds=definition.timeout_seconds,
         held_out=definition.held_out,
+        target=definition.target,
+        target_sha256=definition.target_sha256,
+        protected_paths=definition.protected_paths,
         proof_file=definition.proof_file,
     )
 
 
-def _unseen(record: CheckRecord) -> CheckRecord:
-    """A check's record without the command and the log of a check that holds out files."""
-    if not record.held_out:
+def _unseen(record: CheckRecord, held_out: Container[str]) -> CheckRecord:
+    """A check's record without what shows a held-out file: the command, the log, and the digests
+    of what the check read. The acceptance manifest says which checks hold out files, since a
+    Lean record does not."""
+    if not record.held_out and record.check_id not in held_out:
         return record
-    return record.model_copy(update={"argv": (), "output": None, "output_sha256": None})
+    return record.model_copy(
+        update={
+            "argv": (),
+            "output": None,
+            "output_sha256": None,
+            "input_digest": None,
+            "fingerprint": None,
+        }
+    )
 
 
 def opened(
@@ -65,13 +80,14 @@ def opened(
 ) -> OpenedAttempt:
     """The attempt of a task of `manifest` with the task's checks as `withheld` shows them."""
     task = manifest.task(attempt.task_id)
+    held = {item.id for item in acceptance.checks if item.held_out is not None}
     return OpenedAttempt(
         run_id=run_id,
         repository=manifest.source.repository,
         source_commit=manifest.source.commit,
         task=task,
         attempt=attempt.model_copy(
-            update={"checks": tuple(_unseen(item) for item in attempt.checks)}
+            update={"checks": tuple(_unseen(item, held) for item in attempt.checks)}
         ),
         checks=tuple(withheld(acceptance.check(name)) for name in task.acceptance_checks),
         bundle=bundle,
