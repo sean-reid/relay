@@ -68,3 +68,19 @@ def test_no_repository_is_listed_until_the_owner_lists_one() -> None:
     assert re.search(r"default\s*=\s*\[\]", variable)
     assert 'regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", name)' in variable
     assert "list(string)" in variable
+
+
+def test_the_pass_chance_route_is_off_until_the_owner_turns_it_on_and_needs_no_new_grant() -> None:
+    variable = ALL[ALL.index('variable "pass_chance_enabled"') :].split("\n}\n")[0]
+    assert "type        = bool" in variable
+    assert re.search(r"default\s*=\s*false", variable)
+    function = block("resource", "aws_lambda_function", "api", ALL)
+    assert 'var.pass_chance_enabled ? { RELAY_PASS_CHANCE = "1" } : {}' in function
+    platform = (ROOT / "infra" / "platform").glob("*.tf")
+    text = "".join(path.read_text("utf-8") for path in platform)
+    assert "pass_chance_enabled        = var.pass_chance_enabled" in text
+    assert re.search(r'variable "pass_chance_enabled"[^}]*default\s*=\s*false', text, re.S)
+    assert grants(block("data", POLICY, "api_routing", ALL)) == {
+        "ReadTheRoutingKey": {"ssm:GetParameter"},
+        "DecryptParametersWithTheDefaultKey": {"kms:Decrypt"},
+    }
