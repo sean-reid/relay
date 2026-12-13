@@ -53,6 +53,7 @@ EXIT_BUDGET_SPENT = 4
 EXIT_EXPORT_FAILED = 5
 EXIT_EXPORT_TOO_LARGE = 6
 EXIT_CHECKER_KILLED = 7
+EXIT_COMPILE_KILLED = 8
 EXIT_COMPILE_FAILED = 20
 
 LEAN = "/usr/local/bin/lean"
@@ -98,6 +99,11 @@ class BudgetSpentError(Exception):
 class CheckerKilledError(Exception):
     """The checker was killed by SIGKILL, which is the machine's memory killer's doing and no
     verdict on the proof."""
+
+
+class CompileKilledError(Exception):
+    """The compiler was killed by SIGKILL, which is the memory limit's doing and no verdict on
+    the proof."""
 
 
 class Budget:
@@ -189,7 +195,10 @@ def _compile(root: Path, module: str, budget: Budget | None = None, quiet: bool 
     path = module.replace(".", "/")
     argv = [LEAN, *FLAGS, "-R", str(root), "-o", f"{path}.olean", f"{path}.lean"]
     sink = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL} if quiet else {}
-    return _run(argv, str(root), budget, cwd=root, **sink).returncode == 0
+    status = _run(argv, str(root), budget, cwd=root, **sink).returncode
+    if status == -signal.SIGKILL:
+        raise CompileKilledError
+    return status == 0
 
 
 def _library_roots() -> set[str]:
@@ -404,6 +413,8 @@ def trust(seconds: int) -> int:
             return 0
         except BudgetSpentError:
             return EXIT_BUDGET_SPENT
+        except CompileKilledError:
+            return EXIT_TRUSTED_UNUSABLE
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
 
@@ -421,9 +432,12 @@ def build() -> int:
         shutil.copyfile(IN / "Proof.lean", candidate / MODULE_ROOT / f"{MODULE_LEAF}.lean")
         clock = _Clock()
         print(PHASE_LINE, file=sys.stderr, flush=True)
-        for module in [*modules, TARGET_MODULE]:
-            if not _compile(candidate, module):
-                return EXIT_COMPILE_FAILED
+        try:
+            for module in [*modules, TARGET_MODULE]:
+                if not _compile(candidate, module):
+                    return EXIT_COMPILE_FAILED
+        except CompileKilledError:
+            return EXIT_COMPILE_KILLED
         clock.note("compile-candidate")
         try:
             made = _export(

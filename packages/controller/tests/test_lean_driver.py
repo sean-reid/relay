@@ -33,6 +33,7 @@ def test_the_drivers_exit_codes_are_the_ones_the_controller_reads(driver: Any) -
     assert driver.EXIT_EXPORT_FAILED == lean_steps.EXIT_EXPORT_FAILED
     assert driver.EXIT_COMPILE_FAILED == lean_steps.EXIT_COMPILE_FAILED
     assert driver.EXIT_CHECKER_KILLED == lean_steps.EXIT_CHECKER_KILLED
+    assert driver.EXIT_COMPILE_KILLED == lean_steps.EXIT_COMPILE_KILLED
 
 
 @pytest.mark.parametrize(
@@ -404,6 +405,36 @@ def test_the_driver_refuses_arguments_it_does_not_know(driver: Any) -> None:
     assert driver.main(["build", "extra"]) == 2
     assert driver.main(["trust"]) == 2
     assert driver.main(["trust", "soon"]) == 2
+
+
+def test_a_compiler_killed_by_sigkill_ends_the_build_with_its_own_status(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (driver.IN / "Proof.lean").write_text("")
+    give_targets(driver, [["t"]])
+    monkeypatch.setattr(driver, "LEAN", checker(tmp_path, "kill -KILL $$"))
+    assert driver.build() == driver.EXIT_COMPILE_KILLED
+
+
+@pytest.mark.parametrize("body", ["exit 1", "kill -SEGV $$"])
+def test_a_compiler_that_fails_any_other_way_is_a_failed_compile(
+    driver: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    (driver.IN / "Proof.lean").write_text("")
+    give_targets(driver, [["t"]])
+    monkeypatch.setattr(driver, "LEAN", checker(tmp_path, body))
+    assert driver.build() == driver.EXIT_COMPILE_FAILED
+
+
+def test_a_compiler_the_budget_kills_is_a_spent_budget_and_not_a_kill(
+    driver: Any, tmp_path: Path
+) -> None:
+    script = checker(tmp_path, "sleep 30")
+    try:
+        with pytest.raises(driver.BudgetSpentError):
+            driver._run([script], budget=driver.Budget(0.3))
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 def test_the_build_prints_its_marker_before_the_candidates_code(

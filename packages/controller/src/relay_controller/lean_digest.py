@@ -16,7 +16,8 @@ verdict's theorem line exactly when it asked for it; a result recorded under for
 matches a digest of format 2. Format 3 adds the trust container, which compiles the trusted
 side once for the build and verify containers, and gives the build container no trusted file. Format 4 refuses a candidate file that raises a
 compile limit above its ceiling, or names one outside a `set_option`, before the build container
-starts.
+starts. Format 5 reads a build the driver ended with its compiler killed as out of memory, whether or
+not Docker flagged the container.
 """
 
 import hashlib
@@ -29,7 +30,7 @@ from typing import Any
 from relay_controller.lean_steps import Plan
 from relay_domain.acceptance import CheckDefinition
 
-FORMAT = 4
+FORMAT = 5
 DOMAIN = "relay.lean-inputs"
 PROOF = "Proof.lean"
 TRUSTED = "Trusted.lean"
