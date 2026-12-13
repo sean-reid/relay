@@ -7,7 +7,7 @@ The argument names where the work comes from: `/handoff <issue url | #N | OWNER/
 1. Read it as sean-reid, never over https: `gh issue view N --repo OWNER/NAME --json title,body,comments`. Read every comment. An earlier decision can sit in one, and a proposal that ignores it gets merged against it.
 2. Read the repo around it.
 3. Draft `brief.md`, `requirements`, `tasks` and `checks`. Each acceptance bullet becomes a requirement with an `id` and a check that covers it. When the issue reports a failure, its check is a test that reproduces the report, and the skill's bug fix file says how to write it.
-4. Put the issue in the spec as `source: OWNER/NAME#N`, with the issue's repository spelled out in full. When the pull request should close it, add `closes: [N]`. `closes` takes only issues of the handoff's own repository, a number or `OWNER/NAME#N`; init refuses another repository and says why. Leave `closes` off when the issue is an epic, an audit or work that spans more than this run.
+4. Put the issue in the spec as `source: OWNER/NAME#N`, with the issue's repository spelled out in full. When the pull request should close it, add `closes: [N]`. `closes` takes only issues of the handoff's own repository, a number or `OWNER/NAME#N`; init refuses another repository and says why. Leave `closes` off when the issue is an epic, an audit or work that spans more than this run, and when the handoff targets a branch other than the repository's default: GitHub closes issues only through a pull request into the default branch, so the Closes lines are not written for another one.
 
 ## A paper section
 
