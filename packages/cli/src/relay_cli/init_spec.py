@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal, Self
 import yaml
 from pydantic import BeforeValidator, Field, field_validator, model_validator
 
-from relay_domain.acceptance import theorem_name
+from relay_domain.acceptance import MAX_PATTERN_CHARS, MAX_PATTERNS, theorem_name
 from relay_domain.base import Contract
 from relay_domain.environments import GENERIC, GO, LEAN, NODE, OPS, RUST, SHELL, TOFU
 from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug, may_write
@@ -105,6 +105,8 @@ class CheckSpec(Contract):
     )
     regression_guard: bool = False
     expected_failure: str | None = Field(default=None, min_length=1, max_length=500)
+    normalize: tuple[str, ...] = Field(default=(), max_length=MAX_PATTERNS)
+    known_diffs: tuple[str, ...] = Field(default=(), max_length=MAX_PATTERNS)
 
     @model_validator(mode="after")
     def _supported(self) -> Self:
@@ -137,6 +139,19 @@ class CheckSpec(Contract):
                 raise ValueError(
                     f"check {self.id}: expected_failure does not compile: {error}"
                 ) from error
+        for name, patterns in (("normalize", self.normalize), ("known_diffs", self.known_diffs)):
+            for pattern in patterns:
+                if not pattern or len(pattern) > MAX_PATTERN_CHARS:
+                    raise ValueError(
+                        f"check {self.id}: a {name} pattern is empty or over "
+                        f"{MAX_PATTERN_CHARS} characters"
+                    )
+                try:
+                    re.compile(pattern)
+                except re.error as error:
+                    raise ValueError(
+                        f"check {self.id}: a {name} pattern does not compile: {error}"
+                    ) from error
         return self
 
 
@@ -222,6 +237,7 @@ class TaskSpec(Contract):
     context: tuple[RelativePath, ...] = ()
     document: DocumentSpec | None = None
     language: Literal["go", "rust", "typescript", "shell", "tofu"] | None = None
+    refactor: bool = False
 
     @field_validator("theorem")
     @classmethod
@@ -236,6 +252,8 @@ class TaskSpec(Contract):
 
     @model_validator(mode="after")
     def _supported(self) -> Self:
+        if self.refactor and (self.kind is not TaskKind.CODE or self.document):
+            raise ValueError(f"task {self.id}: refactor belongs to a code task")
         if self.language is not None and (self.kind is not TaskKind.CODE or self.document):
             raise ValueError(f"task {self.id}: language {self.language} belongs to a code task")
         if self.document is not None:

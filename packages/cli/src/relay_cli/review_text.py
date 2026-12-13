@@ -54,6 +54,9 @@ def _task(task: dict[str, Any]) -> list[str]:
     if task["chosen_by"]:
         route += f", chosen by {task['chosen_by']}"
     lines = [f"task {task['id']}  {task['kind']}"]
+    if task["refactor"]:
+        guards = task["guards"]
+        lines += _field("refactor", f"behavior held by {guards} guard{'' if guards == 1 else 's'}")
     if task["unproven"]:
         lines += _field("unproven", task["strength_reason"])
     elif task["strength"]:
