@@ -26,6 +26,7 @@ SECTIONS = [
     "PULL REQUEST",
     "WHAT AND WHERE",
     "PROOF",
+    "REQUIREMENTS",
     "TASKS",
     "MONEY",
     "PUBLICATION",

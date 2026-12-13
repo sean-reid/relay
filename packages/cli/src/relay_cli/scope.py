@@ -1,18 +1,16 @@
 """Write `attachments/scoping.json` from a proof document and the handoff it describes."""
 
-import contextlib
 import hashlib
 import json
 import os
 import stat
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import cast, get_args
 
 from relay_cli.options import prepare_command
 from relay_domain.acceptance import AcceptanceManifest
-from relay_domain.bundle import ATTACHMENTS_DIR, INDEX_FILE, RUN_FILE, BundleFile, BundleIndex
+from relay_domain.bundle import INDEX_FILE, RUN_FILE, BundleFile, BundleIndex
 from relay_domain.hashing import manifest_hash
 from relay_domain.loading import explain, load_json, load_yaml
 from relay_domain.manifest import RunManifest, Task
@@ -33,6 +31,7 @@ from relay_domain.proof import (
     coverage,
     held_out_digests,
 )
+from relay_store.attachment import write_attachment
 
 PROOF_MAX_BYTES = 4 << 20
 CHOICES = get_args(ChosenBy)
@@ -168,24 +167,6 @@ def _task(task: Task, proof: ProofDocument, chosen: ChosenBy) -> ScopedTask:
             for check in proved.checks
         ),
     )
-
-
-def write_attachment(directory: Path, relative: str, data: bytes) -> Path:
-    """`data` as the file `relative` in the bundle's attachments, replaced whole or not at all."""
-    folder = directory / ATTACHMENTS_DIR
-    target = directory / relative
-    if folder.is_symlink() or target.is_symlink():
-        raise OSError(f"{ATTACHMENTS_DIR} and {relative} must not be symlinks")
-    folder.mkdir(exist_ok=True)
-    handle, name = tempfile.mkstemp(prefix=".attachment-", dir=directory)
-    try:
-        with os.fdopen(handle, "wb") as out:
-            out.write(data)
-        os.replace(name, target)
-    finally:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(name)
-    return target
 
 
 def _dumped(record: ScopingRecord) -> str:

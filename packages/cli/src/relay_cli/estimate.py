@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from relay_cli.options import prepare_command
-from relay_cli.scope import read_handoff, write_attachment
+from relay_cli.scope import read_handoff
 from relay_domain.estimate import (
     ESTIMATE_FILE,
     ESTIMATE_MAX_BYTES,
@@ -20,6 +20,7 @@ from relay_domain.estimate import (
 )
 from relay_domain.hashing import manifest_hash
 from relay_domain.manifest import RunManifest, TaskKind
+from relay_store.attachment import write_attachment
 
 
 @dataclass

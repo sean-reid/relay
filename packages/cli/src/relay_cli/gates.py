@@ -19,6 +19,7 @@ from relay_domain.proof import (
     Strength,
     scoping_problems,
 )
+from relay_domain.vetting import VETTING_FILE, VettingRecord, vetting_problems
 
 APPROVE_FLAG = "--approve-ceiling"
 UNPROVEN_FLAG = "--allow-unproven"
@@ -54,6 +55,25 @@ def read_scoping(
         except ValueError as error:
             faults = [f"{SCOPING_FILE}: {explain(error)}"]
     return None, {"state": "other_handoff", "reasons": [shown(item) for item in faults]}
+
+
+def read_vetting(
+    kept: dict[str, bytes], manifest: RunManifest, acceptance_sha256: str, listed: bool = False
+) -> tuple[VettingRecord | None, dict[str, Any]]:
+    """The vetting record when it describes this handoff, and how the screen reports it."""
+    data = kept.get(VETTING_FILE)
+    if data is None and listed:
+        return None, {"state": "stale", "reasons": [f"{VETTING_FILE} is too large to read"]}
+    if data is None:
+        return None, {"state": "absent", "reasons": []}
+    faults = vetting_problems(data, manifest, acceptance_sha256)
+    if not faults:
+        try:
+            record = VettingRecord.model_validate(load_json(data.decode("utf-8")))
+            return record, {"state": "current", "reasons": []}
+        except ValueError as error:
+            faults = [f"{VETTING_FILE}: {explain(error)}"]
+    return None, {"state": "stale", "reasons": [shown(item) for item in faults]}
 
 
 def read_estimate(

@@ -8,7 +8,7 @@ Left out on purpose: the model budget and route policy (they change what a task 
 it must deliver), the task id (identity is matched by the caller), the task environment (the worker
 image does not decide acceptance), change_type (it names the commit, not the result), refactor (it
 changes how prove grades the task, not what is accepted), and a check's feedback fields,
-regression_guard and expected_failure (they shape what a worker is told and how a check is
+regression_guard, expected_failure and covers (they shape what a worker is told and how a check is
 scoped, not what it accepts).
 
 Fields left at their default are not hashed, so adding a field with a default changes nothing.
@@ -48,7 +48,13 @@ CHECK_FIELDS = (
     "normalize",
     "known_diffs",
 )
-NOT_DECIDING = ("feedback_pattern", "feedback_shows_output", "regression_guard", "expected_failure")
+NOT_DECIDING = (
+    "feedback_pattern",
+    "feedback_shows_output",
+    "regression_guard",
+    "expected_failure",
+    "covers",
+)
 UNORDERED_CHECK_FIELDS = ("allowed_axioms", "protected_paths", "required_outputs")
 TASK_FIELDS = (
     "kind",
