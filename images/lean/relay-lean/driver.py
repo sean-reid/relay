@@ -26,8 +26,9 @@ the container after that is the candidate's doing.
 
 Exit codes: 0 done, 3 the trusted side is not usable, 4 the time budget ran out, 5 the export
 could not be made, 6 the export reached the size limit, 7 the proof checker was killed, 8 the
-compiler was killed by SIGKILL while the container's out-of-memory kill count rose, which is the
-memory limit's doing, 20 the proof does not compile. Any other code is a fault of the image.
+compiler or the exporter was killed by SIGKILL while the container's out-of-memory kill count
+rose, which is the memory limit's doing, 20 the proof does not compile. Any other code is a fault
+of the image.
 """
 
 import json
@@ -104,8 +105,8 @@ class CheckerKilledError(Exception):
 
 
 class CompileKilledError(Exception):
-    """The compiler was killed by SIGKILL while the container's out-of-memory kill count rose,
-    which is the memory limit's doing and no verdict on the proof."""
+    """Lean or the exporter was killed by SIGKILL while the container's out-of-memory kill count
+    rose, which is the memory limit's doing and no verdict on the proof."""
 
 
 class Budget:
@@ -183,6 +184,7 @@ def _run(
     **options: Any,
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ, LEAN_PATH_EXTRA=extra) if extra else dict(os.environ)
+    before = _oom_kills()
     process = subprocess.Popen(
         argv,
         env=env,
@@ -202,6 +204,10 @@ def _run(
         os.killpg(process.pid, signal.SIGKILL)
         process.wait()
         raise
+    if process.returncode == -signal.SIGKILL and before is not None:
+        after = _oom_kills()
+        if after is not None and after > before:
+            raise CompileKilledError
     return subprocess.CompletedProcess(argv, process.returncode, out, err)
 
 
@@ -211,13 +217,7 @@ def _compile(root: Path, module: str, budget: Budget | None = None, quiet: bool 
     path = module.replace(".", "/")
     argv = [LEAN, *FLAGS, "-R", str(root), "-o", f"{path}.olean", f"{path}.lean"]
     sink = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL} if quiet else {}
-    before = _oom_kills()
-    status = _run(argv, str(root), budget, cwd=root, **sink).returncode
-    if status == -signal.SIGKILL and before is not None:
-        after = _oom_kills()
-        if after is not None and after > before:
-            raise CompileKilledError
-    return status == 0
+    return _run(argv, str(root), budget, cwd=root, **sink).returncode == 0
 
 
 def _library_roots() -> set[str]:
@@ -464,6 +464,8 @@ def build() -> int:
             )
             size = (OUT / "proof.export").stat().st_size
             clock.note("export-candidate", size)
+        except CompileKilledError:
+            return EXIT_COMPILE_KILLED
         except OSError:
             return EXIT_EXPORT_FAILED
         if size >= MAX_FILE_BYTES:
@@ -558,6 +560,8 @@ def _judge(
     except exportmodel.TooLargeError as error:
         _verdict([f"export={TOO_LARGE[error.what]}", *notes])
         return 0
+    except CompileKilledError:
+        raise
     except (exportmodel.TrustedSideError, OSError, MemoryError):
         return EXIT_TRUSTED_UNUSABLE
     except Exception:
@@ -622,6 +626,8 @@ def verify(seconds: int, allowed: list[str]) -> int:
             return _judge(root, names, allowed, budget, notes)
         except BudgetSpentError:
             return EXIT_BUDGET_SPENT
+        except CompileKilledError:
+            return EXIT_COMPILE_KILLED
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
 
