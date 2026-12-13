@@ -255,7 +255,7 @@ def test_a_slow_server_hits_the_timeout_and_is_retryable(pushover: Server) -> No
     started = time.monotonic()
     with pytest.raises(ChannelError) as raised:
         channel(pushover, timeout=0.3).send(failed_run())
-    assert time.monotonic() - started < 3.0
+    assert time.monotonic() - started < 2.0
     assert (raised.value.permanent, raised.value.retry_after) == (False, None)
     assert "time" in str(raised.value)
 
