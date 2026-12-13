@@ -68,6 +68,18 @@
       "title": "Blocker",
       "type": "string"
     },
+    "bundle": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Bundle"
+    },
     "infrastructure_retries": {
       "default": 0,
       "minimum": 0,

@@ -61,9 +61,18 @@ class TaskRecord(Contract):
     infrastructure_retries: int = Field(default=0, ge=0)
     lease: Lease | None = None
     accepted_commit: CommitId | None = None
+    bundle: RelativePath | None = None
     blocker: str = ""
     rung: int = Field(default=0, ge=0)
     updated_at: UtcDatetime
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_bundle(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A record with no kept bundle serializes as before the field existed."""
+        data: dict[str, Any] = handler(self)
+        if data.get("bundle") is None:
+            data.pop("bundle", None)
+        return data
 
 
 class AttemptRecord(Contract):
