@@ -7,10 +7,12 @@ from relay_controller.prove_classify import Kind, clipped
 from relay_controller.prove_expected import Expectation
 from relay_domain.proof import (
     PROOF_CAUTION_VERSION,
+    PROOF_FAKES_VERSION,
     PROOF_SCHEMA_VERSION,
     ProofCheck,
     ProofDocument,
     ProofTask,
+    Rejects,
     Runner,
     Strength,
     cautioned,
@@ -48,6 +50,8 @@ class CheckLine:
     expectation: Expectation | None = None
     evidence: str | None = None
     note: str | None = None
+    rejects: Rejects | None = None
+    skipped: str | None = None
 
 
 @dataclass(frozen=True)
@@ -79,10 +83,16 @@ def _caution(line: CheckLine) -> str | None:
 
 
 def document(report: Report) -> ProofDocument:
-    """The proof document: schema 3.1 only when a check that does not fail carries a caution."""
+    """The proof document: schema 3.1 when a check that does not fail carries a caution, and 3.2
+    when a check was tried against trivial wrong implementations."""
     newer = any(cautioned(line.classification.value, _caution(line)) for line in report.lines)
+    fakes = any(line.rejects is not None for line in report.lines)
     return ProofDocument(
-        schema_version=PROOF_CAUTION_VERSION if newer else PROOF_SCHEMA_VERSION,
+        schema_version=PROOF_FAKES_VERSION
+        if fakes
+        else PROOF_CAUTION_VERSION
+        if newer
+        else PROOF_SCHEMA_VERSION,
         commit=report.commit,
         acceptance_sha256=report.acceptance_sha256,
         manifest_sha256=report.manifest_sha256,
@@ -108,6 +118,7 @@ def document(report: Report) -> ProofDocument:
                         caution=_caution(line),
                         advice=line.advice,
                         structure=line.structure,
+                        rejects=line.rejects,
                     )
                     for line in report.lines
                     if line.task == task
@@ -126,11 +137,16 @@ def as_json(report: Report) -> str:
         for check in task["checks"]:
             if check["structure"] is None:
                 del check["structure"]
+            if check["rejects"] is None:
+                del check["rejects"]
     return json.dumps(data, indent=2)
 
 
 def _reason(line: CheckLine) -> str:
-    return line.reason if line.advice is None else f"{line.reason}; next: {line.advice}"
+    text = line.reason if line.advice is None else f"{line.reason}; next: {line.advice}"
+    if line.rejects is None:
+        return text
+    return f"{text}; rejects {line.rejects.rejected}/{line.rejects.total}"
 
 
 def as_table(report: Report) -> str:
@@ -157,6 +173,7 @@ def as_table(report: Report) -> str:
     notes = [f"* {line.check}: {line.caution}" for line in report.lines if line.caution]
     notes += [f"* {line.check}: {line.note}" for line in report.lines if line.note]
     notes += [f"* {note}" for note in evidence_notes(report)]
+    notes += [f"* {note}" for note in fakes_notes(report)]
     weak = [
         f"! task {task} is weak: {found.reason}"
         for task, found in report.tasks.items()
@@ -176,6 +193,17 @@ def as_table(report: Report) -> str:
             _verdict(report),
         ]
     )
+
+
+def fakes_notes(report: Report) -> list[str]:
+    """The tasks whose checks were not tried against trivial wrong implementations, and why.
+    Like the expectation notes they are advice for the owner and are not in the JSON document."""
+    return [
+        f"{task}: {why}"
+        for task, why in dict.fromkeys(
+            (line.task, line.skipped) for line in report.lines if line.skipped is not None
+        )
+    ]
 
 
 def evidence_notes(report: Report) -> list[str]:

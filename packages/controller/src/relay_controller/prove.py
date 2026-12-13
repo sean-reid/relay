@@ -22,6 +22,7 @@ from relay_controller.prove_classify import (
 )
 from relay_controller.prove_expected import Listing, expectations
 from relay_controller.prove_exposure import exposure
+from relay_controller.prove_fakes import Skipped, tried
 from relay_controller.prove_handoff import Handoff
 from relay_controller.prove_report import CheckLine, Report, TaskLine
 from relay_controller.prove_runner import command_environments
@@ -155,6 +156,44 @@ def _output(records: Sequence[CheckRecord], logs: Path) -> dict[str, bytes]:
     }
 
 
+def _with_fakes(
+    task: Task,
+    handoff: Handoff,
+    workspace: Workspace,
+    runner: CheckRunner,
+    logs: Path,
+    lines: list[CheckLine],
+    tracked: Collection[str],
+) -> list[CheckLine]:
+    """`lines`, each check that fails now with how it did against trivial wrong implementations
+    of the task's writable files, or with why they were not tried."""
+    definitions = [handoff.acceptance.check(line.check) for line in lines]
+    failing = [
+        item
+        for item, line in zip(definitions, lines, strict=True)
+        if line.classification is Kind.FAILS
+        and not item.regression_guard
+        and item.adapter is CheckAdapter.COMMAND
+    ]
+    found = tried(
+        workspace,
+        handoff.commit,
+        task,
+        failing,
+        definitions,
+        sorted(tracked),
+        handoff.held_out,
+        runner,
+        logs,
+    )
+    if isinstance(found, Skipped):
+        return [
+            replace(line, skipped=found.reason) if line.check in {i.id for i in failing} else line
+            for line in lines
+        ]
+    return [replace(line, rejects=found.get(line.check)) for line in lines]
+
+
 def _prove_task(
     task: Task, handoff: Handoff, workspace: Workspace, runner: CheckRunner, logs: Path
 ) -> list[CheckLine]:
@@ -222,6 +261,7 @@ def _facts(
         exposed=found.exposed,
         unknown=found.unknown,
         caution=line.caution is not None,
+        accepted=line.rejects.accepted[0] if line.rejects and line.rejects.accepted else None,
     )
 
 
@@ -253,24 +293,32 @@ def prove(
     scratch: Path,
     runner: CheckRunner = LOCAL,
     dependencies: Prepare | None = None,
+    fakes: bool = False,
 ) -> Report:
     """Run each check of each task on the pinned commit. Everything is built under `scratch`.
 
     With `dependencies`, the lock the pinned commit holds is installed first, as a worker does
-    before a run; a lock that cannot be used raises DependencyError."""
+    before a run; a lock that cannot be used raises DependencyError. With `fakes`, each check that
+    fails now is rerun against trivial wrong implementations of its task's writable files."""
     workspace = Workspace(scratch / "work", datetime.now(UTC))
     workspace.import_bundle(handoff.bundle, handoff.commit)
     if dependencies is None:
-        return _prove(handoff, scratch, runner, workspace)
+        return _prove(handoff, scratch, runner, workspace, fakes)
     names = command_environments(handoff)
     with dependencies(CommitSource(workspace, handoff.commit), names) as installed:
         bound = getattr(runner, "bound", None)
         return _prove(
-            handoff, scratch, bound(installed) if installed and bound else runner, workspace
+            handoff,
+            scratch,
+            bound(installed) if installed and bound else runner,
+            workspace,
+            fakes,
         )
 
 
-def _prove(handoff: Handoff, scratch: Path, runner: CheckRunner, workspace: Workspace) -> Report:
+def _prove(
+    handoff: Handoff, scratch: Path, runner: CheckRunner, workspace: Workspace, fakes: bool
+) -> Report:
     logs = scratch / "logs"
     report = Report(
         handoff.commit,
@@ -281,9 +329,10 @@ def _prove(handoff: Handoff, scratch: Path, runner: CheckRunner, workspace: Work
     )
     tracked = frozenset(workspace.paths(handoff.commit))
     for task in handoff.manifest.tasks:
-        lines, found = _judged(
-            task, handoff, _prove_task(task, handoff, workspace, runner, logs), tracked
-        )
+        proved = _prove_task(task, handoff, workspace, runner, logs)
+        if fakes:
+            proved = _with_fakes(task, handoff, workspace, runner, logs, proved, tracked)
+        lines, found = _judged(task, handoff, proved, tracked)
         report.lines.extend(lines)
         report.tasks[task.id] = found
     return report

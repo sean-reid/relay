@@ -25,6 +25,7 @@ class Facts:
     exposed: str | None = None
     unknown: str | None = None
     caution: bool = False
+    accepted: str | None = None
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,9 @@ class Judgement:
     ok: bool
     why: str
     advice: str | None = None
+
+
+REJECT_FAKES = "make it assert on the behavior the task adds, so a trivial implementation fails it"
 
 
 def _passes(facts: Facts, task_fails: bool) -> Judgement:
@@ -58,6 +62,13 @@ def _fails(facts: Facts) -> Judgement:
             "marked a regression guard but fails now, so it guards nothing",
             advice="drop regression_guard, or fix the check so it passes now",
         )
+    if facts.accepted is not None:
+        return Judgement(
+            Strength.WEAK,
+            True,
+            f"it passes with {facts.accepted} laid over the code",
+            advice=REJECT_FAKES,
+        )
     if facts.caution:
         return Judgement(
             Strength.WEAK, True, "it fails with an exit status other than 1, so read its output"
@@ -77,27 +88,41 @@ def _fails(facts: Facts) -> Judgement:
     return Judgement(Strength.WEAK, True, "no file it runs or reads in the tree is protected")
 
 
-def judge_check(facts: Facts, task_fails: bool) -> Judgement:
-    """The strength of one check and whether it counts toward a proven handoff."""
+def judge_check(facts: Facts, task_fails: bool, sole: bool = False) -> Judgement:
+    """The strength of one check and whether it counts toward a proven handoff. `sole` says it
+    is the only check of its task that fails now."""
     if facts.kind is Kind.NOT_EXECUTED:
         return Judgement(Strength.UNPROVEN, facts.structure_ok, "a Lean check, structure only")
     if facts.kind is Kind.WRONG_REASON:
         return Judgement(Strength.UNPROVEN, False, "it did not fail as a check")
     if facts.kind is Kind.PASSES:
         return _passes(facts, task_fails)
-    return _fails(facts)
+    found = _fails(facts)
+    if sole and facts.accepted is not None:
+        return Judgement(
+            Strength.UNPROVEN,
+            False,
+            f"the task's only check that fails now passes with {facts.accepted} laid over the code",
+            advice=REJECT_FAKES,
+        )
+    return found
 
 
 def judge_task(checks: Sequence[tuple[str, Facts]]) -> tuple[list[Judgement], Strength, str]:
     """A judgement for each (id, facts) of one task, and the task's weakest proving strength."""
     task_fails = any(f.kind is Kind.FAILS and not f.guard for _, f in checks)
-    judged = [judge_check(facts, task_fails) for _, facts in checks]
+    failing = [f for _, f in checks if f.kind is Kind.FAILS and not f.guard]
+    sole = len(failing) == 1
+    judged = [judge_check(facts, task_fails, sole and facts in failing) for _, facts in checks]
     proving = [
         (name, item)
         for (name, _), item in zip(checks, judged, strict=True)
         if item.strength in PROVING
     ]
     if not proving:
+        for (name, facts), item in zip(checks, judged, strict=True):
+            if facts.accepted is not None and not item.ok:
+                return judged, Strength.UNPROVEN, clipped(f"{name}: {item.why}")
         return judged, Strength.UNPROVEN, "no check of the task is proven to fail now"
     name, weakest = min(proving, key=lambda pair: PROVING[pair[1].strength])
     return judged, weakest.strength, clipped(f"{name}: {weakest.why}")
