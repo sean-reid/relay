@@ -89,6 +89,27 @@ test("a task the carry record reopened gives its reason, and an untried carry sa
   await page.emulateMedia({ colorScheme: "light" });
 });
 
+test("a run whose carry record cannot be read says so and still shows its tasks @layout", async ({
+  page,
+}, info) => {
+  await signIn(page, `/runs/${ids.damaged}`);
+  await expect(page.locator('[data-key="carry-damaged"]')).toContainText(
+    "carry record could not be read",
+  );
+  await expect(task(page, "api")).toBeVisible();
+  await expect(task(page, "api")).toContainText("Carried from run");
+  await expect(task(page, "api")).not.toContainText("was spent there");
+  await expectNoSidewaysScroll(page);
+  await shot(page, info, "carry-damaged", true);
+  await expectAccessible(page);
+
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(page.locator('[data-key="carry-damaged"]')).toBeVisible();
+  await shot(page, info, "carry-damaged-dark", true);
+  await expectAccessible(page);
+  await page.emulateMedia({ colorScheme: "light" });
+});
+
 test("a task that split shows its plan with the sub-tasks nested and the join marked @layout", async ({
   page,
 }, info) => {

@@ -34,6 +34,7 @@ function detail(state: "running" | "publishing", updated = "2026-11-27T09:10:00Z
     questions: [],
     escalation: null,
     carry: null,
+    carry_damaged: false,
     damaged: [],
   };
 }

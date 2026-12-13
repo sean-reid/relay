@@ -52,7 +52,13 @@ describe("a run's carry record", () => {
   });
 
   it("is null when the API sends none", () => {
-    expect(runDetail(detail({})).carry).toBeNull();
+    const found = runDetail(detail({}));
+    expect(found.carry).toBeNull();
+    expect(found.carry_damaged).toBe(false);
+  });
+
+  it("reads the flag for a record the API could not read", () => {
+    expect(runDetail(detail({ carry_damaged: true })).carry_damaged).toBe(true);
   });
 
   it("is dropped, with a warning, when it is in a shape this page does not know", () => {

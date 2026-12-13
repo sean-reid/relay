@@ -12,9 +12,12 @@ from slice_support import GOOD, PLANNED, SLICE, SPLIT, Metered, metered
 from relay_controller.scripted import Script
 from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace
+from relay_domain.carry import CARRY_FILE
 from relay_domain.results import TaskResult
 from relay_domain.states import RunState, TaskState
 from relay_store.evidence import EvidenceStore
+from relay_store.local import FILES_DIR
+from relay_store.s3_uploads import cache_path, inputs_prefix
 
 MINUTE = timedelta(minutes=1)
 WITHOUT_GUIDE = Script(tasks={name: steps for name, steps in GOOD.tasks.items() if name != "guide"})
@@ -41,9 +44,18 @@ def interrupted(evidence: EvidenceStore, seen: list[str]) -> Callable[[Workspace
     return lambda workspace: Stopping(evidence, PLANNED, workspace)
 
 
+def _damage_carry_record(seeder: Seeder, run_id: str) -> None:
+    """Replace the stored carry record with bytes its index does not describe."""
+    revision = seeder.backend.records.run(run_id).input_revision
+    inputs = seeder.backend.inputs
+    key = f"{inputs_prefix(revision)}{FILES_DIR}/{CARRY_FILE}"
+    inputs.client.put_object(Bucket=inputs.bucket, Key=key, Body=b"{broken")
+    cache_path(inputs.cache, revision, CARRY_FILE).unlink(missing_ok=True)
+
+
 def seed(seeder: Seeder) -> dict[str, str]:
     """Three runs: two tasks carried and the third run on its own; one whose changed check
-    reopened two tasks, carried without a merge test; and a task that split, joined, beside one
+    reopened two tasks, carried without a merge test; one whose carry record is damaged; and a task that split, joined, beside one
     left splitting with its first sub-task accepted."""
     now = datetime.now(UTC)
     evidence = seeder.backend.evidence
@@ -69,6 +81,14 @@ def seed(seeder: Seeder) -> dict[str, str]:
         merge_untried=True,
         worker=metered(evidence, GOOD),
     )
+    damaged = seeder.carried(
+        "carry-damaged",
+        now - 28 * MINUTE,
+        GOOD,
+        carry_from=whole.run_id,
+        worker=metered(evidence, GOOD),
+    )
+    _damage_carry_record(seeder, damaged.run_id)
     split = seeder.carried(
         "split-slice",
         now - 25 * MINUTE,
@@ -86,7 +106,7 @@ def seed(seeder: Seeder) -> dict[str, str]:
             worker=interrupted(evidence, midway),
         )
     (splitting,) = midway
-    for run in (earlier, carrying, whole, reopening, split):
+    for run in (earlier, carrying, whole, reopening, damaged, split):
         seeder.summarise(run.run_id)
     seeder.summarise(splitting)
 
@@ -103,6 +123,7 @@ def seed(seeder: Seeder) -> dict[str, str]:
     return {
         "carrying": carrying.run_id,
         "reopening": reopening.run_id,
+        "damaged": damaged.run_id,
         "split": split.run_id,
         "splitting": splitting,
     }

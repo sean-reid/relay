@@ -27,7 +27,7 @@ function task(id: string, state: string, record: Record<string, unknown> = {}): 
   };
 }
 
-function detail(tasks: RunTask[], carry: RunDetail["carry"]): RunDetail {
+function detail(tasks: RunTask[], carry: RunDetail["carry"], damaged = false): RunDetail {
   return {
     run: {
       run_id: ID,
@@ -51,6 +51,7 @@ function detail(tasks: RunTask[], carry: RunDetail["carry"]): RunDetail {
     questions: [],
     escalation: null,
     carry,
+    carry_damaged: damaged,
     damaged: [],
   };
 }
@@ -103,6 +104,11 @@ describe("a run that carries tasks", () => {
     expect(text).toContain("reopened");
     expect(text).toContain("Reopened: check guide-covers-api changed");
     expect(text).toContain("They are tried when it starts");
+  });
+
+  it("says so in a banner when the carry record could not be read", async () => {
+    const screen = await shown(detail([task("api", "accepted")], null, true));
+    expect(screen.textContent).toContain("carry record could not be read");
   });
 
   it("says nothing of carrying for a run without the block", async () => {

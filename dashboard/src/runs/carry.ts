@@ -52,3 +52,6 @@ export function planText(task: RunTask, count: number): string | null {
   if (task.plan === undefined) return null;
   return `Split into ${count} ${count === 1 ? "task" : "tasks"}: ${task.plan.summary}`;
 }
+
+export const DAMAGED_LINE =
+  "This run's carry record could not be read, so old spend and reopened tasks are not shown.";

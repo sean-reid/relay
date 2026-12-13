@@ -188,6 +188,8 @@ export interface RunDetail {
   escalation: RunEscalation | null;
   /** Null when the run carries nothing or the block was not understood. */
   carry: RunCarry | null;
+  /** True when the run has a carry record the API could not read. */
+  carry_damaged: boolean;
   publish_request: PublishRequest | null;
   control: RunControl | null;
   control_damaged: boolean;

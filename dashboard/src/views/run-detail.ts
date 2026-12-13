@@ -12,7 +12,7 @@ import {
   runMoved,
   type PublishView,
 } from "../publish/state.ts";
-import { taskRows, UNTRIED_LINE, type TaskRow } from "../runs/carry.ts";
+import { DAMAGED_LINE, taskRows, UNTRIED_LINE, type TaskRow } from "../runs/carry.ts";
 import { poolText } from "../runs/escalation.ts";
 import { pillFor } from "../runs/group.ts";
 import { pageHeader, pill } from "./chrome.ts";
@@ -285,6 +285,8 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       publishError !== null && keyed(errorNotice(publishError, { retry: retryPublish, signIn })),
       damagedLine(detail.damaged) !== null &&
         h("p", { class: "banner", "data-key": "damaged" }, damagedLine(detail.damaged)),
+      detail.carry_damaged &&
+        h("p", { class: "banner", "data-key": "carry-damaged" }, DAMAGED_LINE),
       h("h2", { class: "sec" }, "Tasks"),
       ...(detail.tasks.length > 0
         ? taskRows(detail.tasks).map((row) => taskRow(detail as RunDetail, row, now))

@@ -152,6 +152,7 @@ export function runDetail(value: unknown): RunDetail {
     pull_request: pr,
     escalation: lenientRunEscalation(body["escalation"]),
     carry: lenientCarry(body["carry"]),
+    carry_damaged: body["carry_damaged"] === true,
     publish_request: lenientRequest(request),
     ...heldControl(body["control"] ?? null, body["control_damaged"]),
     questions: lenientQuestions(body["questions"]),
