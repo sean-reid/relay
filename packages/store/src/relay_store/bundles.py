@@ -7,6 +7,7 @@ The file store keeps `runs/<run id>/bundles/<task id>.bundle` and
 evidence bucket, where a lifecycle rule on the `bundles/` prefix expires them.
 """
 
+import io
 import os
 import re
 import shutil
@@ -18,9 +19,11 @@ from boto3.exceptions import S3UploadFailedError
 from boto3.s3.transfer import TransferConfig
 from botocore.exceptions import ClientError
 
+from relay_domain.identifiers import SLUG_PATTERN
 from relay_domain.tasks import KeptBundle
 from relay_store.errors import StoreError
 from relay_store.evidence import ATTEMPT_ID, TASK_ID, check_ids
+from relay_store.fsio import replace as replace_file
 from relay_store.fsio import sync
 from relay_store.s3_errors import ObjectMissingError
 from relay_store.s3_objects import S3Objects
@@ -33,9 +36,13 @@ if TYPE_CHECKING:
 
 BUNDLES_DIRECTORY = "bundles"
 SUFFIX = ".bundle"
+LOG_SUFFIX = ".log"
+MAX_ATTEMPT_BUNDLE_BYTES = 4 << 20
+MAX_LOG_BYTES = 1 << 20
 _TRANSFER = TransferConfig(multipart_threshold=PART, multipart_chunksize=PART)
 _DEADLINE_SECONDS = 120.0
 ATTEMPTS_DIRECTORY = "attempts"
+SLUG = re.compile(SLUG_PATTERN)
 _NAME = re.compile(
     f"{BUNDLES_DIRECTORY}/((?P<task>{TASK_ID.pattern})"
     f"|{ATTEMPTS_DIRECTORY}/(?P<attempt>{ATTEMPT_ID.pattern})){re.escape(SUFFIX)}"
@@ -71,6 +78,26 @@ class Bundles(Protocol):
         """Write the bundle `kept` names to `target`. False when none is stored; a StoreError
         when the stored bytes are not the size and SHA-256 recorded."""
 
+    def keep_log(self, run_id: str, attempt_id: str, check_id: str, data: bytes) -> None:
+        """Store the log of a check of the attempt, replacing an earlier one. At most
+        MAX_LOG_BYTES."""
+
+    def fetch_log(self, run_id: str, attempt_id: str, check_id: str) -> bytes | None:
+        """The stored log of a check of the attempt, or None when there is none."""
+
+
+def log_name(attempt_id: str, check_id: str) -> str:
+    """Where a check's log sits within its run."""
+    return f"{BUNDLES_DIRECTORY}/{ATTEMPTS_DIRECTORY}/{attempt_id}/{check_id}{LOG_SUFFIX}"
+
+
+def _check_log(run_id: str, attempt_id: str, check_id: str, data: bytes | None = None) -> None:
+    check_ids(run_id, attempt_id=attempt_id)
+    if not SLUG.fullmatch(check_id):
+        raise StoreError(f"{check_id[:80]!r} is not a check id")
+    if data is not None and len(data) > MAX_LOG_BYTES:
+        raise StoreError(f"a log is {len(data)} bytes; the limit is {MAX_LOG_BYTES}")
+
 
 def _check_name(run_id: str, kept: KeptBundle) -> None:
     found = _NAME.fullmatch(kept.name)
@@ -105,6 +132,19 @@ class FileBundles:
             return False
         _copy(stored, target, kept)
         return True
+
+    def keep_log(self, run_id: str, attempt_id: str, check_id: str, data: bytes) -> None:
+        _check_log(run_id, attempt_id, check_id, data)
+        target = self.scratch.run_directory(run_id) / log_name(attempt_id, check_id)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        replace_file(target, data)
+
+    def fetch_log(self, run_id: str, attempt_id: str, check_id: str) -> bytes | None:
+        _check_log(run_id, attempt_id, check_id)
+        stored = self.scratch.run_directory(run_id) / log_name(attempt_id, check_id)
+        if not stored.is_file() or stored.is_symlink():
+            return None
+        return stored.read_bytes()[:MAX_LOG_BYTES]
 
 
 def _copy(source: Path, target: Path, expect: KeptBundle | None = None) -> None:
@@ -185,6 +225,21 @@ class S3Bundles:
             return True
         finally:
             Path(draft).unlink(missing_ok=True)
+
+    def keep_log(self, run_id: str, attempt_id: str, check_id: str, data: bytes) -> None:
+        _check_log(run_id, attempt_id, check_id, data)
+        with self._objects.bounded():
+            self._objects.put(_key(run_id, log_name(attempt_id, check_id)), data)
+
+    def fetch_log(self, run_id: str, attempt_id: str, check_id: str) -> bytes | None:
+        _check_log(run_id, attempt_id, check_id)
+        sink = io.BytesIO()
+        with self._objects.bounded():
+            try:
+                self._objects.measure(_key(run_id, log_name(attempt_id, check_id)), sink)
+            except ObjectMissingError:
+                return None
+        return sink.getvalue()[:MAX_LOG_BYTES]
 
 
 def _key(run_id: str, name: str) -> str:
