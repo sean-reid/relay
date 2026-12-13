@@ -25,6 +25,14 @@ class UnknownRunError(StoreError):
     pass
 
 
+class UnknownAttemptError(StoreError):
+    """The run has no such task, or the task has no such attempt."""
+
+
+class NoBundleError(StoreError):
+    """No bundle of the attempt's commit was kept, or the one kept is gone."""
+
+
 class InvalidCursorError(StoreError):
     pass
 
