@@ -1,12 +1,10 @@
 """Run every check of a prepared handoff on its pinned commit and say how each one fails."""
 
-import time
 from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from relay_controller.check_result import Executed
 from relay_controller.checks import LOCAL, CheckRunner, is_regular
 from relay_controller.deps_source import CommitSource
 from relay_controller.deps_types import Prepare
@@ -24,35 +22,16 @@ from relay_controller.prove_expected import Listing, expectations
 from relay_controller.prove_exposure import exposure
 from relay_controller.prove_fakes import Skipped, tried
 from relay_controller.prove_handoff import Handoff
+from relay_controller.prove_recording import Recording
 from relay_controller.prove_report import CheckLine, Report, TaskLine
 from relay_controller.prove_runner import command_environments
 from relay_controller.prove_strength import Facts, judge_task
 from relay_controller.verify import checked
 from relay_controller.workspace import Workspace
-from relay_domain.acceptance import LEAN_ADAPTERS, CheckAdapter, CheckDefinition, CheckOutcome
+from relay_domain.acceptance import LEAN_ADAPTERS, CheckAdapter, CheckDefinition
 from relay_domain.lean_imports import LIBRARY_ROOTS, HeaderError, header_imports
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
-
-
-class Recording:
-    """Hands each check to `runner` and keeps what it reported and how long it took."""
-
-    def __init__(self, runner: CheckRunner) -> None:
-        self._runner = runner
-        self.seen: dict[str, tuple[Executed, float]] = {}
-        self.notes: dict[str, str] = {}
-
-    def found_incomplete(self, check_id: str, note: str) -> None:
-        self.notes.setdefault(check_id, note)
-
-    def execute(
-        self, definition: CheckDefinition, tree: Path, log: Path
-    ) -> Executed | tuple[CheckOutcome, int | None, str]:
-        started = time.monotonic()
-        result = self._runner.execute(definition, tree, log)
-        self.seen.setdefault(definition.id, (Executed(*result), time.monotonic() - started))
-        return result
 
 
 def _read(tree: Path, relative: str) -> str | None:
@@ -261,7 +240,7 @@ def _facts(
         exposed=found.exposed,
         unknown=found.unknown,
         caution=line.caution is not None,
-        accepted=line.rejects.accepted[0] if line.rejects and line.rejects.accepted else None,
+        accepted=line.rejects.accepted if line.rejects else (),
     )
 
 

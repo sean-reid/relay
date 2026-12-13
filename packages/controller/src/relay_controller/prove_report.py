@@ -146,7 +146,7 @@ def _reason(line: CheckLine) -> str:
     text = line.reason if line.advice is None else f"{line.reason}; next: {line.advice}"
     if line.rejects is None:
         return text
-    return f"{text}; rejects {line.rejects.rejected}/{line.rejects.total}"
+    return f"{text}; {line.rejects.summary}"
 
 
 def as_table(report: Report) -> str:

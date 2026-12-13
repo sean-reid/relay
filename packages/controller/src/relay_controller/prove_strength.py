@@ -25,7 +25,7 @@ class Facts:
     exposed: str | None = None
     unknown: str | None = None
     caution: bool = False
-    accepted: str | None = None
+    accepted: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -62,11 +62,11 @@ def _fails(facts: Facts) -> Judgement:
             "marked a regression guard but fails now, so it guards nothing",
             advice="drop regression_guard, or fix the check so it passes now",
         )
-    if facts.accepted is not None:
+    if facts.accepted:
         return Judgement(
             Strength.WEAK,
             True,
-            f"it passes with {facts.accepted} laid over the code",
+            f"it passes with {facts.accepted[0]} laid over the code",
             advice=REJECT_FAKES,
         )
     if facts.caution:
@@ -88,32 +88,42 @@ def _fails(facts: Facts) -> Judgement:
     return Judgement(Strength.WEAK, True, "no file it runs or reads in the tree is protected")
 
 
-def judge_check(facts: Facts, task_fails: bool, sole: bool = False) -> Judgement:
-    """The strength of one check and whether it counts toward a proven handoff. `sole` says it
-    is the only check of its task that fails now."""
+def judge_check(facts: Facts, task_fails: bool, common: str | None = None) -> Judgement:
+    """The strength of one check and whether it counts toward a proven handoff. `common` is a
+    fake that passes every check of its task that fails now."""
     if facts.kind is Kind.NOT_EXECUTED:
         return Judgement(Strength.UNPROVEN, facts.structure_ok, "a Lean check, structure only")
     if facts.kind is Kind.WRONG_REASON:
         return Judgement(Strength.UNPROVEN, False, "it did not fail as a check")
     if facts.kind is Kind.PASSES:
         return _passes(facts, task_fails)
-    found = _fails(facts)
-    if sole and facts.accepted is not None:
+    if common is not None and not facts.guard:
         return Judgement(
             Strength.UNPROVEN,
             False,
-            f"the task's only check that fails now passes with {facts.accepted} laid over the code",
+            f"{common} laid over the code passes every check of the task that fails now",
             advice=REJECT_FAKES,
         )
-    return found
+    return _fails(facts)
+
+
+def _common_fake(checks: Sequence[tuple[str, Facts]]) -> str | None:
+    """A fake that passes every check of the task that fails now, when each of them was tried
+    and the task has no Lean check, which is never tried."""
+    if any(f.kind is Kind.NOT_EXECUTED for _, f in checks):
+        return None
+    failing = [f for _, f in checks if f.kind is Kind.FAILS and not f.guard]
+    if not failing:
+        return None
+    shared = [fake for fake in failing[0].accepted if all(fake in f.accepted for f in failing)]
+    return shared[0] if shared else None
 
 
 def judge_task(checks: Sequence[tuple[str, Facts]]) -> tuple[list[Judgement], Strength, str]:
     """A judgement for each (id, facts) of one task, and the task's weakest proving strength."""
     task_fails = any(f.kind is Kind.FAILS and not f.guard for _, f in checks)
-    failing = [f for _, f in checks if f.kind is Kind.FAILS and not f.guard]
-    sole = len(failing) == 1
-    judged = [judge_check(facts, task_fails, sole and facts in failing) for _, facts in checks]
+    common = _common_fake(checks)
+    judged = [judge_check(facts, task_fails, common) for _, facts in checks]
     proving = [
         (name, item)
         for (name, _), item in zip(checks, judged, strict=True)
@@ -121,7 +131,7 @@ def judge_task(checks: Sequence[tuple[str, Facts]]) -> tuple[list[Judgement], St
     ]
     if not proving:
         for (name, facts), item in zip(checks, judged, strict=True):
-            if facts.accepted is not None and not item.ok:
+            if facts.accepted and not item.ok and item.strength is Strength.UNPROVEN:
                 return judged, Strength.UNPROVEN, clipped(f"{name}: {item.why}")
         return judged, Strength.UNPROVEN, "no check of the task is proven to fail now"
     name, weakest = min(proving, key=lambda pair: PROVING[pair[1].strength])

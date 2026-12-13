@@ -74,3 +74,38 @@ def test_a_task_with_nothing_proving_is_unproven() -> None:
     _, strength, reason = judge_task([("x", Facts(Kind.NOT_EXECUTED, structure_ok=True))])
     assert strength is Strength.UNPROVEN
     assert "no check" in reason
+
+
+def test_a_fake_that_passes_every_failing_check_leaves_the_task_unproven() -> None:
+    both = [
+        ("a", Facts(Kind.FAILS, accepted=("x", "y"))),
+        ("b", Facts(Kind.FAILS, accepted=("y",))),
+    ]
+    judged, strength, reason = judge_task(both)
+    assert [(j.strength, j.ok) for j in judged] == [(Strength.UNPROVEN, False)] * 2
+    assert strength is Strength.UNPROVEN
+    assert reason.startswith("a: y laid over the code")
+
+
+@pytest.mark.parametrize(
+    "others",
+    [
+        [("b", Facts(Kind.FAILS, accepted=("z",)))],
+        [("b", Facts(Kind.FAILS))],
+        [("b", Facts(Kind.NOT_EXECUTED, structure_ok=True))],
+    ],
+)
+def test_no_shared_fake_keeps_each_accepting_check_weak(others: list[tuple[str, Facts]]) -> None:
+    judged, strength, _ = judge_task([("a", Facts(Kind.FAILS, accepted=("y",))), *others])
+    assert (judged[0].strength, judged[0].ok) == (Strength.WEAK, True)
+    assert strength in (Strength.WEAK, Strength.UNPROVEN)
+    assert judged[0].ok
+
+
+def test_a_sole_check_that_accepts_a_fake_is_unproven() -> None:
+    judged, strength, _ = judge_task([("a", Facts(Kind.FAILS, accepted=("y",)))])
+    assert (judged[0].strength, judged[0].ok, strength) == (
+        Strength.UNPROVEN,
+        False,
+        Strength.UNPROVEN,
+    )

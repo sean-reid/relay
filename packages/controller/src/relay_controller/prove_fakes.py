@@ -7,13 +7,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from relay_controller.checks import CheckRunner
-from relay_controller.held_out import HeldOutFiles, held_paths
+from relay_controller.held_out import HeldOutFiles, held_paths, read_scanned
+from relay_controller.prove_classify import Kind, classify
+from relay_controller.prove_recording import Recording
 from relay_controller.verify import checked
 from relay_controller.workspace import Workspace, WorkspaceError
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.identifiers import glob_covers, is_reserved, may_write
 from relay_domain.manifest import Task
 from relay_domain.proof import Rejects
+from relay_domain.tasks import CheckRecord
 from relay_store.gitio import GitError
 
 CONSTANTS = (
@@ -28,6 +31,30 @@ EMPTY = "an empty module"
 IDENTITY = "every function returns its first argument"
 UNIMPLEMENTED = "every function raises NotImplementedError"
 FAKES = (EMPTY, *(name for name, _ in CONSTANTS), IDENTITY, UNIMPLEMENTED)
+OTHER_CODE = frozenset(
+    [
+        ".go",
+        ".rs",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        ".java",
+        ".kt",
+        ".c",
+        ".h",
+        ".cc",
+        ".cpp",
+        ".hpp",
+        ".cs",
+        ".rb",
+        ".php",
+        ".swift",
+        ".sh",
+    ]
+)
 MAX_SOURCE_BYTES = 1 << 20
 IMPLICIT = ("self", "cls")
 
@@ -47,6 +74,10 @@ def _first_argument(function: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.exp
     return ast.Name(named[0], ast.Load()) if named else ast.Constant(None)
 
 
+def _generates(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    return any(isinstance(item, ast.Yield | ast.YieldFrom) for item in ast.walk(function))
+
+
 class _Rewrite(ast.NodeTransformer):
     """Replaces the body of every function with one statement, built by `make`."""
 
@@ -54,7 +85,8 @@ class _Rewrite(ast.NodeTransformer):
         self._make = make
 
     def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.AST:
-        node.body = [self._make(node)]
+        if not _generates(node):
+            node.body = [self._make(node)]
         return node
 
     visit_FunctionDef = _function  # noqa: N815
@@ -65,9 +97,11 @@ def _body(fake: str) -> Callable[[ast.FunctionDef | ast.AsyncFunctionDef], ast.s
     if fake == UNIMPLEMENTED:
         return lambda _: ast.Raise(ast.Name("NotImplementedError", ast.Load()), None)
     if fake == IDENTITY:
-        return lambda node: ast.Return(_first_argument(node))
-    value = ast.parse(dict(CONSTANTS)[fake], mode="eval").body
-    return lambda _: ast.Return(value)
+        value: Callable[[ast.FunctionDef | ast.AsyncFunctionDef], ast.expr] = _first_argument
+    else:
+        constant = ast.parse(dict(CONSTANTS)[fake], mode="eval").body
+        value = lambda _: constant  # noqa: E731
+    return lambda node: ast.Return(ast.Constant(None) if node.name == "__init__" else value(node))
 
 
 def rewritten(source: str, fake: str) -> str:
@@ -79,19 +113,29 @@ def rewritten(source: str, fake: str) -> str:
     return ast.unparse(ast.fix_missing_locations(tree)) + "\n"
 
 
+def _is_test(path: str) -> bool:
+    name = posixpath.basename(path)
+    return name == "conftest.py" or name.startswith("test_") or name.endswith("_test.py")
+
+
 def targets(
     task: Task,
     definitions: Sequence[CheckDefinition],
+    failing: Sequence[CheckDefinition],
     tracked: Sequence[str],
     held_out: HeldOutFiles,
 ) -> list[str]:
-    """The files of the pinned commit that the task may write and no check protects or holds out."""
+    """The files of the pinned commit that the task may write and that are no test: nothing a
+    check protects or holds out, nothing a failing check names in its command."""
     protected = [pattern for item in definitions for pattern in item.protected_paths]
+    named = {posixpath.normpath(part) for item in failing for part in item.argv}
     return [
         path
         for path in tracked
         if may_write(task.writable_paths, path)
         and not is_reserved(path)
+        and not _is_test(path)
+        and path not in named
         and not any(glob_covers(pattern, path) for pattern in protected)
         and not held_paths(held_out, path)
     ]
@@ -107,15 +151,19 @@ def sources(
     commit: str,
     task: Task,
     definitions: Sequence[CheckDefinition],
+    failing: Sequence[CheckDefinition],
     tracked: Sequence[str],
     held_out: HeldOutFiles,
 ) -> Mapping[str, str] | Skipped:
     """The Python files fakes can replace, by path, or why there are none."""
-    writable = targets(task, definitions, tracked, held_out)
+    writable = targets(task, definitions, failing, tracked, held_out)
     if not writable:
-        return Skipped("fakes skipped: no file the task may write exists at the pinned commit")
+        return Skipped(
+            "fakes skipped: no file the task may write, other than tests, exists at the pinned commit"
+        )
     python = [path for path in writable if path.endswith(".py")]
-    if not python:
+    foreign = [path for path in writable if posixpath.splitext(path)[1] in OTHER_CODE]
+    if not python or foreign:
         return Skipped(
             f"fakes skipped: only Python files can be rewritten safely, and the task's "
             f"writable files are {_suffixes(writable)}"
@@ -149,6 +197,23 @@ def overlay(files: Mapping[str, str], fake: str) -> Overlay:
     return lay
 
 
+def _tally(
+    items: Sequence[CheckDefinition], records: Sequence[CheckRecord], logs: Path, seen: Recording
+) -> dict[str, Kind]:
+    """How each check that ran fared, as the proof itself would sort it. A check whose run was
+    not completed or not concluded is left out: the fake was not tried on it."""
+    found: dict[str, Kind] = {}
+    for item, record in zip(items, records, strict=True):
+        if record.outcome in (CheckOutcome.ENVIRONMENT_ERROR, CheckOutcome.INCONCLUSIVE):
+            continue
+        ran = seen.seen.get(item.id)
+        output = read_scanned(logs / record.output) if record.output else b""
+        found[item.id] = classify(
+            item, None if ran is None else ran[0], record.detail, output, record.outcome
+        ).kind
+    return found
+
+
 def tried(
     workspace: Workspace,
     commit: str,
@@ -160,13 +225,15 @@ def tried(
     runner: CheckRunner,
     logs: Path,
 ) -> dict[str, Rejects] | Skipped:
-    """For each of `failing`, how many fakes of the task's writable files it failed with, from a
-    run of the check in the same runner as the proof's, on a tree with the fake laid over."""
-    files = sources(workspace, commit, task, definitions, tracked, held_out)
+    """For each of `failing`, how it fared against each fake of the task's writable files: a run
+    in the same runner as the proof's, sorted by the proof's own classifier, on a tree with the
+    fake laid over. Only a test failure counts as rejecting a fake."""
+    files = sources(workspace, commit, task, definitions, failing, tracked, held_out)
     if isinstance(files, Skipped) or not failing:
         return files if isinstance(files, Skipped) else {}
-    accepted: dict[str, list[str]] = {item.id: [] for item in failing}
+    tally: dict[str, dict[Kind, list[str]]] = {item.id: {} for item in failing}
     for number, fake in enumerate(FAKES):
+        recording = Recording(runner)
         records = checked(
             workspace,
             failing,
@@ -174,14 +241,19 @@ def tried(
             f"prove-{task.id}-fake{number}",
             logs,
             f"{task.id}-fakes/{number}",
-            runner,
+            recording,
             held_out,
             overlay=overlay(files, fake),
         )
-        for record in records:
-            if record.outcome is CheckOutcome.PASSED:
-                accepted[record.check_id].append(fake)
+        for check, kind in _tally(failing, records, logs, recording).items():
+            tally[check].setdefault(kind, []).append(fake)
     return {
-        check: Rejects(rejected=len(FAKES) - len(found), total=len(FAKES), accepted=tuple(found))
-        for check, found in accepted.items()
+        check: Rejects(
+            rejected=len(by.get(Kind.FAILS, ())),
+            errored=len(by.get(Kind.WRONG_REASON, ())) + len(by.get(Kind.NOT_EXECUTED, ())),
+            total=sum(len(names) for names in by.values()),
+            accepted=tuple(by.get(Kind.PASSES, ())),
+        )
+        for check, by in tally.items()
+        if by
     }

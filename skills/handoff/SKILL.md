@@ -64,7 +64,7 @@ Steps:
    relay-controller prove $WORK/handoff --fakes --json > $WORK/proof.json
    ```
 
-   `--fakes` also reruns each failing check against trivial wrong implementations of the Python files its task may write (an empty module, constant returns, identity, `NotImplementedError`) and prints `rejects k/n` for it. A check that passes with one is weak, and a task whose only failing check does is unproven: tighten the assertion until it rejects them all. Tasks in other languages print `fakes skipped`.
+   `--fakes` also reruns each failing check against trivial wrong implementations of the Python files its task may write (an empty module, constant returns, identity, `NotImplementedError`) and prints `rejects k/n` for it. A check that passes with one is weak, and a task is unproven when one fake passes every check of it that fails now: tighten the assertions until no fake does. Tasks in other languages print `fakes skipped`.
 
    Each command check runs in the image of its environment, as a worker runs it, so Docker must be running (a Lean-only handoff needs none); the first run builds the images. Without Docker, prove exits 4 and says so. Only then pass `--runner local` to both commands, which runs the checks on this machine with its own tools, and the table says so.
 
