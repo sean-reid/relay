@@ -15,6 +15,7 @@ from typing import Any
 import yaml
 
 from relay_cli.held_out import held_out_problems
+from relay_cli.init_closes import closing_issues
 from relay_cli.init_files import (
     FOREIGN_LOCKS,
     default_protected,
@@ -177,7 +178,12 @@ def _context(repo: Path, spec: HandoffSpec) -> tuple[dict[str, list[dict[str, st
 
 
 def _manifest(
-    spec: HandoffSpec, repository: str, commit: str, branch: str, project: str
+    spec: HandoffSpec,
+    repository: str,
+    commit: str,
+    branch: str,
+    project: str,
+    closed: tuple[int, ...],
 ) -> dict[str, Any]:
     tasks = []
     for task in spec.tasks:
@@ -225,6 +231,8 @@ def _manifest(
         "brief": BRIEF_FILE,
         "context": CONTEXT_FILE,
         **pull_text,
+        **({"work_source": spec.source} if spec.source else {}),
+        **({"closes": list(closed)} if closed else {}),
         **({"carry": dict(spec.carry)} if spec.carry else {}),
         "policy": {
             "project_profile": PROJECT_PROFILE,
@@ -635,6 +643,11 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
     documents, problems, notes = document_plans(repo, spec)
     result.problems += problems
     result.warnings += notes
+    if repository is None:
+        closed: tuple[int, ...] = ()
+    else:
+        closed, problems = closing_issues(spec.closes, repository)
+        result.problems += problems
     if result.problems or repository is None or branch is None or brief is None:
         return result
 
@@ -646,7 +659,7 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
         _vendoring(spec, repo) + _packages(spec, repo) + _links(spec, repo, protection)
     )
     files = {
-        RUN_FILE: _yaml(_manifest(spec, repository, commit, branch, project)).encode(),
+        RUN_FILE: _yaml(_manifest(spec, repository, commit, branch, project, closed)).encode(),
         ACCEPTANCE_FILE: _json(
             _acceptance(spec, protection, statements, documents, upstream)
         ).encode(),
