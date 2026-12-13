@@ -496,6 +496,20 @@ a.card:hover {
   width: 100%;
 }
 
+.login-card.wide {
+  max-width: 520px;
+}
+
+.login-card .row {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.login-card .choices {
+  margin-top: 16px;
+}
+
 .login-card h1 {
   font-size: 22px;
 }

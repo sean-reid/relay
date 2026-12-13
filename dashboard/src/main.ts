@@ -1,8 +1,10 @@
 import "./styles.css";
+import { AnswerLinkApi, answerToken } from "./api/answer-link.ts";
 import { App } from "./app.ts";
 import { Session } from "./auth/session.ts";
 import { loadConfig } from "./config.ts";
 import { h, replace } from "./dom.ts";
+import { mountAnswerLink } from "./views/answer-link.ts";
 import { notice } from "./views/states.ts";
 
 async function boot(): Promise<void> {
@@ -38,6 +40,11 @@ async function boot(): Promise<void> {
         ),
       ),
     );
+    return;
+  }
+  const token = answerToken(location.pathname);
+  if (token !== null) {
+    mountAnswerLink(root, new AnswerLinkApi(config.apiUrl, (i, init) => fetch(i, init)), token);
     return;
   }
   const timers = {
