@@ -936,6 +936,7 @@ def test_a_run_without_the_block_stores_the_records_of_an_older_controller(
         "infrastructure_retries",
         "lease",
         "accepted_commit",
+        "bundle",
         "blocker",
         "rung",
         "updated_at",
