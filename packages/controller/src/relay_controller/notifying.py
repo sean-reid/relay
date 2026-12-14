@@ -111,8 +111,7 @@ class Telling:
             self._add("question", run_id, lambda: self._questions(run, cutover))
         if run.state is RunState.PUBLISHING:
             self._add("publishing", run_id, lambda: self._publishing(run, cutover))
-        if self._defaults(run):
-            self._add("defaulted", run_id, lambda: self._defaulted(run, cutover))
+        self._add("defaulted", run_id, lambda: self._defaulted(run, cutover))
         if not is_terminal(run.state):
             self._add("task", run_id, lambda: self._tasks(run, cutover))
             self._add("step", run_id, lambda: self._steps(run, cutover))
@@ -206,6 +205,8 @@ class Telling:
         return detecting.questions(run, run.project_id, pending, cutover)
 
     def _defaulted(self, run: RunRecord, cutover: datetime) -> Iterable[Message]:
+        if not self._defaults(run):
+            return []
         held = self._backend.records.questions(run.run_id)
         return detecting.defaulted(run, run.project_id, held, cutover)
 
