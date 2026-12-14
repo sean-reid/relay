@@ -16,6 +16,7 @@ from relay_cli.config import ENV_FILE_FLAG_META_KEY, ENV_FILE_META_KEY
 from relay_cli.control import cancel, pause, resume, status_notes, store_pause
 from relay_cli.estimate import asker, next_step
 from relay_cli.estimate import estimate as estimate_handoff
+from relay_cli.hints import hint
 from relay_cli.init import initialize
 from relay_cli.login_commands import AuthDirOption, login, logout, whoami
 from relay_cli.notes import notes
@@ -99,6 +100,7 @@ app.command()(logout)
 app.command()(whoami)
 app.command()(questions)
 app.command()(answer)
+app.command()(hint)
 app.command()(pause)
 app.command()(resume)
 app.command()(cancel)
