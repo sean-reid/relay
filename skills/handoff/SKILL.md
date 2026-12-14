@@ -76,7 +76,7 @@ Steps:
 
    Say which lock each environment installs from (uv.lock or requirements.txt, package-lock.json, go.sum, Cargo.lock, .terraform.lock.hcl), and that a worker cannot change it: init protects those files by default, and its warnings name what the install refuses. If the work needs a different lock, commit the lock first and run init again from that commit, or mark the task `dependencies: change` and tell the owner its checks run against the old lock, so they re-submit from the new commit.
 
-   `vet` is free and offline and never blocks a submit. It writes the trace of requirements to checks that the review screen shows, and prints each requirement no check covers and each check that covers none. Fix those in the spec, run init again from step 8, and name any gap you leave in your reply. Run `vet` last, just before the final prepare; after a re-prove, run prepare first.
+   `vet` never blocks a submit, and without `--try-proofs` it is free and offline; with it, it spends model money (lean.md says how much). A plain rerun keeps earlier proof attempts for statements that have not changed. It writes the trace of requirements to checks that the review screen shows, and prints each requirement no check covers and each check that covers none. Fix those in the spec, run init again from step 8, and name any gap you leave in your reply. Run `vet` last, just before the final prepare; after a re-prove, run prepare first.
 10. Scope. The tier is small unless the owner chose another. Leave `--chosen-by` off when you used small by default. When the owner named the tier of one task, pass `--chosen-by TASK=owner` for that task; a bare `--chosen-by owner` claims every task.
 
     ```

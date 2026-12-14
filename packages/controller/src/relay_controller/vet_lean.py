@@ -26,7 +26,7 @@ MAX_SIGNATURE_CHARS = 1000
 Run = Callable[[Plan, str], Evaluation]
 
 
-def _declaration(name: str) -> re.Pattern[str]:
+def declaration(name: str) -> re.Pattern[str]:
     last = re.escape(name.rsplit(".", 1)[-1])
     return re.compile(
         r"(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|nonrec)\s+)*(?:theorem|lemma)\s+"
@@ -40,7 +40,7 @@ def _flat(text: str, limit: int) -> str:
 
 def doc_sentence(statement: str, theorem: str) -> str | None:
     """The doc comment right above the theorem, on one line, or None when it has none."""
-    found = _declaration(theorem).search(statement)
+    found = declaration(theorem).search(statement)
     if found is None:
         return None
     before = statement[: found.start()].rstrip()
@@ -53,7 +53,7 @@ def doc_sentence(statement: str, theorem: str) -> str | None:
 
 def signature(statement: str, theorem: str) -> str | None:
     """The theorem from its keyword to the `:=` that begins its proof, on one line."""
-    found = _declaration(theorem).search(statement)
+    found = declaration(theorem).search(statement)
     if found is None:
         return None
     end = statement.find(":=", found.end())
@@ -155,18 +155,22 @@ def read_eval(
     return tuple(results)
 
 
-def _steps(handoff: Handoff, task_id: str) -> Plan | None:
-    """The shared Lean steps of the task's checks, None for a task that has no proof."""
+def proof_checks(handoff: Handoff, task_id: str) -> list[CheckDefinition]:
+    """The Lean checks of the task, empty for a task that has no proof."""
     task = next((item for item in handoff.manifest.tasks if item.id == task_id), None)
     if task is None:
-        return None
-    checks = [
+        return []
+    return [
         check
         for name in task.acceptance_checks
         if (check := next((c for c in handoff.acceptance.checks if c.id == name), None))
         and check.adapter in LEAN_ADAPTERS
     ]
-    return shared_steps(checks)
+
+
+def _steps(handoff: Handoff, task_id: str) -> Plan | None:
+    """The shared Lean steps of the task's checks, None for a task that has no proof."""
+    return shared_steps(proof_checks(handoff, task_id))
 
 
 def _unevaluated(step: Step) -> str:

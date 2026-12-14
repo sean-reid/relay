@@ -2,9 +2,11 @@
 
 import shlex
 import textwrap
+from decimal import Decimal
 from typing import Any
 
 from relay_domain.carry import UNINSTALLED, UNTRIED
+from relay_domain.money import format_usd
 from relay_domain.text import shown
 
 WIDTH = 100
@@ -169,6 +171,31 @@ def _vetting(found: dict[str, Any], directory: str) -> list[str]:
     return lines
 
 
+def _attempt_lines(attack: dict[str, Any] | None) -> list[str]:
+    """What a cheap model made of the statement and its negation, the strongest finding first."""
+    if attack is None:
+        return []
+    proof, negation = attack["proof"], attack["negation"]
+    cost = f"spent ${format_usd(Decimal(proof['spent_usd']) + Decimal(negation['spent_usd']))}"
+    if attack["reading"] == "negation_proved":
+        row = (
+            f"NEGATION PROVED in {negation['turns']} turns, {negation['proof_lines']} lines: "
+            "the statement is false as written"
+        )
+    elif attack["reading"] == "proved":
+        row = (
+            f"proved in {proof['turns']} turns, {proof['proof_lines']} lines: likely trivial or "
+            "vacuous"
+        )
+    else:
+        row = "neither proved" if attack["reading"] == "neither" else "proofs not tried"
+    lines = _wrap(f"{row} ({cost})", INDENT * 2, INDENT * 3)
+    if negation["outcome"] == "not_stated":
+        said = f"could not state the negation: {negation['detail']}"
+        lines += _wrap(said, INDENT * 2, INDENT * 3)
+    return lines
+
+
 def _statements(found: dict[str, Any]) -> list[str]:
     lines = _wrap(
         "Results are advisory: they come from running the statement's file, not from a proof.",
@@ -184,6 +211,7 @@ def _statements(found: dict[str, Any]) -> list[str]:
                 "when they are false; pick arguments that satisfy them"
             )
             lines += _wrap(note, INDENT * 2, INDENT * 3)
+        lines += _attempt_lines(item["attack"])
         if not item["instances"]:
             lines.append(f"{INDENT * 2}no instances listed, so the statement was not evaluated")
         elif not item["evaluated"]:
