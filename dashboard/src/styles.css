@@ -948,3 +948,30 @@ a.card:hover {
 .prose > .toggle {
   margin-top: 4px;
 }
+
+.pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.origin a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+.subs {
+  margin-top: 10px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+}
+
+.subs > .card {
+  margin-bottom: 8px;
+}
+
+.subs > .card:last-child {
+  margin-bottom: 0;
+}

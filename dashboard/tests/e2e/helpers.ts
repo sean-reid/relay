@@ -27,10 +27,15 @@ export async function signIn(page: Page, path = "/"): Promise<void> {
   await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
 }
 
-export async function shot(page: Page, info: TestInfo, name: string): Promise<void> {
+export async function shot(
+  page: Page,
+  info: TestInfo,
+  name: string,
+  fullPage = false,
+): Promise<void> {
   await page.screenshot({
     path: `screenshots/${info.project.name}/${name}.png`,
-    fullPage: false,
+    fullPage,
   });
 }
 
