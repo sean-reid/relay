@@ -6,21 +6,12 @@ the sentence still reads as one.
 
 import re
 
+from relay_domain.credentials import OWNER_TOKEN, QUERY, TOKEN, USERINFO
+
 MAX_SENTENCE = 300
 PATH_NOUN = "a local path"
 _NOUNS = (PATH_NOUN, "the remote", "the key file", "the work directory", "the home directory")
 _COMMIT = re.compile(r"\b([0-9a-f]{8})[0-9a-f]{32}\b")
-_USERINFO = re.compile(r"(?<=://)[^/\s@]+@")
-_KEYS = (
-    r"\b(?:gh[pousr]_|github_pat_)\w+|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\bAKIA[0-9A-Z]{16}\b"
-    r"|\bsk-[\w-]{20,}"
-)
-_BEARER = r"(?i:bearer\s+)"
-_TOKEN = re.compile(_KEYS + "|" + _BEARER + r"[\w.~+/=-]+")
-_OWNER_TOKEN = re.compile(
-    _KEYS + "|" + _BEARER + r"(?:(?=[\w~+/=-]*(?:\d|\.\w))[\w.~+/=-]+|[\w~+/=-]{16,})"
-)
-_QUERY = re.compile(r"(?i)([?&](?:access_token|token|key|secret|password|sig|signature)=)[^&\s]*")
 _FILE_URL = re.compile(r"file://\S*")
 _QUOTED = re.compile(r"""(['"])(?:~[\w.-]*)?/[^'"]*\1""")
 _PATH = re.compile(
@@ -44,17 +35,8 @@ def without_credentials(text: str, owner: bool = False) -> str:
     Text the owner wrote keeps "bearer" as a word unless a token-like string follows it: a digit,
     a dot inside the word, or sixteen characters or more.
     """
-    token = _OWNER_TOKEN if owner else _TOKEN
-    return _QUERY.sub(r"\1[redacted]", token.sub("[redacted]", _USERINFO.sub("", text)))
-
-
-def credential_start(text: str) -> str | None:
-    """The first four characters of the first part of owner-written `text` that looks like a
-    credential, or None."""
-    matches = [
-        match for pattern in (_USERINFO, _OWNER_TOKEN, _QUERY) if (match := pattern.search(text))
-    ]
-    return min(matches, key=lambda match: match.start()).group(0)[:4] if matches else None
+    token = OWNER_TOKEN if owner else TOKEN
+    return QUERY.sub(r"\1[redacted]", token.sub("[redacted]", USERINFO.sub("", text)))
 
 
 def sentence(error: Exception, hidden: tuple[tuple[str, str], ...] = ()) -> str:

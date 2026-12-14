@@ -22,6 +22,7 @@ PATHS = [
     "packages/store/tests/test_unavailable.py",
     "packages/store/tests/test_availability.py",
     "packages/store/tests/test_s3.py",
+    "packages/cli/tests/test_notes.py",
 ]
 PACKAGING = (
     "scripts/package-api.sh",
