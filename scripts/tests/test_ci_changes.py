@@ -270,3 +270,42 @@ def test_only_a_pull_request_that_is_not_a_release_narrows_the_jobs() -> None:
     )
     script = next(step["run"] for step in steps if step.get("id") == "paths")
     assert script.count("python3 scripts/ci_changes.py $NARROW") == 2
+
+
+def run_script(paths: list[str], *flags: str) -> dict[str, str]:
+    done = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "ci_changes.py"), *flags],
+        input="\n".join(paths),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return dict(line.split("=") for line in done.stdout.splitlines())
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        ["packages/store/src/relay_store/s3.py", "infra/relay/api.tf", "dashboard/src/app.ts"],
+        ["images/lean/Dockerfile", "packages/cloud/tests/test_down.py"],
+        [".github/workflows/ci.yml"],
+    ],
+)
+def test_a_fast_run_turns_on_only_python_and_pages(paths: list[str]) -> None:
+    full = run_script(paths)
+    fast = run_script(paths, "--fast")
+    assert full["python"] == "true"
+    assert {name for name, on in fast.items() if on == "true"} <= {"python", "pages"}
+    assert fast["python"] == full["python"]
+    assert fast["pages"] == full["pages"]
+    assert fast["heavy"] == "false"
+
+
+def test_a_fast_run_still_runs_pages_for_the_site() -> None:
+    assert run_script(["site/index.html"], "--fast")["pages"] == "true"
+
+
+def test_only_a_push_asks_for_a_fast_run() -> None:
+    step = yaml.safe_load(WORKFLOW.read_text("utf-8"))["jobs"]["changes"]["steps"][1]
+    assert step["env"]["FAST"] == "${{ github.event_name == 'push' && '--fast' || '' }}"
+    assert step["run"].count("scripts/ci_changes.py $NARROW $FAST") == 2
