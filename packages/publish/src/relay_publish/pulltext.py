@@ -20,11 +20,11 @@ from relay_domain.conventional import (
     subject,
     title_problem,
 )
+from relay_domain.credentials import credential_start
 from relay_domain.manifest import RunManifest, Task
 from relay_domain.tasks import REUSED_FROM
 from relay_domain.worksource import source_line
 from relay_publish import flagging
-from relay_publish.scrub import credential_start
 
 MAX_NAMED = 10
 MAX_GOAL = 100

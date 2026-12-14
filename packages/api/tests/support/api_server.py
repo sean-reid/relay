@@ -56,6 +56,7 @@ def make_app(
         cloud.evidence,
         cloud.control,
         cloud.lifecycle,
+        cloud.notes,
         auth,
         "test",
         request_seconds=request_seconds,
