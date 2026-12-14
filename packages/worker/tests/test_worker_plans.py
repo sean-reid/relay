@@ -232,6 +232,8 @@ def test_the_schema_the_agent_is_shown_carries_the_flag_and_the_plan_without_a_b
     assert "too_big" in ShownReport.model_json_schema()["properties"]
     assert "budget_usd" not in plan_schema()["properties"]
     assert {"parent", "summary", "tasks", "proposed_decisions"} <= set(plan_schema()["properties"])
+    lemma = plan_schema()["$defs"]["Lemma"]["properties"]
+    assert {"proof_file", "theorem", "statement", "allowed_axioms"} == set(lemma)
 
 
 class Watching(SdkWorker):
