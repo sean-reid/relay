@@ -20,11 +20,10 @@ from relay_controller.held import NOT_HELD, Held, hold_spans, read_store
 from relay_controller.held_out import HeldOutFiles, collect, source_conflicts
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.notices import FileNotifier, Notifier
-from relay_controller.questions import DROPPED
 from relay_controller.verify import Verdict
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
-from relay_domain.acceptance import AcceptanceManifest, CheckDefinition
+from relay_domain.acceptance import AcceptanceManifest, CheckDefinition, CheckOutcome
 from relay_domain.deadline_stop import past_deadline
 from relay_domain.escalation import FINISHED, EscalatedTask, pool_standing
 from relay_domain.events import Actor
@@ -250,25 +249,36 @@ class Session:
         if isinstance(moved, TaskRecord):
             self.tally.moved_task(moved)
             self._summarise()
-            if target is TaskState.FAILED:
-                self._propose_note(moved)
         else:
             self._learn(moved)
         return moved
 
-    def _propose_note(self, record: TaskRecord) -> None:
-        """Propose what sank a task that failed for good as a note for later handoffs."""
-        reason = record.blocker or ""
-        if not reason or reason == DROPPED:
-            return
+    def _propose_note(self, record: TaskRecord, cause: str) -> None:
+        """Propose `cause`, which only the controller words, as a note for later handoffs."""
         propose_note(
             self.notes,
             self.manifest.source.repository,
-            f"Task {record.task_id} failed: {reason}",
+            f"Task {record.task_id} {cause}",
             OriginKind.RUN,
             self.run_id,
             self._say,
             proposal_id(self.run_id, record.task_id),
+        )
+
+    def _rejected_by(self, record: TaskRecord) -> str:
+        """What the checks of the task's last attempt said, in the ids of the checks alone."""
+        attempts = self.records.attempts(self.run_id, record.task_id)
+        failed = sorted(
+            {
+                item.check_id
+                for item in (attempts[-1].checks if attempts else ())
+                if item.outcome is CheckOutcome.FAILED
+            }
+        )
+        return (
+            f"ran out of attempts; checks that failed: {', '.join(failed)}"
+            if failed
+            else ("ran out of attempts")
         )
 
     def _learn(self, attempt: AttemptRecord) -> None:
@@ -519,7 +529,7 @@ class Session:
         reason = (
             f"attempt {used} of {used} allowed was turned down{self._ran(record)}{why}: {detail}"
         )
-        self._give_up(record, reason, semantic_attempts=used)
+        self._give_up(record, reason, cause=self._rejected_by(record), semantic_attempts=used)
 
     def _out_of_budget(self, record: TaskRecord, attempt: AttemptRecord, detail: str) -> None:
         """Escalate the task when its own budget is spent and a dearer tier can be paid for, else
@@ -552,12 +562,21 @@ class Session:
         self._give_up(record, reason, own, semantic_attempts=record.semantic_attempts + 1)
 
     def _give_up(
-        self, record: TaskRecord, reason: str, splittable: bool = True, **changes: Any
+        self,
+        record: TaskRecord,
+        reason: str,
+        splittable: bool = True,
+        *,
+        cause: str | None = None,
+        **changes: Any,
     ) -> None:
         """Fail the task, unless it may be split into smaller ones first. A budget that is not the
-        task's own is not made larger by splitting the task."""
+        task's own is not made larger by splitting the task. A `cause` is proposed as a note once
+        the task has failed."""
         if not (splittable and self._split(record, reason, **changes)):
             self._move(record, TaskState.FAILED, reason, blocker=reason, **changes)
+            if cause is not None:
+                self._propose_note(record, cause)
 
     def _split(self, record: TaskRecord, reason: str, **changes: Any) -> bool:
         """Split the task into planned sub-tasks and say so; False when it cannot be."""

@@ -113,7 +113,8 @@ def prove_command(args: argparse.Namespace) -> int:
                 )
         except DependencyError as error:
             print(refused(error), file=sys.stderr)
-            propose_all(repository, [refused(error)], args.store, _say)
+            if args.runner == CONTAINER:
+                propose_all(repository, [refused(error)], args.store, _say)
             return BAD_LOCK
         except DependencyOutageError as error:
             print(f"dependencies could not be fetched: {error}", file=sys.stderr)
@@ -124,7 +125,8 @@ def prove_command(args: argparse.Namespace) -> int:
         except (WorkspaceError, GitError, SandboxError, UnknownEnvironmentError, OSError) as error:
             print(f"prove failed on a ready handoff: {error}", file=sys.stderr)
             return BROKE
-    propose_all(repository, problems, args.store, _say)
+    if report.runner == CONTAINER:
+        propose_all(repository, problems, args.store, _say)
     if report.runner == LOCAL_RUNNER:
         print(LOCAL_NOTE, file=sys.stderr)
     if args.json:
