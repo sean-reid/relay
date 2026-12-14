@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
 import yaml
-from pydantic import BeforeValidator, Field, field_validator, model_validator
+from pydantic import BeforeValidator, Field, PositiveInt, field_validator, model_validator
 
 from relay_domain.acceptance import (
     MAX_PATTERN_CHARS,
@@ -29,6 +29,7 @@ from relay_domain.routes import (
     TOP_CODE,
     can_escalate,
 )
+from relay_domain.worksource import MAX_CLOSES, WorkSource
 
 DERIVED = frozenset({"lean_build", "lean_axioms", "lean_challenge", "lean_recheck"})
 PROOF_SUFFIXES = ("builds", "statement", "axioms", "kernel")
@@ -333,6 +334,8 @@ class HandoffSpec(Contract):
     target_branch: BranchName | None = None
     pull_title: SpecTitle | None = None
     pull_description: SpecDescription | None = None
+    source: WorkSource | None = None
+    closes: tuple[PositiveInt | str, ...] = Field(default=(), max_length=MAX_CLOSES)
     publication: Publication = Publication.ON_REQUEST
     deadline_hours: int | None = Field(default=None, ge=1, le=720)
     brief: RelativePath

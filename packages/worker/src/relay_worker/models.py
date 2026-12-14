@@ -3,7 +3,7 @@
 import json
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from relay_controller.worker import Answered, Feedback
 from relay_domain.base import Contract
@@ -11,6 +11,7 @@ from relay_domain.evidence import Evidence as Evidence
 from relay_domain.questions import MAX_QUESTIONS, AskedQuestion, QuestionKind
 from relay_domain.results import ClaimedCheck, ProposedDecision, ResultStatus
 from relay_domain.routes import Route as Route
+from relay_domain.splitting import SplitPlan
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
@@ -47,6 +48,22 @@ class Report(Contract):
     proposed_decisions: tuple[ProposedDecision, ...]
     next_context: str
     questions: tuple[AskedQuestion, ...] = Field(default=(), max_length=MAX_QUESTIONS)
+    too_big: bool = Field(
+        default=False,
+        description=(
+            "Set with status failed when the task cannot be done as one piece within its "
+            "budget and paths and the prompt says it may be split. Leave false when you gave "
+            "up, are blocked, or finished."
+        ),
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _only_a_failure_is_too_big(cls, data: Any) -> Any:
+        """A flag on any other status means nothing, so the attempt is an ordinary one."""
+        if isinstance(data, dict) and data.get("too_big") and data.get("status") != "failed":
+            return {**data, "too_big": False}
+        return data
 
 
 class ShownReport(Report):
@@ -54,6 +71,13 @@ class ShownReport(Report):
     question of a kind not offered is dropped by the controller, never a reason to crash."""
 
     questions: tuple[ReportedQuestion, ...] = Field(default=(), max_length=MAX_QUESTIONS)
+
+
+def plan_schema() -> dict[str, Any]:
+    """The schema of a split plan as the agent is shown it: the budget is the controller's."""
+    schema = SplitPlan.model_json_schema()
+    del schema["properties"]["budget_usd"]
+    return schema
 
 
 class AssignmentFile(Contract):
@@ -69,6 +93,10 @@ class AssignmentFile(Contract):
     notes: tuple[str, ...] = ()
     answers: tuple[Answered, ...] = ()
     environment_note: str = ""
+    planning: bool = False
+    may_split: bool = False
+    acceptance_checks: tuple[str, ...] = ()
+    environment: str = ""
     model: str
     effort: str
     max_output_tokens: int

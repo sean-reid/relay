@@ -136,6 +136,12 @@ def init_handoff(
     Neither may hold a credential. agentctl review shows both as the pull request will have
     them; without them the pull request names the tasks.
 
+    source says where the work came from: a GitHub issue (a URL or OWNER/NAME#N) or a paper
+    section (FILE.tex#LABEL). The pull request names it in a Source line. closes lists the issue
+    numbers of this repository the pull request closes, each as a number or OWNER/NAME#N; an issue
+    of another repository is refused. The pull request gets a "Closes #N" line for each when every
+    task is in it and every check passed.
+
     carry maps a task to the earlier task it replaces, new name first (carry: {console: cli}), for
     agentctl prepare --from-run: a task is paired with the earlier one of the same id unless this
     names another.

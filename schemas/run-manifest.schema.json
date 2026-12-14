@@ -452,6 +452,16 @@
       "title": "Carry",
       "type": "object"
     },
+    "closes": {
+      "default": [],
+      "items": {
+        "exclusiveMinimum": 0,
+        "type": "integer"
+      },
+      "maxItems": 20,
+      "title": "Closes",
+      "type": "array"
+    },
     "context": {
       "title": "Context",
       "type": "string"
@@ -503,7 +513,8 @@
     "schema_version": {
       "enum": [
         "1.0",
-        "1.1"
+        "1.1",
+        "1.2"
       ],
       "title": "Schema Version",
       "type": "string"
@@ -518,6 +529,18 @@
       "minItems": 1,
       "title": "Tasks",
       "type": "array"
+    },
+    "work_source": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Work Source"
     }
   },
   "required": [

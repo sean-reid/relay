@@ -18,7 +18,7 @@ When they are not on the PATH, put `relay` before `agentctl` and `relay-controll
 
 If RELAY is empty and you know the folder this skill was loaded from, set RELAY to the folder two levels above it, links resolved. If RELAY is empty, stop and ask the owner where relay is.
 
-Six files sit beside this one. Open each only when its condition holds. A handoff that mixes kinds opens every file whose condition holds.
+Seven files sit beside this one. Open each only when its condition holds. A handoff that mixes kinds opens every file whose condition holds.
 
 | File | Open it when |
 | --- | --- |
@@ -27,6 +27,7 @@ Six files sit beside this one. Open each only when its condition holds. A handof
 | `refactor.md` | the work changes structure and not behavior, before you write its check |
 | `lean.md` | a task is a Lean proof (`kind: lean_proof`) |
 | `large.md` | the work is several parts that build on each other, before you split it into tasks |
+| `source.md` | the owner gave an issue, a `#N` or a LaTeX section to start from, before step 1 |
 | `problems.md` | a command refuses or exits other than 0, the review screen says a submit could not sign in, or `git status` shows uncommitted work |
 
 Always pass `--repo`: it must be the top of a checkout whose origin is the repository the handoff names, and prepare refuses any other before it writes anything.
@@ -38,7 +39,7 @@ Refuse, and say why in one sentence, when:
 
 Steps:
 
-1. Read the repo. `git -C $REPO status --short` must print nothing, and `git -C $REPO remote get-url origin` must print an OWNER/NAME style URL. If either prints something else, read problems.md. Without an origin, init stops with `the checkout has no origin remote to take the repository from`. Commit anything workers need first: stubs, tests, config. The handoff pins HEAD, and uncommitted files are not in it.
+1. When the owner gave an issue, a `#N` or a LaTeX section to start from, read source.md first. Read the repo. `git -C $REPO status --short` must print nothing, and `git -C $REPO remote get-url origin` must print an OWNER/NAME style URL. If either prints something else, read problems.md. Without an origin, init stops with `the checkout has no origin remote to take the repository from`. Commit anything workers need first: stubs, tests, config. The handoff pins HEAD, and uncommitted files are not in it.
 2. Make a work directory outside the repo: `WORK=$(mktemp -d)`. Never put the spec, brief, held-out files or handoff inside the repo.
 3. Split the design into tasks. One task per piece that can be checked on its own. When the pieces build on each other, read large.md first. Read lean.md before you write a task of kind `lean_proof`, which has a different shape. Each other task has an `id`, `goal`, `writable_paths` as narrow as the files it must touch, `checks`, `depends_on` for order, and `context` files. Tasks that do not depend on each other must not share writable paths; init refuses with `tasks parser and cli do not depend on each other but may both write src/kvlib/parser.py and src/kvlib/**`.
 4. Write `$WORK/brief.md`. A worker sees only the brief, the context files and the tree, never this conversation. State: the files and exact names and signatures to build, every rule and error case in plain words, which task goes first, the commands that must pass when done, that further hidden checks exist and it should build to the rules, and what is out of scope. Do not paste the held-out tests. Do not write "as we discussed". Context paths must exist at HEAD, and a secret-looking name is refused.

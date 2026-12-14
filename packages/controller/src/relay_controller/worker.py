@@ -40,6 +40,7 @@ class Assignment:
     base_commit: str
     tree: Path
     brief: str
+    can_split: bool = False
     feedback: tuple[Feedback, ...] = ()
     notes: tuple[str, ...] = ()
     answers: tuple[Answered, ...] = ()
