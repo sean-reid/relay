@@ -26,7 +26,6 @@ jobs:
       cloud: ${{ steps.paths.outputs.cloud }}
       pages: ${{ steps.paths.outputs.pages }}
       lean: ${{ steps.paths.outputs.lean }}
-      container: ${{ steps.paths.outputs.container }}
       heavy: ${{ steps.paths.outputs.heavy }}
       cloud_matrix: ${{ steps.matrix.outputs.cloud_matrix }}
     steps:
@@ -111,7 +110,7 @@ jobs:
   container:
     name: container (${{ matrix.shard }})
     needs: changes
-    if: needs.changes.outputs.container == 'true'
+    if: needs.changes.outputs.heavy == 'true' || needs.changes.outputs.dashboard == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

@@ -10,76 +10,58 @@ import ci_changes
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
-ALL = dict.fromkeys(("python", "dashboard", "infra", "cloud", "pages", "lean", "container"), True)
+ALL = dict.fromkeys(("python", "dashboard", "infra", "cloud", "pages", "lean"), True)
 NONE = dict.fromkeys(ALL, False)
 
 
 @pytest.mark.parametrize(
     ("paths", "expected"),
     [
-        (["packages/store/src/relay_store/s3.py"], NONE | {"python": True, "container": True}),
-        (["uv.lock"], NONE | {"python": True, "cloud": True, "container": True}),
+        (["packages/store/src/relay_store/s3.py"], NONE | {"python": True}),
+        (["uv.lock"], NONE | {"python": True, "cloud": True}),
         (
             ["pyproject.toml", "schemas/run-summary.schema.json"],
-            NONE | {"python": True, "container": True},
+            NONE | {"python": True},
         ),
         (["scripts/package-api.sh"], NONE | {"python": True, "cloud": True}),
         (["scripts/package-broker.sh"], NONE | {"python": True, "cloud": True}),
         (["scripts/ci_cloud_tests.py"], NONE | {"python": True, "cloud": True}),
         (["packages/cloud/tests/conftest.py"], NONE | {"python": True, "cloud": True}),
         (["infra/worker/relay-disk"], NONE | {"infra": True}),
-        (["images/python/Dockerfile"], NONE | {"python": True, "container": True}),
-        (["images/lean/Dockerfile"], NONE | {"python": True, "lean": True, "container": True}),
-        (
-            ["images/lean/relay-lean/driver.py"],
-            NONE | {"python": True, "lean": True, "container": True},
-        ),
+        (["images/python/Dockerfile"], NONE | {"python": True}),
+        (["images/lean/Dockerfile"], NONE | {"python": True, "lean": True}),
+        (["images/lean/relay-lean/driver.py"], NONE | {"python": True, "lean": True}),
         (
             ["packages/controller/src/relay_controller/lean_steps.py"],
-            NONE | {"python": True, "lean": True, "container": True},
+            NONE | {"python": True, "lean": True},
         ),
         (
             ["packages/controller/src/relay_controller/container.py"],
-            NONE | {"python": True, "lean": True, "container": True},
+            NONE | {"python": True, "lean": True},
         ),
-        (
-            ["packages/controller/tests/test_lean_private.py"],
-            NONE | {"python": True, "lean": True, "container": True},
-        ),
+        (["packages/controller/tests/test_lean_private.py"], NONE | {"python": True, "lean": True}),
         (
             ["packages/controller/tests/support/lean_image.py"],
-            NONE | {"python": True, "lean": True, "container": True},
+            NONE | {"python": True, "lean": True},
         ),
         (
             ["packages/domain/src/relay_domain/lean_imports.py"],
-            NONE | {"python": True, "lean": True, "container": True},
+            NONE | {"python": True, "lean": True},
         ),
-        (
-            ["packages/worker/tests/test_script_lean.py"],
-            NONE | {"python": True, "lean": True, "container": True},
-        ),
+        (["packages/worker/tests/test_script_lean.py"], NONE | {"python": True, "lean": True}),
         (
             ["packages/controller/src/relay_controller/sandbox_net.py"],
-            NONE | {"python": True, "lean": True, "container": True},
+            NONE | {"python": True, "lean": True},
         ),
-        (
-            ["packages/controller/src/relay_controller/loop.py"],
-            NONE | {"python": True, "container": True},
-        ),
-        (["packages/worker/src/relay_worker/main.py"], NONE | {"python": True, "container": True}),
-        (
-            ["packages/domain/src/relay_domain/manifest.py"],
-            NONE | {"python": True, "container": True},
-        ),
-        ([".python-version"], NONE | {"python": True, "cloud": True, "container": True}),
+        (["packages/controller/src/relay_controller/loop.py"], NONE | {"python": True}),
+        (["packages/worker/src/relay_worker/main.py"], NONE | {"python": True}),
+        (["packages/domain/src/relay_domain/manifest.py"], NONE | {"python": True}),
+        ([".python-version"], NONE | {"python": True, "cloud": True}),
         (["site/index.html", "README.md"], NONE | {"pages": True}),
         (["skills/handoff/SKILL.md"], NONE | {"pages": True}),
         (["site/index.html", "tests/pages/test_site.py"], NONE | {"pages": True}),
-        (["dashboard/src/views/runs.ts"], NONE | {"dashboard": True, "container": True}),
-        (
-            ["dashboard/tests/real/seed.py"],
-            NONE | {"python": True, "dashboard": True, "container": True},
-        ),
+        (["dashboard/src/views/runs.ts"], NONE | {"dashboard": True}),
+        (["dashboard/tests/real/seed.py"], NONE | {"python": True, "dashboard": True}),
         (["infra/platform/api.tf"], NONE | {"infra": True, "cloud": True}),
         (["infra/relay/api.tf"], NONE | {"infra": True, "cloud": True}),
         (["infra/relay/worker_iam.tf"], NONE | {"python": True, "infra": True, "cloud": True}),
@@ -90,14 +72,14 @@ NONE = dict.fromkeys(ALL, False)
         (["infra/platform/worker.tf"], NONE | {"python": True, "infra": True, "cloud": True}),
         (
             ["infra/platform/api.tf", "packages/api/src/relay_api/config.py"],
-            NONE | {"python": True, "infra": True, "cloud": True, "container": True},
+            NONE | {"python": True, "infra": True, "cloud": True},
         ),
         (
             ["infra/relay/api.tf", "packages/api/src/relay_api/config.py"],
-            NONE | {"python": True, "infra": True, "cloud": True, "container": True},
+            NONE | {"python": True, "infra": True, "cloud": True},
         ),
         (["README.md", "CHANGELOG.md", ".release-please-manifest.json"], NONE),
-        (["CHANGELOG.md", "version.txt"], NONE | {"python": True, "container": True}),
+        (["CHANGELOG.md", "version.txt"], NONE | {"python": True}),
         ([], NONE),
     ],
 )
@@ -130,7 +112,6 @@ def test_the_script_prints_every_group() -> None:
         "cloud=true",
         "pages=false",
         "lean=false",
-        "container=false",
         "heavy=false",
     ]
 
@@ -145,7 +126,6 @@ def test_each_job_runs_for_the_groups_it_depends_on() -> None:
     dashboard = "needs.changes.outputs.dashboard == 'true'"
     infra = "needs.changes.outputs.infra == 'true'"
     heavy = "needs.changes.outputs.heavy == 'true'"
-    container = "needs.changes.outputs.container == 'true'"
     expected = {
         "check": python,
         "tests": python,
@@ -153,7 +133,7 @@ def test_each_job_runs_for_the_groups_it_depends_on() -> None:
         "dynamodb": heavy,
         "stores": heavy,
         "api": heavy,
-        "container": container,
+        "container": f"{heavy} || {dashboard}",
         "dashboard": f"{heavy} || {dashboard}",
         "infra": infra,
         "pages": "needs.changes.outputs.pages == 'true'",
