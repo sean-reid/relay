@@ -73,6 +73,7 @@ def local_app(
         advisor=advisor,
         request_seconds=request_seconds,
         log_line=silent,
+        bundles=backend.bundles,
     )
 
 

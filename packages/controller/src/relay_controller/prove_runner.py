@@ -1,5 +1,6 @@
 """The runner `prove` runs checks with: the worker's container runner, or this machine."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -19,6 +20,12 @@ RUNNERS = (CONTAINER, LOCAL_RUNNER)
 
 class DockerUnavailableError(Exception):
     """The container runner was asked for and no Docker daemon answers."""
+
+
+def cache_root() -> Path:
+    """Where this machine keeps what it has installed, apart from the scratch a command removes."""
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(base, "relay")
 
 
 def command_environments(handoff: Handoff) -> list[str]:

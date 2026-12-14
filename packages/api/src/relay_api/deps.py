@@ -9,6 +9,7 @@ from relay_api.advice import Advisor
 from relay_api.auth import Authenticate, Principal
 from relay_api.guard import PRINCIPAL
 from relay_api.nudge import Nudge, nothing
+from relay_store.bundles import Bundles
 from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore
 from relay_store.evidence_digest import DigestedEvidence
@@ -32,6 +33,7 @@ class Services:
     nudge: Nudge = nothing
     advisor: Advisor | None = None
     digested: DigestedEvidence | None = None
+    bundles: Bundles | None = None
 
 
 def services(request: Request) -> Services:
