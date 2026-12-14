@@ -7,9 +7,10 @@ from test_init import manifest_of, run_init, task, write_spec
 from test_init import origin as origin
 
 from relay_cli.init import initialize
-from relay_cli.init_spec import PROOF_SUFFIXES, TaskSpec
+from relay_cli.init_spec import TaskSpec
 from relay_cli.prepare import prepare
 from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.lean_checks import PROOF_SUFFIXES
 from relay_domain.loading import load_json, load_yaml
 from repo_fixture import Repo
 

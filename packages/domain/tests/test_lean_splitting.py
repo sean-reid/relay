@@ -1,6 +1,9 @@
 import hashlib
 from typing import Any
 
+import pytest
+from pydantic import ValidationError
+
 from relay_domain.acceptance import AcceptanceManifest, CheckAdapter
 from relay_domain.lean_imports import held_landing
 from relay_domain.manifest import Task, TaskKind
@@ -308,3 +311,13 @@ def test_a_plan_with_no_lemma_serializes_as_before() -> None:
 def test_the_approved_checks_are_never_among_the_added_ones() -> None:
     found = added_checks(plan(), [APPROVED.check(each) for each in PARENT.acceptance_checks])
     assert not set(found) & set(PARENT.acceptance_checks)
+
+
+def test_a_proof_task_and_a_code_task_may_split_but_a_document_task_may_not() -> None:
+    assert PARENT.may_split
+    data = PARENT.model_dump(mode="json")
+    code = {**data, "kind": "code", "trusted_target": None}
+    assert Task.model_validate(code).may_split
+    document = {**data, "kind": "documentation", "trusted_target": None}
+    with pytest.raises(ValidationError, match="may split but is not a code or proof task"):
+        Task.model_validate(document)
