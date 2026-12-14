@@ -301,11 +301,24 @@ def test_a_fast_run_turns_on_only_python_and_pages(paths: list[str]) -> None:
     assert fast["heavy"] == "false"
 
 
-def test_a_fast_run_still_runs_pages_for_the_site() -> None:
-    assert run_script(["site/index.html"], "--fast")["pages"] == "true"
+@pytest.mark.parametrize(
+    ("paths", "on"),
+    [
+        (["site/index.html"], {"pages"}),
+        (["dashboard/src/app.ts", "infra/relay/api.tf"], set()),
+        (["packages/cli/src/relay_cli/main.py"], {"python"}),
+    ],
+)
+def test_a_fast_run_prints_exactly_the_fast_groups_its_paths_need(
+    paths: list[str], on: set[str]
+) -> None:
+    printed = run_script(paths, "--fast")
+    assert printed == {name: "true" if name in on else "false" for name in printed}
+    assert set(printed) == {*ci_changes.GROUPS, "heavy"}
 
 
 def test_only_a_push_asks_for_a_fast_run() -> None:
-    step = yaml.safe_load(WORKFLOW.read_text("utf-8"))["jobs"]["changes"]["steps"][1]
+    steps = yaml.safe_load(WORKFLOW.read_text("utf-8"))["jobs"]["changes"]["steps"]
+    step = next(step for step in steps if step.get("id") == "paths")
     assert step["env"]["FAST"] == "${{ github.event_name == 'push' && '--fast' || '' }}"
     assert step["run"].count("scripts/ci_changes.py $NARROW $FAST") == 2
