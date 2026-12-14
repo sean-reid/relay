@@ -251,7 +251,8 @@ def stuck_question(
 ) -> Question:
     """Attempt `latest` failed what `earlier` did, line for line: ask instead of trying again.
 
-    Trying again spends one attempt of the task's own ceiling, so it is the default."""
+    Trying again spends one attempt of the task's own ceiling, so it is the default, unless
+    `note` says why the controller held back from retrying itself: then the owner decides."""
     entries = feedback.failures(latest)
     checks = list(dict.fromkeys(entry.check_id for entry in entries))
     lines = list(
@@ -285,8 +286,8 @@ def stuck_question(
         at,
         latest.attempt_id,
         tail=f"Try again, or stop the task?\n{STOP_NOTE}",
-        default_after=default_after,
-        default_choice=TRY_AGAIN,
+        default_after=None if note else default_after,
+        default_choice=None if note else TRY_AGAIN,
     )
 
 

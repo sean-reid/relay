@@ -274,3 +274,11 @@ def test_a_default_message_takes_a_number_and_no_time() -> None:
             question_id=Ident("api-1-1"),
             at=DEFAULT_AT,
         )
+
+
+def test_with_two_pending_questions_the_notice_names_no_default() -> None:
+    second = waiting().model_copy(
+        update={"question_id": "api-1-2", "default_at": DEFAULT_AT - timedelta(hours=1)}
+    )
+    (found,) = detecting.questions(run(RunState.NEEDS_INPUT), PROJECT, [waiting(), second], CUTOVER)
+    assert found.body == f"2 questions wait on run {RUN_ID[:8]} in {PROJECT}."

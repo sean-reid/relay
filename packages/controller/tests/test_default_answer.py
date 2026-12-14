@@ -9,6 +9,7 @@ from question_support import backend as backend
 from slice_support import GOOD, altered
 
 from relay_controller.defaults import DEFAULTED, take_defaults
+from relay_controller.questions import ESCALATED_REPEAT, stuck_question
 from relay_controller.scripted import Step
 from relay_controller.worker import Answered
 from relay_domain.events import ActorKind
@@ -181,3 +182,24 @@ def test_a_blocked_task_never_takes_a_default(waiting: Slice) -> None:
     waiting.carry(asking())
     assert waiting.states()["api"] is TaskState.BLOCKED
     assert only(waiting).default_choice is None
+
+
+@pytest.mark.parametrize(
+    ("note", "defaults"),
+    [
+        ("", True),
+        (ESCALATED_REPEAT, False),
+        ("The escalation pool is spent.", False),
+    ],
+    ids=["no note", "escalated repeat", "pool short"],
+)
+def test_a_stuck_question_with_a_note_leaves_the_decision_to_the_owner(
+    waiting: Slice, note: str, defaults: bool
+) -> None:
+    waiting.carry(altered(api=(WRONG, WRONG, *GOOD.tasks["api"])))
+    records = waiting.backend.records
+    (task,) = [t for t in records.tasks(waiting.run_id) if t.task_id == "api"]
+    first, second = records.attempts(waiting.run_id, "api")[:2]
+    asked = stuck_question(task, first, second, [], waiting.clock(), note, timedelta(hours=WAIT))
+    assert (asked.default_choice == TRY_AGAIN) is defaults
+    assert (asked.default_at is not None) is defaults

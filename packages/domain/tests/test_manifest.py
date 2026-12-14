@@ -293,6 +293,7 @@ def test_a_carry_map_names_tasks_of_the_run_once_and_changes_no_earlier_hash(
         RunManifest.model_validate({**run_data, "carry": {"documentation": "x", "lean-proof": "x"}})
 
 
+PLAIN_HASH = "92bec1d26c088b97a623b81d90e2caf4bb3dc33178f808ed3b32bb91f4c54e7d"
 LOCAL_SLICE_HASH = "8e717ad5f85eea00ce9b4cbd2300a23a302ce10171c7ecbd6a901b661c98ed53"
 
 
@@ -346,8 +347,8 @@ def test_a_manifest_without_an_answer_default_serializes_as_before(
     run_data: dict[str, Any],
 ) -> None:
     manifest = RunManifest.model_validate(run_data)
-    assert "answer_default_hours" not in manifest.model_dump(mode="json")["execution"]
-    assert manifest_hash(manifest) == manifest_hash(RunManifest.model_validate(run_data))
+    assert manifest.model_dump(mode="json")["execution"] == run_data["execution"]
+    assert manifest_hash(manifest) == PLAIN_HASH
 
 
 @pytest.mark.parametrize("hours", [0, 721])

@@ -72,7 +72,8 @@ def questions(
 ) -> Found:
     """One message per attempt that has pending questions, at the time its first was asked.
 
-    The link opens the first of them. Silent unless the run is waiting for input.
+    The link opens the first of them. The message says which choice is taken, and when, only
+    for an attempt with one pending question; with several it would not say which one. Silent unless the run is waiting for input.
     """
     if run.state is not RunState.NEEDS_INPUT:
         return Found()
@@ -98,7 +99,7 @@ def _default_number(question: Question) -> int | None:
 
 
 def _question(run: RunRecord, project: str, attempt: str, first: Question, count: int) -> Message:
-    number = _default_number(first)
+    number = _default_number(first) if count == 1 else None
     return compose(
         Kind.QUESTION,
         question_key(Ident(run.run_id), Ident(attempt)),
