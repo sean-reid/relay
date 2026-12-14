@@ -72,7 +72,8 @@ def test_the_defaults_cover_the_manifests_the_vendor_tree_and_committed_tests(
         "unit": PINNED,
         "held": PINNED,
     }
-    assert made.warnings == [
+    assert any(w.startswith("the commit holds vendor/ (") for w in made.warnings)
+    assert [w for w in made.warnings if not w.startswith("the commit holds")] == [
         f"check {name} gave no protected_paths, so init used {', '.join(PINNED)}"
         for name in ("unit", "held")
     ]

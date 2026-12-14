@@ -118,9 +118,17 @@ def init_handoff(
     pytest.ini, .pytest.ini, pytest.toml, .pytest.toml or tox.ini, or any .py file. The defaults
     are tests/** when the commit has a tests directory, and in a Python commit, whether or not
     it has them: conftest.py, pytest.ini, .pytest.ini, pytest.toml and .pytest.toml at any depth;
-    pyproject.toml, tox.ini and setup.cfg at the root and in each directory that has one. init
+    pyproject.toml, tox.ini and setup.cfg at the root and in each directory that has one; and
+    uv.lock and requirements.txt at the root. init
     prints a warning for a task that may write one of them, and refuses a task whose every
     writable path is covered; give the check protected_paths to change that.
+
+    dependencies: change on a code task is for one whose goal is to change the lock files: the
+    default protected paths of its checks leave them out, so it may write them. The checks in
+    that run still install the lock the commit has, so re-submit from the commit that lands the
+    new one. init also warns before submit about what the install refuses: a git source in a
+    uv.lock, requirements.txt, package-lock.json or go.mod, a Python package with no wheel, and a
+    committed vendor/ or .npm-cache, which is used as it is instead of the lock, with its size.
 
     pull_title and pull_description are optional and give the pull request its title and its
     first paragraph. The title is one line, a Conventional Commit subject, at most 72
