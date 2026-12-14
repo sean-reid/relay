@@ -226,7 +226,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
                 return self.record
             self._attempt(task)
             stepped = True
-        if self.wishes.blocked(self.record):
+        if self.wishes.blocked(self.record) or self.held_plan:
             return self.record
         return self._conclude()
 
@@ -397,6 +397,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             base_commit=base,
             tree=tree,
             brief=self.brief,
+            can_split=self._can_split(record, task, attempts),
             feedback=feedback.history(attempts),
             notes=feedback.notes(attempts),
             answers=self._answers(task.id),
