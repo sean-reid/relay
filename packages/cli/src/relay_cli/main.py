@@ -17,6 +17,7 @@ from relay_cli.estimate import estimate as estimate_handoff
 from relay_cli.estimate import next_step
 from relay_cli.init import initialize
 from relay_cli.login_commands import AuthDirOption, login, logout, whoami
+from relay_cli.notes import notes
 from relay_cli.options import (
     RunArgument,
     StoreOption,
@@ -99,6 +100,7 @@ app.command()(answer)
 app.command()(pause)
 app.command()(resume)
 app.command()(cancel)
+app.command()(notes)
 
 
 @app.command("init")

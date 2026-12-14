@@ -20,6 +20,7 @@ from relay_store.errors import (
     CancellingError,
     ControlTimeError,
     DamagedControlError,
+    DamagedNotesError,
     DamagedQuestionError,
     IdempotencyConflictError,
     InvalidCursorError,
@@ -118,6 +119,10 @@ def from_store(error: Exception) -> ApiError:
     if isinstance(error, DamagedControlError):
         return ApiError(
             409, "damaged_control", "That control is stored in a form the API cannot read."
+        )
+    if isinstance(error, DamagedNotesError):
+        return ApiError(
+            409, "damaged_notes", "Those notes are stored in a form the API cannot read."
         )
     if isinstance(error, UploadError):
         return ApiError(

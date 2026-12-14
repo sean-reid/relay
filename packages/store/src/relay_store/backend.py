@@ -15,6 +15,7 @@ from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_control import DynamoControl
 from relay_store.dynamo_lifecycle import DynamoLifecycle
 from relay_store.dynamo_loop_lock import DynamoLoopLock
+from relay_store.dynamo_notes import DynamoNotes
 from relay_store.dynamo_outbox import DynamoOutbox
 from relay_store.dynamo_stack import DynamoStack
 from relay_store.errors import StoreError
@@ -27,9 +28,11 @@ from relay_store.local import LocalStore, default_root
 from relay_store.local_control import LocalControl
 from relay_store.local_lifecycle import LocalLifecycle
 from relay_store.local_loop_lock import LocalLoopLock
+from relay_store.local_notes import LocalNotes
 from relay_store.local_outbox import LocalOutbox
 from relay_store.local_stack import LocalStack
 from relay_store.loop_lock import LoopLock
+from relay_store.notes import NoteRecords
 from relay_store.outbox import OutboxRecords
 from relay_store.records import Records
 from relay_store.s3 import S3Inputs
@@ -56,6 +59,7 @@ class Backend:
     outbox: OutboxRecords
     loop_lock: LoopLock
     lifecycle: LifecycleRecords
+    notes: NoteRecords
     bundles: Bundles
     digested: DigestedEvidence | None = None
 
@@ -73,6 +77,7 @@ def file_backend(root: Path) -> Backend:
         LocalOutbox(store),
         LocalLoopLock(store),
         LocalLifecycle(store),
+        LocalNotes(store),
         FileBundles(store.scratch),
     )
 
@@ -106,6 +111,7 @@ def cloud_backend(
         DynamoOutbox(records),
         DynamoLoopLock(records),
         DynamoLifecycle(records),
+        DynamoNotes(records),
         bundles,
         DigestedEvidence(evidence, DynamoDigests(table, records.client)),
     )
