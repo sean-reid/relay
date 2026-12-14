@@ -577,6 +577,27 @@ def test_the_source_and_the_closed_issues_are_on_the_screen(repo: Repo, tmp_path
     assert found["closes"] == [7, 9]
 
 
+def test_the_answer_default_wait_is_on_the_screen_only_when_set(repo: Repo, tmp_path: Path) -> None:
+    slice_repo(repo)
+    out = make(repo, tmp_path)
+    prepare(repo, out)
+    plain = agentctl("review", str(out))[1]
+    assert "default answer" not in plain
+    assert (
+        json.loads(agentctl("review", str(out), "--json")[1])["publication"]["answer_default_hours"]
+        is None
+    )
+    edit_run(out, 'schema_version: "1.0"', 'schema_version: "1.3"')
+    edit_run(out, "  deadline_hours:", "  answer_default_hours: 8\n  deadline_hours:")
+    prepare(repo, out)
+    code, output = agentctl("review", str(out))
+    assert code == 0, output
+    assert "takes its default answer where it has one" in output
+    assert "8 hours" in output
+    found = json.loads(agentctl("review", str(out), "--json")[1])["publication"]
+    assert found["answer_default_hours"] == 8
+
+
 def test_a_handoff_without_pull_request_text_says_the_tasks_are_named(prepared: Path) -> None:
     output = agentctl("review", str(prepared))[1]
     assert output.splitlines()[1:4] == [

@@ -183,6 +183,8 @@ def _context(repo: Path, spec: HandoffSpec) -> tuple[dict[str, list[dict[str, st
 
 
 def _version(spec: HandoffSpec, closed: tuple[int, ...]) -> str:
+    if spec.answer_default_hours is not None:
+        return "1.3"
     if spec.source or closed:
         return "1.2"
     return "1.1" if any(task.refactor for task in spec.tasks) else "1.0"
@@ -219,6 +221,8 @@ def _manifest(
         execution["deadline_hours"] = spec.deadline_hours
     else:
         execution["deadline_hours"] = Execution.model_fields["deadline_hours"].default
+    if spec.answer_default_hours is not None:
+        execution["answer_default_hours"] = spec.answer_default_hours
     budget = budget_block([task.budget for task in spec.tasks])
     if spec.escalate_to is not None:
         execution["escalation"] = {
