@@ -296,7 +296,16 @@ def check_ids_of(plan: SplitPlan, sub: SubTask) -> tuple[str, ...]:
     return ()
 
 
-def _goal_of(sub: SubTask) -> str:
+JOIN_NOTE = (
+    "The approved checks build this file and the files its statement imports, so it cannot import "
+    "the lemma files: copy the lemmas it needs into it, each with its proof, below what the file "
+    "already declares and above the theorem."
+)
+
+
+def _goal_of(parent: Task, plan: SplitPlan, sub: SubTask) -> str:
+    if parent.kind is TaskKind.LEAN_PROOF and sub is plan.join:
+        return f"{sub.goal}\n\n{JOIN_NOTE}"
     if sub.lemma is None:
         return sub.goal
     return (
@@ -320,7 +329,7 @@ def sub_tasks(parent: Task, plan: SplitPlan) -> tuple[Task, ...]:
             change_type=parent.change_type,
             depends_on=tuple(names[name] for name in sub.depends_on) or parent.depends_on,
             environment=parent.environment,
-            goal=_goal_of(sub),
+            goal=_goal_of(parent, plan, sub),
             refactor=parent.refactor,
             writable_paths=sub.writable_paths,
             model_budget_usd=share,

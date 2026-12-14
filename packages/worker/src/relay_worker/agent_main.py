@@ -140,9 +140,10 @@ LEMMA_RULES = (
     "`sorry`, imports and definitions included). The statement is fixed once the plan is "
     "accepted: the step proves it and cannot change it, and a proof that uses `sorry` or an "
     "axiom outside the task's is refused. A later lemma may import an earlier lemma's file if "
-    "it waits for that step. The join has no lemma and writes the task's own proof file, "
-    "which it may build from the lemma files; no step but the join may write that file. A "
-    "lemma never states the task's own theorem."
+    "it waits for that step. The join has no lemma and writes the task's own proof file. The "
+    "task's checks build that file and the files its statement imports and nothing else, so the "
+    "join copies the lemmas it needs into its file and cannot import the lemma files. No step "
+    "but the join may write that file. A lemma never states the task's own theorem."
 )
 
 
