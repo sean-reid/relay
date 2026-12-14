@@ -297,9 +297,13 @@ class Session:
     def _task(self, task_id: str) -> Task:
         return next(task for task in self._every_task() if task.id == task_id)
 
+    def _added(self) -> dict[str, CheckDefinition]:
+        """The checks the accepted plans add."""
+        return added_of(self.manifest, self.acceptance, self._plans())
+
     def _check(self, check_id: str) -> CheckDefinition:
         """An approved check, or one an accepted plan added."""
-        added = added_of(self._plans())
+        added = self._added()
         return added[check_id] if check_id in added else self.acceptance.check(check_id)
 
     def _tasks(self) -> dict[str, TaskRecord]:

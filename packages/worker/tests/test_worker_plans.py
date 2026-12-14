@@ -218,13 +218,13 @@ def test_a_plan_session_that_ends_with_no_plan_is_not_a_plan(
         make_worker(LocalSandbox()).plan(given)
 
 
-def test_a_lean_proof_task_is_never_planned(
+def test_a_documentation_task_is_never_planned(
     make_worker: Callable[..., SdkWorker], assignment: Assignment
 ) -> None:
     sandbox = ScriptedSandbox(writes())
-    lean = assignment.task.model_copy(update={"kind": TaskKind.LEAN_PROOF})
-    with pytest.raises(RouteError, match="not a code task"):
-        make_worker(sandbox).plan(replace(assignment, task=lean))
+    document = assignment.task.model_copy(update={"kind": TaskKind.DOCUMENTATION})
+    with pytest.raises(RouteError, match="not a code or proof task"):
+        make_worker(sandbox).plan(replace(assignment, task=document))
     assert sandbox.calls == []
 
 
@@ -232,6 +232,8 @@ def test_the_schema_the_agent_is_shown_carries_the_flag_and_the_plan_without_a_b
     assert "too_big" in ShownReport.model_json_schema()["properties"]
     assert "budget_usd" not in plan_schema()["properties"]
     assert {"parent", "summary", "tasks", "proposed_decisions"} <= set(plan_schema()["properties"])
+    lemma = plan_schema()["$defs"]["Lemma"]["properties"]
+    assert {"proof_file", "theorem", "statement", "allowed_axioms"} == set(lemma)
 
 
 class Watching(SdkWorker):
@@ -369,11 +371,22 @@ def described(**more: Any) -> dict[str, Any]:
     }
 
 
-def test_the_split_paragraph_is_for_a_code_task_that_can_still_be_split() -> None:
+def test_the_split_paragraph_is_for_a_task_that_can_still_be_split() -> None:
     prompt = agent_main().prompt
     assert SPLITTABLE in prompt(described(kind="code", may_split=True))
     assert SPLITTABLE not in prompt(described(kind="code", may_split=False))
-    assert SPLITTABLE not in prompt(described(kind="lean_proof", may_split=True))
+    assert SPLITTABLE in prompt(described(kind="lean_proof", may_split=True))
+
+
+def test_the_plan_rules_for_a_proof_task_ask_for_lemmas_and_not_command_checks() -> None:
+    prompt = agent_main().prompt
+    proof = prompt(described(kind="lean_proof", planning=True, acceptance_checks=["a-check"]))
+    assert "Every step but the join has a lemma and no added_check" in proof
+    assert "copies the lemmas it needs into its file" in proof
+    assert "a plain command check" not in proof
+    code = prompt(described(kind="code", planning=True, acceptance_checks=["a-check"]))
+    assert "a plain command check" in code
+    assert "has a lemma" not in code
 
 
 def test_the_plan_rules_say_a_path_outside_the_task_goes_to_the_owner() -> None:
