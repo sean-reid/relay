@@ -23,6 +23,7 @@ from urllib.parse import parse_qs
 
 import stand_in_fast  # noqa: F401
 import stand_in_snapshot  # noqa: F401
+import stand_in_stages  # noqa: F401
 import xmltodict
 from moto.acm.models import CertBundle
 from moto.awslambda.models import LambdaAlias, LambdaBackend, LambdaFunction
