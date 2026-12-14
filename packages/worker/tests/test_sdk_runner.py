@@ -17,7 +17,7 @@ from relay_worker.sdk_worker import _runner
 def test_the_agent_starts_with_the_image_python_in_isolated_mode_only_when_an_install_is_mounted(
     assignment: Assignment,
 ) -> None:
-    installed = Installed(PYTHON, "k" * 64, "d" * 64, 3, Path("/cache/entry/tree"))
+    installed = Installed(PYTHON, "k" * 64, "d" * 64, 3, Path("/cache/entry/tree"), "i" * 64)
     assert _runner(assignment) == ["python"]
     with_install = replace(assignment, dependencies={assignment.task.environment: installed})
     assert _runner(with_install) == ["/usr/local/bin/python", "-I"]
@@ -40,7 +40,7 @@ def test_the_sandbox_of_an_attempt_has_the_install_of_its_environment(
     make_worker: Callable[..., SdkWorker], assignment: Assignment
 ) -> None:
     Recording.seen.clear()
-    installed = Installed(PYTHON, "k" * 64, "d" * 64, 3, Path("/cache/entry/tree"))
+    installed = Installed(PYTHON, "k" * 64, "d" * 64, 3, Path("/cache/entry/tree"), "i" * 64)
     sandboxes = Sandboxes(Recording("image"))
     make_worker(sandboxes).work(replace(assignment, dependencies={"shell@project": installed}))
     ((mounted, argv),) = Recording.seen

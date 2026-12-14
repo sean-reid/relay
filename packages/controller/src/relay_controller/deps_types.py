@@ -1,5 +1,6 @@
 """What every ecosystem's dependency install shares: its description, its result and its errors."""
 
+import hashlib
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
@@ -108,6 +109,10 @@ class Source(Protocol):
         """The tracked paths of the commit, names only, at most MAX_TRACKED of them."""
         ...
 
+    def tree(self, path: str) -> str | None:
+        """The object id of the directory at `path`, or None when the commit has none."""
+        ...
+
 
 @dataclass(frozen=True)
 class FetchContext:
@@ -140,7 +145,11 @@ class Ecosystem:
     `oversize` words the size message. `setup` replaces the environment's setup while an install is
     mounted; None keeps it. A file of the second round that cannot be read counts as absent when `more_optional`.
     A file in `optional` that is a link, a directory or too large to read
-    counts as absent, and `why_not` says in one line why a lock that was found is not used."""
+    counts as absent, and `why_not` says in one line why a lock that was found is not used.
+
+    `locks` are the names of the files read that are locks, and `copies` the names of directories
+    that, when committed, are used as they are. They are what a run records of its dependencies
+    besides the list; a manifest edit that leaves the list alone changes nothing recorded."""
 
     name: str
     environments: frozenset[str]
@@ -168,20 +177,36 @@ class Ecosystem:
     why_not: Callable[[Mapping[str, bytes], Callable[[str], bool]], str] = lambda files, committed: (
         ""
     )
+    locks: tuple[str, ...] = ()
+    copies: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class Installed:
-    """A finished install a sandbox can mount: where it is on the host, and what it says."""
+    """A finished install a sandbox can mount: where it is on the host, and what it says.
+    `dependency_digest` is what a run records of it, and what carry compares."""
 
     ecosystem: Ecosystem
     key: str
     digest: str
     count: int
     path: Path
+    dependency_digest: str
 
     def line(self) -> str:
         return f"relay: dependencies key={self.key} list={self.digest} packages={self.count}"
+
+
+NO_DEPENDENCIES = hashlib.sha256(b"").hexdigest()
+
+
+class Installs(dict[str, Installed]):
+    """The installs of a run by environment. `kept` holds, for each environment whose lock or
+    committed copy is used as it is, the digest of what it was left with."""
+
+    def __init__(self, found: Mapping[str, Installed] | None = None) -> None:
+        super().__init__(found or {})
+        self.kept: dict[str, str] = {}
 
 
 Prepare = Callable[[Source, Iterable[str]], AbstractContextManager[dict[str, Installed]]]

@@ -614,7 +614,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             "every check passed and it merged into the run branch",
             VERIFIER,
             (f"candidate:{merged.head}",),
-            checks=stamped(self.fingerprints, verdict.checks),
+            checks=stamped(self.fingerprints, verdict.checks, self.install_digests()),
         )
         self._integrate(attempt, candidate, merged)
         self._accept_task(record, candidate)
