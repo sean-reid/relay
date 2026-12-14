@@ -32,6 +32,7 @@ from relay_controller.deps_types import (
     Resolved,
     Step,
 )
+from relay_domain.dependency_files import GO_MODULE_READS
 
 GO_VERSION = (1, 27, 4)
 PRUNED = (1, 17)
@@ -592,7 +593,7 @@ NOTE = (
 GO = Ecosystem(
     name="go",
     environments=frozenset({"go@1.27"}),
-    reads=("go.mod", "go.sum", "go.work", "go.work.sum"),
+    reads=GO_MODULE_READS,
     hosts=HOSTS,
     mount=MOUNT,
     path_dirs=(),
