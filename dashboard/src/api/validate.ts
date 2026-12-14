@@ -16,6 +16,7 @@ import type {
 import { count, list, MalformedError, obj, page, strings, type Obj } from "./shape.ts";
 import { lenientCarry, lenientSplitFields } from "./validate-carry.ts";
 import { lenientRunEscalation, lenientTaskEscalation } from "./validate-escalation.ts";
+import { lenientRunEstimate } from "./validate-estimate.ts";
 import { damagedList, lenientQuestions } from "./validate-questions.ts";
 
 export { MalformedError };
@@ -151,6 +152,7 @@ export function runDetail(value: unknown): RunDetail {
     candidate,
     pull_request: pr,
     escalation: lenientRunEscalation(body["escalation"]),
+    estimate: lenientRunEstimate(body["estimate"]),
     carry: lenientCarry(body["carry"]),
     carry_damaged: body["carry_damaged"] === true,
     publish_request: lenientRequest(request),

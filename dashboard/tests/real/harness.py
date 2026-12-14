@@ -235,6 +235,7 @@ class Stack:
             "RELAY_AUTH_ISSUER": self.idp.issuer,
             "RELAY_API_CLIENT_IDS": CLIENT_ID,
             "RELAY_API_RESOURCE": "relay-api",
+            "RELAY_PASS_CHANCE": "1",
             **({"RELAY_MONTH_LIMIT_USD": self.month_limit} if self.month_limit else {}),
         }
 

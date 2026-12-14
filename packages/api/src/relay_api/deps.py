@@ -9,6 +9,7 @@ from relay_api.advice import Advisor
 from relay_api.auth import Authenticate, Principal
 from relay_api.guard import PRINCIPAL
 from relay_api.nudge import Nudge, nothing
+from relay_api.pass_chance import PassChance
 from relay_store.bundles import Bundles
 from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore
@@ -33,6 +34,7 @@ class Services:
     nudge: Nudge = nothing
     advisor: Advisor | None = None
     digested: DigestedEvidence | None = None
+    pass_chance: PassChance | None = None
     bundles: Bundles | None = None
 
 

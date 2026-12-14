@@ -50,6 +50,7 @@ function detail(tasks: RunTask[], carry: RunDetail["carry"], damaged = false): R
     control_damaged: false,
     questions: [],
     escalation: null,
+    estimate: null,
     carry,
     carry_damaged: damaged,
     damaged: [],

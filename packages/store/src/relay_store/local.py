@@ -38,7 +38,7 @@ from relay_domain.runs import RunRecord, queue
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
-from relay_store import journal, local_advice, local_questions
+from relay_store import journal, local_advice, local_asks, local_questions
 from relay_store.claims import RUN_ID, Claim, conflict_message
 from relay_store.errors import (
     DamagedManifestError,
@@ -378,6 +378,12 @@ class LocalStore:
 
     def advice(self, run_id: str) -> AdviceRecord | None:
         return local_advice.read(self._run_directory(run_id))
+
+    def take_ask(self, owner: str, day: str, limit: int) -> int | None:
+        return local_asks.take(self, owner, day, limit)
+
+    def add_ask_cost(self, owner: str, day: str, cost_nanos: int) -> None:
+        local_asks.add_cost(self, owner, day, cost_nanos)
 
     def save_summary(self, summary: RunSummary) -> None:
         with self._locked(summary.run_id):

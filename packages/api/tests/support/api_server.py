@@ -20,6 +20,7 @@ from relay_api.app import create_app
 from relay_api.bearer import BearerAuth
 from relay_api.guard import REQUEST_SECONDS
 from relay_api.nudge import Nudge, nothing
+from relay_api.pass_chance import PassChance
 from relay_store.backend import Backend
 from relay_store.s3 import S3Inputs
 
@@ -44,6 +45,7 @@ def make_app(
     log_line: Callable[[str], None] = silent,
     digests: bool = True,
     advisor: Advisor | None = None,
+    pass_chance: PassChance | None = None,
 ) -> FastAPI:
     """The app over `cloud`. With `digests` it reads evidence through the digests, unless the
     caller swapped the evidence store for another."""
@@ -63,6 +65,7 @@ def make_app(
         month_limit_usd=month_limit_usd,
         nudge=nudge,
         advisor=advisor,
+        pass_chance=pass_chance,
         log_line=log_line,
         digested=digested,
         bundles=cloud.bundles,
