@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from relay_controller.container import DockerSandbox, Finished
-from relay_controller.lean_container import _ended
+from relay_controller.lean_container import ended
 from relay_controller.lean_steps import (
     EXIT_COMPILE_FAILED,
     EXIT_COMPILE_KILLED,
@@ -47,6 +47,7 @@ def run(
     exporter: str = "exit 0",
     seconds: int = 60,
     proof_export: Path | None = None,
+    upstream: str | None = None,
 ) -> Finished:
     files = {name: IMAGE_DIR / name for name in MODULES}
     files |= {"lean": stand_in(tmp_path / "lean", compiler)}
@@ -54,6 +55,9 @@ def run(
     for name, text in {"Proof.lean": "", "Trusted.lean": "", "Targets.json": '[["t"]]'}.items():
         (tmp_path / name).write_text(text)
         files[name] = tmp_path / name
+    if upstream is not None:
+        (tmp_path / "Upstream.json").write_text(upstream)
+        files["Upstream.json"] = tmp_path / "Upstream.json"
     if proof_export is not None:
         files["proof.export"] = proof_export
         (tmp_path / "Targets.json").write_text('[["Nat", "add_comm"]]')
@@ -83,7 +87,7 @@ def build(docker_image: str, tmp_path: Path, compiler: str, seconds: int = 60) -
 
 
 def memory_step(finished: Finished, what: str) -> tuple[Ended, str]:
-    step = _ended(finished, 60, what)
+    step = ended(finished, 60, what)
     return step.ended, step.detail
 
 
@@ -92,7 +96,7 @@ def test_a_build_whose_compiler_the_limit_kills_is_out_of_memory_whatever_docker
 ) -> None:
     finished = build(docker_image, tmp_path, ALLOCATE)
     assert finished.status == EXIT_COMPILE_KILLED
-    step = _ended(finished, 60, "build")
+    step = ended(finished, 60, "build")
     assert (step.ended, step.detail) == (Ended.OUT_OF_MEMORY, MEMORY_KILLED)
 
 
@@ -101,7 +105,7 @@ def test_a_build_whose_compiler_kills_itself_without_the_limit_is_a_compile_fail
 ) -> None:
     finished = build(docker_image, tmp_path, "kill -KILL $$")
     assert finished.status == EXIT_COMPILE_FAILED
-    assert _ended(finished, 60, "build").ended is Ended.FAILED
+    assert ended(finished, 60, "build").ended is Ended.FAILED
 
 
 def test_a_build_whose_compiler_exits_nonzero_is_still_a_compile_failure(
@@ -109,7 +113,7 @@ def test_a_build_whose_compiler_exits_nonzero_is_still_a_compile_failure(
 ) -> None:
     finished = build(docker_image, tmp_path, "exit 1")
     assert finished.status == EXIT_COMPILE_FAILED
-    assert _ended(finished, 60, "build").ended is Ended.FAILED
+    assert ended(finished, 60, "build").ended is Ended.FAILED
 
 
 def test_a_build_that_runs_out_of_time_is_a_timeout_and_not_out_of_memory(
@@ -117,7 +121,7 @@ def test_a_build_that_runs_out_of_time_is_a_timeout_and_not_out_of_memory(
 ) -> None:
     finished = build(docker_image, tmp_path, "sleep 60", TIMEOUT)
     assert finished.status is None
-    assert _ended(finished, TIMEOUT, "build").ended is Ended.TIMED_OUT
+    assert ended(finished, TIMEOUT, "build").ended is Ended.TIMED_OUT
 
 
 def test_a_target_read_whose_lean_the_limit_kills_is_out_of_memory(
@@ -133,7 +137,7 @@ def test_a_target_read_whose_lean_kills_itself_is_an_unusable_trusted_file(
 ) -> None:
     finished = run(docker_image, tmp_path, ["trust", "60"], compiler=on_read(KILL_SELF))
     assert finished.status == EXIT_TRUSTED_UNUSABLE
-    assert _ended(finished, 60, "trust").ended is Ended.BROKEN
+    assert ended(finished, 60, "trust").ended is Ended.BROKEN
 
 
 def test_an_export_the_limit_kills_is_out_of_memory(docker_image: str, tmp_path: Path) -> None:
@@ -145,7 +149,7 @@ def test_an_export_the_limit_kills_is_out_of_memory(docker_image: str, tmp_path:
 def test_an_export_that_kills_itself_is_a_failed_export(docker_image: str, tmp_path: Path) -> None:
     finished = run(docker_image, tmp_path, ["build"], exporter=KILL_SELF)
     assert finished.status == EXIT_EXPORT_FAILED
-    assert _ended(finished, 60, "build").ended is Ended.FAILED
+    assert ended(finished, 60, "build").ended is Ended.FAILED
 
 
 def test_a_trusted_export_the_limit_kills_is_out_of_memory(
@@ -161,7 +165,7 @@ def test_a_trusted_export_that_kills_itself_is_an_unusable_trusted_side(
 ) -> None:
     finished = run(docker_image, tmp_path, ["verify", "60"], exporter=KILL_SELF)
     assert finished.status == EXIT_TRUSTED_UNUSABLE
-    assert _ended(finished, 60, "verify").ended is Ended.BROKEN
+    assert ended(finished, 60, "verify").ended is Ended.BROKEN
 
 
 CLOSURE = "if [ -e /relay/out/first ]; then {second}; fi; touch /relay/out/first; cat /relay/in/proof.export"
@@ -183,4 +187,37 @@ def test_a_closure_export_that_kills_itself_is_an_unusable_trusted_side(
     exporter = CLOSURE.format(second=KILL_SELF)
     finished = run(docker_image, tmp_path, ["verify", "60"], exporter=exporter, proof_export=REAL)
     assert finished.status == EXIT_TRUSTED_UNUSABLE
-    assert _ended(finished, 60, "verify").ended is Ended.BROKEN
+    assert ended(finished, 60, "verify").ended is Ended.BROKEN
+
+
+def test_an_evaluation_whose_lean_the_limit_kills_is_out_of_memory(
+    docker_image: str, tmp_path: Path
+) -> None:
+    finished = run(docker_image, tmp_path, ["eval", "60"], compiler=ALLOCATE)
+    assert finished.status == EXIT_COMPILE_KILLED
+    assert memory_step(finished, "evaluation") == (Ended.OUT_OF_MEMORY, MEMORY_KILLED)
+
+
+def test_an_evaluation_that_runs_out_of_time_is_a_timeout(
+    docker_image: str, tmp_path: Path
+) -> None:
+    finished = run(
+        docker_image, tmp_path, ["eval", str(TIMEOUT)], compiler="sleep 60", seconds=TIMEOUT
+    )
+    assert ended(finished, TIMEOUT, "evaluation").ended is Ended.TIMED_OUT
+
+
+def test_an_evaluation_with_an_unusable_module_list_is_an_unusable_trusted_file(
+    docker_image: str, tmp_path: Path
+) -> None:
+    finished = run(docker_image, tmp_path, ["eval", "60"], upstream='{"not": "a list"}')
+    assert finished.status == EXIT_TRUSTED_UNUSABLE
+    assert ended(finished, 60, "evaluation").ended is Ended.BROKEN
+
+
+def test_an_evaluation_whose_lean_exits_nonzero_still_leaves_its_messages(
+    docker_image: str, tmp_path: Path
+) -> None:
+    finished = run(docker_image, tmp_path, ["eval", "60"], compiler="echo oops; exit 1")
+    assert finished.status == 0
+    assert "oops" in (tmp_path / "out" / "eval.txt").read_text()

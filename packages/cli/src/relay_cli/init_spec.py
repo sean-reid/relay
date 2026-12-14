@@ -10,10 +10,13 @@ import yaml
 from pydantic import BeforeValidator, Field, PositiveInt, field_validator, model_validator
 
 from relay_domain.acceptance import (
+    MAX_INSTANCES,
     MAX_PATTERN_CHARS,
     MAX_PATTERNS,
     MAX_REQUIREMENTS,
+    MAX_SOURCE_CHARS,
     Requirement,
+    StatementInstance,
     theorem_name,
 )
 from relay_domain.base import Contract
@@ -248,6 +251,10 @@ class TaskSpec(Contract):
     refactor: bool = False
     dependencies: Literal["change"] | None = None
     covers: tuple[Slug, ...] = ()
+    source: str | None = Field(
+        default=None, min_length=1, max_length=MAX_SOURCE_CHARS, pattern=r"^[^\x00-\x1f\x7f]*$"
+    )
+    instances: tuple[StatementInstance, ...] = Field(default=(), max_length=MAX_INSTANCES)
 
     @field_validator("theorem")
     @classmethod
@@ -269,6 +276,8 @@ class TaskSpec(Contract):
                 f"task {self.id}: covers on a task is for the checks init derives from a "
                 "document or a proof; a code task puts covers on its checks"
             )
+        if (self.source or self.instances) and self.proof_file is None:
+            raise ValueError(f"task {self.id}: source and instances belong to a proof task")
         if self.dependencies is not None and (self.kind is not TaskKind.CODE or self.document):
             raise ValueError(f"task {self.id}: dependencies: change belongs to a code task")
         if self.language is not None and (self.kind is not TaskKind.CODE or self.document):
