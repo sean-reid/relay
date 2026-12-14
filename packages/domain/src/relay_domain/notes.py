@@ -22,6 +22,7 @@ MAX_ACTIVE = 50
 MAX_BRIEF_CHARS = 2000
 MAX_TEXT = 300
 MAX_STORED = 200
+MAX_DROPPED = 100
 _ID = re.compile(r"n-[0-9a-f]{8}")
 _GLOB = TypeAdapter(RelativeGlob)
 WILDCARDS = "*?"
@@ -169,7 +170,7 @@ def _find(held: RepoNotes, note_id: str) -> Note:
 
 def _check_room(held: RepoNotes, notes: tuple[Note, ...]) -> None:
     now = RepoNotes(repository=held.repository, version=held.version, notes=notes)
-    if len(notes) > MAX_STORED:
+    if sum(1 for item in notes if item.status is not NoteStatus.DROPPED) > MAX_STORED:
         raise NoteRefusedError(
             "too_many_notes", f"{held.repository} holds {MAX_STORED} notes; drop some first."
         )
@@ -255,6 +256,9 @@ def drop(held: RepoNotes, note_id: str) -> tuple[RepoNotes, Note]:
     else:
         gone = note.model_copy(update={"status": NoteStatus.DROPPED, "accepted_by": None})
         kept = _replaced(held, gone)
+        old = [item for item in kept if item.status is NoteStatus.DROPPED]
+        if len(old) > MAX_DROPPED:
+            kept = tuple(item for item in kept if item.id != old[0].id)
     return held.model_copy(update={"notes": kept, "version": held.version + 1}), note
 
 
@@ -262,16 +266,9 @@ def propose(
     held: RepoNotes, text: str, origin: NoteOrigin, now: datetime, note_id: str | None = None
 ) -> tuple[RepoNotes, Note | None]:
     """`held` with `text` as a proposed inform note, and that note; `held` itself and None when a
-    note of the same text is already there, active, proposed or dropped. A full record gives up
-    its oldest dropped note to make room."""
+    note of the same text is already there, active, proposed or dropped."""
     cleaned = check_text(fit(text), NoteKind.INFORM)
     wanted = cleaned.casefold()
     if any(item.kind is NoteKind.INFORM and item.text.casefold() == wanted for item in held.notes):
         return held, None
-    if len(held.notes) >= MAX_STORED:
-        oldest = next((item for item in held.notes if item.status is NoteStatus.DROPPED), None)
-        if oldest is not None:
-            held = held.model_copy(
-                update={"notes": tuple(item for item in held.notes if item.id != oldest.id)}
-            )
     return add(held, cleaned, NoteKind.INFORM, NoteStatus.PROPOSED, origin, now, None, note_id)

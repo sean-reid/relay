@@ -11,7 +11,7 @@ from relay_domain.handoff_notes import (
     NOTES_MAX_BYTES,
     AttachedNotes,
     attach,
-    unread,
+    skipped,
 )
 from relay_domain.loading import load_json
 from relay_domain.notes import RepoNotes, empty
@@ -57,18 +57,24 @@ def read_kept(directory: Path) -> AttachedNotes | None:
 
 
 def write_notes(
-    directory: Path, source: NotesFrom | None, repository: str
+    directory: Path, source: NotesFrom | None, repository: str, without: bool = False
 ) -> tuple[AttachedNotes | None, list[str]]:
     """Record the notes `repository` has now, or remove a record left by an earlier prepare.
-    Notes that cannot be read are recorded as unread and reported as a warning, never a problem.
-    Returns what was recorded and the problems that stopped the write."""
+    Notes that cannot be read are a problem, unless `without` records that the owner chose to go
+    on without them. Returns what was recorded and the problems that stopped the write."""
     (directory / NOTES_FILE).unlink(missing_ok=True)
-    if source is None:
+    if without:
+        attached: AttachedNotes | None = skipped(repository)
+    elif source is None:
         return None, []
-    try:
-        attached = attach(read_record(source, repository))
-    except (RemoteError, AuthError, LoginRequiredError, StoreError, OSError) as error:
-        attached = unread(repository, str(error))
+    else:
+        try:
+            attached = attach(read_record(source, repository))
+        except (RemoteError, AuthError, LoginRequiredError, StoreError, OSError) as error:
+            return None, [
+                f"the notes of {repository} could not be read: {error}; "
+                "fix that, or pass --without-notes to prepare without them"
+            ]
     if attached is None:
         return None, []
     data = (attached.model_dump_json(indent=2) + "\n").encode()

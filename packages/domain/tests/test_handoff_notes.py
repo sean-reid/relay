@@ -11,6 +11,7 @@ from relay_domain.handoff_notes import (
     attach,
     brief_with_notes,
     narrow_digest,
+    skipped,
 )
 from relay_domain.notes import NoteKind, NoteOrigin, NoteRefusedError, NoteStatus, OriginKind
 
@@ -108,15 +109,34 @@ def test_an_owner_note_is_removed_when_dropped() -> None:
     assert rules.drop(held, held.notes[0].id)[0].notes == ()
 
 
-def test_a_full_record_gives_up_its_oldest_dropped_note_for_a_proposal() -> None:
+def test_dropped_records_are_capped_and_never_fill_the_stored_limit() -> None:
+    held = rules.empty("octo-org/example")
+    for number in range(rules.MAX_DROPPED + 20):
+        held, note = rules.propose(held, f"note {number}", RUN, NOW)
+        assert note is not None
+        held, _ = rules.drop(held, note.id)
+    assert len(held.notes) == rules.MAX_DROPPED
+    assert "note 0" not in [item.text for item in held.notes]
+
+
+def test_the_owner_can_add_to_a_record_full_of_proposals_and_dropped_notes() -> None:
     held = rules.empty("octo-org/example")
     for number in range(rules.MAX_STORED):
-        held, _ = rules.propose(held, f"note {number}", RUN, NOW)
-    held, _ = rules.drop(held, held.notes[0].id)
-    full, added = rules.propose(held, "one more", RUN, NOW)
-    assert added is not None
-    assert len(full.notes) == rules.MAX_STORED
-    assert "note 0" not in [item.text for item in full.notes]
+        held, _ = rules.propose(held, f"waiting {number}", RUN, NOW)
+    for note in held.notes[: rules.MAX_DROPPED]:
+        held, _ = rules.drop(held, note.id)
+    assert len(held.notes) == rules.MAX_STORED
+    added, _ = rules.add(
+        held, "tests need docker", NoteKind.INFORM, NoteStatus.ACTIVE, HAND, NOW, OWNER
+    )
+    assert len(rules.active(added)) == 1
+
+
+def test_a_run_prepared_without_notes_holds_none() -> None:
+    assert skipped("Octo-Org/Example").repository == "octo-org/example"
+    held = held_with(("tests need docker", NoteKind.INFORM, NoteStatus.ACTIVE))
+    with pytest.raises(ValueError, match="without notes holds none"):
+        AttachedNotes(repository="octo-org/example", skipped=True, notes=held.notes)
 
 
 def test_the_protected_path_digest_is_the_same_for_no_record_and_for_no_narrow_note() -> None:

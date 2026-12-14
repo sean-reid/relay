@@ -262,6 +262,13 @@ def prepare(
         ),
     ] = None,
     from_run: FromRunOption = None,
+    without_notes: Annotated[
+        bool,
+        typer.Option(
+            "--without-notes",
+            help="Go on when the repository's notes cannot be read, and record that none apply.",
+        ),
+    ] = False,
     store: StoreOption = None,
     api_url: ApiUrlOption = None,
     auth_dir: AuthDirOption = None,
@@ -332,6 +339,7 @@ def prepare(
                 owners,
                 carry_from,
                 notes_from,
+                without_notes,
             )
     except (GitError, OSError) as error:
         typer.echo(str(error), err=True)

@@ -275,7 +275,7 @@ def _notes(record: AttachedNotes | None) -> dict[str, Any]:
             "active": [],
             "proposed": 0,
             "accept": None,
-            "unread": None,
+            "skipped": False,
         }
     return {
         "present": True,
@@ -286,7 +286,7 @@ def _notes(record: AttachedNotes | None) -> dict[str, Any]:
         ],
         "proposed": record.proposed,
         "accept": f"agentctl notes {shown(record.repository)}",
-        "unread": None if record.unread is None else shown(record.unread),
+        "skipped": record.skipped,
     }
 
 

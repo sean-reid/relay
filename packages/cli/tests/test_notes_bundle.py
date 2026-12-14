@@ -122,21 +122,48 @@ def test_a_narrow_note_over_part_of_what_a_task_may_write_is_accepted(
     assert prepare(handoff, repo.root, notes_from=NotesFrom(backend=backend)).ready
 
 
-def test_notes_that_cannot_be_read_are_recorded_as_unread_and_review_says_so(
-    repo: Repo, handoff: Path, tmp_path: Path
-) -> None:
+def damaged_store(tmp_path: Path) -> Path:
     root = tmp_path / "store"
     (root / "repos" / "owner__repo").mkdir(parents=True)
     (root / "repos" / "owner__repo" / "notes.json").write_text("{x")
-    result = prepare(handoff, repo.root, notes_from=NotesFrom(root=root))
-    assert result.ready
-    assert any("were not read, so none applies" in item for item in result.warnings)
-    assert record(handoff)["unread"]
+    return root
+
+
+def test_notes_that_cannot_be_read_stop_prepare_and_say_how_to_go_on(
+    repo: Repo, handoff: Path, tmp_path: Path
+) -> None:
+    result = prepare(handoff, repo.root, notes_from=NotesFrom(root=damaged_store(tmp_path)))
+    assert not result.ready
+    assert len(result.problems) == 1
+    assert result.problems[0].startswith(f"the notes of {REPO} could not be read: ")
+    assert result.problems[0].endswith("or pass --without-notes to prepare without them")
+    assert not (handoff / NOTES_FILE).exists()
+
+
+def test_without_notes_prepares_records_the_choice_and_review_says_so(
+    repo: Repo, handoff: Path, tmp_path: Path
+) -> None:
+    root = damaged_store(tmp_path)
     done = runner.invoke(
-        app, ["review", str(handoff), "--repo", str(repo.root), "--store", str(root)]
+        app,
+        [
+            "prepare",
+            str(handoff),
+            "--repo",
+            str(repo.root),
+            "--store",
+            str(root),
+            "--without-notes",
+        ],
     )
-    assert "NOTES" in done.output
-    assert "were not read, so none of them applies to this run" in done.output
+    assert done.exit_code == 0, done.output
+    assert record(handoff)["skipped"] is True
+    shown = runner.invoke(
+        app, ["review", str(handoff), "--repo", str(repo.root), "--store", str(root)]
+    ).output
+    assert "NOTES" in shown
+    assert "No notes apply to this run: the handoff was prepared with --without-notes" in shown
+    assert checked(handoff) == []
 
 
 def test_prepare_reads_no_store_that_is_not_there_and_makes_none(
@@ -148,17 +175,20 @@ def test_prepare_reads_no_store_that_is_not_there_and_makes_none(
     assert not (handoff / NOTES_FILE).exists()
 
 
-def test_prepare_succeeds_with_an_api_that_cannot_be_reached(
+def test_prepare_refuses_with_an_api_that_cannot_be_reached_and_goes_on_with_the_flag(
     repo: Repo, handoff: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("RELAY_API_URL", "http://127.0.0.1:9")
     done = runner.invoke(app, ["prepare", str(handoff), "--repo", str(repo.root)])
-    assert done.exit_code == 0, done.output
-    assert "were not read, so none applies" in done.output
-    assert record(handoff)["unread"]
+    assert done.exit_code == 1, done.output
+    assert "could not be read" in done.output
+    flagged = runner.invoke(
+        app, ["prepare", str(handoff), "--repo", str(repo.root), "--without-notes"]
+    )
+    assert flagged.exit_code == 0, flagged.output
 
 
-def test_prepare_succeeds_when_the_login_is_missing_too(
+def test_prepare_refuses_when_the_login_is_missing_too(
     repo: Repo, handoff: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for name, value in (
@@ -169,5 +199,5 @@ def test_prepare_succeeds_when_the_login_is_missing_too(
     ):
         monkeypatch.setenv(name, value)
     done = runner.invoke(app, ["prepare", str(handoff), "--repo", str(repo.root)])
-    assert done.exit_code == 0, done.output
-    assert "were not read, so none applies" in done.output
+    assert done.exit_code == 1, done.output
+    assert "could not be read" in done.output

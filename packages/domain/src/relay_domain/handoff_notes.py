@@ -40,12 +40,14 @@ class AttachedNotes(Contract):
     repository: Repository
     notes: tuple[Note, ...] = Field(default=(), max_length=MAX_ACTIVE)
     proposed: int = Field(default=0, ge=0)
-    unread: str | None = Field(default=None, max_length=300)
+    skipped: bool = False
 
     @model_validator(mode="after")
     def _all_active(self) -> Self:
         if any(note.status is not NoteStatus.ACTIVE for note in self.notes):
             raise ValueError("only active notes are attached to a run")
+        if self.skipped and (self.notes or self.proposed):
+            raise ValueError("a run prepared without notes holds none")
         return self
 
 
@@ -58,11 +60,9 @@ def attach(held: RepoNotes) -> AttachedNotes | None:
     return AttachedNotes(repository=held.repository, notes=live, proposed=proposed)
 
 
-def unread(repository: str, reason: str) -> AttachedNotes:
-    """The record of a prepare that could not read the notes, so review can say so."""
-    return AttachedNotes(
-        repository=repository_key(repository), unread=" ".join(reason.split())[:300]
-    )
+def skipped(repository: str) -> AttachedNotes:
+    """The record of a prepare the owner asked to run without the notes."""
+    return AttachedNotes(repository=repository_key(repository), skipped=True)
 
 
 def narrow_paths(attached: AttachedNotes | None) -> tuple[str, ...]:
