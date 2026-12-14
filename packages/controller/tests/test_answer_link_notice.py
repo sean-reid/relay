@@ -7,11 +7,12 @@ import pytest
 
 from relay_controller import detecting
 from relay_controller.channels import PushoverChannel, notice_of, pushover_from_environment
-from relay_controller.messages import Ident, Kind, Message, compose, question_key
+from relay_controller.messages import Ident, Kind, Message, compose, defaulted_key, question_key
 from relay_controller.sns_channel import SnsChannel
 from relay_domain import notice as contract
 from relay_domain.answer_link import Claims, verify
-from relay_domain.questions import Asker, Question, QuestionKind
+from relay_domain.events import Actor, ActorKind
+from relay_domain.questions import STOP, Asker, Question, QuestionKind
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 
@@ -193,3 +194,83 @@ def test_the_topic_message_attribute_holds_the_signed_link() -> None:
     notice = notice_of(first_message(), DASHBOARD, KEY.encode())
     link = notice.link
     assert contract.attributes(notice)[contract.LINK]["StringValue"] == link
+
+
+DEFAULT_AT = datetime(2026, 11, 26, 6, 30, tzinfo=UTC)
+
+
+def waiting(**more: object) -> Question:
+    return question(1, ASKED).model_copy(
+        update={
+            "schema_version": "1.1",
+            "kind": QuestionKind.CONFLICT,
+            "choices": ("Keep it", "Drop it", STOP),
+            "default_choice": "Drop it",
+            "default_at": DEFAULT_AT,
+            **more,
+        }
+    )
+
+
+def test_the_question_notice_names_the_choice_by_number_and_when_it_is_taken() -> None:
+    (found,) = detecting.questions(run(RunState.NEEDS_INPUT), PROJECT, [waiting()], CUTOVER)
+    assert found.body.endswith("With no answer, choice 2 is taken at 06:30 UTC on Nov 26.")
+    assert "Drop it" not in found.body
+    assert len(found.body) <= 240
+
+
+def test_a_question_without_a_default_keeps_its_old_notice() -> None:
+    plain = question(1, ASKED).model_copy(update={"choices": ("A", "B")})
+    (found,) = detecting.questions(run(RunState.NEEDS_INPUT), PROJECT, [plain], CUTOVER)
+    assert "taken" not in found.body
+
+
+def test_a_question_that_cannot_take_a_default_says_nothing_of_one() -> None:
+    scope = waiting(kind=QuestionKind.SCOPE)
+    (found,) = detecting.questions(run(RunState.NEEDS_INPUT), PROJECT, [scope], CUTOVER)
+    assert "taken" not in found.body
+
+
+def answered(**more: object) -> Question:
+    return waiting().model_copy(
+        update={
+            "state": "answered",
+            "answer": "Drop it",
+            "answered_by": Actor(kind=ActorKind.DEFAULT, id="default"),
+            "answered_at": DEFAULT_AT,
+            "version": 1,
+            **more,
+        }
+    )
+
+
+def test_a_taken_default_is_told_once_under_its_own_key() -> None:
+    found = detecting.defaulted(run(RunState.RUNNING), PROJECT, [answered()], CUTOVER)
+    (message,) = found
+    assert message.kind is Kind.QUESTION_DEFAULTED
+    assert message.key == defaulted_key(Ident(RUN_ID), Ident("api-1-1"))
+    assert message.body.startswith("No answer came on run")
+    assert "choice 2 was taken" in message.body
+    assert not message.urgent
+    assert message.link == f"/runs/{RUN_ID}"
+    assert notice_of(message, "https://dash.example.net").link == (
+        f"https://dash.example.net/runs/{RUN_ID}"
+    )
+
+
+def test_an_owner_answer_or_an_older_default_is_not_told() -> None:
+    owner = answered(answered_by=Actor(kind=ActorKind.OWNER, id="owner"))
+    old = answered(answered_at=CUTOVER - timedelta(minutes=1))
+    assert not detecting.defaulted(run(RunState.RUNNING), PROJECT, [owner, old], CUTOVER)
+
+
+def test_a_default_message_takes_a_number_and_no_time() -> None:
+    with pytest.raises(ValueError, match="does not take"):
+        compose(
+            Kind.QUESTION_DEFAULTED,
+            defaulted_key(Ident(RUN_ID), Ident("api-1-1")),
+            project=Ident(PROJECT),
+            run_id=Ident(RUN_ID),
+            question_id=Ident("api-1-1"),
+            at=DEFAULT_AT,
+        )

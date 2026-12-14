@@ -13,6 +13,7 @@ from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER
 from relay_controller.control import CANCEL_ATTEMPT, Wishes
 from relay_controller.crashes import crash_detail
+from relay_controller.defaults import take_defaults
 from relay_controller.deps_types import DependencyError, DependencyOutageError, Prepare, refused
 from relay_controller.enduring import Enduring
 from relay_controller.environments import note_of
@@ -124,6 +125,12 @@ def carry(
             return record
         if record.state is RunState.NEEDS_INPUT:
             heal(records, record, clock())
+            take_defaults(
+                records,
+                evidence or FileEvidence(scratch),
+                workability(records, record).waiting,
+                clock,
+            )
         if not workability(records, record).workable:
             return record
         carried = _Session(

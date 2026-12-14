@@ -59,6 +59,7 @@ class Telling:
         self._stops: dict[tuple[str, int], bool] = {}
         self._requests: dict[tuple[str, int], PublishRequest | None] = {}
         self._limits: dict[str, tuple[bool, int]] = {}
+        self._waits: dict[str, bool] = {}
         self._damaged: dict[str, Sequence[Message]] = {}
 
     def begin(self) -> None:
@@ -111,6 +112,8 @@ class Telling:
         if run.state is RunState.PUBLISHING:
             self._add("publishing", run_id, lambda: self._publishing(run, cutover))
         if not is_terminal(run.state):
+            if self._defaults(run):
+                self._add("defaulted", run_id, lambda: self._defaulted(run, cutover))
             self._add("task", run_id, lambda: self._tasks(run, cutover))
             self._add("step", run_id, lambda: self._steps(run, cutover))
 
@@ -201,6 +204,17 @@ class Telling:
         stopped = {q.task_id for q in held if drops(q)}
         pending = [q for q in held if q.pending and q.task_id not in stopped]
         return detecting.questions(run, run.project_id, pending, cutover)
+
+    def _defaulted(self, run: RunRecord, cutover: datetime) -> Iterable[Message]:
+        held = self._backend.records.questions(run.run_id)
+        return detecting.defaulted(run, run.project_id, held, cutover)
+
+    def _defaults(self, run: RunRecord) -> bool:
+        """Whether the run's questions may take a default answer."""
+        if run.input_revision not in self._waits:
+            manifest = self._backend.inputs.manifest(run.input_revision)
+            self._waits[run.input_revision] = manifest.execution.answer_default_hours is not None
+        return self._waits[run.input_revision]
 
     def _request(self, run: RunRecord) -> PublishRequest | None:
         request = self._backend.records.publish_request(run.run_id)

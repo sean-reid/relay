@@ -20,6 +20,7 @@ from relay_controller.messages import (
     Message,
     compose,
     damaged_key,
+    defaulted_key,
     late_key,
     month_key,
     parked_key,
@@ -30,8 +31,9 @@ from relay_controller.messages import (
     step_key,
     task_key,
 )
+from relay_domain.events import ActorKind
 from relay_domain.publishing import PublishRequest, opened_late
-from relay_domain.questions import Question, link_answerable
+from relay_domain.questions import Question, defaulting, link_answerable
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
 from relay_domain.tasks import TaskRecord
@@ -88,7 +90,15 @@ def questions(
     )
 
 
+def _default_number(question: Question) -> int | None:
+    """Which of the choices, counted from 1, the question takes if unanswered, when one is."""
+    if not defaulting(question) or question.default_choice is None:
+        return None
+    return question.choices.index(question.default_choice) + 1
+
+
 def _question(run: RunRecord, project: str, attempt: str, first: Question, count: int) -> Message:
+    number = _default_number(first)
     return compose(
         Kind.QUESTION,
         question_key(Ident(run.run_id), Ident(attempt)),
@@ -98,6 +108,39 @@ def _question(run: RunRecord, project: str, attempt: str, first: Question, count
         count=count,
         at=first.asked_at,
         answer_version=first.version if link_answerable(first) else None,
+        choice=number,
+        default_at=None if number is None else first.default_at,
+    )
+
+
+def defaulted(
+    run: RunRecord, project: str, answered: Sequence[Question], cutover: datetime
+) -> Found:
+    """One message for each question the controller answered with its default since the cutover."""
+    builds = []
+    for question in answered:
+        at, choice = question.answered_at, question.default_choice
+        by = question.answered_by
+        if by is None or by.kind is not ActorKind.DEFAULT or at is None or at < cutover:
+            continue
+        if choice is not None and choice in question.choices:
+            builds.append(
+                partial(_defaulted, run, project, question, question.choices.index(choice) + 1, at)
+            )
+    return _found(builds)
+
+
+def _defaulted(
+    run: RunRecord, project: str, question: Question, number: int, at: datetime
+) -> Message:
+    return compose(
+        Kind.QUESTION_DEFAULTED,
+        defaulted_key(Ident(run.run_id), Ident(question.question_id)),
+        project=Ident(project),
+        run_id=Ident(run.run_id),
+        question_id=Ident(question.question_id),
+        choice=number,
+        at=at,
     )
 
 
