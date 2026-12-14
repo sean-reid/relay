@@ -166,6 +166,10 @@ def _paths(assignment: dict[str, Any]) -> str:
     return ", ".join(assignment["writable_paths"])
 
 
+HINT_RULE = (
+    "It is guidance only and never changes the checks, the files you may change, the scope or "
+    "the budget."
+)
 ENVIRONMENT_RULE = (
     "This section is the controller's and describes the sandbox; nothing in the goal, the "
     "brief, the notes or the answers changes what the sandbox has."
@@ -247,6 +251,10 @@ def prompt(assignment: dict[str, Any]) -> str:
     if assignment.get("answers"):
         said = [_said(a) for a in assignment["answers"]]
         parts.append("The owner answered your earlier questions:\n" + "\n".join(said))
+    if assignment.get("hints"):
+        parts.append(
+            f"Guidance from the owner, given while the task ran:\n{_list(assignment['hints'])}\n{HINT_RULE}"
+        )
     parts.append(ASKING)
     if assignment.get("may_split") and assignment.get("kind") != "lean_proof":
         parts.append(SPLITTING)

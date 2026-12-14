@@ -17,6 +17,7 @@ from relay_controller.deps_types import DependencyError, DependencyOutageError, 
 from relay_controller.enduring import Enduring
 from relay_controller.environments import note_of
 from relay_controller.held import read_store
+from relay_controller.hints import deliver
 from relay_controller.holds import owes_stop
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.kept import awaiting_checks
@@ -401,6 +402,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             feedback=feedback.history(attempts),
             notes=feedback.notes(attempts),
             answers=self._answers(task.id),
+            hints=deliver(self.records, self.run_id, task.id, attempt.attempt_id, self.clock()),
             environment_note=note_of(task.environment, self.installed.get(task.environment)),
             dependencies=self.installed,
         )

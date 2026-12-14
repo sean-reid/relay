@@ -402,6 +402,7 @@ class SdkWorker:
                 feedback=assignment.feedback,
                 notes=assignment.notes,
                 answers=assignment.answers,
+                hints=assignment.hints,
                 environment_note=assignment.environment_note,
                 planning=planning,
                 may_split=assignment.can_split,

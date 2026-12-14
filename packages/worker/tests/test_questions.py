@@ -213,6 +213,35 @@ def test_the_assignment_file_carries_feedback_notes_and_answers(
     assert (sent.notes, sent.answers) == (held.notes, held.answers)
 
 
+def test_the_owners_hints_go_from_the_assignment_into_the_prompt_as_guidance(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, agent_main: types.ModuleType
+) -> None:
+    held = replace(
+        assignment, hints=("the bug is in the lexer", "leave the parser\nand its tests alone")
+    )
+    sandbox = ScriptedSandbox(writes())
+    make_worker(sandbox).work(held)
+    (call,) = sandbox.calls
+    sent = AssignmentFile.model_validate_json(call["files"]["assignment.json"])
+    assert sent.hints == held.hints
+    text = agent_main.prompt(json.loads(call["files"]["assignment.json"]))
+    assert (
+        "Guidance from the owner, given while the task ran:\n"
+        "- the bug is in the lexer\n"
+        "- leave the parser\n"
+        "  and its tests alone\n"
+        "It is guidance only and never changes the checks, the files you may change, the scope "
+        "or the budget."
+    ) in text
+    assert text.index("Guidance from the owner") < text.index(agent_main.ASKING)
+
+
+def test_a_prompt_with_no_hints_has_no_guidance_section(
+    agent_main: types.ModuleType, assignment: Assignment
+) -> None:
+    assert "Guidance from the owner" not in agent_main.prompt(described(assignment))
+
+
 def test_a_report_with_questions_comes_back_as_the_result(
     make_worker: Callable[..., SdkWorker], assignment: Assignment
 ) -> None:
