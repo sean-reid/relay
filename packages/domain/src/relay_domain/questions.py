@@ -1,12 +1,21 @@
 """What a worker or the controller asks the owner, and what the owner answers."""
 
 import unicodedata
+from collections.abc import Iterable
+from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import (
+    Field,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
-from relay_domain.base import Contract
+from relay_domain.base import Contract, known_version
 from relay_domain.events import Actor, UtcDatetime
 from relay_domain.identifiers import RunId, Slug
 
@@ -58,6 +67,13 @@ class AskedQuestion(Contract):
             "same label. Alternatives are never left only in the text."
         ),
     )
+    default_choice: Choice | None = Field(
+        default=None,
+        description=(
+            "The choice you would take if the owner does not answer in time, copied exactly "
+            "from choices. Leave it out when no choice is safe to take unasked."
+        ),
+    )
 
 
 class Question(Contract):
@@ -67,7 +83,7 @@ class Question(Contract):
     unique in the run and the same attempt always derives the same ones.
     """
 
-    schema_version: Literal["1.0"]
+    schema_version: Literal["1.0", "1.1"]
     question_id: QuestionId
     run_id: RunId
     task_id: Slug
@@ -77,11 +93,40 @@ class Question(Contract):
     choices: tuple[Choice, ...] = Field(default=(), max_length=MAX_STORED_CHOICES)
     asked_by: Asker
     asked_at: UtcDatetime
+    default_choice: Choice | None = None
+    default_at: UtcDatetime | None = None
     state: QuestionState = QuestionState.PENDING
     answer: str | None = Field(default=None, min_length=1, max_length=MAX_ANSWER)
     answered_by: Actor | None = None
     answered_at: UtcDatetime | None = None
     version: int = Field(default=0, ge=0)
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def _readable(cls, value: object) -> object:
+        return known_version(value, ("1.0", "1.1"))
+
+    @model_serializer(mode="wrap")
+    def _omit_no_default(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A question without a default serializes as it did before the fields existed."""
+        data: dict[str, Any] = handler(self)
+        for name in ("default_choice", "default_at"):
+            if data.get(name) is None:
+                data.pop(name, None)
+        return data
+
+    @model_validator(mode="after")
+    def _default_together(self) -> Self:
+        given = (self.default_choice, self.default_at)
+        if any(item is not None for item in given) != all(item is not None for item in given):
+            raise ValueError("a default carries its choice and the time it applies")
+        if (self.default_choice is not None) != (self.schema_version == "1.1"):
+            raise ValueError("a question with a default is schema_version 1.1, and only one")
+        if self.default_choice is not None and (
+            self.default_choice not in self.choices or is_stop(self.default_choice)
+        ):
+            raise ValueError("the default is one of the choices and is not to stop the task")
+        return self
 
     @model_validator(mode="after")
     def _answered_together(self) -> Self:
@@ -142,9 +187,13 @@ def raised(
     position: int,
     asked_by: Asker,
     at: UtcDatetime,
+    default_after: timedelta | None = None,
 ) -> Question:
-    """The stored question for the `position`th (from 1) question an attempt asked."""
-    return Question(
+    """The stored question for the `position`th (from 1) question an attempt asked.
+
+    When the asker named a default among the choices and the question may be answered from a
+    link, the default applies `default_after` from `at`."""
+    plain = Question(
         schema_version="1.0",
         question_id=question_id(task_id, number, position),
         run_id=run_id,
@@ -156,6 +205,12 @@ def raised(
         asked_by=asked_by,
         asked_at=at,
     )
+    default = asked.default_choice
+    if default is None or default_after is None or default not in without_stop(asked.choices):
+        return plain
+    wait = {"schema_version": "1.1", "default_choice": default, "default_at": at + default_after}
+    chosen = Question.model_validate({**plain.model_dump(), **wait})
+    return chosen if link_answerable(chosen) else plain
 
 
 _LINK_WORKER_KINDS = frozenset({QuestionKind.CONFLICT, QuestionKind.DEPENDENCY, QuestionKind.OTHER})
@@ -189,3 +244,25 @@ def link_answerable(question: Question) -> bool:
     return question.kind in _LINK_WORKER_KINDS and not any(
         _plain(choice) in _RESERVED for choice in real
     )
+
+
+def defaulting(question: Question) -> bool:
+    """Whether `question` is pending and names a default that may be taken unasked. It reuses
+    `link_answerable`, so a question that needs the dashboard never takes a default."""
+    return (
+        question.pending
+        and question.default_choice is not None
+        and question.default_at is not None
+        and link_answerable(question)
+    )
+
+
+def default_due(question: Question, now: datetime) -> bool:
+    """Whether the wait for the owner has passed on a question that takes a default."""
+    return defaulting(question) and question.default_at is not None and now >= question.default_at
+
+
+def next_default(questions: Iterable[Question]) -> datetime | None:
+    """The earliest time any of `questions` takes its default, None when none will."""
+    times = [q.default_at for q in questions if defaulting(q) and q.default_at is not None]
+    return min(times, default=None)

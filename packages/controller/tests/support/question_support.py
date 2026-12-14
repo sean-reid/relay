@@ -67,9 +67,12 @@ def backend(request: pytest.FixtureRequest, tmp_path: Path) -> Backend:
     return chosen
 
 
-def attempts_of(limit: int) -> Callable[[dict[str, Any]], None]:
+def attempts_of(limit: int, wait_hours: int | None = None) -> Callable[[dict[str, Any]], None]:
     def change(run: dict[str, Any]) -> None:
         run["execution"]["max_semantic_attempts_per_task"] = limit
+        if wait_hours is not None:
+            run["schema_version"] = "1.3"
+            run["execution"]["answer_default_hours"] = wait_hours
 
     return change
 
@@ -99,10 +102,13 @@ class Slice:
         repo: Repo,
         clock: Callable[[], datetime],
         limit: int = MANY_ATTEMPTS,
+        wait_hours: int | None = None,
     ) -> None:
         self.backend, self.clock = backend, clock
         self.seen: list[Assignment] = []
-        self.run_id = submit_slice_to(repo, backend.records, backend.inputs, attempts_of(limit))
+        self.run_id = submit_slice_to(
+            repo, backend.records, backend.inputs, attempts_of(limit, wait_hours)
+        )
 
     def carry(self, script: Script) -> RunRecord:
         return carry(

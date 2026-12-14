@@ -148,6 +148,10 @@ def init_handoff(
     of another repository is refused. The pull request gets a "Closes #N" line for each when every
     task is in it and every check passed.
 
+    answer_default_hours is off unless set. A question the owner has not answered that many
+    hours after it was asked takes its default answer, where the worker or the controller named
+    one, and the run goes on. Scope, budget and split-plan questions never take one.
+
     carry maps a task to the earlier task it replaces, new name first (carry: {console: cli}), for
     agentctl prepare --from-run: a task is paired with the earlier one of the same id unless this
     names another.

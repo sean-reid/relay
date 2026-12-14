@@ -12,8 +12,8 @@ import re
 import secrets
 from dataclasses import dataclass
 
-from relay_controller.lean_scan import live_tokens
 from relay_controller.vet_lean import declaration
+from relay_domain.lean_scan import live_tokens
 
 OPENING = "([{⦃⟨"
 CLOSING = ")]}⦄⟩"

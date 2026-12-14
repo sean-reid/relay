@@ -7,9 +7,10 @@ from test_init import manifest_of, run_init, task, write_spec
 from test_init import origin as origin
 
 from relay_cli.init import initialize
-from relay_cli.init_spec import PROOF_SUFFIXES, TaskSpec
+from relay_cli.init_spec import TaskSpec
 from relay_cli.prepare import prepare
 from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.lean_checks import PROOF_SUFFIXES
 from relay_domain.loading import load_json, load_yaml
 from repo_fixture import Repo
 
@@ -431,3 +432,39 @@ def test_an_instance_must_fit_on_one_line(origin: Repo, tmp_path: Path) -> None:
     bad = proof_task(instances=[{"args": "1\n2"}])
     _, result = run_init(tmp_path, lean_repo(origin), tasks=[bad], checks=[CHECK_ANY])
     assert result.problems
+
+
+def test_a_proof_task_that_may_split_reaches_the_manifest_with_the_paths_its_lemmas_need(
+    origin: Repo, tmp_path: Path
+) -> None:
+    task_spec = proof_task(may_split=True, writable_paths=["Proofs/**"])
+    out, result = run_init(tmp_path, lean_repo(origin), tasks=[task_spec], checks=[CHECK_ANY])
+    assert result.problems == []
+    manifest = manifest_of(out)
+    assert manifest.schema_version == "1.1"
+    assert manifest.tasks[0].may_split is True
+    assert manifest.tasks[0].writable_paths == ("Proofs/**",)
+    assert prepare(out, origin.root).ready
+
+
+def test_a_proof_task_that_may_not_split_keeps_the_first_schema_version(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, result = run_init(tmp_path, lean_repo(origin), tasks=[proof_task()], checks=[CHECK_ANY])
+    assert result.problems == []
+    assert manifest_of(out).schema_version == "1.0"
+    assert "may_split" not in (out / "run.yaml").read_text()
+
+
+def test_only_a_proof_task_may_split(origin: Repo, tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="may_split belongs to a proof task"):
+        TaskSpec.model_validate(
+            {
+                "id": "api",
+                "kind": "code",
+                "goal": "g",
+                "writable_paths": ["a"],
+                "checks": ["c"],
+                "may_split": True,
+            }
+        )

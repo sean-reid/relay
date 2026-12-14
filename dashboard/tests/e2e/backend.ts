@@ -172,6 +172,10 @@ export interface Asked {
  * of 3000 characters. Rebuilt for every test because the tests answer them. */
 export const seedQuestions = (): Promise<Asked> => seeded<Asked>("questions");
 
+/** One run with a default answer after 8 hours, whose worker's question names its default. */
+export const seedDefaultQuestion = (): Promise<{ defaulted: string }> =>
+  seeded<{ defaulted: string }>("questions-default");
+
 /** One run whose worker's question lists its options in the text and has no choices. */
 export const seedInlineQuestion = (): Promise<{ inline: string }> =>
   seeded<{ inline: string }>("questions-inline");

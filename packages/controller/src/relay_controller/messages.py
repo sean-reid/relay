@@ -28,6 +28,7 @@ _KEY = re.compile(KEY_PATTERN)
 
 class Kind(StrEnum):
     QUESTION = "question"
+    QUESTION_DEFAULTED = "question_defaulted"
     READY_TO_PUBLISH = "ready_to_publish"
     RUN_FINISHED = "run_finished"
     RUN_FAILED = "run_failed"
@@ -63,6 +64,10 @@ class Key(str):
 
 def question_key(run_id: Ident, attempt_id: Ident) -> Key:
     return Key(f"question/{run_id}/{attempt_id}")
+
+
+def defaulted_key(run_id: Ident, question_id: Ident) -> Key:
+    return Key(f"defaulted/{run_id}/{question_id}")
 
 
 def publishing_key(run_id: Ident, version: int) -> Key:
@@ -165,6 +170,20 @@ FORMS = (
         "A run needs an answer",
         "{waiting} on run {run} in {project}.",
         True,
+    ),
+    Form(
+        Kind.QUESTION,
+        "question",
+        "A run needs an answer",
+        "{waiting} on run {run} in {project}. With no answer, choice {choice} is taken {when}.",
+        True,
+    ),
+    Form(
+        Kind.QUESTION_DEFAULTED,
+        "defaulted",
+        "A question took its default",
+        "No answer came on run {run} in {project}, so choice {choice} was taken and the run goes on.",
+        False,
     ),
     Form(
         Kind.READY_TO_PUBLISH,
@@ -326,11 +345,15 @@ def compose(
     at: datetime,
     urgent: bool | None = None,
     answer_version: int | None = None,
+    choice: int | None = None,
+    default_at: datetime | None = None,
 ) -> Message:
     """The message of `kind` sent under `key`, from exactly the values its sentence takes.
 
     The values given must be the ones the kind's form names, no more and no fewer. A question
     also takes the id of the question its link opens, and `urgent` overrides the kind's default.
+    A question that takes a default if unanswered gives the number of that choice, counted from 1,
+    and the time it is taken; a message that a default was taken gives the number alone.
     With `answer_version`, the version of that question, a channel that holds a signing key makes
     the link one that answers it.
     """
@@ -341,6 +364,8 @@ def compose(
         "count": count,
         "state": state,
         "month": month,
+        "choice": choice,
+        "when": default_at,
     }
     if not isinstance(key, Key):
         raise TypeError("key is not a Key")
@@ -350,7 +375,7 @@ def compose(
         raise ValueError("a message is stamped with an aware time")
     given = {name for name, value in values.items() if value is not None}
     form = _form(kind, key, given)
-    if (question_id is not None) != (kind is Kind.QUESTION):
+    if (question_id is not None) != (kind in (Kind.QUESTION, Kind.QUESTION_DEFAULTED)):
         raise ValueError("only a question message takes a question id")
     if kind is Kind.QUESTION and not count:
         raise ValueError("a question message counts at least one question")
@@ -366,6 +391,8 @@ def compose(
         "state": "" if state is None else state.value.replace("_", " "),
         "month": "" if month is None else f"{month:%Y-%m}",
         "waiting": "" if count is None else _waiting(count),
+        "choice": "" if choice is None else str(_count(choice)),
+        "when": "" if default_at is None else _when(default_at),
     }
     title, body = form.title.format_map(shown), form.body.format_map(shown)
     if len(title) > MAX_TITLE or len(body) > MAX_BODY:
@@ -410,6 +437,8 @@ def _names(
             return (
                 run == run_id and question_id is not None and question_id.startswith(f"{attempt}-")
             )
+        case "defaulted", [run, question]:
+            return run == run_id and question == question_id
         case "publishing" | "publish" | "late", [run, _]:
             return run == run_id
         case "run", [run, word]:
@@ -447,11 +476,14 @@ def _check(name: str, value: object) -> None:
         "count": int,
         "state": RunState,
         "month": date,
+        "choice": int,
+        "when": datetime,
     }[name]
     if value is not None and (
         not isinstance(value, allowed)
         or isinstance(value, bool)
         or (isinstance(value, datetime) and name == "month")
+        or (name == "when" and isinstance(value, datetime) and value.tzinfo is None)
     ):
         raise TypeError(f"{name} is not a {allowed.__name__}")
 
@@ -481,6 +513,11 @@ def _count(number: int) -> int:
 
 def _waiting(count: int) -> str:
     return "1 question waits" if count == 1 else f"{_count(count)} questions wait"
+
+
+def _when(moment: datetime) -> str:
+    utc = moment.astimezone(UTC)
+    return f"at {utc:%H:%M} UTC on {utc:%b} {utc.day}"
 
 
 def _seconds(moment: datetime) -> int:

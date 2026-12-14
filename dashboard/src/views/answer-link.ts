@@ -5,7 +5,7 @@ import {
   type LinkQuestion,
 } from "../api/answer-link.ts";
 import { h, replace } from "../dom.ts";
-import { dropsTask, kindLabel } from "../questions/state.ts";
+import { defaultLine, dropsTask, kindLabel } from "../questions/state.ts";
 import { pill } from "./chrome.ts";
 
 interface Words {
@@ -141,6 +141,12 @@ function asking(
       pill(kindLabel(question.kind), "warn"),
     ),
     h("p", { class: "q-text", "data-key": "text" }, question.text),
+    question.default !== undefined &&
+      h(
+        "p",
+        { class: "m", "data-key": "default" },
+        defaultLine(question.default.choice, question.default.at, Date.now()),
+      ),
     h("div", { class: "choices", role: "group", "aria-label": "Choices" }, ...buttons),
   );
 }

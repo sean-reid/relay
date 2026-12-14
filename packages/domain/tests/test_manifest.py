@@ -293,6 +293,7 @@ def test_a_carry_map_names_tasks_of_the_run_once_and_changes_no_earlier_hash(
         RunManifest.model_validate({**run_data, "carry": {"documentation": "x", "lean-proof": "x"}})
 
 
+PLAIN_HASH = "92bec1d26c088b97a623b81d90e2caf4bb3dc33178f808ed3b32bb91f4c54e7d"
 LOCAL_SLICE_HASH = "8e717ad5f85eea00ce9b4cbd2300a23a302ce10171c7ecbd6a901b661c98ed53"
 
 
@@ -318,7 +319,44 @@ def test_a_source_or_closed_issues_need_schema_version_1_2_and_1_2_needs_one(
 
 def test_a_version_after_the_last_one_is_said_to_be_newer(run_data: dict[str, Any]) -> None:
     with pytest.raises(ValidationError, match="newer format than this version of relay reads"):
+        RunManifest.model_validate({**run_data, "schema_version": "1.4"})
+
+
+def with_default_wait(run_data: dict[str, Any], version: str, **extra: Any) -> dict[str, Any]:
+    execution = {**run_data["execution"], "answer_default_hours": 8}
+    return {**run_data, "schema_version": version, "execution": execution, **extra}
+
+
+def test_an_answer_default_needs_schema_version_1_3_and_1_3_needs_one(
+    run_data: dict[str, Any],
+) -> None:
+    with pytest.raises(ValidationError, match=r"answer default is schema_version 1\.3"):
+        RunManifest.model_validate(with_default_wait(run_data, "1.0"))
+    with pytest.raises(ValidationError, match=r"answer default is schema_version 1\.3"):
         RunManifest.model_validate({**run_data, "schema_version": "1.3"})
+    manifest = RunManifest.model_validate(with_default_wait(run_data, "1.3"))
+    assert manifest.model_dump(mode="json")["execution"]["answer_default_hours"] == 8
+
+
+def test_an_answer_default_may_sit_beside_a_source(run_data: dict[str, Any]) -> None:
+    data = with_default_wait(run_data, "1.3", work_source="octo-org/example#7", closes=[7])
+    assert RunManifest.model_validate(data).closes == (7,)
+
+
+def test_a_manifest_without_an_answer_default_serializes_as_before(
+    run_data: dict[str, Any],
+) -> None:
+    manifest = RunManifest.model_validate(run_data)
+    assert manifest.model_dump(mode="json")["execution"] == run_data["execution"]
+    assert manifest_hash(manifest) == PLAIN_HASH
+
+
+@pytest.mark.parametrize("hours", [0, 721])
+def test_an_answer_default_wait_is_bounded(run_data: dict[str, Any], hours: int) -> None:
+    data = with_default_wait(run_data, "1.3")
+    data["execution"]["answer_default_hours"] = hours
+    with pytest.raises(ValidationError, match="answer_default_hours"):
+        RunManifest.model_validate(data)
 
 
 @pytest.mark.parametrize(

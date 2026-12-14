@@ -186,10 +186,12 @@ class SdkWorker:
         return found
 
     def plan(self, assignment: Assignment) -> SplitPlan:
-        """Plan the split of a code task too big for one attempt. The session reads the tree
-        and answers with the plan; a Lean proof task is never planned."""
-        if assignment.task.kind is not TaskKind.CODE:
-            raise RouteError(f"task {assignment.task.id} is not a code task, so it is not planned")
+        """Plan the split of a code or proof task too big for one attempt. The session reads the
+        tree and answers with the plan."""
+        if assignment.task.kind not in (TaskKind.CODE, TaskKind.LEAN_PROOF):
+            raise RouteError(
+                f"task {assignment.task.id} is not a code or proof task, so it is not planned"
+            )
         found = self._attempt(assignment, planning=True)
         if isinstance(found, SplitPlan):
             return found

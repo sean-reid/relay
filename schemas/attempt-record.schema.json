@@ -41,6 +41,21 @@
           "title": "Choices",
           "type": "array"
         },
+        "default_choice": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The choice you would take if the owner does not answer in time, copied exactly from choices. Leave it out when no choice is safe to take unasked.",
+          "title": "Default Choice"
+        },
         "kind": {
           "$ref": "#/$defs/QuestionKind"
         },
@@ -527,6 +542,49 @@
       "title": "KeptBundle",
       "type": "object"
     },
+    "Lemma": {
+      "additionalProperties": false,
+      "description": "What a sub-task proves: `statement` is the whole Lean file `proof_file` holds once the\nsub-task is done, with the proof of `theorem` left to `sorry`.",
+      "properties": {
+        "allowed_axioms": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Axioms the proof may use; the task's own when left out, never more.",
+          "title": "Allowed Axioms"
+        },
+        "proof_file": {
+          "title": "Proof File",
+          "type": "string"
+        },
+        "statement": {
+          "maxLength": 32000,
+          "minLength": 1,
+          "title": "Statement",
+          "type": "string"
+        },
+        "theorem": {
+          "title": "Theorem",
+          "type": "string"
+        }
+      },
+      "required": [
+        "proof_file",
+        "theorem",
+        "statement"
+      ],
+      "title": "Lemma",
+      "type": "object"
+    },
     "ProposedDecision": {
       "additionalProperties": false,
       "properties": {
@@ -705,6 +763,18 @@
           "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
           "title": "Id",
           "type": "string"
+        },
+        "lemma": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Lemma"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For a Lean task: the lemma this step proves, which its checks pin."
         },
         "writable_paths": {
           "items": {

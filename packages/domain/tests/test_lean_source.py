@@ -1,6 +1,6 @@
 import pytest
 
-from relay_cli.lean_source import sorry_theorems, strip_comments
+from relay_domain.lean_source import sorry_theorems, strip_comments
 
 SORRY = "theorem t : 1 = 1 := by\n  sorry\n"
 
