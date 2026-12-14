@@ -36,11 +36,12 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           NARROW: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release-please') && '--narrow' || '' }}
+          FAST: ${{ github.event_name == 'push' && '--fast' || '' }}
         run: |
           if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            git -c core.quotePath=false diff --no-renames --name-only "$BASE" "$GITHUB_SHA" | python3 scripts/ci_changes.py $NARROW | tee -a "$GITHUB_OUTPUT"
+            git -c core.quotePath=false diff --no-renames --name-only "$BASE" "$GITHUB_SHA" | python3 scripts/ci_changes.py $NARROW $FAST | tee -a "$GITHUB_OUTPUT"
           else
-            echo .github/workflows/ci.yml | python3 scripts/ci_changes.py $NARROW | tee -a "$GITHUB_OUTPUT"
+            echo .github/workflows/ci.yml | python3 scripts/ci_changes.py $NARROW $FAST | tee -a "$GITHUB_OUTPUT"
           fi
       - id: matrix
         env:
