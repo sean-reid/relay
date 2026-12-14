@@ -23,6 +23,7 @@
       "enum": [
         "owner",
         "link",
+        "default",
         "api",
         "controller",
         "router",
@@ -128,6 +129,33 @@
       "title": "Choices",
       "type": "array"
     },
+    "default_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Default At"
+    },
+    "default_choice": {
+      "anyOf": [
+        {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Default Choice"
+    },
     "kind": {
       "$ref": "#/$defs/QuestionKind"
     },
@@ -142,7 +170,10 @@
       "type": "string"
     },
     "schema_version": {
-      "const": "1.0",
+      "enum": [
+        "1.0",
+        "1.1"
+      ],
       "title": "Schema Version",
       "type": "string"
     },

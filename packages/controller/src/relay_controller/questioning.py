@@ -1,5 +1,7 @@
 """The steps of a session that put questions to the owner and carry their answers back."""
 
+from datetime import timedelta
+
 from relay_controller import feedback
 from relay_controller.held import deadline_with
 from relay_controller.kept import SETTLED, awaiting_checks, kept
@@ -30,6 +32,10 @@ class Questioning(Session):
         found = self.records.questions(self.run_id)
         return [q for q in found if task_id is None or q.task_id == task_id]
 
+    def _default_after(self) -> timedelta | None:
+        hours = self.manifest.execution.answer_default_hours
+        return None if hours is None else timedelta(hours=hours)
+
     def _answers(self, task_id: str) -> tuple[Answered, ...]:
         return feedback.answers(self._held(task_id))
 
@@ -50,7 +56,7 @@ class Questioning(Session):
             )
             self._move(record, TaskState.FAILED, reason, blocker=reason)
             return
-        self._ask(owner_questions(attempt, self.clock()))
+        self._ask(owner_questions(attempt, self.clock(), self._default_after()))
         self._block(record, detail)
 
     def _block(self, record: TaskRecord, detail: str) -> None:
@@ -88,7 +94,13 @@ class Questioning(Session):
         held = self._held(record.task_id)
         if not any(question.pending for question in held):
             note = ESCALATED_REPEAT if record.rung else f"{short.capitalize()}." if short else ""
-            self._ask([stuck_question(record, earlier, latest, held, self.clock(), note)])
+            self._ask(
+                [
+                    stuck_question(
+                        record, earlier, latest, held, self.clock(), note, self._default_after()
+                    )
+                ]
+            )
         self._move(record, TaskState.BLOCKED, reason, semantic_attempts=used, blocker=reason)
 
     def _block_kept(self, record: TaskRecord, detail: str) -> None:

@@ -23,6 +23,7 @@
       "enum": [
         "owner",
         "link",
+        "default",
         "api",
         "controller",
         "router",

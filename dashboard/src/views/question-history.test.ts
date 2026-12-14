@@ -8,4 +8,8 @@ describe("answeredBy", () => {
     );
     expect(answeredBy({ kind: "owner", id: "seanreid" })).toBe("seanreid");
   });
+
+  it("says the default answered, not a person", () => {
+    expect(answeredBy({ kind: "default", id: "default" })).toBe("the default answer");
+  });
 });

@@ -553,6 +553,7 @@ def _screen(
             "opens_pull_request_at_once": publishes_automatically(mode),
             "deadline_hours": manifest.execution.deadline_hours,
             "max_attempt_hours": manifest.execution.max_attempt_hours,
+            "answer_default_hours": manifest.execution.answer_default_hours,
             "sandbox_deployment": sandbox,
             "milestones": [
                 {

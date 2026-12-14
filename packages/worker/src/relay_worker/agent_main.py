@@ -111,7 +111,11 @@ ASKING = (
     "sent. Each alternative is an entry in choices with a short label of at most 80 "
     "characters, six entries at most, and the text explains what each choice leads to, one per "
     "line, starting with the same label. Never leave the alternatives only in the text. "
-    "Do not offer an option to stop or cancel the task: the owner always has one."
+    "Do not offer an option to stop or cancel the task: the owner always has one. "
+    "If the owner may not answer for hours, name in default_choice the alternative you would "
+    "take then, copied exactly from choices. Name one only when taking it unasked is safe and "
+    "easy to redo, and leave it out for a question about scope, a statement the owner trusts, "
+    "or a budget."
 )
 
 

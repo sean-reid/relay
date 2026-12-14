@@ -28,6 +28,11 @@ export function question(value: unknown): Question {
   if (record["answered_by"] !== null) {
     strings(obj(record["answered_by"], "a question"), ["kind", "id"], "a question");
   }
+  for (const key of ["default_choice", "default_at"]) {
+    if (record[key] !== undefined && typeof record[key] !== "string") {
+      throw new MalformedError("a question");
+    }
+  }
   if (state === "answered" && record["answer"] === null) throw new MalformedError("a question");
   return record as unknown as Question;
 }

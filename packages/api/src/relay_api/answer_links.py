@@ -16,7 +16,7 @@ from relay_api.errors import ApiError
 from relay_domain.answer_link import Claims, ExpiredError, LinkError, verify
 from relay_domain.base import Contract
 from relay_domain.events import Actor, ActorKind
-from relay_domain.questions import Question, link_answerable
+from relay_domain.questions import Question, defaulting, link_answerable
 from relay_store.answering import find, record
 
 router = APIRouter()
@@ -63,14 +63,16 @@ def _open(stores: Stores, token: str) -> tuple[Claims, Question]:
 @router.get("/a/{token}")
 def show(token: str, stores: Stores) -> dict[str, Any]:
     _, question = _open(stores, token)
-    return {
-        "question": {
-            "task_id": question.task_id,
-            "kind": question.kind.value,
-            "text": question.text,
-            "choices": list(question.choices),
-        },
+    shown: dict[str, Any] = {
+        "task_id": question.task_id,
+        "kind": question.kind.value,
+        "text": question.text,
+        "choices": list(question.choices),
     }
+    if defaulting(question):
+        stored = question.model_dump(mode="json")
+        shown["default"] = {"choice": stored["default_choice"], "at": stored["default_at"]}
+    return {"question": shown}
 
 
 @router.post("/a/{token}/choose")

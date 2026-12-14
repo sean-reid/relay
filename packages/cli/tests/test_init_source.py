@@ -162,3 +162,38 @@ def test_a_hand_edited_closes_is_refused_by_prepare(origin: Repo, tmp_path: Path
         .replace('schema_version: "1.2"', 'schema_version: "1.0"')
     )
     assert not prepare(out, origin.root).ready
+
+
+def test_an_answer_default_wait_is_written_and_prepare_keeps_it(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, result = run_init(tmp_path, origin, answer_default_hours=8)
+    assert result.problems == []
+    manifest = manifest_of(out)
+    assert manifest.execution.answer_default_hours == 8
+    assert manifest.schema_version == "1.3"
+    prepared = prepare(out, origin.root)
+    assert prepared.problems == []
+    assert prepared.manifest is not None
+    assert prepared.manifest.execution.answer_default_hours == 8
+
+
+def test_a_wait_and_a_source_share_the_newest_version(origin: Repo, tmp_path: Path) -> None:
+    out, result = run_init(tmp_path, origin, answer_default_hours=2, source=ISSUE, closes=[384])
+    assert result.problems == []
+    manifest = manifest_of(out)
+    assert (manifest.schema_version, manifest.closes) == ("1.3", (384,))
+
+
+def test_without_a_wait_the_manifest_is_as_it_was(origin: Repo, tmp_path: Path) -> None:
+    out, result = run_init(tmp_path, origin)
+    assert result.problems == []
+    assert "answer_default" not in (out / "run.yaml").read_text()
+
+
+@pytest.mark.parametrize("hours", [0, 721, "8h"])
+def test_a_wait_that_is_not_one_to_720_hours_is_refused(
+    origin: Repo, tmp_path: Path, hours: object
+) -> None:
+    _, result = run_init(tmp_path, origin, answer_default_hours=hours)
+    assert any("answer_default_hours" in item for item in result.problems)

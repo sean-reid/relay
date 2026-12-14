@@ -37,7 +37,8 @@ class RunView:
     """Everything the choice reads. A time is the earliest the thing it names may happen.
 
     `carry_held_until` and `stop_due` are read by `next_work` alone: a hold a hook put on the
-    run's carry, and whether a carry would stop the run for its deadline.
+    run's carry, and whether a carry would stop the run for its deadline. `default_at` is the
+    earliest time a question the run waits on takes its default answer.
     """
 
     state: RunState
@@ -56,6 +57,7 @@ class RunView:
     store_paused: bool = False
     carry_held_until: datetime | None = None
     stop_due: bool = False
+    default_at: datetime | None = None
 
     @classmethod
     def from_store(
@@ -72,6 +74,7 @@ class RunView:
         control_damaged: bool,
         store_paused: bool,
         stop_due: bool,
+        default_at: datetime | None,
     ) -> "RunView":
         """A view built from the store's records alone. Every argument is required, so a fact the
         caller forgets to read is an error and not a run with no work.
@@ -104,6 +107,7 @@ class RunView:
             control_damaged=control_damaged,
             store_paused=store_paused,
             stop_due=stop_due,
+            default_at=default_at,
         )
 
 
@@ -127,7 +131,8 @@ def choose(run: RunView, cutover: datetime, now: datetime) -> Choice:
     whose request cannot be read, a run in a paused store, and a paused run wait. Otherwise a
     run whose steps keep failing waits for its own backoff, whatever it needs. A running run
     is carried every time unless its tasks are all backing off and its deadline is not due.
-    A publishing run is asked for only if its policy publishes automatically and it reached
+    A run waiting for input is carried once a question it waits on is due its default answer, and
+    otherwise waits for that time or for the owner. A publishing run is asked for only if its policy publishes automatically and it reached
     publishing at or after `cutover`; a request already there is published whoever made it.
     """
     if run.control_pending:
@@ -143,7 +148,9 @@ def choose(run: RunView, cutover: datetime, now: datetime) -> Choice:
             return Choice(Step.WAIT, run.idle_until)
         return Choice(Step.CARRY)
     if run.state is RunState.NEEDS_INPUT:
-        return Choice(Step.CARRY if run.workable else Step.WAIT)
+        if run.workable or (run.default_at is not None and run.default_at <= now):
+            return Choice(Step.CARRY)
+        return Choice(Step.WAIT, run.default_at if _later(run.default_at, now) else None)
     if run.state is not RunState.PUBLISHING or not run.held_here:
         return Choice(Step.WAIT)
     if run.asked is Asked.NO:

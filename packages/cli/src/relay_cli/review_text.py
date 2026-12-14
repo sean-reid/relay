@@ -419,6 +419,17 @@ def _destination(found: dict[str, Any] | None) -> list[str]:
     return lines
 
 
+def _default_wait(hours: int | None) -> list[str]:
+    if hours is None:
+        return []
+    return _wrap(
+        f"a question the owner has not answered in {_count(hours, 'hour')} takes its default "
+        "answer where it has one; scope, budget and split-plan questions never do",
+        INDENT,
+        INDENT * 2,
+    )
+
+
 def _pull_request(found: dict[str, Any]) -> list[str]:
     extra = []
     if found.get("source"):
@@ -588,6 +599,7 @@ def render(data: dict[str, Any]) -> str:
             *_milestones(pub),
             f"{INDENT}deadline {_count(pub['deadline_hours'], 'hour')}, one attempt at most "
             f"{_count(pub['max_attempt_hours'], 'hour')}",
+            *_default_wait(pub["answer_default_hours"]),
         ],
     )
     lines += _questions(data["open"])

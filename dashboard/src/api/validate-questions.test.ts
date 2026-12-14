@@ -42,6 +42,13 @@ describe("question", () => {
     expect(question(ANSWERED)).toEqual(ANSWERED);
   });
 
+  it("keeps the default a question names and refuses one in another shape", () => {
+    const waiting = { ...PENDING, default_choice: "The brief", default_at: "2026-11-27T18:00:00Z" };
+    expect(question(waiting)).toEqual(waiting);
+    expect(() => question({ ...waiting, default_choice: 2 })).toThrow(MalformedError);
+    expect(() => question({ ...waiting, default_at: null })).toThrow(MalformedError);
+  });
+
   it.each([
     ["a non-object", "nope"],
     ["a missing id", { ...PENDING, question_id: undefined }],

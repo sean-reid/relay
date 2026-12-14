@@ -350,6 +350,7 @@ class HandoffSpec(Contract):
     closes: tuple[PositiveInt | str, ...] = Field(default=(), max_length=MAX_CLOSES)
     publication: Publication = Publication.ON_REQUEST
     deadline_hours: int | None = Field(default=None, ge=1, le=720)
+    answer_default_hours: int | None = Field(default=None, ge=1, le=720)
     brief: RelativePath
     tasks: tuple[TaskSpec, ...] = Field(min_length=1)
     checks: tuple[CheckSpec, ...] = ()

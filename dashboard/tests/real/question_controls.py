@@ -19,6 +19,8 @@ def seed(seeder: Seeder, name: str) -> dict[str, Any]:
         return dict(seeder.questions())
     if name == "questions-many":
         return dict(seeder.many_questions())
+    if name == "questions-default":
+        return dict(seeder.default_question())
     if name == "questions-inline":
         return dict(seeder.inline_question())
     return {}
