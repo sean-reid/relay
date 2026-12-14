@@ -151,11 +151,16 @@ def install_before_the_module(
 
 
 def restore(installed: Installed) -> None:
-    """The state as the earlier layout left it, with no lock, so a run moves it again."""
+    """The state as the earlier layout left it, with no lock, so a run moves it again, and without
+    the parameters a run since then has added."""
     s3 = installed.moto.client("s3")
     s3.put_object(Bucket=STATE_BUCKET, Key=STATE_KEY, Body=installed.state.encode())
     s3.delete_object(Bucket=STATE_BUCKET, Key=f"{STATE_KEY}.tflock")
     assert modules(installed.moto) == {None}
+    ssm = installed.moto.client("ssm")
+    for name in inventory(installed.moto)["parameters"]:
+        if name not in installed.ids["parameters"]:
+            ssm.delete_parameter(Name=name)
 
 
 def only_state_written(installed: Installed) -> None:
