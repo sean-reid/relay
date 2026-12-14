@@ -132,7 +132,7 @@ def _silent_scope_change(data: dict[str, Any]) -> None:
         (_no_checks, "at least 1 item"),
         (_too_parallel, "less than or equal to 6"),
         (_short_commit, "match pattern"),
-        (_wrong_version, "1.0"),
+        (_wrong_version, "newer format"),
         (_silent_scope_change, "ask_owner"),
     ],
 )
@@ -291,3 +291,42 @@ def test_a_carry_map_names_tasks_of_the_run_once_and_changes_no_earlier_hash(
         RunManifest.model_validate({**run_data, "carry": {"missing": "docs"}})
     with pytest.raises(ValidationError, match="into two"):
         RunManifest.model_validate({**run_data, "carry": {"documentation": "x", "lean-proof": "x"}})
+
+
+LOCAL_SLICE_HASH = "8e717ad5f85eea00ce9b4cbd2300a23a302ce10171c7ecbd6a901b661c98ed53"
+
+
+def test_the_local_slice_manifest_keeps_the_hash_it_had_before_source_and_closes_existed() -> None:
+    manifest = RunManifest.model_validate(
+        load_yaml((FIXTURES / "local-slice" / "run.yaml").read_text())
+    )
+    assert manifest_hash(manifest) == LOCAL_SLICE_HASH
+
+
+def test_a_source_or_closed_issues_need_schema_version_1_2_and_1_2_needs_one(
+    run_data: dict[str, Any],
+) -> None:
+    sourced = {"work_source": "octo-org/example#7", "closes": [7]}
+    for field, value in sourced.items():
+        with pytest.raises(ValidationError, match=r"need schema_version 1\.2"):
+            RunManifest.model_validate({**run_data, field: value})
+        manifest = RunManifest.model_validate({**run_data, "schema_version": "1.2", field: value})
+        assert manifest.model_dump(mode="json")[field] == value
+    with pytest.raises(ValidationError, match="is for a manifest with a source or closed issues"):
+        RunManifest.model_validate({**run_data, "schema_version": "1.2"})
+
+
+def test_a_version_after_the_last_one_is_said_to_be_newer(run_data: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError, match="newer format than this version of relay reads"):
+        RunManifest.model_validate({**run_data, "schema_version": "1.3"})
+
+
+@pytest.mark.parametrize(
+    ("closes", "message"),
+    [([7, 7], "closes lists an issue twice"), (list(range(1, 22)), "at most 20"), ([0], "closes")],
+)
+def test_closed_issues_that_cannot_be_used_are_refused(
+    run_data: dict[str, Any], closes: list[int], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        RunManifest.model_validate({**run_data, "schema_version": "1.2", "closes": closes})
