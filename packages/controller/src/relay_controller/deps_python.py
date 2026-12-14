@@ -21,6 +21,7 @@ from relay_controller.deps_types import (
     Step,
 )
 from relay_controller.dockerio import IMAGES
+from relay_domain.dependency_files import PYTHON_READS
 
 __all__ = ["PYTHON", "PYTHON_VERSION", "VENV", "canonical", "parse"]
 
@@ -329,7 +330,7 @@ NOTE = (
 PYTHON = Ecosystem(
     name="python",
     environments=frozenset({"shell@project"}),
-    reads=("uv.lock", "pyproject.toml", "requirements.txt"),
+    reads=PYTHON_READS,
     hosts=("pypi.org", FILES_HOST),
     mount=VENV,
     path_dirs=("bin",),
