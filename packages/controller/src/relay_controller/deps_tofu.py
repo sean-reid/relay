@@ -307,4 +307,6 @@ TOFU = Ecosystem(
     oversize=oversize,
     note=NOTE,
     why_not=why_not,
+    locks=(LOCK,),
+    copies=(COMMITTED,),
 )

@@ -33,5 +33,7 @@ module "relay" {
   lifecycle_schedule_enabled = var.lifecycle_schedule_enabled
   broker_handler             = var.broker_handler
   routing_repositories       = var.routing_repositories
+  pass_chance_enabled        = var.pass_chance_enabled
+  pass_chance_daily_limit    = var.pass_chance_daily_limit
   broker_repositories        = var.broker_repositories
 }

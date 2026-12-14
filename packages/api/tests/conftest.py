@@ -15,6 +15,7 @@ from cloud_fixtures import evidence_bucket as evidence_bucket
 from cloud_fixtures import s3 as s3
 from cloud_fixtures import s3_endpoint as s3_endpoint
 from cloud_fixtures import table as table
+from fake_jev import FakeJev
 from relay_api import budget
 from relay_store.backend import Backend
 
@@ -40,3 +41,11 @@ def api(cloud: Backend, idp: FakeIdp) -> Iterator[str]:
 @pytest.fixture
 def bundle() -> Bundle:
     return Bundle()
+
+
+@pytest.fixture
+def jev() -> Iterator[FakeJev]:
+    fake = FakeJev()
+    fake.start()
+    yield fake
+    fake.stop()

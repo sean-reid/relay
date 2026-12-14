@@ -607,13 +607,14 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             else:
                 self._block(record, detail)
             return
+        self._keep_logs(attempt, verdict.checks)
         attempt = self._move(
             attempt,
             AttemptState.ACCEPTED,
             "every check passed and it merged into the run branch",
             VERIFIER,
             (f"candidate:{merged.head}",),
-            checks=stamped(self.fingerprints, verdict.checks),
+            checks=stamped(self.fingerprints, verdict.checks, self.install_digests()),
         )
         self._integrate(attempt, candidate, merged)
         self._accept_task(record, candidate)

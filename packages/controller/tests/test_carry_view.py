@@ -174,6 +174,7 @@ def test_a_carry_record_that_fails_validation_is_flagged(
     run_id = carrying_run(backend, repo, clock)
     stored = record_of(backend, run_id).model_dump(mode="json")
     stored["merge_untried"] = True
+    stored["schema_version"] = "1.0"
     overwrite(backend, run_id, json.dumps(stored).encode())
 
     body = detail(backend, run_id)

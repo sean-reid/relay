@@ -13,6 +13,7 @@ from relay_cli.carry import CarryFrom
 from relay_cli.main import app
 from relay_cli.review import build
 from relay_cli.review_text import render
+from relay_controller.session import Session
 from relay_domain.carry import CARRY_FILE
 from relay_store.backend import Backend, file_backend
 from repo_fixture import Repo
@@ -69,6 +70,7 @@ def test_review_lists_what_is_carried_what_changed_and_what_is_open(
     text = render(data)
     assert "CARRY" in text
     assert "CARRIED (2)" in text
+    assert "dependencies are compared when the run starts" in text
     assert "CHANGED (0)" in text
     assert "OPEN (1)" in text
     assert f"task guide: it was failed in run {earlier}" in text
@@ -92,6 +94,25 @@ def test_review_names_why_a_task_that_was_accepted_runs_again(
     text = render(data)
     assert "task api: check api-has-reach changed" in text
     assert "task guide: its dependency api reopens" in text
+
+
+def test_review_names_a_task_whose_dependencies_were_not_recorded(
+    files: Backend, repo: Repo, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as old:
+        old.setattr(Session, "install_digests", lambda self: {})
+        earlier = first(files, repo, clock)
+    _, data = screen(repo, files, earlier)
+
+    carry = data["carry"]
+    assert carry["carried"] == []
+    assert [item["reason"] for item in carry["changed"]] == [
+        "its dependencies were not recorded",
+        "its dependencies were not recorded",
+        "its dependency api reopens",
+    ]
+    assert_each_task_in_one_block(data)
+    assert "task api: its dependencies were not recorded" in render(data)
 
 
 def test_the_ceiling_counts_the_tasks_that_run_and_the_old_spend_is_only_shown(

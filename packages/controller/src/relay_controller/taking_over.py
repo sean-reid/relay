@@ -62,6 +62,8 @@ class TakingOver(Combining, Questioning):
 
     def _admit(self, from_run: str, item: CarriedTask) -> str | None:
         """Merge the carried commit into the run branch and accept the task, or say why not."""
+        if (changed := self._dependencies_changed(item)) is not None:
+            return changed
         commit = item.source.commit
         task = self.manifest.task(item.id)
         if not self.workspace.has_commit(commit) and not restore(
@@ -99,6 +101,21 @@ class TakingOver(Combining, Questioning):
             bundle=kept,
             carried=item.source,
         )
+        return None
+
+    def _dependencies_changed(self, item: CarriedTask) -> str | None:
+        """Why the installs the carried task was accepted under are not this run's, or None when
+        each check that accepted it ran against the same dependencies."""
+        if not self.bound:
+            return "dependencies not checked"
+        environments = {check.id: check.environment for check in self.acceptance.checks}
+        recorded = {check.check_id: check for check in item.source.checks}
+        for name in self.manifest.task(item.id).acceptance_checks:
+            check = recorded.get(name)
+            if check is None or check.dependency_digest is None:
+                return "its dependencies were not recorded"
+            if check.dependency_digest != self.dependency_digest(environments[name]):
+                return f"dependencies changed in environment {environments[name]}"
         return None
 
     def _approved(

@@ -18,7 +18,7 @@ from relay_controller.workspace import Workspace
 
 
 def installed(**fields: object) -> Installed:
-    return Installed(replace(PYTHON, **fields), "k" * 64, "d" * 64, 1, Path("/tree"))  # type: ignore[arg-type]
+    return Installed(replace(PYTHON, **fields), "k" * 64, "d" * 64, 1, Path("/tree"), "i" * 64)  # type: ignore[arg-type]
 
 
 def test_a_second_round_of_reads_follows_what_the_first_found() -> None:

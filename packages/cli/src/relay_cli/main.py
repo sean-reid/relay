@@ -10,11 +10,12 @@ from typing import Annotated, Any
 
 import typer
 
+from relay_cli.attempt_command import attempts
 from relay_cli.carry import CarryFrom
 from relay_cli.config import ENV_FILE_FLAG_META_KEY, ENV_FILE_META_KEY
 from relay_cli.control import cancel, pause, resume, status_notes, store_pause
+from relay_cli.estimate import asker, next_step
 from relay_cli.estimate import estimate as estimate_handoff
-from relay_cli.estimate import next_step
 from relay_cli.init import initialize
 from relay_cli.login_commands import AuthDirOption, login, logout, whoami
 from relay_cli.notes import notes
@@ -92,6 +93,7 @@ def _root(
     context.meta[ENV_FILE_FLAG_META_KEY] = flagged(context, "env_file")
 
 
+app.add_typer(attempts, name="attempt")
 app.command()(login)
 app.command()(logout)
 app.command()(whoami)
@@ -363,27 +365,46 @@ def estimate(
     store: StoreOption = None,
     api_url: ApiUrlOption = None,
     auth_dir: AuthDirOption = None,
+    advice: Annotated[
+        bool,
+        typer.Option(
+            "--advice",
+            help="Also ask the API's routing service for each task's chance of passing.",
+        ),
+    ] = False,
 ) -> None:
     """Record what past runs say each task is likely to cost, as attachments/estimate.json.
 
     Reads accepted and failed tasks from the store a submit from this shell would go to, groups their
     settled spend by tier and task kind (the newest 25 runs), and keeps the middle half of it (first to third
     quartile) beside each task's budget. A tier and kind with fewer than five past tasks has no
-    history, and review says so. Nothing is sent and no model is called. Run agentctl prepare
-    DIR --repo REPO again afterwards, so the bundle lists the file.
+    history, and review says so. Nothing is sent and no model is called, unless --advice sends
+    the manifest and brief to the API, which asks its routing service for the chance each task
+    has of an accepted result and keeps the answer for repeat asks. That needs the API, not
+    --store, a deployment that turns it on, and a repository on its routing list. Run agentctl
+    prepare DIR --repo REPO again afterwards, so the bundle lists the file.
     """
     path = absolute(path)
     if not (path / "run.yaml").is_file():
         typer.echo(f"{path} has no run.yaml", err=True)
         raise typer.Exit(2)
+    client = client_for(context, store, api_url, auth_dir)
+    if advice and client is None:
+        typer.echo(
+            "--advice asks the API: set RELAY_API_URL and log in, and leave out --store", err=True
+        )
+        raise typer.Exit(2)
+    ask = None if not advice or client is None else asker(client)
     try:
-        history = _spent(client_for(context, store, api_url, auth_dir), store)
-        result = estimate_handoff(path, history, datetime.now(UTC).date())
+        history = _spent(client, store)
+        result = estimate_handoff(path, history, datetime.now(UTC).date(), ask)
     except (StoreError, OSError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None
     for problem in result.problems:
         typer.echo(f"problem: {problem}", err=True)
+    if result.notice:
+        typer.echo(f"warning: {result.notice}", err=True)
     if result.problems or result.path is None:
         raise typer.Exit(1)
     typer.echo(f"wrote {result.path}; {next_step(path)}")

@@ -329,6 +329,23 @@ variable "routing_repositories" {
   }
 }
 
+variable "pass_chance_enabled" {
+  description = "Whether the API answers POST /advice/estimate and shows a run's estimate on its view, which send a handoff's manifest and brief to the classification service for the chance each task has of passing. Off by default. It reads the same key parameter and repository list as routing_repositories, so a repository that is not listed is still never asked."
+  type        = bool
+  default     = false
+}
+
+variable "pass_chance_daily_limit" {
+  description = "How many pass-chance asks that reach the classification service one owner may make a UTC day, when pass_chance_enabled. Each costs a model call; an answer or a failure already kept is not counted. Past the limit the route answers 429 with when the count resets."
+  type        = number
+  default     = 50
+
+  validation {
+    condition     = var.pass_chance_daily_limit >= 0 && floor(var.pass_chance_daily_limit) == var.pass_chance_daily_limit
+    error_message = "The daily limit must be a whole number, zero or more."
+  }
+}
+
 variable "broker_repositories" {
   description = "First value of /relay/config/broker_repositories, the repositories the GitHub token function may issue tokens for, each owner/name, joined by commas. Empty is stored as a single comma, since a parameter cannot be empty, and refuses every request. The owner edits the parameter by hand afterwards and this variable is ignored; the function reads it on every request, so an edit needs no deploy. The function's limits (one token per run per 10 minutes, 10 per hour in all) are not a bound against the worker machine: its role can write run records, so a caller with that role can forge publishing runs and is bounded only by this list and the hourly limit."
   type        = list(string)

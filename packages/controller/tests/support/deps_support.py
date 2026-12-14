@@ -3,6 +3,7 @@
 import hashlib
 import http.server
 import io
+import json
 import ssl
 import subprocess
 import threading
@@ -108,6 +109,12 @@ class MapSource:
 
     def paths(self) -> list[str]:
         return sorted(self.files)
+
+    def tree(self, path: str) -> str | None:
+        inside = {n: d for n, d in self.files.items() if n.startswith(f"{path}/")}
+        if not inside and path not in self.directories:
+            return None
+        return sha(json.dumps(sorted((n, sha(d)) for n, d in inside.items())).encode())
 
 
 PYPROJECT = b'[project]\nname = "demo"\nversion = "0.1.0"\nrequires-python = ">=3.12"\n'

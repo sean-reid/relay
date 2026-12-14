@@ -14,6 +14,7 @@ import {
 } from "../publish/state.ts";
 import { DAMAGED_LINE, taskRows, UNTRIED_LINE, type TaskRow } from "../runs/carry.ts";
 import { poolText } from "../runs/escalation.ts";
+import { sourceText } from "../runs/estimate.ts";
 import { pillFor } from "../runs/group.ts";
 import { pageHeader, pill } from "./chrome.ts";
 import { publishPanel } from "./publish-panel.ts";
@@ -41,7 +42,7 @@ function otherQuestions(detail: RunDetail, now: number): HTMLElement[] {
 }
 
 function taskRow(detail: RunDetail, { task, subs }: TaskRow, now: number): HTMLElement {
-  const { carry, escalation: pool, questions } = detail;
+  const { carry, estimate, escalation: pool, questions } = detail;
   const card = (each: RunTask, extra: TaskContext = {}): HTMLElement =>
     taskCard(
       each,
@@ -50,7 +51,7 @@ function taskRow(detail: RunDetail, { task, subs }: TaskRow, now: number): HTMLE
         now,
       ),
       pool,
-      { carry, ...extra },
+      { carry, estimate, ...extra },
     );
   const joined = task.record?.joined_by;
   return card(task, {
@@ -209,7 +210,8 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       );
       return;
     }
-    const { run, escalation: pool } = detail;
+    const { run, escalation: pool, estimate } = detail;
+    const source = estimate === null ? null : sourceText(estimate);
     const now = ctx.now();
     const { label, tone } = pillFor(run.state);
     const pr = safeHttpsUrl(detail.pull_request);
@@ -253,6 +255,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
             : `Gross ceiling ${formatMoney(run.budget_total_usd)}, pool included`,
         ),
         pool !== null && h("p", { class: "m", "data-key": "pool" }, poolText(pool)),
+        source !== null && h("p", { class: "m", "data-key": "estimate-source" }, source),
         detail.carry?.merge_untried === true &&
           h("p", { class: "m", "data-key": "untried" }, UNTRIED_LINE),
         ...publishPanel({

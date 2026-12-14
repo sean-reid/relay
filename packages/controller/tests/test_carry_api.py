@@ -1,47 +1,29 @@
 """prepare --from-run against an earlier run read through the API, over both stores, and the run
 that carries from it."""
 
-import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
+from api_cli_support import api_over, configure
 from carry_support import WITHOUT_GUIDE, Clock, first, record_of, remove_bundle, states, work
 from carry_support import backend as backend
 from control_support import playing
-from idp_fixture import CLIENT_ID, FakeIdp
-from local_api import local_app
+from idp_fixture import FakeIdp
 from slice_support import GOOD, metered, prepare_slice, submit_slice_to
 from typer.testing import CliRunner, Result
 
-from api_server import access_token, make_app, serve
-from relay_cli.auth import Tokens
+from api_server import access_token
 from relay_cli.carry import CarryFrom
 from relay_cli.main import app
 from relay_cli.remote import ApiClient
 from relay_cli.review import build
 from relay_cli.review_text import render
-from relay_cli.tokenstore import FileStore
 from relay_domain.carry import CARRY_FILE, UNTRIED, CarryRecord
 from relay_domain.loading import load_json
 from relay_domain.states import RunState, TaskState
 from relay_store.backend import Backend
-from relay_store.local import LocalStore
 from repo_fixture import Repo
-
-
-@contextmanager
-def api_over(backend: Backend, idp: FakeIdp) -> Iterator[str]:
-    records = backend.records
-    served = (
-        local_app(backend, records, idp)
-        if isinstance(records, LocalStore)
-        else make_app(backend, idp)
-    )
-    with serve(served) as url:
-        yield url
 
 
 def dear(run: dict[str, Any]) -> None:
@@ -72,11 +54,9 @@ def test_prepare_through_the_api_carries_what_the_store_would_and_the_run_finish
     )
     through_store = record_of(backend, run_id)
     assert through_api.merge_untried
-    assert through_api.schema_version == "1.1"
+    assert through_api.schema_version == "1.2"
     assert not through_store.merge_untried
-    assert through_api.model_copy(update={"schema_version": "1.0", "merge_untried": False}) == (
-        through_store
-    )
+    assert through_api.model_copy(update={"merge_untried": False}) == through_store
     assert [item.id for item in through_api.carried] == ["api", "cli"]
     assert {item.id: item.reason for item in through_api.open} == {
         "guide": f"it was failed in run {earlier}"
@@ -106,27 +86,6 @@ def test_a_commit_that_no_longer_merges_is_carried_through_the_api_and_reopens_a
     assert seen == ["api-1", "guide-1"]
     assert done.state is RunState.PUBLISHING
     assert states(backend, run_id) == dict.fromkeys(("api", "cli", "guide"), TaskState.ACCEPTED)
-
-
-def configure(
-    monkeypatch: pytest.MonkeyPatch, idp: FakeIdp, url: str, auth: Path, token: str
-) -> None:
-    for name, value in (
-        ("RELAY_API_URL", url),
-        ("RELAY_AUTH_URL", idp.url),
-        ("RELAY_AUTH_ISSUER", idp.issuer),
-        ("RELAY_CLI_CLIENT_ID", CLIENT_ID),
-        ("RELAY_AUTH_DIR", str(auth)),
-    ):
-        monkeypatch.setenv(name, value)
-    tokens = Tokens(
-        access_token=token,
-        refresh_token=None,
-        expires_at=time.time() + 3600,
-        email="owner@example.com",
-        sub="owner",
-    )
-    FileStore(auth).set(CLIENT_ID, tokens.dump())
 
 
 def prepare_from(directory: Path, repo: Repo, earlier: str) -> Result:

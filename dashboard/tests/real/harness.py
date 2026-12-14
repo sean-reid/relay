@@ -237,6 +237,7 @@ class Stack:
             "RELAY_API_CLIENT_IDS": CLIENT_ID,
             "RELAY_API_RESOURCE": "relay-api",
             "RELAY_ANSWER_LINK_KEY": ANSWER_KEY,
+            "RELAY_PASS_CHANCE": "1",
             **({"RELAY_MONTH_LIMIT_USD": self.month_limit} if self.month_limit else {}),
         }
 

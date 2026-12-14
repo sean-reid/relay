@@ -8,12 +8,13 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from relay_controller import feedback
+from relay_controller.bundling import keep_attempt_bundle, keep_check_logs
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER, let_go
 from relay_controller.control import CONTROLLER, Wishes
 from relay_controller.deps_source import CommitSource
-from relay_controller.deps_types import Installed, Prepare
+from relay_controller.deps_types import NO_DEPENDENCIES, Installed, Prepare
 from relay_controller.environments import names_in
 from relay_controller.held import NOT_HELD, Held, hold_spans, read_store
 from relay_controller.held_out import HeldOutFiles, collect, source_conflicts
@@ -30,13 +31,20 @@ from relay_domain.fingerprint import check_fingerprints
 from relay_domain.loading import load_json
 from relay_domain.manifest import Escalation, Task
 from relay_domain.money import to_nanos
+from relay_domain.opening import unlogged
 from relay_domain.routes import can_escalate
 from relay_domain.runs import RunRecord
 from relay_domain.scopes import attempt_scope, budget_words, task_scope
 from relay_domain.splitting import SplitPlan
 from relay_domain.states import CARRIED as CARRIED
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
-from relay_domain.tasks import AttemptRecord, CandidateRecord, Integration, TaskRecord
+from relay_domain.tasks import (
+    AttemptRecord,
+    CandidateRecord,
+    CheckRecord,
+    Integration,
+    TaskRecord,
+)
 from relay_store.bundles import Bundles, FileBundles
 from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore, FileEvidence
@@ -104,6 +112,8 @@ class Session:
         self.dependencies = dependencies
         self.bundles = bundles or FileBundles(scratch)
         self.installed: dict[str, Installed] = {}
+        self.kept: dict[str, str] = {}
+        self.bound = False
         self.scripted = scripted
         self.enduring = enduring
         self.notifier = notifier or FileNotifier(scratch.root)
@@ -143,9 +153,28 @@ class Session:
         source = CommitSource(self.workspace, self.record.source_commit)
         return self.dependencies(source, names_in(self.manifest, self.acceptance))
 
+    def dependency_digest(self, environment: str) -> str:
+        """The install digest of `environment` in this run: that of its install, that of the lock
+        or committed copy it is left with, or the empty one when it has none. Only once the run's
+        installs are bound."""
+        assert self.bound, "the installs of the run are not bound"
+        if (found := self.installed.get(environment)) is not None:
+            return found.dependency_digest
+        return self.kept.get(environment, NO_DEPENDENCIES)
+
+    def install_digests(self) -> dict[str, str]:
+        """The install digest of each check's environment, by check id; none until bound."""
+        if not self.bound:
+            return {}
+        return {
+            check.id: self.dependency_digest(check.environment) for check in self.acceptance.checks
+        }
+
     def bind(self, installed: dict[str, Installed]) -> None:
         """Give the checks and the attempts of this run the installs."""
         self.installed = installed
+        self.kept = dict(getattr(installed, "kept", {}))
+        self.bound = True
         bound = getattr(self.runner, "bound", None)
         if installed and bound is not None:
             self.runner = bound(installed)
@@ -362,6 +391,8 @@ class Session:
         detail: str,
         verdict: Verdict | None = None,
     ) -> AttemptRecord:
+        if verdict is not None:
+            self._keep_logs(attempt, verdict.checks)
         return self._move(
             attempt,
             AttemptState.REJECTED,
@@ -370,6 +401,19 @@ class Session:
             failure_category=category,
             detail=detail,
             checks=verdict.checks if verdict else (),
+            bundle=keep_attempt_bundle(
+                self.workspace, self.bundles, self.run_id, attempt, self.record.source_commit
+            ),
+        )
+
+    def _keep_logs(self, attempt: AttemptRecord, checks: tuple[CheckRecord, ...]) -> None:
+        keep_check_logs(
+            self.bundles,
+            self.run_id,
+            attempt.attempt_id,
+            checks,
+            self.directory,
+            unlogged(self.acceptance.checks),
         )
 
     def _limit(self, record: TaskRecord) -> int:

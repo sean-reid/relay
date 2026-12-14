@@ -4,7 +4,7 @@ import shlex
 import textwrap
 from typing import Any
 
-from relay_domain.carry import UNTRIED
+from relay_domain.carry import UNINSTALLED, UNTRIED
 from relay_domain.text import shown
 
 WIDTH = 100
@@ -265,6 +265,7 @@ def _carry(found: dict[str, Any]) -> list[str]:
             INDENT,
         ),
         *block("CARRIED", carried),
+        *(_wrap(UNINSTALLED, INDENT) if carried else []),
         *_untried(found),
         *block("CHANGED", reasons(found["changed"])),
         *block("OPEN", reasons(found["open"])),
@@ -273,8 +274,24 @@ def _carry(found: dict[str, Any]) -> list[str]:
 
 def _likely(task: dict[str, Any], found: dict[str, Any]) -> str:
     if task["low_usd"] is None:
-        return f"no history ({task['history']} of {found['min_history']} past tasks of this tier and kind in the last {found['runs_read']} runs)"
-    return f"likely ${task['low_usd']} to ${task['high_usd']} of ${task['budget_usd']} budget, from {task['history']} past tasks in the last {found['runs_read']} runs, as of {found['as_of']}"
+        cost = f"no history ({task['history']} of {found['min_history']} past tasks of this tier and kind in the last {found['runs_read']} runs)"
+    else:
+        cost = f"likely ${task['low_usd']} to ${task['high_usd']} of ${task['budget_usd']} budget, from {task['history']} past tasks in the last {found['runs_read']} runs, as of {found['as_of']}"
+    chance = task.get("pass_chance")
+    return cost if chance is None else f"{cost}; {round(chance * 100)}% chance of passing"
+
+
+def _advice(found: dict[str, Any]) -> list[str]:
+    source = found.get("advice")
+    if source is not None:
+        asked = source["asked_at"][:10]
+        return _wrap(
+            f"Chances of passing are estimates from {source['model']}, asked {asked}. They are not measured.",
+            INDENT,
+        )
+    if found.get("advice_note"):
+        return _wrap(f"No chance of passing: {found['advice_note']}.", INDENT)
+    return []
 
 
 def _estimate(found: dict[str, Any]) -> list[str]:
@@ -284,9 +301,12 @@ def _estimate(found: dict[str, Any]) -> list[str]:
         lines = _wrap("The estimate describes another handoff, so it is ignored:", INDENT)
         return lines + [line for why in found["reasons"] for line in _wrap(why, INDENT * 2)]
     return [
-        line
-        for task in found["tasks"]
-        for line in _wrap(f"task {task['id']}: {_likely(task, found)}", INDENT, INDENT * 2)
+        *(
+            line
+            for task in found["tasks"]
+            for line in _wrap(f"task {task['id']}: {_likely(task, found)}", INDENT, INDENT * 2)
+        ),
+        *_advice(found),
     ]
 
 

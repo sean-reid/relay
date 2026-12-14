@@ -48,7 +48,7 @@ from relay_controller.local import carry
 from relay_controller.scripted import Script, Step
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
-from relay_domain.carry import CARRY_FILE
+from relay_domain.carry import CARRY_FILE, CarryRecord, schema_of
 from relay_domain.control import Wanted
 from relay_domain.events import Actor, ActorKind
 from relay_domain.evidence import Evidence
@@ -145,6 +145,7 @@ class Seeder:
         attempts: int | None = None,
         edit: Callable[[dict[str, Any]], None] | None = None,
         acceptance: dict[str, Any] | None = None,
+        before_prepare: Callable[[Path], None] | None = None,
         *,
         fixture: Path = SLICE,
         carry_from: str | None = None,
@@ -153,7 +154,8 @@ class Seeder:
         """Prepare a handoff fixture, the local slice unless `fixture` says another, from the
         checkout under `project` and submit it.
 
-        With `carry_from` the handoff takes over what that run of this backend accepted. With
+        `before_prepare` is given the handoff directory once its files are written. With
+        `carry_from` the handoff takes over what that run of this backend accepted. With
         `merge_untried` its carry record says the commits were not tried when it was prepared,
         as one read through the API does.
         """
@@ -173,6 +175,8 @@ class Seeder:
         (directory / "context.json").write_text('{"schema_version": "1.0", "tasks": {}}')
         decision = {"id": "wording", "summary": "Call it reach.", "status": "decided"}
         (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
+        if before_prepare is not None:
+            before_prepare(directory)
         source = None if carry_from is None else CarryFrom(carry_from, self.backend)
         with self._git():
             prepared = ceiling_of = prepare(directory, self.repo.root, carry_from=source)
@@ -199,7 +203,8 @@ class Seeder:
     def _leave_untried(directory: Path) -> None:
         path = directory / CARRY_FILE
         record = json.loads(path.read_text())
-        path.write_text(json.dumps({**record, "schema_version": "1.1", "merge_untried": True}))
+        version = schema_of(CarryRecord.model_validate(record).carried, True)
+        path.write_text(json.dumps({**record, "schema_version": version, "merge_untried": True}))
 
     def move(self, run: RunRecord, *targets: RunState, at: datetime) -> RunRecord:
         """Advance the record one state at a time with `Records.advance`; no controller runs."""
@@ -224,6 +229,7 @@ class Seeder:
         worker: Callable[[Workspace], Worker] | None = None,
         acceptance: dict[str, Any] | None = None,
         enduring: bool = False,
+        before_prepare: Callable[[Path], None] | None = None,
         fixture: Path = SLICE,
         carry_from: str | None = None,
         merge_untried: bool = False,
@@ -240,6 +246,7 @@ class Seeder:
             attempts,
             edit,
             acceptance,
+            before_prepare,
             fixture=fixture,
             carry_from=carry_from,
             merge_untried=merge_untried,

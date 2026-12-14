@@ -14,7 +14,7 @@ from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_store.gitio import GitError, git, text
 
 SOURCE_REFS = "refs/relay/source"
-ACCEPTED_REFS = "refs/relay/accepted"
+KEPT_REFS = "refs/relay/kept"
 ZERO = "0" * 40
 COMMIT_ID = re.compile(r"[0-9a-f]{4,64}")
 CLEAN = ("-c", "core.hooksPath=/dev/null")
@@ -100,7 +100,7 @@ class Workspace:
 
     def write_bundle(self, name: str, commit: str, base: str, target: Path) -> None:
         """Write `target` as a bundle of `commit` and the objects it needs beyond `base`."""
-        ref = f"{ACCEPTED_REFS}/{name}"
+        ref = f"{KEPT_REFS}/{name}"
         self._git(self.repo, "update-ref", ref, commit)
         try:
             self._git(self.repo, "bundle", "create", "--quiet", str(target), ref, f"^{base}")
@@ -172,6 +172,11 @@ class Workspace:
     def has_path(self, commit: str, path: str) -> bool:
         """Whether `commit` has a file, link or directory at `path`."""
         return bool(self._git(self.repo, "ls-tree", "-z", commit, "--", path).strip(b"\0"))
+
+    def tree_id(self, commit: str, path: str) -> str | None:
+        """The object id of the directory `path` in `commit`, or None when it has none."""
+        listed = self._git(self.repo, "ls-tree", "-d", "-z", commit, "--", path).split(b"\0")[0]
+        return listed.partition(b"\t")[0].decode().split(" ")[2] if listed else None
 
     def paths(self, commit: str) -> tuple[str, ...]:
         """Every file and gitlink path in the tree of `commit`."""

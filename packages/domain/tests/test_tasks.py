@@ -190,6 +190,19 @@ def test_a_task_record_keeps_its_bundle_name_size_and_digest() -> None:
     assert TaskRecord.model_validate(data).bundle == kept
 
 
+def test_an_attempt_record_serializes_a_kept_bundle_only_when_it_has_one() -> None:
+    plain = _attempt()
+    assert "bundle" not in plain.model_dump(mode="json")
+    kept = KeptBundle(name="bundles/attempts/api-1.bundle", size=12, sha256="b" * 64)
+    data = plain.model_copy(update={"bundle": kept}).model_dump(mode="json")
+    assert data["bundle"] == {
+        "name": "bundles/attempts/api-1.bundle",
+        "size": 12,
+        "sha256": "b" * 64,
+    }
+    assert AttemptRecord.model_validate(data).bundle == kept
+
+
 def test_a_task_record_keeps_where_a_carried_task_came_from() -> None:
     plain = _task()
     assert "carried" not in plain.model_dump(mode="json")

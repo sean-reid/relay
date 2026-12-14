@@ -4,6 +4,7 @@ import type {
   CheckRecord,
   RunCarry,
   RunEscalation,
+  RunEstimate,
   RunEvent,
   RunTask,
 } from "../api/types.ts";
@@ -11,6 +12,7 @@ import { h, type Child } from "../dom.ts";
 import { formatClock, formatCount, formatMoney, shortId } from "../format.ts";
 import { originOf, planText, reopenedReason } from "../runs/carry.ts";
 import { attemptEscalation, tierText } from "../runs/escalation.ts";
+import { taskEstimateText } from "../runs/estimate.ts";
 import type { Tone } from "../runs/group.ts";
 import { runPath } from "../router.ts";
 import { pill } from "./chrome.ts";
@@ -108,6 +110,7 @@ function attemptLines(attempt: AttemptRecord, blocker: string): Child[] {
 /** What sets a task apart in its run: where it was carried from, and where it sits in a split. */
 export interface TaskContext {
   carry?: RunCarry | null;
+  estimate?: RunEstimate | null;
   /** The sub-task cards under a task that split. */
   subs?: HTMLElement[];
   /** The task whose plan this task is a sub-task of, when that task was joined by this one. */
@@ -146,6 +149,8 @@ export function taskCard(
   pool: RunEscalation | null = null,
   context: TaskContext = {},
 ): HTMLElement {
+  const estimate = context.estimate ?? null;
+  const figures = estimate?.tasks.find((item) => item.id === task.id);
   const latest = task.attempts.at(-1);
   const passed = latest?.checks.filter((check) => check.outcome === "passed").length ?? 0;
   const subs = context.subs ?? [];
@@ -172,6 +177,13 @@ export function taskCard(
         .filter((part): part is string => part !== null)
         .join(" · "),
     ),
+    estimate !== null &&
+      figures !== undefined &&
+      h(
+        "p",
+        { class: "m", "data-key": `estimate:${task.id}` },
+        taskEstimateText(figures, estimate),
+      ),
     ...carriedLines(task, context.carry ?? null),
     reopened !== null && h("p", { class: "m reopened" }, `Reopened: ${reopened}`),
     context.joins != null &&

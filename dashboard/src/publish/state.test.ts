@@ -33,6 +33,7 @@ function detail(state: RunState, request: Partial<PublishRequest> | null): RunDe
     pull_request: null,
     questions: [],
     escalation: null,
+    estimate: null,
     carry: null,
     carry_damaged: false,
     damaged: [],
