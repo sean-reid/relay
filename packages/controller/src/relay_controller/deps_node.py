@@ -19,19 +19,20 @@ from relay_controller.deps_types import (
     Resolved,
     Step,
 )
+from relay_domain.dependency_files import (
+    NODE_LOCKS,
+    NODE_MANIFEST,
+    NODE_OTHER_LOCKS,
+    is_git_source,
+)
 
 REGISTRY = "registry.npmjs.org"
 MOUNT = "/opt/relay-node"
 MAX_LOCK_BYTES = 24 << 20
 MAX_MANIFEST_BYTES = 1 << 20
 MAX_PACKAGES = 6000
-LOCKS = ("npm-shrinkwrap.json", "package-lock.json")
-OTHER_LOCKS = {
-    "pnpm-lock.yaml": "pnpm",
-    "yarn.lock": "yarn",
-    "bun.lock": "bun",
-    "bun.lockb": "bun",
-}
+LOCKS = NODE_LOCKS
+OTHER_LOCKS = NODE_OTHER_LOCKS
 COMMITTED = ".npm-cache"
 FIELDS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 SCRIPT = Path(__file__).with_name("deps_node_run.py")
@@ -214,7 +215,7 @@ def _repo_path(value: Any) -> str | None:
 
 def _kind(value: str) -> str:
     low = value.lower()
-    if low.startswith(("git+", "git:", "git@", "github:", "gitlab:", "bitbucket:", "gist:")):
+    if is_git_source(low):
         return "a git source"
     if low.startswith(("file:", "/", ".", "~")):
         return "a file outside the registry"
@@ -521,7 +522,7 @@ NOTE = (
 NODE = Ecosystem(
     name="node",
     environments=frozenset({"node@26"}),
-    reads=("package.json", *LOCKS, *OTHER_LOCKS),
+    reads=(NODE_MANIFEST, *LOCKS, *OTHER_LOCKS),
     hosts=(REGISTRY,),
     mount=MOUNT,
     path_dirs=(),

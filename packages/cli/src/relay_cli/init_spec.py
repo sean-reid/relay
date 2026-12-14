@@ -246,6 +246,7 @@ class TaskSpec(Contract):
     document: DocumentSpec | None = None
     language: Literal["go", "rust", "typescript", "shell", "tofu"] | None = None
     refactor: bool = False
+    dependencies: Literal["change"] | None = None
     covers: tuple[Slug, ...] = ()
 
     @field_validator("theorem")
@@ -268,6 +269,8 @@ class TaskSpec(Contract):
                 f"task {self.id}: covers on a task is for the checks init derives from a "
                 "document or a proof; a code task puts covers on its checks"
             )
+        if self.dependencies is not None and (self.kind is not TaskKind.CODE or self.document):
+            raise ValueError(f"task {self.id}: dependencies: change belongs to a code task")
         if self.language is not None and (self.kind is not TaskKind.CODE or self.document):
             raise ValueError(f"task {self.id}: language {self.language} belongs to a code task")
         if self.document is not None:

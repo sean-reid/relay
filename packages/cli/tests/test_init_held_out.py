@@ -460,6 +460,8 @@ PYTEST_DEFAULTS = [
     "pyproject.toml",
     "tox.ini",
     "setup.cfg",
+    "uv.lock",
+    "requirements.txt",
 ]
 ALL_PYTHON = (
     "pyproject.toml",
@@ -685,6 +687,8 @@ def test_nested_config_files_in_vendored_directories_are_covered_by_one_pattern_
         "tox.ini",
         "libs/old/tox.ini",
         "setup.cfg",
+        "uv.lock",
+        "requirements.txt",
         "**/vendor/**",
         "**/node_modules/**",
     ]

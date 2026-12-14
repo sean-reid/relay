@@ -22,6 +22,7 @@ from relay_controller.deps_types import (
 )
 from relay_domain import cargo_lock
 from relay_domain.cargo_lock import NAME, VERSION, LockError, show
+from relay_domain.dependency_files import CARGO_CONFIGS, RUST_READS
 
 CRATES, SPARSE = cargo_lock.CRATES_IO
 HOSTS = ("static.crates.io",)
@@ -32,7 +33,7 @@ MAX_MANIFESTS = 500
 MAX_PATTERNS = 256
 MAX_PATTERN = 256
 SCRIPT = Path(__file__).with_name("deps_crates.py")
-CONFIGS = (".cargo/config.toml", ".cargo/config")
+CONFIGS = CARGO_CONFIGS
 TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 LINE = re.compile(r"(?P<name>\S+) (?P<version>\S+) sha256:(?P<sha>[0-9a-f]{64})")
 PART = re.compile(
@@ -501,7 +502,7 @@ NOTE = (
 RUST = Ecosystem(
     name="rust",
     environments=frozenset({"rust@1.100"}),
-    reads=("Cargo.lock", "Cargo.toml", *CONFIGS),
+    reads=RUST_READS,
     hosts=HOSTS,
     mount=MOUNT,
     path_dirs=(),

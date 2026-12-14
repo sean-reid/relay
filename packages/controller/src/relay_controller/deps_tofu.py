@@ -20,8 +20,9 @@ from relay_controller.deps_types import (
     Resolved,
     Step,
 )
+from relay_domain.dependency_files import TOFU_LOCK
 
-LOCK = ".terraform.lock.hcl"
+LOCK = TOFU_LOCK
 COMMITTED = ".tofu-mirror"
 REGISTRIES = ("registry.opentofu.org", "registry.terraform.io")
 HOSTS = (
