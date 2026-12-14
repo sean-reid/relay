@@ -73,13 +73,17 @@ def plan(first_axioms: list[str] | None = None) -> SplitPlan:
     return SplitPlan.model_validate({"parent": "big", "summary": "two lemmas", "tasks": tasks})
 
 
-def script(first: tuple[str, ...] = (FIRST_PROOF,), planned: SplitPlan | None = None) -> Script:
+def script(
+    first: tuple[str, ...] = (FIRST_PROOF,),
+    planned: SplitPlan | None = None,
+    join: str = BIG_PROOF,
+) -> Script:
     return Script(
         tasks={
             "big": (TOO_BIG,),
             "big-first": tuple(Step(write={"Proofs/First.lean": text}) for text in first),
             "big-second": (Step(write={"Proofs/Second.lean": SECOND_PROOF}),),
-            "big-join": (Step(write={"Proofs/Big.lean": BIG_PROOF}),),
+            "big-join": (Step(write={"Proofs/Big.lean": join}),),
         },
         plans={"big": planned or plan()},
     )
