@@ -11,7 +11,7 @@ from relay_controller.notices import Notice
 from relay_controller.questioning import Questioning
 from relay_controller.questions import STOP_NOTE, controller_question
 from relay_controller.session import HOLDER
-from relay_controller.worker import Assignment, Planner
+from relay_controller.worker import Assignment, AttemptHeldError, Planner
 from relay_domain.catalog import load_catalog
 from relay_domain.funding import first_request_nanos
 from relay_domain.leases import claim
@@ -28,6 +28,8 @@ PLAN_FAILED = "the plan could not be made"
 
 
 class Splitting(Questioning):
+    held_plan = False
+
     def _split(self, record: TaskRecord, reason: str, **changes: Any) -> bool:
         """Plan the task's split, once, when it may split and has no accepted commit.
 
@@ -35,13 +37,7 @@ class Splitting(Questioning):
         """
         task = self._task(record.task_id)
         attempts = self.records.attempts(self.run_id, task.id)
-        if (
-            not task.may_split
-            or record.accepted_commit is not None
-            or not isinstance(self.worker, Planner)
-            or any(attempt.plan is not None for attempt in attempts)
-            or self._past_deadline()
-        ):
+        if not self._can_split(record, task, attempts) or self._past_deadline():
             return False
         changes["attempts"] = record.attempts + 1
         record = self._move(
@@ -50,9 +46,22 @@ class Splitting(Questioning):
         self._plan(record, task, reason)
         return True
 
+    def _can_split(
+        self, record: TaskRecord, task: Task, attempts: tuple[AttemptRecord, ...]
+    ) -> bool:
+        """Whether the task may still be split: it may, has no accepted commit and no plan yet,
+        and the worker can plan."""
+        return (
+            task.may_split
+            and record.accepted_commit is None
+            and isinstance(self.worker, Planner)
+            and not any(attempt.plan is not None for attempt in attempts)
+        )
+
     def _plan(self, record: TaskRecord, task: Task, reason: str) -> None:
         now = self.clock()
-        number = record.attempts
+        earlier = self.records.attempts(self.run_id, task.id)
+        number = max((attempt.number for attempt in earlier), default=0) + 1
         lease = claim(
             record.lease, HOLDER, now, timedelta(hours=self.manifest.execution.max_attempt_hours)
         )
@@ -97,6 +106,16 @@ class Splitting(Questioning):
         assert isinstance(planner, Planner)
         try:
             plan = planner.plan(assignment)
+        except AttemptHeldError as error:
+            self._move(
+                attempt,
+                AttemptState.CANCELLED,
+                str(error),
+                failure_category=FailureCategory.INFRASTRUCTURE,
+                detail=str(error),
+            )
+            self.held_plan = True
+            return
         except Exception as error:
             detail = crash_detail(error)
             self._move(
@@ -260,6 +279,13 @@ class Splitting(Questioning):
             elif last.state is AttemptState.REJECTED:
                 plan = last.plan
                 self._ask_plan(record, last, plan, last.detail, False)
+            return
+        if (
+            last is not None
+            and last.state is AttemptState.CANCELLED
+            and last.failure_category is FailureCategory.INFRASTRUCTURE
+        ):
+            self._plan(record, task, "the planning attempt was held")
             return
         if last is not None and last.state in (AttemptState.CLAIMED, AttemptState.RUNNING):
             self._move(

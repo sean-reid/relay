@@ -1,7 +1,7 @@
 import json
 from collections.abc import Callable
 from decimal import Decimal
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from slice_support import (
@@ -21,11 +21,12 @@ from bundle_fixture import file_evidence, seam
 from relay_cli.gates import gross_ceiling
 from relay_controller.local import carry
 from relay_controller.scripted import Script, Step
-from relay_controller.worker import Assignment
+from relay_controller.worker import Assignment, AttemptHeldError
+from relay_controller.workspace import Workspace
 from relay_domain.questions import RUN_AS_WRITTEN, RUN_PLAN, STOP
-from relay_domain.results import ResultStatus
+from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.splitting import SplitPlan, sub_tasks
-from relay_domain.states import AttemptState, RunState, TaskState
+from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_domain.tasks import AttemptRecord
 from relay_store.history import run_rows
 from relay_store.local import LocalStore
@@ -545,3 +546,72 @@ def test_an_escalated_task_that_is_split_shares_what_its_own_rung_left(
     plan = plans_of(manifest, store, run_id)["api"]
     assert plan.budget_usd == Decimal("1.975")
     assert {attempt.rung for attempt in store.attempts(run_id, "api")} == {0, 1}
+
+
+class Holding(Metered):
+    """Holds its first planning attempt, as a worker whose month closed does."""
+
+    held = False
+
+    def plan(self, assignment: Assignment) -> SplitPlan:
+        if not Holding.held:
+            Holding.held = True
+            self._leave(assignment)
+            raise AttemptHeldError("the limit for 2026-12 is reached")
+        return super().plan(assignment)
+
+
+def test_a_planning_attempt_that_is_held_is_planned_again_by_the_next_carry(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    Holding.held = False
+    run_id = submit(repo, store)
+
+    def make(workspace: Workspace) -> Holding:
+        return Holding(file_evidence(store), PLANNED, workspace)
+
+    run = carry(*seam(store), run_id, make, clock)
+    assert run.state is RunState.RUNNING
+    assert states(store, run_id)["api"] is TaskState.SPLITTING
+    first, held = store.attempts(run_id, "api")
+    assert first.state is AttemptState.REJECTED
+    assert (held.state, held.failure_category) == (
+        AttemptState.CANCELLED,
+        FailureCategory.INFRASTRUCTURE,
+    )
+    assert held.plan is None
+
+    run = carry(*seam(store), run_id, make, clock)
+    assert run.state is RunState.PUBLISHING
+    assert all(state is TaskState.ACCEPTED for state in states(store, run_id).values())
+    _first, held, planning = store.attempts(run_id, "api")
+    assert (held.attempt_id, planning.attempt_id) == ("api-2", "api-3")
+    assert planning.state is AttemptState.ACCEPTED
+
+
+class Seeing(Metered):
+    seen: ClassVar[dict[str, bool]] = {}
+
+    def work(self, assignment: Assignment) -> TaskResult:
+        Seeing.seen[assignment.attempt_id] = assignment.can_split
+        return super().work(assignment)
+
+
+def test_only_a_task_with_no_plan_yet_may_say_it_is_too_big(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    script = planned(approvable)
+    script = script.model_copy(update={"tasks": {**script.tasks, "api": (BIG, BIG, ALL)}})
+    run_id = submit(repo, store)
+    Seeing.seen = {}
+
+    def make(workspace: Workspace) -> Seeing:
+        return Seeing(file_evidence(store), script, workspace)
+
+    carry(*seam(store), run_id, make, clock)
+    answer(store, run_id, clock, RUN_AS_WRITTEN)
+    carry(*seam(store), run_id, make, clock)
+    assert {k: v for k, v in Seeing.seen.items() if k.startswith("api-")} == {
+        "api-1": True,
+        "api-3": False,
+    }

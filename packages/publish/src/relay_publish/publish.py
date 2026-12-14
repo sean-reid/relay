@@ -305,7 +305,16 @@ def publish(
             page = (
                 ("", "")
                 if mine
-                else _page(records, inputs, evidence, run, _target_head(repo, where, run, env))
+                else _page(
+                    records,
+                    inputs,
+                    evidence,
+                    run,
+                    _target_head(repo, where, run, env),
+                    repo,
+                    where,
+                    env,
+                )
             )
             _push(repo, where, candidate.head, branch, env)
         if mine is None:
@@ -390,9 +399,16 @@ def located(remote: str) -> str:
 
 
 def _page(
-    records: Records, inputs: Inputs, evidence: EvidenceStore, run: RunRecord, target_head: str
+    records: Records,
+    inputs: Inputs,
+    evidence: EvidenceStore,
+    run: RunRecord,
+    target_head: str,
+    repo: Path,
+    remote: str,
+    env: Mapping[str, str] | None,
 ) -> tuple[str, str]:
-    """The pull request's title and body."""
+    """The pull request's title and body. GitHub closes issues only for the default branch."""
     data = reports.build(records, inputs, evidence, run.run_id)
     manifest = inputs.manifest(run.input_revision)
     moved = ""
@@ -401,7 +417,8 @@ def _page(
             f"`{run.target_branch}` has moved from `{run.source_commit[:12]}` to "
             f"`{target_head[:12]}` since this run started. The combined checks ran on the old base."
         )
-    return pulltext.title(data, manifest), pulltext.body(data, manifest, moved)
+    closing = bool(manifest.closes) and run.target_branch == _default_branch(repo, remote, env)
+    return pulltext.title(data, manifest), pulltext.body(data, manifest, moved, closing)
 
 
 def _has_commit(repo: Path, commit: str) -> bool:
@@ -410,6 +427,13 @@ def _has_commit(repo: Path, commit: str) -> bool:
 
 def _tree(repo: Path, commit: str) -> str:
     return git(repo, "rev-parse", f"{commit}^{{tree}}").stdout.decode().strip()
+
+
+def _default_branch(repo: Path, remote: str, env: Mapping[str, str] | None) -> str | None:
+    for line in _plain_git(repo, env, "ls-remote", "--symref", "--", remote, "HEAD").splitlines():
+        if line.startswith("ref: refs/heads/"):
+            return line.removeprefix("ref: refs/heads/").partition("\t")[0]
+    return None
 
 
 def _remote_head(repo: Path, remote: str, ref: str, env: Mapping[str, str] | None) -> str | None:
