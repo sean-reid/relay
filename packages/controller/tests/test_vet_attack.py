@@ -1,6 +1,7 @@
 """What the attempts hand the Lean checks: the statement a negation attempt is checked against,
 and what an attempt may change."""
 
+import dataclasses
 import hashlib
 import re
 from collections.abc import Mapping, Sequence
@@ -15,10 +16,10 @@ from relay_controller.check_result import Executed
 from relay_controller.lean_eval import Evaluation
 from relay_controller.lean_steps import Ended, Plan, Step
 from relay_controller.prove_handoff import load_handoff
-from relay_controller.vet_attack import Attack, Tried
+from relay_controller.vet_attack import Attack, Tried, statement_key
 from relay_controller.worker import Assignment
 from relay_controller.workspace import Workspace
-from relay_domain.acceptance import CheckDefinition, CheckOutcome
+from relay_domain.acceptance import LEAN_ADAPTERS, CheckDefinition, CheckOutcome
 from relay_domain.vetting import StatementAttack
 from repo_fixture import Repo
 
@@ -122,3 +123,28 @@ def test_a_candidate_that_changes_another_file_is_not_a_proof(repo: Repo, tmp_pa
     assert found.proof.outcome == found.negation.outcome == "not_proved"
     assert "changed files besides Proofs/off-by-one.lean" in found.negation.detail
     assert runner.asked == []
+
+
+def test_the_key_changes_with_the_environment_the_commit_or_any_check_of_the_task(
+    repo: Repo, tmp_path: Path
+) -> None:
+    handoff = load_handoff(build(repo, tmp_path, only=("off-by-one",)))
+    key = statement_key(handoff, "off-by-one")
+    assert statement_key(handoff, "off-by-one") == key
+    checks = tuple(
+        item.model_copy(update={"environment": "lean@9.9.9"})
+        if item.adapter in LEAN_ADAPTERS
+        else item
+        for item in handoff.acceptance.checks
+    )
+    moved = dataclasses.replace(
+        handoff, acceptance=handoff.acceptance.model_copy(update={"checks": checks})
+    )
+    assert statement_key(moved, "off-by-one") != key
+    assert (
+        statement_key(dataclasses.replace(handoff, manifest=handoff.manifest), "off-by-one") == key
+    )
+    other = handoff.manifest.model_copy(
+        update={"source": handoff.manifest.source.model_copy(update={"commit": "f" * 40})}
+    )
+    assert statement_key(dataclasses.replace(handoff, manifest=other), "off-by-one") != key

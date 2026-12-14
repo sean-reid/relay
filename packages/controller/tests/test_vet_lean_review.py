@@ -15,11 +15,11 @@ from relay_cli.main import app
 from relay_cli.prepare import prepare
 from relay_controller import vet_main
 from relay_controller.lean_eval import Evaluation
-from relay_controller.lean_steps import Ended, Step, shared_steps
+from relay_controller.lean_steps import Ended, Step
 from relay_controller.main import main as controller
 from relay_controller.prove_handoff import Handoff, load_handoff
 from relay_controller.vet_attack import statement_key
-from relay_controller.vet_lean import proof_checks, statements
+from relay_controller.vet_lean import statements
 from relay_domain.vetting import (
     VETTING_FILE,
     ProofAttempt,
@@ -148,9 +148,10 @@ def _tried_as(found: dict[str, StatementAttack]) -> Callable[..., None]:
     ) -> None:
         for item in kept:
             attack = found.get(item.task)
-            steps = shared_steps(proof_checks(handoff, item.task))
-            if attack is not None and steps is not None:
-                attack = attack.model_copy(update={"statement_key": statement_key(steps.challenge)})
+            if attack is not None:
+                attack = attack.model_copy(
+                    update={"statement_key": statement_key(handoff, item.task)}
+                )
             done.append(item.model_copy(update={"attack": attack}))
 
     return tried
@@ -349,3 +350,25 @@ def test_an_attempt_that_ended_before_settlement_is_counted_at_its_limit() -> No
     assert _spent({"ledger_nanos": 0}) == (Decimal("0"), False)
     assert _spent({"held_nanos": 100_000_000}) == (Decimal("0.1"), True)
     assert _spent({}) == (Decimal("0"), False)
+
+
+@pytest.mark.parametrize("field", ["allowed_axioms", "timeout_seconds"])
+def test_a_plain_rerun_drops_attempts_when_a_check_of_the_task_changed(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    monkeypatch.setattr(vet_main, "available", lambda: True)
+    monkeypatch.setattr(vet_main, "_tried", _tried_as(ATTACKS))
+    out = build(repo, tmp_path, listed=False)
+    assert controller(["vet", str(out), "--try-proofs"]) == 0
+    path = out / "acceptance.json"
+    found = json.loads(path.read_text())
+    checks = {c["id"]: c for c in found["checks"]}
+    if field == "allowed_axioms":
+        checks["odd-sum-axioms"]["allowed_axioms"] = ["propext"]
+    else:
+        checks["odd-sum-kernel"]["timeout_seconds"] += 1
+    path.write_text(json.dumps(found))
+    assert prepare(out, repo.root).ready
+    assert controller(["vet", str(out)]) == 0
+    record = VettingRecord.model_validate_json((out / VETTING_FILE).read_text())
+    assert {i.task: i.attack for i in record.statements}["odd-sum"] is None

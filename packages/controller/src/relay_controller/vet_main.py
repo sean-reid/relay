@@ -16,7 +16,7 @@ from relay_controller.container_checks import ContainerRunner
 from relay_controller.dockerio import available
 from relay_controller.environments import Sandboxes, UnknownEnvironmentError, container_sandboxes
 from relay_controller.lean_eval import Evaluation, evaluate
-from relay_controller.lean_steps import Ended, Plan, Step, shared_steps
+from relay_controller.lean_steps import Ended, Plan, Step
 from relay_controller.prove_handoff import Handoff, NotReadyError, load_handoff
 from relay_controller.sandbox_labels import sandbox_labels
 from relay_controller.vet_attack import (
@@ -26,7 +26,7 @@ from relay_controller.vet_attack import (
     CannotTryError,
     statement_key,
 )
-from relay_controller.vet_lean import Run, proof_checks, statements
+from relay_controller.vet_lean import Run, statements
 from relay_controller.workspace import Workspace
 from relay_domain.money import format_usd
 from relay_domain.vetting import (
@@ -160,9 +160,8 @@ def _carried(handoff: Handoff, kept: tuple[VettedStatement, ...]) -> tuple[Vette
     old = {i.task: i.attack for i in before.statements if i.attack and i.attack.statement_key}
     found = []
     for item in kept:
-        steps = shared_steps(proof_checks(handoff, item.task))
         earlier = old.get(item.task)
-        if steps and earlier and earlier.statement_key == statement_key(steps.challenge):
+        if earlier and earlier.statement_key == statement_key(handoff, item.task):
             item = item.model_copy(update={"attack": earlier})
         found.append(item)
     return tuple(found)

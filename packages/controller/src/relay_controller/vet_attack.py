@@ -9,6 +9,7 @@ statement of the challenge check. Nothing here judges a proof itself.
 
 import dataclasses
 import hashlib
+import json
 import secrets
 import shutil
 from collections.abc import Callable
@@ -64,11 +65,15 @@ class Tried(NamedTuple):
 Attempter = Callable[[Assignment], Tried]
 
 
-def statement_key(challenge: CheckDefinition) -> str:
-    """A hash of what a statement is: its trusted file, its theorem, and its upstream files."""
-    parts = [challenge.target_sha256 or "", challenge.theorem or ""]
-    parts += [f"{item.module}={item.sha256}" for item in challenge.upstream]
-    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+def statement_key(handoff: Handoff, task_id: str) -> str:
+    """A hash of everything an attempt's outcome depends on: the commit and every Lean check of
+    the task, whole, but for the instances."""
+    checks = [
+        item.model_dump(mode="json", exclude={"instances"})
+        for item in proof_checks(handoff, task_id)
+    ]
+    text = json.dumps([handoff.commit, checks], sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def _flat(text: str) -> str:
@@ -124,7 +129,7 @@ class Attack:
         if path is None or upstream is None:
             skipped = _not_run("not_tried", UNTRUSTED)
             return StatementAttack(proof=skipped, negation=skipped)
-        key = statement_key(steps.challenge)
+        key = statement_key(self._handoff, task_id)
         plan = dataclasses.replace(steps, trusted_upstream=upstream)
         text = path.read_text(encoding="utf-8")
         task = next(item for item in self._handoff.manifest.tasks if item.id == task_id)
