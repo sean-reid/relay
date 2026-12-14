@@ -74,7 +74,7 @@ function kindFor(status: number): ApiErrorKind {
   return "server";
 }
 
-async function errorFrom(response: Response, now: number): Promise<ApiError> {
+export async function errorFrom(response: Response, now: number): Promise<ApiError> {
   let code: string | null = null;
   let message = `The API answered ${response.status}.`;
   try {

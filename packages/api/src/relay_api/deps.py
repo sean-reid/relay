@@ -1,5 +1,6 @@
 """What every route is handed: the stores, and the caller."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated
 
@@ -20,6 +21,10 @@ from relay_store.records import Records
 from relay_store.s3 import S3Inputs
 
 
+def no_key() -> str | None:
+    return None
+
+
 @dataclass(frozen=True)
 class Services:
     records: Records
@@ -34,6 +39,7 @@ class Services:
     nudge: Nudge = nothing
     advisor: Advisor | None = None
     digested: DigestedEvidence | None = None
+    answer_key: Callable[[], str | None] = no_key
     pass_chance: PassChance | None = None
     bundles: Bundles | None = None
 

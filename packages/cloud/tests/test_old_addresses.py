@@ -30,7 +30,7 @@ def installed(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -
     return install_before_the_module(stand_in_server, tmp_path_factory)
 
 
-def test_update_moves_the_addresses_of_an_install_made_before_the_module_and_asks_nothing_for_it(
+def test_update_moves_the_addresses_of_an_install_made_before_the_module_and_creates_what_is_new(
     installed: Installed,
 ) -> None:
     restore(installed)
@@ -42,7 +42,9 @@ def test_update_moves_the_addresses_of_an_install_made_before_the_module_and_ask
     args = ["--profile", "stand-in", "--region", REGION]
     done = run_with_yes(installed.sandbox, args, command="update")
     assert done.code == 0, done.output[-3000:]
-    assert done.output.index(UPDATE_SCREEN) < done.output.index(NOTICE)
+    assert UPDATE_SCREEN in done.output
+    assert "to create" in done.output
+    assert NOTICE not in done.output
     assert modules(installed.moto) == {"module.relay"}
     again = run_with_yes(installed.sandbox, args, command="update")
     assert again.code == 0, again.output[-3000:]

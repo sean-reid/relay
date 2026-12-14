@@ -43,7 +43,7 @@ def test_the_screen_lists_every_change_and_a_no_changes_nothing(installed: Insta
     assert release_parameter(installed.moto) == BASE
     screen = declined.output.replace("\r", "")
     assert f"I will bring this install to commit {installed.head[:12]} of main." in screen
-    assert "Infrastructure      5 to update, 0 to create, 0 to delete" in screen
+    assert "Infrastructure      7 to update, 6 to create, 0 to delete" in screen
     assert "aws_lambda_function.lifecycle[0] (environment)" in screen
     for label in ("Token function", "Lifecycle function", "Notify function", "API"):
         assert f"  {label}" in screen
@@ -56,7 +56,7 @@ def test_the_screen_lists_every_change_and_a_no_changes_nothing(installed: Insta
         "The worker isn't started, and your keys, GitHub App and answers stay as they are."
         in screen
     )
-    assert "This adds no monthly cost." in screen
+    assert "While idle: nothing else in this plan bills by the hour or the month." in screen
     positions = [
         screen.index(f"  {label:<20}")
         for label in (

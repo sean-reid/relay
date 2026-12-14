@@ -141,6 +141,11 @@ class Moto:
         (self.control / f"held-{action}").unlink(missing_ok=True)
         (self.control / f"hold-{action}").write_text(spare_key)
 
+    def hold_only(self, action: str, naming: str) -> None:
+        """Hold the calls of service:Action whose path or body holds `naming`; the rest go through."""
+        (self.control / f"holdonly-{action}").write_text(naming)
+        self.hold(action)
+
     def wait_held(self, action: str, seconds: float = 300) -> None:
         deadline = time.monotonic() + seconds
         while not (self.control / f"held-{action}").exists():
@@ -154,6 +159,7 @@ class Moto:
         if abandon:
             (self.control / f"abandon-{action}").touch()
         (self.control / f"hold-{action}").unlink(missing_ok=True)
+        (self.control / f"holdonly-{action}").unlink(missing_ok=True)
         (self.control / f"held-{action}").unlink(missing_ok=True)
 
     def drop(self, action: str) -> None:

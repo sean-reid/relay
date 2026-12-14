@@ -31,8 +31,10 @@ export RELAY_BOOT_ID_FILE=$T/boot_id
 echo 5b0a1c52-7e5d-4b8c-9d1f-0a2b3c4d5e6f >"$RELAY_BOOT_ID_FILE"
 
 PROVIDER=sk-provider-SECRET-1111
+ANSWER=answer-link-SECRET-2222
 
 param /relay/secrets/provider-api-key "$PROVIDER"
+param /relay/secrets/answer-link-key "$ANSWER"
 param /relay/config/github_token_function relay-github-token
 param /relay/config/table_name relay-main
 param /relay/config/inputs_bucket relay-inputs-abc
@@ -53,6 +55,7 @@ check "the run directory is root:relay 0750" called "install -d -m 0750 -o root 
 check "the env file is created as relay 0600 before any text goes in" called "install -m 0600 -o relay -g relaygrp /dev/null $RELAY_RUN_DIR/env.new"
 check "nothing is chowned by path" not called "chown"
 check "the env file names the provider key" grep -qx "RELAY_PROVIDER_API_KEY=\"$PROVIDER\"" "$RELAY_RUN_DIR/env"
+check "the env file names the answer link key" grep -qx "RELAY_ANSWER_LINK_KEY=\"$ANSWER\"" "$RELAY_RUN_DIR/env"
 check "the env file sets the scratch root" grep -qx "RELAY_WORK=\"$RELAY_DATA/work\"" "$RELAY_RUN_DIR/env"
 check "the env file names the machine for the loop lock" grep -qx 'RELAY_HOST_ID="i-0123456789abcdef0"' "$RELAY_RUN_DIR/env"
 check "the env file names the boot for the loop lock" grep -qx 'RELAY_BOOT_ID="5b0a1c52-7e5d-4b8c-9d1f-0a2b3c4d5e6f"' "$RELAY_RUN_DIR/env"
@@ -70,6 +73,8 @@ check "the env file holds no private key text" not grep -q BEGIN "$RELAY_RUN_DIR
 
 check "the output omits the provider key" not grep -q "$PROVIDER" "$T/out"
 check "no aws argument holds the provider key" not grep -q "$PROVIDER" "$CALLS"
+check "the output omits the answer link key" not grep -q "$ANSWER" "$T/out"
+check "no aws argument holds the answer link key" not grep -q "$ANSWER" "$CALLS"
 
 before=$(cat "$RELAY_RUN_DIR/env")
 echo stale >"$RELAY_RUN_DIR/github-app.pem"
@@ -98,6 +103,10 @@ rm "$SSM/_relay_config_dashboard_url" "$SSM/_relay_config_commit_as" "$SSM/_rela
 run
 check "optional parameters may be absent" test $? -eq 0
 check "an absent token function is not written" not grep -q RELAY_GITHUB_TOKEN_FUNCTION "$RELAY_RUN_DIR/env"
+rm "$SSM/_relay_secrets_answer-link-key"
+run
+check "an absent answer link key is not an error" test $? -eq 0
+check "an absent answer link key is not written" not grep -q RELAY_ANSWER_LINK_KEY "$RELAY_RUN_DIR/env"
 check "an absent dashboard url is not written" not grep -q RELAY_DASHBOARD_URL "$RELAY_RUN_DIR/env"
 
 for missing in secrets/provider-api-key config/notice_topic_arn config/table_name config/region; do

@@ -17,7 +17,7 @@ from relay_domain.funding import first_request_nanos
 from relay_domain.leases import claim
 from relay_domain.manifest import Task
 from relay_domain.money import from_nanos
-from relay_domain.questions import STOP, QuestionKind
+from relay_domain.questions import RUN_AS_WRITTEN, RUN_PLAN, STOP, QuestionKind
 from relay_domain.splitting import SplitPlan, budget_problem, split_problems, sub_tasks
 from relay_domain.states import AttemptState, FailureCategory, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
@@ -25,8 +25,6 @@ from relay_store.plans import accepted_plan, added_of
 from relay_store.reading import resumable_tasks
 
 PLAN_FAILED = "the plan could not be made"
-RUN_PLAN = "Run the plan"
-RUN_AS_WRITTEN = "Run the task as written"
 
 
 class Splitting(Questioning):

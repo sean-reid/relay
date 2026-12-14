@@ -292,6 +292,15 @@ URGENT = {form.kind: form.urgent for form in FORMS}
 
 
 @dataclass(frozen=True)
+class Answerable:
+    """The question a message's link may answer, and the version it had when the message was made."""
+
+    run_id: Ident
+    question_id: Ident
+    version: int
+
+
+@dataclass(frozen=True)
 class Message:
     kind: Kind
     key: Key
@@ -300,6 +309,7 @@ class Message:
     link: str | None
     at: datetime
     urgent: bool
+    answerable: Answerable | None = None
 
 
 def compose(
@@ -315,11 +325,14 @@ def compose(
     month: date | None = None,
     at: datetime,
     urgent: bool | None = None,
+    answer_version: int | None = None,
 ) -> Message:
     """The message of `kind` sent under `key`, from exactly the values its sentence takes.
 
     The values given must be the ones the kind's form names, no more and no fewer. A question
     also takes the id of the question its link opens, and `urgent` overrides the kind's default.
+    With `answer_version`, the version of that question, a channel that holds a signing key makes
+    the link one that answers it.
     """
     values = {
         "project": project,
@@ -341,6 +354,8 @@ def compose(
         raise ValueError("only a question message takes a question id")
     if kind is Kind.QUESTION and not count:
         raise ValueError("a question message counts at least one question")
+    if answer_version is not None and (question_id is None or run_id is None or answer_version < 0):
+        raise ValueError("an answer version belongs to a question message")
     if not _names(key, run_id, task_id, question_id, count, state, month):
         raise ValueError("the key names other values than the message carries")
     shown = {
@@ -363,6 +378,11 @@ def compose(
         link=_link(kind, run_id, question_id),
         at=at.astimezone(UTC),
         urgent=URGENT[kind] if urgent is None else urgent,
+        answerable=(
+            None
+            if answer_version is None or run_id is None or question_id is None
+            else Answerable(run_id, question_id, answer_version)
+        ),
     )
 
 

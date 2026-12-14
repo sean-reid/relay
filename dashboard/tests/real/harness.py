@@ -44,6 +44,7 @@ import snapshot  # noqa: E402
 from controls import control_handler  # noqa: E402
 from idp_fixture import CLIENT_ID, SUB, FakeIdp, sign  # noqa: E402
 from publisher import Publisher  # noqa: E402
+from question_controls import ANSWER_KEY  # noqa: E402
 from seed import Seeder  # noqa: E402
 
 from relay_store.backend import cloud_backend  # noqa: E402
@@ -235,6 +236,7 @@ class Stack:
             "RELAY_AUTH_ISSUER": self.idp.issuer,
             "RELAY_API_CLIENT_IDS": CLIENT_ID,
             "RELAY_API_RESOURCE": "relay-api",
+            "RELAY_ANSWER_LINK_KEY": ANSWER_KEY,
             "RELAY_PASS_CHANCE": "1",
             **({"RELAY_MONTH_LIMIT_USD": self.month_limit} if self.month_limit else {}),
         }

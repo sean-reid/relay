@@ -18,6 +18,7 @@ from bundle_fixture import Bundle
 from relay_api.advice import Advisor
 from relay_api.app import create_app
 from relay_api.bearer import BearerAuth
+from relay_api.deps import no_key
 from relay_api.guard import REQUEST_SECONDS
 from relay_api.nudge import Nudge, nothing
 from relay_api.pass_chance import PassChance
@@ -45,6 +46,7 @@ def make_app(
     log_line: Callable[[str], None] = silent,
     digests: bool = True,
     advisor: Advisor | None = None,
+    answer_key: Callable[[], str | None] = no_key,
     pass_chance: PassChance | None = None,
 ) -> FastAPI:
     """The app over `cloud`. With `digests` it reads evidence through the digests, unless the
@@ -68,6 +70,7 @@ def make_app(
         pass_chance=pass_chance,
         log_line=log_line,
         digested=digested,
+        answer_key=answer_key,
         bundles=cloud.bundles,
     )
 
