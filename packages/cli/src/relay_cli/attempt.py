@@ -14,9 +14,9 @@ from relay_cli.bundle_read import open_plain
 from relay_cli.remote import ApiClient, attempt_bundle, attempt_log, opened_attempt
 from relay_cli.remote import resolve as remote_resolve
 from relay_cli.repository import repository_problems
-from relay_cli.text import shown
 from relay_domain.opening import OpenedAttempt
 from relay_domain.tasks import CheckRecord, KeptBundle
+from relay_domain.text import shown
 from relay_store.backend import Backend
 from relay_store.bundles import BundleDamagedError
 from relay_store.gitio import GitError, git

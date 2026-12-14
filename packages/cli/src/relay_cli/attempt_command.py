@@ -21,9 +21,9 @@ from relay_cli.login_commands import AuthDirOption
 from relay_cli.options import RunArgument, StoreOption, absolute
 from relay_cli.remote import ApiClient
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused
-from relay_cli.text import shown
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.identifiers import SLUG_PATTERN
+from relay_domain.text import shown
 from relay_store.backend import file_backend
 from relay_store.errors import StoreError
 from relay_store.local import default_root

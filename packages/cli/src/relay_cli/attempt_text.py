@@ -3,10 +3,10 @@
 import shlex
 from collections.abc import Mapping
 
-from relay_cli.text import shown
 from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.opening import OpenedAttempt
 from relay_domain.tasks import CheckRecord
+from relay_domain.text import shown
 
 METADATA = ".relay-attempt"
 LOGS = f"{METADATA}/logs"
