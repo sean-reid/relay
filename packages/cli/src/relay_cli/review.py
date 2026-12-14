@@ -500,6 +500,8 @@ def _screen(
         "pull_request": {
             "title": rendered_title(manifest.pull_title),
             "description": rendered_description(manifest.pull_description),
+            "source": manifest.work_source,
+            "closes": list(manifest.closes),
         },
         "where": _where(manifest, source, index, kept, repo, destination),
         "proof": proof,

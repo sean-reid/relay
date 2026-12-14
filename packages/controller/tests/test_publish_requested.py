@@ -44,7 +44,9 @@ class Machine(NamedTuple):
 
 
 @pytest.fixture
-def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Machine]:
+def machine(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Machine]:
     with isolated_git(tmp_path / "home"):
         project = tmp_path / "project"
         project.mkdir()
@@ -55,7 +57,7 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Machine
         repo.write("src/api.txt", "nothing yet\n")
         repo.commit("initial")
         store = LocalStore(tmp_path / "store")
-        run_id = submit_local_slice(repo, store)
+        run_id = submit_local_slice(repo, store, getattr(request, "param", None))
         ticks = iter(range(100_000))
         carry(
             store,
@@ -68,6 +70,9 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Machine
         remote = tmp_path / "remote.git"
         subprocess.run(["git", "init", "--quiet", "--bare", str(remote)], check=True)
         repo.git("push", "--quiet", str(remote), "HEAD:refs/heads/main")
+        subprocess.run(
+            ["git", "-C", str(remote), "symbolic-ref", "HEAD", "refs/heads/main"], check=True
+        )
         fake = FakeGitHub()
         fake.installed.add("OWNER/REPO")
         fake.start()
@@ -612,3 +617,45 @@ def test_a_damaged_request_of_the_owner_with_the_pull_request_open_gives_its_add
     assert f"The pull request at {url} is open, but the owner's request for this run" in said[0]
     assert "no pull request was opened" not in said[0]
     assert len(machine.github.pulls) == 1
+
+
+def _sourced(manifest: dict[str, Any]) -> None:
+    manifest["schema_version"] = "1.2"
+    manifest["work_source"] = "OWNER/REPO#384"
+    manifest["closes"] = [384, 385]
+
+
+@pytest.mark.parametrize("machine", [_sourced], indirect=True)
+def test_the_pull_request_names_its_source_and_the_issues_it_closes(machine: Machine) -> None:
+    ask(machine, machine.store.run(machine.carried))
+    failed, _, _ = go(machine)
+    assert not failed
+    (pull,) = machine.github.pulls
+    assert (
+        "\n\nSource: https://github.com/OWNER/REPO/issues/384\n\nCloses #384\nCloses #385\n\n"
+        in pull["body"]
+    )
+
+
+def test_a_pull_request_without_them_says_neither(machine: Machine) -> None:
+    ask(machine, machine.store.run(machine.carried))
+    go(machine)
+    (pull,) = machine.github.pulls
+    assert "Closes" not in pull["body"]
+    assert "Source:" not in pull["body"]
+
+
+@pytest.mark.parametrize("machine", [_sourced], indirect=True)
+def test_no_issue_is_closed_when_the_pull_request_does_not_target_the_default_branch(
+    machine: Machine,
+) -> None:
+    machine.repo.git("push", "--quiet", str(machine.remote), "HEAD:refs/heads/dev")
+    subprocess.run(
+        ["git", "-C", str(machine.remote), "symbolic-ref", "HEAD", "refs/heads/dev"], check=True
+    )
+    ask(machine, machine.store.run(machine.carried))
+    failed, _, _ = go(machine)
+    assert not failed
+    (pull,) = machine.github.pulls
+    assert "Closes" not in pull["body"]
+    assert "Source: https://github.com/OWNER/REPO/issues/384" in pull["body"]

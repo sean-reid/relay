@@ -209,6 +209,7 @@ STEPS = {
     )
 }
 POINTERS = [
+    (1, "source.md"),
     (1, "problems.md"),
     (3, "large.md"),
     (3, "lean.md"),

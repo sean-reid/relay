@@ -25,17 +25,18 @@ from relay_controller.scripted import (
 from relay_controller.worker import Assignment
 from relay_domain.conventional import choose
 from relay_domain.escalation import NO_ESCALATION
-from relay_domain.manifest import Budget, Execution, Task
+from relay_domain.manifest import Budget, Execution, Task, TaskKind
 from relay_domain.money import format_usd, from_nanos, to_nanos
 from relay_domain.pricing import PriceCatalog, UnknownModelError
 from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.routes import DEFAULT_ROUTES, Route, known_policies
 from relay_domain.scopes import budget_words
+from relay_domain.splitting import SplitPlan
 from relay_gateway.admission import AttemptBinding, month_scope
 from relay_gateway.runtime import ANSWERED, AWAY, BILLING, DENIED, LIMITED, REFUSED
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, evidence_stem
-from relay_worker.agent_files import _report, _session
+from relay_worker.agent_files import _plan, _report, _session
 from relay_worker.attempt_time import attempt_seconds
 from relay_worker.models import (
     EFFORTS,
@@ -44,6 +45,7 @@ from relay_worker.models import (
     Report,
     ShownReport,
     encode_evidence,
+    plan_schema,
 )
 from relay_worker.no_result import (
     cut_at_a_limit,
@@ -179,6 +181,21 @@ class SdkWorker:
         return isinstance(self._sandbox, DockerSandbox | Sandboxes)
 
     def work(self, assignment: Assignment) -> TaskResult:
+        found = self._attempt(assignment, planning=False)
+        assert isinstance(found, TaskResult)
+        return found
+
+    def plan(self, assignment: Assignment) -> SplitPlan:
+        """Plan the split of a code task too big for one attempt. The session reads the tree
+        and answers with the plan; a Lean proof task is never planned."""
+        if assignment.task.kind is not TaskKind.CODE:
+            raise RouteError(f"task {assignment.task.id} is not a code task, so it is not planned")
+        found = self._attempt(assignment, planning=True)
+        if isinstance(found, SplitPlan):
+            return found
+        raise AgentRunError(f"no plan came out of the planning attempt: {found.summary}")
+
+    def _attempt(self, assignment: Assignment, *, planning: bool) -> TaskResult | SplitPlan:
         task = assignment.task
         route = self._routes.get(assignment.route_policy)
         if route is None:
@@ -216,10 +233,10 @@ class SdkWorker:
             assignment, self._write(assignment, route, stem, facts), facts, PROVISIONAL_SECONDS
         )
         token = self._gateway.issue(binding, limits, self._timeout_ttl())
-        report: Report | None = None
+        report: Report | SplitPlan | None = None
         failure: Exception | None = None
         try:
-            report = self._run(assignment, route, token, facts)
+            report = self._run(assignment, route, token, facts, planning)
         except Exception as error:
             failure = error
             facts["detail"] = f"{type(error).__name__}: {error}"[:500]
@@ -253,9 +270,9 @@ class SdkWorker:
         stem: Path,
         binding: AttemptBinding,
         facts: dict[str, Any],
-        report: Report | None,
+        report: Report | SplitPlan | None,
         failure: Exception | None,
-    ) -> TaskResult:
+    ) -> TaskResult | SplitPlan:
         """Revoke, read the books, and write the record. A signal that arrives meanwhile is
         raised once the record is written."""
         try:
@@ -265,8 +282,12 @@ class SdkWorker:
             self._record(assignment, route, stem, facts)
             raise error from failure
         refusal = self._settle(binding, facts)
-        result: TaskResult | None = None
-        if refusal is not None and report is not None and report.status is ResultStatus.CANDIDATE:
+        result: TaskResult | SplitPlan | None = None
+        if (
+            refusal is not None
+            and isinstance(report, Report)
+            and report.status is ResultStatus.CANDIDATE
+        ):
             result = self._keep(assignment, report, refusal, binding, facts)
         if result is not None:
             pass
@@ -290,6 +311,9 @@ class SdkWorker:
             result = self._timed_out()
             facts |= {"outcome": "failed", "detail": result.summary, "commit": None}
             failure = None
+        elif isinstance(report, SplitPlan):
+            facts["outcome"] = "planned"
+            result = report
         elif report is not None:
             try:
                 result = self._conclude(assignment, report, facts)
@@ -356,8 +380,13 @@ class SdkWorker:
         return timedelta(seconds=self._timeout) + CREDENTIAL_GRACE
 
     def _run(
-        self, assignment: Assignment, route: Route, token: str, facts: dict[str, Any]
-    ) -> Report:
+        self,
+        assignment: Assignment,
+        route: Route,
+        token: str,
+        facts: dict[str, Any],
+        planning: bool,
+    ) -> Report | SplitPlan:
         task = assignment.task
         with tempfile.TemporaryDirectory(prefix="relay-worker-") as scratch:
             inbox, out = Path(scratch, "in"), Path(scratch, "out")
@@ -374,11 +403,15 @@ class SdkWorker:
                 notes=assignment.notes,
                 answers=assignment.answers,
                 environment_note=assignment.environment_note,
+                planning=planning,
+                may_split=assignment.can_split,
+                acceptance_checks=task.acceptance_checks,
+                environment=task.environment,
                 model=route.model,
                 effort=route.effort,
                 max_output_tokens=route.max_output_tokens,
                 max_turns=route.max_turns,
-                result_schema=ShownReport.model_json_schema(),
+                result_schema=plan_schema() if planning else ShownReport.model_json_schema(),
             )
             (inbox / "assignment.json").write_text(description.model_dump_json(), encoding="utf-8")
             _hand_over(out / TOKEN_FILE, token)
@@ -424,7 +457,7 @@ class SdkWorker:
             if status is None:
                 if os.path.lexists(out / "result.json"):
                     with suppress(WorkerCrashError):
-                        return _report(out)
+                        return _plan(out) if planning else _report(out)
                 raise TimedOutError(f"the agent was killed after {self._timeout} seconds")
             if session is not None and not os.path.lexists(out / "result.json"):
                 if cut_at_a_limit(status, session):
@@ -437,7 +470,7 @@ class SdkWorker:
             if status != 0:
                 why = f": {'; '.join(session.errors)}" if session and session.errors else ""
                 raise AgentRunError(f"the agent exited with status {status}{why}")
-            return _report(out)
+            return _plan(out) if planning else _report(out)
 
     def _conclude(
         self, assignment: Assignment, report: Report, facts: dict[str, Any]

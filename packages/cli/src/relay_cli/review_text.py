@@ -343,16 +343,25 @@ def _destination(found: dict[str, Any] | None) -> list[str]:
 
 
 def _pull_request(found: dict[str, Any]) -> list[str]:
+    extra = []
+    if found.get("source"):
+        extra += _field("source", shown(found["source"]))
+    if found.get("closes"):
+        extra += _field("closes", ", ".join(f"#{number}" for number in found["closes"]))
     if found["title"] is None and found["description"] is None:
-        return _wrap(
-            "no title or description was written; the pull request names the tasks instead",
-            INDENT,
-            INDENT * 2,
-        )
+        return [
+            *_wrap(
+                "no title or description was written; the pull request names the tasks instead",
+                INDENT,
+                INDENT * 2,
+            ),
+            *extra,
+        ]
     unset = "none written; the pull request names the tasks instead"
     return [
         *_field("title", shown(found["title"] or unset)),
         *_field("description", shown(found["description"] or unset)),
+        *extra,
     ]
 
 
