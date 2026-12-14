@@ -10,6 +10,7 @@ from relay_api.auth import from_gateway
 from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore
 from relay_store.lifecycle import LifecycleRecords
+from relay_store.notes import NoteRecords
 from relay_store.records import Records
 from relay_store.s3 import S3Inputs
 
@@ -41,6 +42,7 @@ def stores() -> dict[str, Any]:
         "evidence": create_autospec(EvidenceStore, instance=True),
         "control": create_autospec(ControlRecords, instance=True),
         "lifecycle": create_autospec(LifecycleRecords, instance=True),
+        "notes": create_autospec(NoteRecords, instance=True),
     }
 
 
@@ -52,6 +54,7 @@ def adapter(stores: dict[str, Any]) -> Any:
         stores["evidence"],
         stores["control"],
         stores["lifecycle"],
+        stores["notes"],
         from_gateway,
         "1.2.3",
     )
