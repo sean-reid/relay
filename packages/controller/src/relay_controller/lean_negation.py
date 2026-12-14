@@ -1,0 +1,94 @@
+"""The negation of a trusted Lean statement, as a theorem a worker can be asked to prove.
+
+`theorem t (x : a) (h : P x) : Q x` is negated as `theorem t_negation : ¬ ∀ (x : a) (h : P x),
+Q x`, so every binder, implicit and instance-implicit ones too, is quantified inside the
+negation. The text is built from the signature, and Lean then decides whether it is the negation:
+the elaboration text compiles the original beside it and asks for `rfl` between the original's
+type and the quantified form, so a statement that depends on a `variable`, or one this parse got
+wrong, fails there and is never offered as a negation.
+"""
+
+import re
+import secrets
+from dataclasses import dataclass
+
+from relay_controller.lean_scan import live_tokens
+from relay_controller.vet_lean import declaration
+
+OPENING = "([{⦃⟨"
+CLOSING = ")]}⦄⟩"
+SUFFIX = "_negation"
+KEYWORD = re.compile(r"\b(?:theorem|lemma)\b")
+
+
+class NegationError(Exception):
+    """The statement could not be negated; the message says why, in a line."""
+
+
+@dataclass(frozen=True)
+class Negation:
+    """`theorem` is the full name of the negated theorem, `statement` the trusted file with the
+    theorem replaced by it, and `elaboration` a file that compiles without an error only when
+    the negated theorem is the negation of the original."""
+
+    theorem: str
+    statement: str
+    elaboration: str
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _bounds(text: str, start: int) -> tuple[int, int]:
+    """The offsets of the first colon outside brackets after `start`, and of the `:=` after it."""
+    depth = 0
+    colon = -1
+    previous = ("", -2)
+    for token, found in live_tokens(text[start:]):
+        at = found + start
+        if token in OPENING:
+            depth += 1
+        elif token in CLOSING:
+            depth -= 1
+        elif token == "=" and previous == (":", at - 1) and depth == 0:
+            if colon < 0:
+                raise NegationError("the theorem has no statement after its binders")
+            return colon, at - 1
+        elif token == ":" and depth == 0 and colon < 0:
+            colon = at
+        previous = (token, at)
+    raise NegationError("the theorem has no `:=` after its statement")
+
+
+def negate(text: str, theorem: str) -> Negation:
+    """The negation of `theorem` in the trusted file `text`."""
+    found = declaration(theorem).search(text)
+    if found is None:
+        raise NegationError(f"theorem {theorem} is not declared in the file")
+    keyword = KEYWORD.search(found.group())
+    assert keyword is not None
+    prefix = found.group()[: keyword.start()]
+    name = found.group()[keyword.end() :].strip()
+    colon, end = _bounds(text, found.end())
+    header = text[found.start() : end]
+    if "--" in header or "/-" in header:
+        raise NegationError("the signature holds a comment")
+    binders, conclusion = _flat(text[found.end() : colon]), _flat(text[colon + 1 : end])
+    if not conclusion:
+        raise NegationError("the theorem has no statement after its binders")
+    quantified = f"∀ {binders}, {conclusion}" if binders else f"({conclusion})"
+    negated = f"{name}{SUFFIX}"
+    before = text[: found.start()].rstrip()
+    if before.endswith("-/") and (opened := before.rfind("/--")) >= 0:
+        before = before[:opened].rstrip()
+    lead = before + "\n\n" if before else ""
+    declared = f"/-- The negation of `{name}`. -/\n{prefix}theorem {negated} : ¬ {quantified}"
+    nonce = secrets.token_hex(4)
+    elaboration = (
+        f"{text[: found.start()]}{header.rstrip()} := by sorry\n\n"
+        f"theorem {negated} : ¬ {quantified} := by sorry\n\n"
+        f"example := (rfl : (type_of% @{theorem}) = ({quantified}))\n\n"
+        f"theorem relay_discard_{nonce} : True {text[end:]}"
+    )
+    return Negation(f"{theorem}{SUFFIX}", lead + declared + " " + text[end:], elaboration)
