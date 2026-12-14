@@ -71,7 +71,7 @@ def _usage(action: str) -> typer.Exit:
     return typer.Exit(2)
 
 
-def _parsed(data: object) -> RepoNotes:
+def parsed(data: object) -> RepoNotes:
     if not isinstance(data, dict):
         raise RemoteError(200, "bad_reply", "the API answered with something other than a record")
     try:
@@ -88,14 +88,14 @@ def _remote(
     path = f"/repos/{repository}/notes"
     kind = NoteKind.NARROW if narrow else NoteKind.INFORM
     if action == "list":
-        return _parsed(client.json("GET", path, tries=1, timeout=READ_SECONDS))
+        return parsed(client.json("GET", path, tries=1, timeout=READ_SECONDS))
     if action == "add":
-        return _parsed(client.json("POST", path, body={"text": text, "kind": kind.value}))
+        return parsed(client.json("POST", path, body={"text": text, "kind": kind.value}))
     if action == "edit":
-        return _parsed(client.json("PUT", f"{path}/{note_id}", body={"text": text}))
+        return parsed(client.json("PUT", f"{path}/{note_id}", body={"text": text}))
     if action == "accept":
-        return _parsed(client.json("POST", f"{path}/{note_id}/accept"))
-    return _parsed(client.json("DELETE", f"{path}/{note_id}"))
+        return parsed(client.json("POST", f"{path}/{note_id}/accept"))
+    return parsed(client.json("DELETE", f"{path}/{note_id}"))
 
 
 def _local(

@@ -38,6 +38,7 @@ from relay_domain.bundle import (
 )
 from relay_domain.carry import CARRY_FILE, CarryRecord
 from relay_domain.estimate import ESTIMATE_FILE, EstimateRecord, estimate_data
+from relay_domain.handoff_notes import NOTES_FILE, AttachedNotes, protect
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import Escalation, RunManifest, Task, publishes_automatically
 from relay_domain.money import format_usd
@@ -258,6 +259,29 @@ def _carry(record: CarryRecord | None, state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _attached(kept: dict[str, bytes]) -> AttachedNotes | None:
+    data = kept.get(NOTES_FILE)
+    if data is None:
+        return None
+    return AttachedNotes.model_validate(load_json(data.decode("utf-8")))
+
+
+def _notes(record: AttachedNotes | None) -> dict[str, Any]:
+    """The active notes the run will use and how many proposed ones wait for the owner."""
+    if record is None:
+        return {"present": False, "repository": None, "active": [], "proposed": 0, "accept": None}
+    return {
+        "present": True,
+        "repository": record.repository,
+        "active": [
+            {"id": item.id, "kind": item.kind.value, "text": shown(item.text)}
+            for item in record.notes
+        ],
+        "proposed": record.proposed,
+        "accept": f"agentctl notes {shown(record.repository)}",
+    }
+
+
 def _vetting(record: VettingRecord | None, state: dict[str, Any]) -> dict[str, Any]:
     """Each requirement beside the checks that enforce it, and what the trace found wanting."""
     return {
@@ -455,6 +479,7 @@ def _screen(
 ) -> dict[str, Any]:
     source = SourceRecord.model_validate(load_json(kept[SOURCE_FILE].decode("utf-8")))
     checks_file = manifest.acceptance.checks_manifest
+    attached = _attached(kept)
     acceptance = AcceptanceManifest.model_validate(load_json(kept[checks_file].decode("utf-8")))
     checks_sha = next(entry.sha256 for entry in index.files if entry.path == checks_file)
     listed = any(entry.path == SCOPING_FILE for entry in index.files)
@@ -463,7 +488,7 @@ def _screen(
     proof["proven"] = record.proven if record else None
     proof["unproven_tasks"] = [{"id": key, "reason": shown(why)} for key, why in unproven.items()]
     scoped = {task.id: task for task in record.tasks} if record else {}
-    kinds = {check.id: check for check in acceptance.checks}
+    kinds = {check.id: check for check in protect(acceptance, attached).checks}
     attempts = manifest.execution.max_semantic_attempts_per_task
     tasks = [
         _task(
@@ -525,6 +550,7 @@ def _screen(
         "vetting": _vetting(trace, trace_state),
         "tasks": tasks,
         "carry": _carry(taken, found),
+        "notes": _notes(attached),
         "money": money,
         "publication": {
             "mode": mode.value,

@@ -14,6 +14,7 @@ import yaml
 from relay_cli.approval import RUN_APPROVAL_USD, over_line
 from relay_cli.carry import CarryFrom, kept_carry, write_carry
 from relay_cli.gates import gross_ceiling
+from relay_cli.handoff_notes import NotesFrom, narrowed_since, read_kept, write_notes
 from relay_cli.held_out import held_out_problems
 from relay_cli.replay_warnings import replay_warnings
 from relay_cli.repository import repository_problems
@@ -41,9 +42,10 @@ from relay_domain.bundle import (
     content_hash,
     parse_decisions,
 )
-from relay_domain.carry import UNTRIED
+from relay_domain.carry import CARRY_FILE, UNTRIED
 from relay_domain.environments import GENERIC
 from relay_domain.funding import funding_problems
+from relay_domain.handoff_notes import protect
 from relay_domain.hashing import manifest_hash
 from relay_domain.held_out import held_out_prefixes, held_out_warnings, within
 from relay_domain.loading import explain, load_json, load_yaml
@@ -90,6 +92,7 @@ def prepare(
     exclude: tuple[str, ...] = (),
     owner_emails: tuple[str, ...] = (),
     carry_from: CarryFrom | None = None,
+    notes_from: NotesFrom | None = None,
 ) -> Prepared:
     """Capture the source, validate every bundle file, and write the index and the report."""
     result = Prepared(directory=directory)
@@ -100,6 +103,7 @@ def prepare(
         if result.problems:
             result.manifest = manifest
             return result
+    earlier_notes = read_kept(directory)
     for stale in (INDEX_FILE, SOURCE_FILE, SOURCE_BUNDLE_FILE):
         (directory / stale).unlink(missing_ok=True)
     if manifest is None:
@@ -148,12 +152,28 @@ def prepare(
     )
     (directory / SOURCE_FILE).write_text(_dump(record.model_dump(mode="json")))
 
+    attached, faults = write_notes(directory, notes_from, manifest.source.repository)
+    result.problems += faults
+    if (
+        carry_from is None
+        and (directory / CARRY_FILE).is_file()
+        and narrowed_since(earlier_notes, attached)
+    ):
+        result.problems.append(
+            f"the notes of {manifest.source.repository} protect other paths than when "
+            f"{CARRY_FILE} was made; run agentctl prepare --from-run again"
+        )
     held = held_out_prefixes(acceptance) if acceptance is not None else ()
     if acceptance is not None:
         loose = list_files(directory, Prepared(directory, manifest=manifest), held)
         if carry_from is not None:
             found, faults = write_carry(
-                directory, carry_from, manifest, acceptance, captured.commit, loose
+                directory,
+                carry_from,
+                manifest,
+                protect(acceptance, attached),
+                captured.commit,
+                loose,
             )
         else:
             found, faults = kept_carry(directory, manifest, loose)

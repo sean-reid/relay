@@ -16,6 +16,7 @@ import yaml
 import relay_cli.prepare
 from relay_cli.carry import CarryFrom
 from relay_cli.gates import gross_ceiling
+from relay_cli.handoff_notes import NotesFrom
 from relay_cli.prepare import Prepared, prepare
 from relay_cli.submit import submit
 from relay_controller.local import _Session
@@ -75,6 +76,7 @@ def prepare_slice(
     *,
     unfunded: bool = False,
     carry_from: CarryFrom | None = None,
+    notes_from: NotesFrom | None = None,
     ready: bool = True,
     fixture: Path = SLICE,
 ) -> tuple[Path, Prepared]:
@@ -101,7 +103,7 @@ def prepare_slice(
     (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
     skipped = patch.object(relay_cli.prepare, "funding_problems", return_value=[])
     with skipped if unfunded else nullcontext():
-        prepared = prepare(directory, repo.root, carry_from=carry_from)
+        prepared = prepare(directory, repo.root, carry_from=carry_from, notes_from=notes_from)
     assert prepared.ready == ready, prepared.problems
     assert prepared.manifest is not None
     return directory, prepared
@@ -117,11 +119,18 @@ def submit_slice_to(
     *,
     unfunded: bool = False,
     carry_from: CarryFrom | None = None,
+    notes_from: NotesFrom | None = None,
     fixture: Path = SLICE,
 ) -> str:
     """Prepare and submit the local-slice handoff from a real checkout, optionally altered."""
     directory, prepared = prepare_slice(
-        repo, manifest, acceptance, unfunded=unfunded, carry_from=carry_from, fixture=fixture
+        repo,
+        manifest,
+        acceptance,
+        unfunded=unfunded,
+        carry_from=carry_from,
+        notes_from=notes_from,
+        fixture=fixture,
     )
     assert prepared.manifest is not None
     ceiling = str(gross_ceiling(prepared.manifest, prepared.carried))
