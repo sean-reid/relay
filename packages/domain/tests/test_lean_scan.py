@@ -1,7 +1,7 @@
 import pytest
 from lean_desync import SORRY
 
-from relay_controller.lean_scan import has_live_sorry, live_tokens
+from relay_domain.lean_scan import has_live_sorry, live_tokens
 
 
 @pytest.mark.parametrize(

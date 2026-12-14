@@ -1,4 +1,4 @@
-"""A plan that splits a task too big for one attempt into ordered sub-tasks, and what it may do."""
+"""A plan that splits a code or proof task too big for one attempt into ordered sub-tasks, and what it may do."""
 
 from collections.abc import Collection, Sequence
 from decimal import ROUND_DOWN, Decimal

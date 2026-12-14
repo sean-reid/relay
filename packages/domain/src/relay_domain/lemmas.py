@@ -25,10 +25,29 @@ from relay_domain.lean_imports import (
     held_landing,
     module_path,
 )
+from relay_domain.lean_scan import live_tokens
 from relay_domain.lean_source import qualified_sorry_theorems, theorem_matches
 from relay_domain.loading import explain
 
 MAX_STATEMENT_CHARS = 32_000
+UNREVIEWED = frozenset(
+    {
+        "axiom",
+        "macro",
+        "macro_rules",
+        "elab",
+        "elab_rules",
+        "syntax",
+        "implemented_by",
+        "initialize",
+        "builtin_initialize",
+        "unsafe",
+        "extern",
+        "run_cmd",
+        "run_elab",
+        "run_meta",
+    }
+)
 
 
 class Lemma(Contract):
@@ -141,6 +160,10 @@ def derive_lemma(
         problems.append(
             f"the statement of {name} must leave exactly the theorem {lemma.theorem} to sorry; "
             f"it leaves {held}"
+        )
+    if used := sorted({token for token, _ in live_tokens(lemma.statement)} & UNREVIEWED):
+        problems.append(
+            f"the statement of {name} uses {', '.join(used)}, which could carry code nobody reviewed"
         )
     if lemma.allowed_axioms is not None and not set(lemma.allowed_axioms) <= set(base.axioms):
         problems.append(f"{name} allows axioms the task does not")
