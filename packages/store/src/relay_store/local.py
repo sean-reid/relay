@@ -8,6 +8,7 @@ Layout under the root:
     runs/<run id>/           run.json, events.jsonl, candidate.json, publish-request.json,
                              summary.json, questions/<question id>.json, and
                              tasks/<task id>/task.json with attempts/<number>/attempt.json
+    repos/<owner>__<name>/   notes.json, the repository's notes, never named by a run
     work/<run id>/           the controller's git repository and working trees for the run
 
 `scratch` names the run directories, workspaces, and locks among these.

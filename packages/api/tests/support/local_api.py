@@ -68,6 +68,7 @@ def local_app(
         backend.evidence,
         backend.control,
         backend.lifecycle,
+        backend.notes,
         auth,
         "test",
         nudge=nudge,

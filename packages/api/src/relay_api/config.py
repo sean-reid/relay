@@ -71,6 +71,7 @@ def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.enviro
         backend.evidence,
         backend.control,
         backend.lifecycle,
+        backend.notes,
         authenticate,
         version("relay-api"),
         month_limit_usd=limit,
