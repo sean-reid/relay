@@ -112,9 +112,9 @@ def prove_command(args: argparse.Namespace) -> int:
                     runner=recorded,
                 )
         except DependencyError as error:
-            print(refused(error), file=sys.stderr)
             if args.runner == CONTAINER:
                 propose_all(repository, [refused(error)], args.store, _say)
+            print(refused(error), file=sys.stderr)
             return BAD_LOCK
         except DependencyOutageError as error:
             print(f"dependencies could not be fetched: {error}", file=sys.stderr)
