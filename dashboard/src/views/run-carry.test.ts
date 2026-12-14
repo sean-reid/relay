@@ -54,6 +54,7 @@ function detail(tasks: RunTask[], carry: RunDetail["carry"], damaged = false): R
     carry,
     carry_damaged: damaged,
     damaged: [],
+    hints: [],
   };
 }
 

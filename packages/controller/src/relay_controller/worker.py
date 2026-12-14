@@ -44,6 +44,7 @@ class Assignment:
     feedback: tuple[Feedback, ...] = ()
     notes: tuple[str, ...] = ()
     answers: tuple[Answered, ...] = ()
+    hints: tuple[str, ...] = ()
     environment_note: str = ""
     dependencies: Mapping[str, Installed] = field(default_factory=dict)
 

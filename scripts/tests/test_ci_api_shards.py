@@ -18,6 +18,7 @@ PATHS = [
     "packages/cli/tests/test_remote_interrupt.py",
     "packages/cli/tests/test_remote_control.py",
     "packages/cli/tests/test_remote_questions.py",
+    "packages/cli/tests/test_hints.py",
     "packages/store/tests/test_presign.py",
     "packages/store/tests/test_unavailable.py",
     "packages/store/tests/test_availability.py",

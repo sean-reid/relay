@@ -6,7 +6,7 @@ Layout under the root:
     inputs/<content sha256>/ bundle.json, manifest.json, and files/, never changed once here
     keys/<sha256 of key>.json  which content and run an idempotency key belongs to
     runs/<run id>/           run.json, events.jsonl, candidate.json, publish-request.json,
-                             summary.json, questions/<question id>.json, and
+                             summary.json, questions/<question id>.json, hints/<hint id>.json, and
                              tasks/<task id>/task.json with attempts/<number>/attempt.json
     repos/<owner>__<name>/   notes.json, the repository's notes, never named by a run
     work/<run id>/           the controller's git repository and working trees for the run
@@ -31,6 +31,7 @@ from relay_domain.advice import AdviceRecord
 from relay_domain.bundle import INDEX_FILE, BundleIndex
 from relay_domain.events import Actor, Event
 from relay_domain.hashing import canonical_json
+from relay_domain.hints import Hint
 from relay_domain.manifest import RunManifest
 from relay_domain.publishing import PublishRequest
 from relay_domain.questions import Question
@@ -38,7 +39,7 @@ from relay_domain.runs import RunRecord, queue
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
-from relay_store import journal, local_advice, local_asks, local_questions
+from relay_store import journal, local_advice, local_asks, local_hints, local_questions
 from relay_store.claims import RUN_ID, Claim, conflict_message
 from relay_store.errors import (
     DamagedManifestError,
@@ -54,6 +55,7 @@ from relay_store.fsio import dump as _dump
 from relay_store.fsio import replace as _replace
 from relay_store.fsio import sync as _sync
 from relay_store.fsio import write as _write
+from relay_store.hint_rules import delivered
 from relay_store.loading import load_file, load_record
 from relay_store.publish_requests import Requested, decide, failure
 from relay_store.question_rules import answered, one_run
@@ -370,6 +372,25 @@ class LocalStore:
             held = local_questions.read_one(directory, question.question_id)
             moved = answered(held, question, answer, actor, at)
             local_questions.write(directory, moved)
+        return moved
+
+    def give_hint(self, hint: Hint) -> None:
+        with self._locked(hint.run_id):
+            self.run(hint.run_id)
+            local_hints.write(self._run_directory(hint.run_id), hint)
+
+    def hints(self, run_id: str) -> tuple[Hint, ...]:
+        self.run(run_id)
+        return local_hints.scan(self._run_directory(run_id))
+
+    def deliver_hint(self, hint: Hint, attempt_id: str, at: datetime) -> Hint | None:
+        with self._locked(hint.run_id):
+            directory = self._run_directory(hint.run_id)
+            moved = delivered(
+                local_hints.read_one(directory, hint.hint_id), hint.hint_id, attempt_id, at
+            )
+            if moved is not None:
+                local_hints.write(directory, moved)
         return moved
 
     def save_advice(self, advice: AdviceRecord) -> bool:

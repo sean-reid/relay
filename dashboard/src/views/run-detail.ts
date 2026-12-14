@@ -19,8 +19,10 @@ import { pillFor } from "../runs/group.ts";
 import { pageHeader, pill } from "./chrome.ts";
 import { publishPanel } from "./publish-panel.ts";
 import { runControls } from "./run-controls.ts";
+import { emptyDraft, takesHints, type HintDraft } from "../hints/state.ts";
 import { damagedLine } from "../questions/state.ts";
 import { taskQuestions } from "./question-history.ts";
+import { taskHints, type HintHooks } from "./task-hints.ts";
 import { candidateCard, history, safeHttpsUrl, taskCard, type TaskContext } from "./run-parts.ts";
 import { banner, errorNotice, notice } from "./states.ts";
 
@@ -41,7 +43,12 @@ function otherQuestions(detail: RunDetail, now: number): HTMLElement[] {
     : [h("h2", { class: "sec" }, "Other questions"), h("div", { class: "card" }, found)];
 }
 
-function taskRow(detail: RunDetail, { task, subs }: TaskRow, now: number): HTMLElement {
+function taskRow(
+  detail: RunDetail,
+  { task, subs }: TaskRow,
+  now: number,
+  hints: { draftOf: (taskId: string) => HintDraft; hooks: HintHooks },
+): HTMLElement {
   const { carry, estimate, escalation: pool, questions } = detail;
   const card = (each: RunTask, extra: TaskContext = {}): HTMLElement =>
     taskCard(
@@ -51,7 +58,19 @@ function taskRow(detail: RunDetail, { task, subs }: TaskRow, now: number): HTMLE
         now,
       ),
       pool,
-      { carry, estimate, ...extra },
+      {
+        carry,
+        estimate,
+        hints: taskHints(
+          each,
+          detail.hints.filter((item) => item.task_id === each.id),
+          takesHints(each, detail.run.state),
+          hints.draftOf(each.id),
+          now,
+          hints.hooks,
+        ),
+        ...extra,
+      },
     );
   const joined = task.record?.joined_by;
   return card(task, {
@@ -156,6 +175,50 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     publishError = null;
     if (detail !== null && publishView(detail).kind === "ready") ask();
     else void send();
+  };
+
+  const drafts = new Map<string, HintDraft>();
+  const draftOf = (taskId: string): HintDraft => {
+    const found = drafts.get(taskId) ?? emptyDraft();
+    drafts.set(taskId, found);
+    return found;
+  };
+  const hintHooks: HintHooks = {
+    change: (taskId, text) => {
+      const draft = draftOf(taskId);
+      draft.text = text;
+      draft.error = null;
+      safeRender();
+    },
+    send: (taskId) => {
+      void sendHint(taskId);
+    },
+    signIn,
+  };
+  const sendHint = async (taskId: string): Promise<void> => {
+    const draft = draftOf(taskId);
+    if (detail === null || draft.sending) return;
+    draft.sending = true;
+    draft.error = null;
+    say(`Sending the hint to ${taskId}.`);
+    safeRender();
+    try {
+      await ctx.api.hint(id, taskId, draft.text, abort.signal);
+      floor = started;
+      if (disposed) return;
+      draft.text = "";
+      say(`The hint was sent to ${taskId}. Its next attempt starts with it.`);
+      await tick().catch(() => undefined);
+    } catch (caught) {
+      floor = started;
+      if (disposed) return;
+      draft.error = caught;
+      say(`The hint was not sent. ${caught instanceof Error ? caught.message : ""}`.trim());
+    }
+    if (abort.signal.aborted) return;
+    draft.sending = false;
+    focusKey = `hint-text:${taskId}`;
+    safeRender();
   };
 
   const controls = runControls({
@@ -292,7 +355,9 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
         h("p", { class: "banner", "data-key": "carry-damaged" }, DAMAGED_LINE),
       h("h2", { class: "sec" }, "Tasks"),
       ...(detail.tasks.length > 0
-        ? taskRows(detail.tasks).map((row) => taskRow(detail as RunDetail, row, now))
+        ? taskRows(detail.tasks).map((row) =>
+            taskRow(detail as RunDetail, row, now, { draftOf, hooks: hintHooks }),
+          )
         : [h("p", { class: "muted pad" }, "No tasks are recorded for this run.")]),
       ...otherQuestions(detail, now),
       ...(detail.candidate === null

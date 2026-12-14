@@ -43,6 +43,7 @@ test("the list and run detail answer in the contract's envelopes", async ({ page
     "control",
     "control_damaged",
     "damaged",
+    "hints",
     "publish_request",
     "pull_request",
     "questions",
@@ -51,6 +52,7 @@ test("the list and run detail answer in the contract's envelopes", async ({ page
   ]);
   expect(Array.isArray(body["questions"])).toBe(true);
   expect(body["damaged"]).toEqual([]);
+  expect(body["hints"]).toEqual([]);
   for (const task of body.tasks) {
     for (const attempt of task.attempts) expect("evidence" in attempt).toBe(true);
   }

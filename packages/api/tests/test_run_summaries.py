@@ -93,6 +93,7 @@ def test_the_list_shows_the_summary_the_controller_wrote(
         "control_damaged",
         "questions",
         "damaged",
+        "hints",
     }
 
 

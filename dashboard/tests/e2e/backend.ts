@@ -180,6 +180,10 @@ export const seedDefaultQuestion = (): Promise<{ defaulted: string }> =>
 export const seedInlineQuestion = (): Promise<{ inline: string }> =>
   seeded<{ inline: string }>("questions-inline");
 
+/** One run whose api task took a hint, asked a question, and has a second hint waiting. */
+export const seedHints = async (): Promise<string> =>
+  (await seeded<{ hints: string }>("hints")).hints;
+
 /** One run whose worker asked ten questions at once. */
 export const seedManyQuestions = (): Promise<{ many: string }> =>
   seeded<{ many: string }>("questions-many");

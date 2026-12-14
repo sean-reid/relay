@@ -92,6 +92,7 @@ class AssignmentFile(Contract):
     feedback: tuple[Feedback, ...] = ()
     notes: tuple[str, ...] = ()
     answers: tuple[Answered, ...] = ()
+    hints: tuple[str, ...] = ()
     environment_note: str = ""
     planning: bool = False
     may_split: bool = False
