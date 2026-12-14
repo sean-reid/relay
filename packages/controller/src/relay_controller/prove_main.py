@@ -15,6 +15,7 @@ from relay_controller.dockerio import SandboxError
 from relay_controller.environments import UnknownEnvironmentError
 from relay_controller.prove import prove
 from relay_controller.prove_handoff import NotReadyError, load_handoff
+from relay_controller.prove_notes import propose_all
 from relay_controller.prove_report import (
     LOCAL_NOTE,
     as_json,
@@ -57,6 +58,13 @@ def add_prove_options(parser: argparse.ArgumentParser) -> None:
         "container)",
     )
     parser.add_argument(
+        "--store",
+        type=Path,
+        default=None,
+        help="where a note about a failing environment is proposed (default: $RELAY_STORE or "
+        "~/.relay/store, or the cloud tables when the environment names them)",
+    )
+    parser.add_argument(
         "--fakes",
         action="store_true",
         help="also rerun each failing check against trivial wrong implementations of the files "
@@ -86,6 +94,8 @@ def prove_command(args: argparse.Namespace) -> int:
         except NotReadyError as error:
             print(f"not a ready handoff: {error}", file=sys.stderr)
             return NOT_READY
+        repository = handoff.manifest.source.repository
+        problems: list[str] = []
         try:
             with tempfile.TemporaryDirectory(prefix="relay-prove-") as scratch:
                 runner, recorded = runner_for(args.runner, handoff, Path(scratch))
@@ -97,11 +107,13 @@ def prove_command(args: argparse.Namespace) -> int:
                         runner,
                         None if prepare is None else prepare(cache_root(), _say),
                         args.fakes,
+                        problems.append,
                     ),
                     runner=recorded,
                 )
         except DependencyError as error:
             print(refused(error), file=sys.stderr)
+            propose_all(repository, [refused(error)], args.store, _say)
             return BAD_LOCK
         except DependencyOutageError as error:
             print(f"dependencies could not be fetched: {error}", file=sys.stderr)
@@ -112,6 +124,7 @@ def prove_command(args: argparse.Namespace) -> int:
         except (WorkspaceError, GitError, SandboxError, UnknownEnvironmentError, OSError) as error:
             print(f"prove failed on a ready handoff: {error}", file=sys.stderr)
             return BROKE
+    propose_all(repository, problems, args.store, _say)
     if report.runner == LOCAL_RUNNER:
         print(LOCAL_NOTE, file=sys.stderr)
     if args.json:
