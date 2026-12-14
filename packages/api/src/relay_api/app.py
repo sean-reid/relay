@@ -13,6 +13,7 @@ from relay_api.nudge import Nudge, nothing
 from relay_api.pass_chance import PassChance
 from relay_api.routes import router
 from relay_api.timing import Timing, to_stdout
+from relay_store.bundles import Bundles
 from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore
 from relay_store.evidence_digest import DigestedEvidence
@@ -39,8 +40,9 @@ def create_app(
     log_line: Callable[[str], None] = to_stdout,
     digested: DigestedEvidence | None = None,
     pass_chance: PassChance | None = None,
+    bundles: Bundles | None = None,
 ) -> FastAPI:
-    """Build the app. Uploads are presigned, so the inputs half has to be S3. Evidence is only read; `digested`, when given, is the cloud evidence read through its digests."""
+    """Build the app. Uploads are presigned, so the inputs half has to be S3. Evidence is only read; `digested`, when given, is the cloud evidence read through its digests. `bundles`, when given, is where an attempt's commit is read from."""
     if not isinstance(inputs, S3Inputs):
         raise TypeError("the API needs the S3 inputs store; the file store cannot presign uploads")
     app = FastAPI(
@@ -64,6 +66,7 @@ def create_app(
         advisor,
         digested,
         pass_chance,
+        bundles,
     )
     errors.install(app)
     app.add_middleware(Guard, authenticate=authenticate, request_seconds=request_seconds)

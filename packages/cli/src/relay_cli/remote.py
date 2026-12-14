@@ -14,6 +14,7 @@ from relay_domain.carry import EarlierRun
 from relay_domain.estimate import SpentHistory
 from relay_domain.identifiers import RUN_ID_PATTERN
 from relay_domain.manifest import RunManifest
+from relay_domain.opening import OpenedAttempt
 from relay_store.records import LIST_LIMIT_MAX, choose
 
 MAX_BODY_BYTES = 16 << 20
@@ -226,3 +227,46 @@ def pass_chances(client: ApiClient, manifest: RunManifest, brief: str) -> PassCh
         raise RemoteError(
             200, "bad_reply", "the API answered with something other than pass chances"
         ) from None
+
+
+def opened_attempt(client: ApiClient, run_id: str, task: str, number: int | None) -> OpenedAttempt:
+    """An attempt of a task, its checks, and the bundle that holds its commit, as the API reads them."""
+    found = "last" if number is None else str(number)
+    try:
+        return OpenedAttempt.model_validate(
+            client.json("GET", f"/runs/{run_id}/tasks/{task}/attempts/{found}")
+        )
+    except ValueError:
+        raise RemoteError(
+            200, "bad_reply", "the API answered with something other than an attempt"
+        ) from None
+
+
+def attempt_log(
+    client: ApiClient, run_id: str, task: str, number: int, check_id: str
+) -> bytes | None:
+    """The log a check of the attempt wrote, or None when the API keeps none."""
+    try:
+        return client.call(
+            "GET",
+            f"/runs/{run_id}/tasks/{task}/attempts/{number}/checks/{check_id}/log",
+            accept="application/octet-stream",
+        ).body
+    except RemoteError as error:
+        if error.status == 404 and error.code == "no_log":
+            return None
+        raise
+
+
+def attempt_bundle(client: ApiClient, run_id: str, task: str, number: int) -> bytes | None:
+    """The bytes of the attempt's bundle, or None when the API says none is kept."""
+    try:
+        return client.call(
+            "GET",
+            f"/runs/{run_id}/tasks/{task}/attempts/{number}/bundle",
+            accept="application/octet-stream",
+        ).body
+    except RemoteError as error:
+        if error.status == 404 and error.code == "no_bundle":
+            return None
+        raise

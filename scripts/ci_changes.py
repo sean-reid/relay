@@ -7,12 +7,16 @@ this file does not know turns every group on.
 
 A last line, `heavy=`, says whether the jobs that nothing in LEAF can change must run: it is `python`
 unless --narrow is given, and with it a change that touches only LEAF files turns it off.
+
+With --fast only `python` and `pages` can be true, and `heavy` is false: the run is a push to main, whose
+change a pull request already tested in full.
 """
 
 import sys
 from collections.abc import Iterable
 
 GROUPS = ("python", "dashboard", "infra", "cloud", "pages", "lean")
+FAST = ("python", "pages")
 PREFIXES = {
     "python": (
         "packages/",
@@ -127,9 +131,11 @@ def heavy(paths: Iterable[str], narrow: bool = False) -> bool:
 
 def main(argv: list[str]) -> int:
     paths = [line.strip() for line in sys.stdin if line.strip()]
+    fast = "--fast" in argv
     for group, on in needed(paths).items():
-        print(f"{group}={'true' if on else 'false'}")
-    print(f"heavy={'true' if heavy(paths, '--narrow' in argv) else 'false'}")
+        print(f"{group}={'true' if on and (group in FAST or not fast) else 'false'}")
+    on = heavy(paths, "--narrow" in argv) and not fast
+    print(f"heavy={'true' if on else 'false'}")
     return 0
 
 

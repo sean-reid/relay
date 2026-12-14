@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from relay_api import (
+    attempts,
     budget,
     control,
     history,
@@ -21,6 +22,7 @@ router.include_router(uploads.router)
 router.include_router(budget.router)
 router.include_router(history.router)
 router.include_router(pass_chance_route.router)
+router.include_router(attempts.router)
 router.include_router(publishing.router)
 router.include_router(questions.router)
 router.include_router(control.router)

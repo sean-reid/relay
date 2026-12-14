@@ -68,6 +68,7 @@ def make_app(
         pass_chance=pass_chance,
         log_line=log_line,
         digested=digested,
+        bundles=cloud.bundles,
     )
 
 

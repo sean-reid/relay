@@ -3928,6 +3928,7 @@ source = { editable = "packages/cli" }
 dependencies = [
     { name = "pyyaml" },
     { name = "relay-auth" },
+    { name = "relay-controller" },
     { name = "relay-domain" },
     { name = "relay-publish" },
     { name = "relay-store" },
@@ -3938,6 +3939,7 @@ dependencies = [
 requires-dist = [
     { name = "pyyaml", specifier = ">=6.0.2" },
     { name = "relay-auth", editable = "packages/auth" },
+    { name = "relay-controller", editable = "packages/controller" },
     { name = "relay-domain", editable = "packages/domain" },
     { name = "relay-publish", editable = "packages/publish" },
     { name = "relay-store", editable = "packages/store" },

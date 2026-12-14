@@ -76,6 +76,7 @@ def local_app(
         pass_chance=pass_chance,
         request_seconds=request_seconds,
         log_line=silent,
+        bundles=backend.bundles,
     )
 
 

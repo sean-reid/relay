@@ -283,6 +283,27 @@ def _vetting(record: VettingRecord | None, state: dict[str, Any]) -> dict[str, A
             }
             for task in (record.tasks if record else ())
         ],
+        "statements": [
+            {
+                "task": item.task,
+                "source": None if item.source is None else shown(item.source),
+                "statement": None if item.statement is None else shown(item.statement),
+                "has_hypotheses": item.has_hypotheses,
+                "evaluated": item.evaluated,
+                "note": shown(item.note),
+                "instances": [
+                    {
+                        "args": shown(one.args),
+                        "expect": one.expect,
+                        "result": one.result,
+                        "detail": shown(one.detail),
+                        "disagrees": one.disagrees,
+                    }
+                    for one in item.instances
+                ],
+            }
+            for item in (record.statements if record else ())
+        ],
     }
 
 

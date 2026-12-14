@@ -79,4 +79,5 @@ def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.enviro
         advisor=advisor,
         digested=backend.digested,
         pass_chance=make_pass_chance(environ, advisor),
+        bundles=backend.bundles,
     )

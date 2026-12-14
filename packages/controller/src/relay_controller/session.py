@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from relay_controller import feedback
+from relay_controller.bundling import keep_attempt_bundle, keep_check_logs
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER, let_go
@@ -30,13 +31,20 @@ from relay_domain.fingerprint import check_fingerprints
 from relay_domain.loading import load_json
 from relay_domain.manifest import Escalation, Task
 from relay_domain.money import to_nanos
+from relay_domain.opening import unlogged
 from relay_domain.routes import can_escalate
 from relay_domain.runs import RunRecord
 from relay_domain.scopes import attempt_scope, budget_words, task_scope
 from relay_domain.splitting import SplitPlan
 from relay_domain.states import CARRIED as CARRIED
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
-from relay_domain.tasks import AttemptRecord, CandidateRecord, Integration, TaskRecord
+from relay_domain.tasks import (
+    AttemptRecord,
+    CandidateRecord,
+    CheckRecord,
+    Integration,
+    TaskRecord,
+)
 from relay_store.bundles import Bundles, FileBundles
 from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore, FileEvidence
@@ -362,6 +370,8 @@ class Session:
         detail: str,
         verdict: Verdict | None = None,
     ) -> AttemptRecord:
+        if verdict is not None:
+            self._keep_logs(attempt, verdict.checks)
         return self._move(
             attempt,
             AttemptState.REJECTED,
@@ -370,6 +380,19 @@ class Session:
             failure_category=category,
             detail=detail,
             checks=verdict.checks if verdict else (),
+            bundle=keep_attempt_bundle(
+                self.workspace, self.bundles, self.run_id, attempt, self.record.source_commit
+            ),
+        )
+
+    def _keep_logs(self, attempt: AttemptRecord, checks: tuple[CheckRecord, ...]) -> None:
+        keep_check_logs(
+            self.bundles,
+            self.run_id,
+            attempt.attempt_id,
+            checks,
+            self.directory,
+            unlogged(self.acceptance.checks),
         )
 
     def _limit(self, record: TaskRecord) -> int:

@@ -15,6 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 
 from relay_domain.events import StaleVersionError
+from relay_store.bundles import BundleDamagedError
 from relay_store.errors import (
     AlreadyAnsweredError,
     CancellingError,
@@ -24,6 +25,8 @@ from relay_store.errors import (
     DamagedQuestionError,
     IdempotencyConflictError,
     InvalidCursorError,
+    NoBundleError,
+    NoLogError,
     NotLiveError,
     NotPausedError,
     NotPublishingError,
@@ -31,6 +34,7 @@ from relay_store.errors import (
     StoreUnavailableError,
     TooLargeError,
     UncancellableError,
+    UnknownAttemptError,
     UnknownInputsError,
     UnknownQuestionError,
     UnknownRunError,
@@ -74,6 +78,14 @@ def from_store(error: Exception) -> ApiError:
     """The response a store failure becomes. Only an unavailable store is worth retrying."""
     if isinstance(error, UnknownRunError):
         return ApiError(404, "unknown_run", "No run has that id.")
+    if isinstance(error, UnknownAttemptError):
+        return ApiError(404, "unknown_attempt", "That run has no such task or attempt.")
+    if isinstance(error, NoBundleError):
+        return ApiError(404, "no_bundle", "No bundle of that attempt's commit is kept.")
+    if isinstance(error, NoLogError):
+        return ApiError(404, "no_log", "No log of that check is kept.")
+    if isinstance(error, BundleDamagedError):
+        return ApiError(409, "damaged_bundle", "The kept bundle is not the one that was stored.")
     if isinstance(error, UnknownUploadError):
         return ApiError(404, "unknown_upload", "No upload has that id.")
     if isinstance(error, UnknownInputsError):
