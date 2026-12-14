@@ -260,6 +260,12 @@ def proof_checks(
             "theorem": theorem_of(task, statement),
             "held_out": held_dir(task),
             **({"upstream": upstream} if upstream else {}),
+            **({"source": task.source} if task.source else {}),
+            **(
+                {"instances": [item.model_dump() for item in task.instances]}
+                if task.instances
+                else {}
+            ),
         },
         {
             "id": ids["axioms"],

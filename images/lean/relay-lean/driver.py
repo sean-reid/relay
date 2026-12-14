@@ -11,6 +11,10 @@ verify  reads /relay/in/proof.export as text only. It exports the same theorems 
         candidate's export with nanoda. It writes one result per property to
         /relay/out/verdict.txt. No compiled module of the candidate is read.
 
+eval    compiles the trusted file with `#eval` lines appended, after the project modules it imports,
+        and leaves the compiler's messages and the lines the evaluations printed in
+        /relay/out/eval.txt. Nothing of the candidate's is read, and nothing is exported.
+
 /relay/in/Theorem.txt, when there is one, names a theorem the verify step must find among the
 targets; it stops with EXIT_TRUSTED_UNUSABLE when none matches or the name matches several, and
 otherwise adds theorem=<the target's full name> to the result. Without the file it adds nothing.
@@ -75,6 +79,7 @@ IN, OUT = (
 )
 MAX_FILE_BYTES = exportmodel.MAX_BYTES
 EXPORT_REPORT = "export.log"
+EVAL_OUT = "eval.txt"
 REPORT_BYTES = 2048
 MAX_TARGETS = 64
 AWKWARD = (".", "«", "»")
@@ -438,6 +443,37 @@ def trust(seconds: int) -> int:
             signal.setitimer(signal.ITIMER_REAL, 0)
 
 
+def evaluate(seconds: int) -> int:
+    budget = Budget(max(seconds - max(5, seconds // 10), 1))
+    with tempfile.TemporaryDirectory(prefix="eval-") as scratch:
+        root = Path(scratch)
+        try:
+            modules = _modules()
+            if modules is None or not _lay(root, modules, "trusted"):
+                return EXIT_TRUSTED_UNUSABLE
+            (root / MODULE_ROOT).mkdir()
+            shutil.copyfile(IN / "Trusted.lean", root / MODULE_ROOT / f"{MODULE_LEAF}.lean")
+            if not all(_compile(root, module, budget, quiet=True) for module in modules):
+                return EXIT_TRUSTED_UNUSABLE
+            target = f"{TARGET_MODULE.replace('.', '/')}.lean"
+            with (OUT / EVAL_OUT).open("wb") as handle:
+                _run(
+                    [LEAN, *FLAGS, "-R", str(root), target],
+                    str(root),
+                    budget,
+                    cwd=root,
+                    stdout=handle,
+                    stderr=subprocess.STDOUT,
+                )
+            return 0
+        except BudgetSpentError:
+            return EXIT_BUDGET_SPENT
+        except CompileKilledError:
+            return EXIT_COMPILE_KILLED
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+
+
 def build() -> int:
     with tempfile.TemporaryDirectory(prefix="build-") as scratch:
         candidate = Path(scratch, "candidate")
@@ -635,12 +671,15 @@ def verify(seconds: int, allowed: list[str]) -> int:
 def main(argv: list[str]) -> int:
     if argv[:1] == ["trust"] and len(argv) == 2 and argv[1].isdigit():
         return trust(int(argv[1]))
+    if argv[:1] == ["eval"] and len(argv) == 2 and argv[1].isdigit():
+        return evaluate(int(argv[1]))
     if argv[:1] == ["build"] and len(argv) == 1:
         return build()
     if argv[:1] == ["verify"] and len(argv) >= 2 and argv[1].isdigit():
         return verify(int(argv[1]), argv[2:])
     print(
-        "usage: driver.py trust <seconds> | build | verify <seconds> <allowed axiom>...",
+        "usage: driver.py trust <seconds> | eval <seconds> | build"
+        " | verify <seconds> <allowed axiom>...",
         file=sys.stderr,
     )
     return 2

@@ -125,7 +125,7 @@ def _listing_input(plan: Plan, root: Path, observed: Observed | None = None) -> 
     return {LISTING: listing}
 
 
-def _trusted_inputs(plan: Plan, root: Path, observed: Observed | None = None) -> dict[str, Path]:
+def trusted_inputs(plan: Plan, root: Path, observed: Observed | None = None) -> dict[str, Path]:
     """The files that name the project modules and hold their trusted copies, for the container
     that compiles the trusted side."""
     listing = _listing_input(plan, root, observed)
@@ -188,7 +188,7 @@ def _memory_ended(finished: Finished) -> bool:
     return finished.memory_killed or finished.status == EXIT_COMPILE_KILLED
 
 
-def _ended(finished: Finished, seconds: int, what: str) -> Step:
+def ended(finished: Finished, seconds: int, what: str) -> Step:
     """How a container ended. The driver's exit status says what it found; any other status is
     the image's fault, never the candidate's, and a kill nobody asked for is too."""
     status = finished.status
@@ -310,7 +310,7 @@ def _verify_argv(plan: Plan) -> list[str]:
 def _trust_files(prepared: Prepared, observed: Observed | None) -> dict[str, Path]:
     return {
         TRUSTED: prepared.trusted,
-        **_trusted_inputs(prepared.plan, prepared.root, observed),
+        **trusted_inputs(prepared.plan, prepared.root, observed),
     }
 
 
@@ -502,7 +502,7 @@ class LeanContainers:
             return Step(Ended.BROKEN, None, "the trusted build left output that is not accepted")
         except SandboxError as error:
             return Step(Ended.BROKEN, None, sandbox_failed_line(error))
-        step = _ended(finished, plan.verify_seconds, "trusted build")
+        step = ended(finished, plan.verify_seconds, "trusted build")
         if step.ended is Ended.FAILED:
             detail = f"the trusted build stopped with status {step.status}"
             step = Step(Ended.BROKEN, step.status, detail)
@@ -576,7 +576,7 @@ class LeanContainers:
             return None, Step(Ended.FAILED, None, "the build left output that is not accepted")
         except SandboxError as error:
             return None, Step(Ended.BROKEN, None, sandbox_failed_line(error))
-        step = _ended(finished, plan.build_seconds, "build")
+        step = ended(finished, plan.build_seconds, "build")
         if step.ended in (Ended.BROKEN, Ended.OUT_OF_MEMORY):
             step = _by_phase(step, _candidate_phase(log))
         built = _regular(out, EXPORT)
@@ -626,7 +626,7 @@ class LeanContainers:
             )
         except (SandboxError, RefusedError) as error:
             return Step(Ended.BROKEN, None, sandbox_failed_line(error)), None
-        step = _ended(finished, plan.verify_seconds, "verification")
+        step = ended(finished, plan.verify_seconds, "verification")
         written = _regular(out, "verdict.txt")
         if step.ended is not Ended.PASSED or written is None:
             return step, None

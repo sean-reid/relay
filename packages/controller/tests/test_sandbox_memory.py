@@ -14,7 +14,7 @@ from relay_controller.container_start import Finished
 from relay_controller.deps import ECOSYSTEMS
 from relay_controller.deps_types import Installed
 from relay_controller.dockerio import SandboxError
-from relay_controller.lean_container import _by_phase, _ended
+from relay_controller.lean_container import _by_phase, ended
 from relay_controller.lean_steps import Ended
 from relay_controller.sandbox_memory import (
     FLOOR,
@@ -278,7 +278,7 @@ def test_a_note_on_a_machine_that_can_give_the_figure_is_the_environments_own(
 
 def test_a_lean_build_the_lowered_limit_killed_is_the_environments_fault() -> None:
     limit = limit_for("10g", T4G_LARGE)
-    step = _ended(Finished(137, True, "sha256:" + "a" * 64, limit=limit), 60, "build")
+    step = ended(Finished(137, True, "sha256:" + "a" * 64, limit=limit), 60, "build")
     assert step.ended is Ended.BROKEN
     assert step.detail == limit.killed()
     for ran in (False, True):
@@ -286,7 +286,7 @@ def test_a_lean_build_the_lowered_limit_killed_is_the_environments_fault() -> No
 
 
 def test_a_lean_build_killed_by_a_limit_that_stands_is_out_of_memory() -> None:
-    step = _ended(Finished(137, True), 60, "build")
+    step = ended(Finished(137, True), 60, "build")
     assert (step.ended, step.detail) == (Ended.OUT_OF_MEMORY, MEMORY_KILLED)
     early = _by_phase(step, False)
     assert early.detail == "the build was killed by the memory limit before the proof compiled"

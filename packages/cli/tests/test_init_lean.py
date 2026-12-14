@@ -400,3 +400,34 @@ def test_a_theorem_name_the_challenge_could_not_carry_is_refused_by_the_spec(
 ) -> None:
     with pytest.raises(ValueError, match="theorem"):
         TaskSpec.model_validate(proof_task(theorem=theorem))
+
+
+def test_a_source_and_instances_land_on_the_statement_check_only(
+    origin: Repo, tmp_path: Path
+) -> None:
+    task_spec = proof_task(
+        source="The sum of two even numbers is even.",
+        instances=[{"args": "2 4"}, {"args": "1 3", "expect": False}],
+    )
+    out, result = run_init(tmp_path, lean_repo(origin), tasks=[task_spec], checks=[CHECK_ANY])
+    assert result.problems == []
+    made = acceptance_of(out)
+    assert made["even-add-statement"]["source"] == "The sum of two even numbers is even."
+    assert made["even-add-statement"]["instances"] == [
+        {"args": "2 4", "expect": True},
+        {"args": "1 3", "expect": False},
+    ]
+    for name in ("builds", "axioms", "kernel"):
+        assert "source" not in made[f"even-add-{name}"]
+        assert "instances" not in made[f"even-add-{name}"]
+
+
+def test_instances_on_a_code_task_are_refused(origin: Repo, tmp_path: Path) -> None:
+    _, result = run_init(tmp_path, origin, tasks=[task(instances=[{"args": "1"}])])
+    assert any("source and instances belong to a proof task" in p for p in result.problems)
+
+
+def test_an_instance_must_fit_on_one_line(origin: Repo, tmp_path: Path) -> None:
+    bad = proof_task(instances=[{"args": "1\n2"}])
+    _, result = run_init(tmp_path, lean_repo(origin), tasks=[bad], checks=[CHECK_ANY])
+    assert result.problems

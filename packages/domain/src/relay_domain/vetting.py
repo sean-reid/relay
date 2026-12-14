@@ -1,5 +1,6 @@
-"""The trace `relay-controller vet` keeps as `attachments/vetting.json`: each requirement of a
-handoff and the checks that enforce it."""
+"""The record `relay-controller vet` keeps as `attachments/vetting.json`: each requirement of a
+handoff and the checks that enforce it, and what each proof statement evaluates to on the
+instances its owner listed."""
 
 from typing import Literal, Self
 
@@ -36,6 +37,43 @@ class UncoveredRequirement(Contract):
     text: str
 
 
+InstanceVerdict = Literal["true", "false", "undecidable", "error"]
+MAX_DETAIL_CHARS = 300
+
+
+class InstanceResult(Contract):
+    args: str
+    expect: bool
+    result: InstanceVerdict
+    detail: str = Field(default="", max_length=MAX_DETAIL_CHARS)
+
+    @property
+    def disagrees(self) -> bool:
+        """Whether the statement evaluated to the opposite of what its owner expected."""
+        return self.result in ("true", "false") and (self.result == "true") != self.expect
+
+
+class VettedStatement(Contract):
+    """A proof task's statement beside the sentence it formalizes, and its evaluations. `note`
+    says why the instances were not evaluated when `evaluated` is false."""
+
+    task: Slug
+    source: str | None = None
+    statement: str | None = Field(default=None, max_length=1000)
+    has_hypotheses: bool = False
+    evaluated: bool
+    note: str = Field(default="", max_length=MAX_DETAIL_CHARS)
+    instances: tuple[InstanceResult, ...] = ()
+
+    @model_validator(mode="after")
+    def _evaluated(self) -> Self:
+        if self.evaluated and self.note:
+            raise ValueError("an evaluated statement has no note")
+        if not self.evaluated and any(item.result != "error" for item in self.instances):
+            raise ValueError("a statement that was not evaluated has only errors")
+        return self
+
+
 class VettedTask(Contract):
     id: Slug
     requirements: tuple[TracedRequirement, ...]
@@ -52,6 +90,7 @@ class VettingRecord(Contract):
     requirements_listed: bool
     uncovered: tuple[UncoveredRequirement, ...]
     tasks: tuple[VettedTask, ...] = Field(max_length=MAX_TASKS)
+    statements: tuple[VettedStatement, ...] = Field(default=(), max_length=MAX_TASKS)
 
     @model_validator(mode="after")
     def _listed(self) -> Self:
@@ -62,13 +101,19 @@ class VettingRecord(Contract):
         ids = [task.id for task in self.tasks]
         if len(set(ids)) != len(ids):
             raise ValueError("the record lists a task twice")
+        named = [item.task for item in self.statements]
+        if len(set(named)) != len(named):
+            raise ValueError("the record lists a statement twice")
         return self
 
 
 def vet(
-    manifest: RunManifest, acceptance: AcceptanceManifest, acceptance_sha256: str
+    manifest: RunManifest,
+    acceptance: AcceptanceManifest,
+    acceptance_sha256: str,
+    statements: tuple[VettedStatement, ...] = (),
 ) -> VettingRecord:
-    """Trace each requirement to the checks that cover it, task by task."""
+    """Trace each requirement to the checks that cover it, task by task, and keep `statements`."""
     commit = manifest.source.commit
     manifest_sha256 = manifest_hash(manifest)
     defined = {check.id: check for check in acceptance.checks}
@@ -103,20 +148,38 @@ def vet(
             if item.id not in covered
         ),
         tasks=tuple(tasks),
+        statements=statements,
     )
+
+
+def _statement_flags(statement: VettedStatement) -> list[str]:
+    found = []
+    if not statement.evaluated and statement.instances:
+        found.append(f"task {statement.task}: instances were not evaluated; {statement.note}")
+    for item in statement.instances:
+        who = f"task {statement.task}: instance {item.args}"
+        if item.disagrees:
+            wanted = "true" if item.expect else "false"
+            found.append(
+                f"{who} is expected {wanted} and evaluates {item.result}, "
+                "so the statement may be mis-formalized"
+            )
+        elif item.result == "error" and statement.evaluated:
+            found.append(f"{who} did not evaluate: {item.detail}")
+    return found
 
 
 def flags(record: VettingRecord) -> list[str]:
     """The sentences that say what a trace found wanting, none when it is complete."""
-    if not record.requirements_listed:
-        return []
-    found = [f"requirement {item.id} has no check that covers it" for item in record.uncovered]
-    found += [
-        f"task {task.id}: check {check.id} covers no requirement"
-        for task in record.tasks
-        for check in task.untraced
-    ]
-    return found
+    found: list[str] = []
+    if record.requirements_listed:
+        found += [f"requirement {item.id} has no check that covers it" for item in record.uncovered]
+        found += [
+            f"task {task.id}: check {check.id} covers no requirement"
+            for task in record.tasks
+            for check in task.untraced
+        ]
+    return found + [line for item in record.statements for line in _statement_flags(item)]
 
 
 def vetting_problems(data: bytes, manifest: RunManifest, acceptance_sha256: str) -> list[str]:
@@ -136,6 +199,9 @@ def vetting_problems(data: bytes, manifest: RunManifest, acceptance_sha256: str)
         )
         if theirs != ours
     ]
+    unknown = sorted({item.task for item in record.statements} - {t.id for t in manifest.tasks})
+    if unknown:
+        problems.append(f"{VETTING_FILE} names tasks the run lacks: {', '.join(unknown)}; {AGAIN}")
     if record.requirements_listed and sorted(task.id for task in record.tasks) != sorted(
         task.id for task in manifest.tasks
     ):
