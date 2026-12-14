@@ -2,6 +2,7 @@
 handoff and the checks that enforce it, and what each proof statement evaluates to on the
 instances its owner listed."""
 
+from decimal import Decimal
 from typing import Literal, Self
 
 from pydantic import Field, model_validator
@@ -12,6 +13,7 @@ from relay_domain.hashing import manifest_hash
 from relay_domain.identifiers import CommitId, Sha256, Slug
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import RunManifest
+from relay_domain.money import Usd
 
 VETTING_SCHEMA_VERSION: Literal["1.0"] = "1.0"
 VETTING_FILE = "attachments/vetting.json"
@@ -53,6 +55,51 @@ class InstanceResult(Contract):
         return self.result in ("true", "false") and (self.result == "true") != self.expect
 
 
+AttemptOutcome = Literal["proved", "not_proved", "not_stated", "not_tried"]
+Reading = Literal["negation_proved", "proved", "neither", "not_tried"]
+
+
+class ProofAttempt(Contract):
+    """One short attempt by a cheap model to prove a statement, or its negation. A proof counts
+    only when it passed the checks of the task; `not_stated` means the negation did not elaborate
+    as a statement equal to the negation of the original, and `not_tried` that no attempt ran."""
+
+    outcome: AttemptOutcome
+    turns: int = Field(default=0, ge=0)
+    proof_lines: int = Field(default=0, ge=0)
+    spent_usd: Usd = Decimal("0")
+    detail: str = Field(default="", max_length=MAX_DETAIL_CHARS)
+
+    @model_validator(mode="after")
+    def _shape(self) -> Self:
+        if self.outcome != "proved" and self.proof_lines:
+            raise ValueError("only a proved attempt has a proof length")
+        if self.outcome in ("not_stated", "not_tried") and (self.turns or self.spent_usd):
+            raise ValueError("an attempt that did not run took no turns and cost nothing")
+        return self
+
+
+class StatementAttack(Contract):
+    """What a cheap model made of a statement and of its negation."""
+
+    proof: ProofAttempt
+    negation: ProofAttempt
+
+    @property
+    def reading(self) -> Reading:
+        if self.negation.outcome == "proved":
+            return "negation_proved"
+        if self.proof.outcome == "proved":
+            return "proved"
+        if "not_proved" in (self.proof.outcome, self.negation.outcome):
+            return "neither"
+        return "not_tried"
+
+    @property
+    def spent_usd(self) -> Decimal:
+        return self.proof.spent_usd + self.negation.spent_usd
+
+
 class VettedStatement(Contract):
     """A proof task's statement beside the sentence it formalizes, and its evaluations. `note`
     says why the instances were not evaluated when `evaluated` is false."""
@@ -64,6 +111,7 @@ class VettedStatement(Contract):
     evaluated: bool
     note: str = Field(default="", max_length=MAX_DETAIL_CHARS)
     instances: tuple[InstanceResult, ...] = ()
+    attack: StatementAttack | None = None
 
     @model_validator(mode="after")
     def _evaluated(self) -> Self:
@@ -152,8 +200,29 @@ def vet(
     )
 
 
-def _statement_flags(statement: VettedStatement) -> list[str]:
+def attack_flags(statement: VettedStatement) -> list[str]:
+    attack = statement.attack
+    if attack is None:
+        return []
+    who = f"task {statement.task}"
     found = []
+    if attack.negation.outcome == "not_stated":
+        found.append(f"{who}: could not state the negation, so it was not tried")
+    if attack.reading == "negation_proved":
+        found.append(
+            f"{who}: a cheap model proved the negation in {attack.negation.turns} turns, "
+            "so the statement is false as written"
+        )
+    elif attack.reading == "proved":
+        found.append(
+            f"{who}: a cheap model proved the statement in {attack.proof.turns} turns, "
+            "so it may be trivial or vacuous"
+        )
+    return found
+
+
+def _statement_flags(statement: VettedStatement) -> list[str]:
+    found = attack_flags(statement)
     if not statement.evaluated and statement.instances:
         found.append(f"task {statement.task}: instances were not evaluated; {statement.note}")
     for item in statement.instances:
