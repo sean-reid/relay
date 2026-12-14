@@ -52,6 +52,8 @@ function detail(state: RunState, asked: RunControl | null = null, damaged = fals
     questions: [],
     escalation: null,
     estimate: null,
+    carry: null,
+    carry_damaged: false,
     damaged: [],
   };
 }

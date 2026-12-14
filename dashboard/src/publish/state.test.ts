@@ -34,6 +34,8 @@ function detail(state: RunState, request: Partial<PublishRequest> | null): RunDe
     questions: [],
     escalation: null,
     estimate: null,
+    carry: null,
+    carry_damaged: false,
     damaged: [],
     control: null,
     control_damaged: false,

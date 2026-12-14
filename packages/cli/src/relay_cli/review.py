@@ -25,7 +25,6 @@ from relay_cli.prepare import (
     manifest_warnings,
 )
 from relay_cli.repository import branch_findings, repository_problems
-from relay_cli.text import shown
 from relay_domain.acceptance import AcceptanceManifest, CheckDefinition
 from relay_domain.bundle import (
     DECISIONS_FILE,
@@ -44,6 +43,7 @@ from relay_domain.manifest import Escalation, RunManifest, Task, publishes_autom
 from relay_domain.money import format_usd
 from relay_domain.proof import SCOPING_FILE, TIERS, ScopedTask, Strength
 from relay_domain.routes import CODE_TIERS
+from relay_domain.text import shown
 from relay_domain.vetting import VETTING_FILE, VettingRecord
 from relay_domain.vetting import flags as vetting_flags
 from relay_publish.pulltext import rendered_description, rendered_title

@@ -8,7 +8,6 @@ from typing import Any
 from relay_cli.approval import RUN_APPROVAL_USD, over_line
 from relay_cli.bundle_read import verify
 from relay_cli.options import prepare_command
-from relay_cli.text import shown
 from relay_domain.bundle import RUN_FILE, BundleIndex
 from relay_domain.carry import CARRY_FILE, CarryRecord, carry_problems, open_ceiling_usd
 from relay_domain.estimate import ESTIMATE_FILE, EstimateRecord, estimate_problems
@@ -21,6 +20,7 @@ from relay_domain.proof import (
     Strength,
     scoping_problems,
 )
+from relay_domain.text import shown
 from relay_domain.vetting import VETTING_FILE, VettingRecord, vetting_problems
 from relay_store.records import MIN_PREFIX
 

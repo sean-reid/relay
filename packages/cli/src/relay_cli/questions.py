@@ -12,9 +12,9 @@ from relay_cli.remote import ApiClient, RemoteError
 from relay_cli.remote import resolve as remote_resolve
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused
 from relay_cli.remote_questions import answered, of_run, pending
-from relay_cli.text import shown
 from relay_domain.events import Actor, ActorKind, StaleVersionError
 from relay_domain.questions import Question, drops, typed_answer
+from relay_domain.text import shown
 from relay_store.answering import Answered, BadAnswerError, checked, find, record
 from relay_store.backend import Backend, open_backend
 from relay_store.errors import (

@@ -2,6 +2,7 @@ import type {
   AttemptRecord,
   Candidate,
   CheckRecord,
+  RunCarry,
   RunEscalation,
   RunEstimate,
   RunEvent,
@@ -9,9 +10,11 @@ import type {
 } from "../api/types.ts";
 import { h, type Child } from "../dom.ts";
 import { formatClock, formatCount, formatMoney, shortId } from "../format.ts";
+import { originOf, planText, reopenedReason } from "../runs/carry.ts";
 import { attemptEscalation, tierText } from "../runs/escalation.ts";
 import { taskEstimateText } from "../runs/estimate.ts";
 import type { Tone } from "../runs/group.ts";
+import { runPath } from "../router.ts";
 import { pill } from "./chrome.ts";
 
 const TASK_TONES: Record<string, Tone> = {
@@ -20,6 +23,7 @@ const TASK_TONES: Record<string, Tone> = {
   blocked: "warn",
   running: "info",
   verifying: "info",
+  splitting: "info",
   ready: "info",
   pending: "idle",
   cancelled: "idle",
@@ -103,16 +107,56 @@ function attemptLines(attempt: AttemptRecord, blocker: string): Child[] {
   return lines;
 }
 
+/** What sets a task apart in its run: where it was carried from, and where it sits in a split. */
+export interface TaskContext {
+  carry?: RunCarry | null;
+  estimate?: RunEstimate | null;
+  /** The sub-task cards under a task that split. */
+  subs?: HTMLElement[];
+  /** The task whose plan this task is a sub-task of, when that task was joined by this one. */
+  joins?: string | null;
+}
+
+function carriedLines(task: RunTask, carry: RunCarry | null): Child[] {
+  const origin = originOf(task, carry);
+  if (origin === null) return [];
+  return [
+    h(
+      "p",
+      { class: "m origin", "data-key": `carried:${task.id}` },
+      "Carried from run ",
+      h("a", { href: runPath(origin.run_id), "data-link": true }, shortId(origin.run_id)),
+      `, attempt ${origin.attempt_id}`,
+    ),
+    origin.spent_usd !== null &&
+      h("p", { class: "m" }, `${formatMoney(origin.spent_usd)} was spent there, not counted here.`),
+  ];
+}
+
+function badges(task: RunTask, context: TaskContext): HTMLElement[] {
+  const state = task.record?.state ?? "not started";
+  return [
+    pill(words(state), TASK_TONES[state] ?? "idle"),
+    originOf(task, context.carry ?? null) !== null && pill("carried", "info"),
+    reopenedReason(task, context.carry ?? null) !== null && pill("reopened", "warn"),
+    context.joins != null && pill("joined", "good"),
+  ].filter((item): item is HTMLElement => item !== false);
+}
+
 export function taskCard(
   task: RunTask,
   asked: Child = null,
   pool: RunEscalation | null = null,
-  estimate: RunEstimate | null = null,
+  context: TaskContext = {},
 ): HTMLElement {
+  const estimate = context.estimate ?? null;
   const figures = estimate?.tasks.find((item) => item.id === task.id);
-  const state = task.record?.state ?? "not started";
   const latest = task.attempts.at(-1);
   const passed = latest?.checks.filter((check) => check.outcome === "passed").length ?? 0;
+  const subs = context.subs ?? [];
+  const plan = planText(task, subs.length);
+  const reopened = reopenedReason(task, context.carry ?? null);
+  const carried = originOf(task, context.carry ?? null) !== null;
   return h(
     "article",
     { class: "card" },
@@ -120,7 +164,7 @@ export function taskCard(
       "div",
       { class: "row" },
       h("h3", { class: "t" }, task.id),
-      pill(words(state), TASK_TONES[state] ?? "idle"),
+      h("div", { class: "pills" }, ...badges(task, context)),
     ),
     h(
       "p",
@@ -140,6 +184,13 @@ export function taskCard(
         { class: "m", "data-key": `estimate:${task.id}` },
         taskEstimateText(figures, estimate),
       ),
+    ...carriedLines(task, context.carry ?? null),
+    reopened !== null && h("p", { class: "m reopened" }, `Reopened: ${reopened}`),
+    context.joins != null &&
+      h("p", { class: "m" }, `Its commit is what ${context.joins} was accepted with.`),
+    plan !== null && h("p", { class: "m plan" }, plan),
+    task.record?.joined_by !== undefined &&
+      h("p", { class: "m" }, `Joined by ${task.record.joined_by}.`),
     task.record !== null &&
       task.record.blocker !== "" &&
       h("p", { class: "blocker" }, `Blocked: ${task.record.blocker}`),
@@ -157,8 +208,12 @@ export function taskCard(
         `Checks: ${latest.checks.map((check) => `${check.check_id} ${words(check.outcome)}`).join(", ")}`,
         h("span", { class: "count" }, `${passed} of ${task.checks.length}`),
       ),
-    task.attempts.length === 0 && h("p", { class: "m" }, "No attempt has started."),
+    task.attempts.length === 0 &&
+      !carried &&
+      subs.length === 0 &&
+      h("p", { class: "m" }, "No attempt has started."),
     asked,
+    subs.length > 0 && h("div", { class: "subs" }, ...subs),
   );
 }
 

@@ -40,12 +40,15 @@ from control_fixture import damage_run_control
 from slice_support import GOOD, SLICE, init_repo, scripted
 
 from records_fixture import damage, damage_run
+from relay_cli.carry import CarryFrom
+from relay_cli.gates import gross_ceiling
 from relay_cli.prepare import prepare
 from relay_cli.submit import submit
 from relay_controller.local import carry
 from relay_controller.scripted import Script, Step
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
+from relay_domain.carry import CARRY_FILE
 from relay_domain.control import Wanted
 from relay_domain.events import Actor, ActorKind
 from relay_domain.evidence import Evidence
@@ -143,20 +146,30 @@ class Seeder:
         edit: Callable[[dict[str, Any]], None] | None = None,
         acceptance: dict[str, Any] | None = None,
         before_prepare: Callable[[Path], None] | None = None,
+        *,
+        fixture: Path = SLICE,
+        carry_from: str | None = None,
+        merge_untried: bool = False,
     ) -> RunRecord:
-        """Prepare the local-slice handoff from the checkout under `project` and submit it.
-        `before_prepare` is given the handoff directory once its files are written."""
+        """Prepare a handoff fixture, the local slice unless `fixture` says another, from the
+        checkout under `project` and submit it.
+
+        `before_prepare` is given the handoff directory once its files are written. With
+        `carry_from` the handoff takes over what that run of this backend accepted. With
+        `merge_untried` its carry record says the commits were not tried when it was prepared,
+        as one read through the API does.
+        """
         directory = self.repo.root / ".relay" / "handoffs" / "slice"
         shutil.rmtree(directory, ignore_errors=True)
         directory.mkdir(parents=True)
-        manifest = yaml.safe_load((SLICE / "run.yaml").read_text())
+        manifest = yaml.safe_load((fixture / "run.yaml").read_text())
         manifest["project_id"] = project
         if attempts is not None:
             manifest["execution"]["max_semantic_attempts_per_task"] = attempts
         if edit is not None:
             edit(manifest)
         (directory / "run.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
-        checks = json.dumps(acceptance) if acceptance else (SLICE / "acceptance.json").read_text()
+        checks = json.dumps(acceptance) if acceptance else (fixture / "acceptance.json").read_text()
         (directory / "acceptance.json").write_text(checks)
         (directory / "brief.md").write_text("# Goal\n\nDescribe reach in three places.\n")
         (directory / "context.json").write_text('{"schema_version": "1.0", "tasks": {}}')
@@ -164,14 +177,33 @@ class Seeder:
         (directory / "decisions.jsonl").write_text(json.dumps(decision) + "\n")
         if before_prepare is not None:
             before_prepare(directory)
+        source = None if carry_from is None else CarryFrom(carry_from, self.backend)
         with self._git():
-            prepared = prepare(directory, self.repo.root)
-            if not prepared.ready:
+            prepared = ceiling_of = prepare(directory, self.repo.root, carry_from=source)
+            if prepared.ready and merge_untried:
+                self._leave_untried(directory)
+                prepared = prepare(directory, self.repo.root)
+            if not prepared.ready or ceiling_of.manifest is None:
                 raise RuntimeError(f"the handoff is not ready: {prepared.problems}")
             key = f"seed-{uuid.uuid4().hex}"
-            queued = submit(directory, self.backend.records, self.backend.inputs, OWNER, at, key)
+            ceiling = str(gross_ceiling(ceiling_of.manifest, ceiling_of.carried))
+            queued = submit(
+                directory,
+                self.backend.records,
+                self.backend.inputs,
+                OWNER,
+                at,
+                key,
+                approve_ceiling=ceiling if carry_from else None,
+            )
         shutil.rmtree(directory)
         return queued.run
+
+    @staticmethod
+    def _leave_untried(directory: Path) -> None:
+        path = directory / CARRY_FILE
+        record = json.loads(path.read_text())
+        path.write_text(json.dumps({**record, "schema_version": "1.1", "merge_untried": True}))
 
     def move(self, run: RunRecord, *targets: RunState, at: datetime) -> RunRecord:
         """Advance the record one state at a time with `Records.advance`; no controller runs."""
@@ -197,6 +229,9 @@ class Seeder:
         acceptance: dict[str, Any] | None = None,
         enduring: bool = False,
         before_prepare: Callable[[Path], None] | None = None,
+        fixture: Path = SLICE,
+        carry_from: str | None = None,
+        merge_untried: bool = False,
     ) -> RunRecord:
         """Submit, then carry with the scripted worker, as `relay-controller run --script` does.
 
@@ -204,7 +239,17 @@ class Seeder:
         no stop choice, so the run holds one with no choices, as questions stored before choices
         were required do.
         """
-        run = self.submit(project, started, attempts, edit, acceptance, before_prepare)
+        run = self.submit(
+            project,
+            started,
+            attempts,
+            edit,
+            acceptance,
+            before_prepare,
+            fixture=fixture,
+            carry_from=carry_from,
+            merge_untried=merge_untried,
+        )
         self.scripts[run.run_id] = script
         ticks = iter(range(1, 100_000))
 
@@ -221,6 +266,7 @@ class Seeder:
                 clock,
                 evidence=self.backend.evidence,
                 enduring=enduring,
+                bundles=self.backend.bundles,
             )
 
     @staticmethod
