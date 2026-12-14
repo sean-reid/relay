@@ -69,6 +69,10 @@ class DamagedQuestionError(StoreError):
     pass
 
 
+class UnknownHintError(StoreError):
+    pass
+
+
 class DamagedStackRecordError(StoreError):
     pass
 
