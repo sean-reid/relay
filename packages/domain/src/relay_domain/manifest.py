@@ -8,11 +8,12 @@ from pydantic import (
     AfterValidator,
     Field,
     SerializerFunctionWrapHandler,
+    field_validator,
     model_serializer,
     model_validator,
 )
 
-from relay_domain.base import Contract
+from relay_domain.base import Contract, known_version
 from relay_domain.conventional import ChangeType, description_problem, title_problem
 from relay_domain.graphs import find_cycle
 from relay_domain.identifiers import (
@@ -27,6 +28,7 @@ from relay_domain.identifiers import (
 )
 from relay_domain.milestones import MAX_MILESTONES, Milestone, milestone_problem
 from relay_domain.money import Usd
+from relay_domain.worksource import Closes, WorkSource
 
 PLATFORM_WORKER_CEILING = 6
 PROJECT_PROFILE = "personal-standard@1"
@@ -224,7 +226,7 @@ class Acceptance(Contract):
 
 
 class RunManifest(Contract):
-    schema_version: Literal["1.0", "1.1"]
+    schema_version: Literal["1.0", "1.1", "1.2"]
     project_id: Slug
     source: Source
     brief: RelativePath
@@ -236,24 +238,36 @@ class RunManifest(Contract):
     milestones: tuple[Milestone, ...] = Field(default=(), max_length=MAX_MILESTONES)
     pull_title: PullTitle | None = None
     pull_description: PullDescription | None = None
+    work_source: WorkSource | None = None
+    closes: Closes = ()
     carry: dict[Slug, Slug] = Field(default_factory=dict, max_length=MAX_CARRY)
     acceptance: Acceptance
 
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def _readable(cls, value: object) -> object:
+        return known_version(value, ("1.0", "1.1", "1.2"))
+
     @model_serializer(mode="wrap")
     def _omit_what_is_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A manifest without milestones, a carry map or pull request text serializes as it did
-        before those fields existed, so the hash of every earlier manifest holds."""
+        """A manifest without these fields serializes as it did when they did not exist, so the
+        hash of every earlier manifest holds."""
         data: dict[str, Any] = handler(self)
-        for name in ("milestones", "carry"):
+        for name in ("milestones", "carry", "closes"):
             if not data.get(name):
                 data.pop(name, None)
-        for name in ("pull_title", "pull_description"):
+        for name in ("pull_title", "pull_description", "work_source"):
             if data.get(name) is None:
                 data.pop(name, None)
         return data
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
+        names_source = self.work_source is not None or bool(self.closes)
+        if names_source and self.schema_version != "1.2":
+            raise ValueError("a source or closed issues need schema_version 1.2")
+        if self.schema_version == "1.2" and not names_source:
+            raise ValueError("schema_version 1.2 is for a manifest with a source or closed issues")
         if self.schema_version == "1.0" and any(task.refactor for task in self.tasks):
             raise ValueError("a refactor task needs schema_version 1.1")
         if self.schema_version == "1.0" and any(task.may_split for task in self.tasks):

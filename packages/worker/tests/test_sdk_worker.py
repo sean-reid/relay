@@ -267,7 +267,6 @@ def test_the_report_is_a_task_result_without_its_commit() -> None:
         "budget_spent",
         "reported_status",
         "unsent",
-        "too_big",
     }
     for name, field in Report.model_fields.items():
         if name == "questions":
