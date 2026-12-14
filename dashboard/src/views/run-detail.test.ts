@@ -33,6 +33,8 @@ function detail(state: "running" | "publishing", updated = "2026-11-27T09:10:00Z
     control_damaged: false,
     questions: [],
     escalation: null,
+    carry: null,
+    carry_damaged: false,
     damaged: [],
   };
 }
