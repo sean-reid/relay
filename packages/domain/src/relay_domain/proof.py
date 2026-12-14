@@ -8,7 +8,7 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, StringConstraints, field_validator, model_validator
 
 from relay_domain.acceptance import AcceptanceManifest, CheckAdapter
-from relay_domain.base import Contract
+from relay_domain.base import Contract, known_version
 from relay_domain.bundle import BundleFile
 from relay_domain.hashing import manifest_hash
 from relay_domain.held_out import landings
@@ -58,24 +58,6 @@ def cautioned(classification: str, caution: str | None) -> bool:
     """Whether a check carries a caution although it does not fail, which only the newer schema
     versions hold."""
     return caution is not None and classification != "fails"
-
-
-def _known_version(value: object, known: tuple[str, ...]) -> object:
-    """`value` when it is a version this code reads; a version after the last one it knows is
-    said to be newer, not corrupt."""
-    if value in known:
-        return value
-    try:
-        wanted = tuple(int(part) for part in str(value).split("."))
-        latest = tuple(int(part) for part in known[-1].split("."))
-    except ValueError:
-        return value
-    if wanted > latest:
-        raise ValueError(
-            f"schema_version {value} is a newer format than this version of relay reads; "
-            "update relay and run it again"
-        )
-    return value
 
 
 class Rejects(Contract):
@@ -216,7 +198,7 @@ class ProofDocument(Contract):
     @field_validator("schema_version", mode="before")
     @classmethod
     def _readable(cls, value: object) -> object:
-        return _known_version(value, ("3.0", "3.1", "3.2", "3.3"))
+        return known_version(value, ("3.0", "3.1", "3.2", "3.3"))
 
     @model_validator(mode="after")
     def _agree(self) -> Self:
@@ -300,7 +282,7 @@ class ScopingRecord(Contract):
     @field_validator("schema_version", mode="before")
     @classmethod
     def _readable(cls, value: object) -> object:
-        return _known_version(value, ("1.0", "1.1", "1.2", "1.3"))
+        return known_version(value, ("1.0", "1.1", "1.2", "1.3"))
 
     @model_validator(mode="after")
     def _unique(self) -> Self:
