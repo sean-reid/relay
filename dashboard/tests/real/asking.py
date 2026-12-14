@@ -20,6 +20,18 @@ WORKER_ASKS = Step(
         ),
     ),
 )
+WORKER_ASKS_DEFAULT = Step(
+    status=ResultStatus.BLOCKED,
+    summary="the brief and the protected tests disagree",
+    questions=(
+        AskedQuestion(
+            kind=QuestionKind.CONFLICT,
+            text="The brief allows P1W2D and two protected tests reject it. Which should hold?",
+            choices=("Follow the tests", "Follow the brief"),
+            default_choice="Follow the tests",
+        ),
+    ),
+)
 WORKER_ASKS_PLAIN = Step(
     status=ResultStatus.BLOCKED,
     summary="the spec does not say",

@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 from relay_controller import feedback
@@ -12,16 +13,24 @@ from relay_controller.questioning import Questioning
 from relay_controller.questions import STOP_NOTE, controller_question
 from relay_controller.session import HOLDER
 from relay_controller.worker import Assignment, AttemptHeldError, Planner
+from relay_domain.acceptance import CheckAdapter
 from relay_domain.catalog import load_catalog
 from relay_domain.funding import first_request_nanos
 from relay_domain.leases import claim
+from relay_domain.lemmas import inherited
 from relay_domain.manifest import Task
 from relay_domain.money import from_nanos
 from relay_domain.questions import RUN_AS_WRITTEN, RUN_PLAN, STOP, QuestionKind
-from relay_domain.splitting import SplitPlan, budget_problem, split_problems, sub_tasks
+from relay_domain.splitting import (
+    SplitPlan,
+    budget_problem,
+    lemma_derivations,
+    split_problems,
+    sub_tasks,
+)
 from relay_domain.states import AttemptState, FailureCategory, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
-from relay_store.plans import accepted_plan, added_of
+from relay_store.plans import accepted_plan
 from relay_store.reading import resumable_tasks
 
 PLAN_FAILED = "the plan could not be made"
@@ -144,7 +153,7 @@ class Splitting(Questioning):
         allow it, and turn it down when it cannot run at all."""
         left = self._left(task)
         taken = {each.id for each in self._every_task()}
-        checks = set(added_of(self._plans()))
+        checks = set(self._added())
         hard = split_problems(task, plan, self.acceptance, taken, checks, owner_approves=True)
         if left is None:
             hard.append("what the task's attempts spent could not be read")
@@ -201,6 +210,35 @@ class Splitting(Questioning):
         notice = f"task {task.id} was split into {names}: {plan.summary}"
         self._say(notice)
         self.notifier.notify(Notice(self.run_id, task.id, notice, 1, self.clock()))
+
+    def _hold_lemmas(self) -> None:
+        """Lay the trusted statement of each accepted lemma where its statement check looks for
+        it: the plan's own text, and the copies the split task's check already holds."""
+        tasks = {task.id: task for task in self.manifest.tasks}
+        for task_id, plan in self._plans().items():
+            checks = [self.acceptance.check(each) for each in tasks[task_id].acceptance_checks]
+            base = inherited(checks)
+            derived, _ = lemma_derivations(plan, checks)
+            for sub in plan.tasks:
+                item = derived.get(sub.id)
+                if item is None or base is None:
+                    continue
+                statement = next(c for c in item.checks if c.adapter is CheckAdapter.LEAN_CHALLENGE)
+                if statement.id in self.held_out:
+                    continue
+                files: dict[str, Path] = {}
+                for landing, data in item.files.items():
+                    path = self.directory / "lemmas" / plan.task_id(sub) / landing
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                    files[landing] = path
+                parent_files = self.held_out.get(base.challenge.id, {})
+                files |= {
+                    landing: parent_files[landing]
+                    for landing in item.inherited_landings
+                    if landing in parent_files
+                }
+                self.held_out = {**self.held_out, statement.id: files}
 
     def _left(self, task: Task) -> Decimal | None:
         """What the task's own budget has left after the attempts it made on its own rung, settled

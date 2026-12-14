@@ -2,6 +2,7 @@ import type { Session } from "../auth/session.ts";
 import type {
   AnswerResult,
   Budget,
+  Hint,
   Page,
   PublishAnswer,
   QuestionPage,
@@ -22,6 +23,7 @@ import {
   runPage,
   storeControl,
 } from "./validate.ts";
+import { hintResult } from "./validate-hints.ts";
 import { answerResult, questionPage } from "./validate-questions.ts";
 import { workerStatus } from "./validate-worker.ts";
 
@@ -230,6 +232,12 @@ export class Api {
   ): Promise<AnswerResult> {
     const path = `/runs/${encodeURIComponent(runId)}/questions/${encodeURIComponent(questionId)}/answer`;
     return this.call(path, answerResult, signal, { answer: text, expected_version: version });
+  }
+
+  /** Gives a task a hint. It reaches the task's next attempt, not one that is running. */
+  hint(runId: string, taskId: string, text: string, signal?: AbortSignal): Promise<Hint> {
+    const path = `/runs/${encodeURIComponent(runId)}/tasks/${encodeURIComponent(taskId)}/hints`;
+    return this.call(path, hintResult, signal, { text });
   }
 
   events(id: string, after: string | null, signal?: AbortSignal): Promise<Page<RunEvent>> {

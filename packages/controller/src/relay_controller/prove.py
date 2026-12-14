@@ -10,7 +10,6 @@ from relay_controller.deps_source import CommitSource
 from relay_controller.deps_types import Prepare
 from relay_controller.held_out import read_scanned
 from relay_controller.lean_checks import trusted_file, trusted_upstream
-from relay_controller.lean_scan import has_live_sorry
 from relay_controller.lean_steps import groups, shared_steps
 from relay_controller.prove_classify import (
     Kind,
@@ -30,6 +29,7 @@ from relay_controller.verify import checked
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import LEAN_ADAPTERS, CheckAdapter, CheckDefinition
 from relay_domain.lean_imports import LIBRARY_ROOTS, HeaderError, header_imports
+from relay_domain.lean_scan import has_live_sorry
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
 

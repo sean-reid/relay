@@ -7,6 +7,7 @@ from relay_api import (
     attempts,
     budget,
     control,
+    hints,
     history,
     notes,
     pass_chance_route,
@@ -26,6 +27,7 @@ router.include_router(pass_chance_route.router)
 router.include_router(attempts.router)
 router.include_router(publishing.router)
 router.include_router(questions.router)
+router.include_router(hints.router)
 router.include_router(control.router)
 router.include_router(answer_links.router)
 router.include_router(notes.router)

@@ -27,7 +27,6 @@ from relay_controller import (
     lean_container,
     lean_digest,
     lean_limits,
-    lean_scan,
     lean_steps,
     sandbox_memory,
     sandbox_tree,
@@ -41,7 +40,7 @@ from relay_controller.environments import Sandboxes
 from relay_controller.feedback import failures
 from relay_controller.lean_checks import run_all_checks
 from relay_controller.lean_digest import Observed, input_digest
-from relay_domain import lean_imports
+from relay_domain import lean_imports, lean_scan
 from relay_domain.acceptance import LEAN_ADAPTERS, CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.lean_imports import held_landing, module_path
 from relay_domain.states import AttemptState
@@ -792,7 +791,7 @@ SOURCES_PINNED = {
     3: "0e2c3218e35590dc92944b5a6b2c9adb11edf075b7ee7c5d714fd36ceb380a3e",
     4: "253145817dabfd8bf409cf0e07a0188915af827421f7ac27f120e165218b9636",
     5: "748cdae1d7d96d0a757c07a1649b47b4c14866143e7c4c553e0fc31418c639be",
-    6: "d5aea0fc748ab36cae4ecb8b7e85abede58a7350ee9986a4deac8dd344e9cc16",
+    6: "8757acef54456a9ec99fceb2988beac05de2ba88566eb9df66cab19c0e53db43",
 }
 
 

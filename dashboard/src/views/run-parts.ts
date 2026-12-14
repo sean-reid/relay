@@ -115,6 +115,8 @@ export interface TaskContext {
   subs?: HTMLElement[];
   /** The task whose plan this task is a sub-task of, when that task was joined by this one. */
   joins?: string | null;
+  /** The task's hints and the box that gives it another. */
+  hints?: Child;
 }
 
 function carriedLines(task: RunTask, carry: RunCarry | null): Child[] {
@@ -213,6 +215,7 @@ export function taskCard(
       subs.length === 0 &&
       h("p", { class: "m" }, "No attempt has started."),
     asked,
+    context.hints,
     subs.length > 0 && h("div", { class: "subs" }, ...subs),
   );
 }

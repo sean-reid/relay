@@ -40,6 +40,11 @@ def run_questions(stores: Services, run_id: str) -> dict[str, Any]:
     }
 
 
+def run_hints(stores: Services, run_id: str) -> list[dict[str, Any]]:
+    """The run's hints, delivered or not, oldest first."""
+    return [hint.model_dump(mode="json") for hint in stores.records.hints(run_id)]
+
+
 def held_control(stores: Services, run_id: str) -> tuple[RunControl | None, bool]:
     """The run's control, and whether it is stored in a form that cannot be read."""
     try:
@@ -94,6 +99,7 @@ def detail(
     control_damaged: bool,
     carry: tuple[dict[str, Any] | None, bool] = (None, False),
     estimate: dict[str, Any] | None = None,
+    hints: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run detail: the report's parts, the publish request, the control, and the questions.
 
@@ -119,4 +125,5 @@ def detail(
         "control_damaged": control_damaged,
         "questions": asked["items"],
         "damaged": asked["damaged"],
+        "hints": hints or [],
     }

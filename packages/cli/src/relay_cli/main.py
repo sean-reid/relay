@@ -17,6 +17,7 @@ from relay_cli.control import cancel, pause, resume, status_notes, store_pause
 from relay_cli.estimate import asker, next_step
 from relay_cli.estimate import estimate as estimate_handoff
 from relay_cli.handoff_notes import NotesFrom
+from relay_cli.hints import hint
 from relay_cli.init import initialize
 from relay_cli.login_commands import AuthDirOption, login, logout, whoami
 from relay_cli.notes import notes
@@ -100,6 +101,7 @@ app.command()(logout)
 app.command()(whoami)
 app.command()(questions)
 app.command()(answer)
+app.command()(hint)
 app.command()(pause)
 app.command()(resume)
 app.command()(cancel)
@@ -146,6 +148,10 @@ def init_handoff(
     numbers of this repository the pull request closes, each as a number or OWNER/NAME#N; an issue
     of another repository is refused. The pull request gets a "Closes #N" line for each when every
     task is in it and every check passed.
+
+    answer_default_hours is off unless set. A question the owner has not answered that many
+    hours after it was asked takes its default answer, where the worker or the controller named
+    one, and the run goes on. Scope, budget and split-plan questions never take one.
 
     carry maps a task to the earlier task it replaces, new name first (carry: {console: cli}), for
     agentctl prepare --from-run: a task is paired with the earlier one of the same id unless this

@@ -224,6 +224,19 @@ export interface RunDetail {
   control_damaged: boolean;
   questions: Question[];
   damaged: DamagedQuestion[];
+  hints: Hint[];
+}
+
+export interface Hint {
+  hint_id: string;
+  run_id: string;
+  task_id: string;
+  text: string;
+  given_by: { kind: string; id: string };
+  given_at: string;
+  delivered_to: string | null;
+  delivered_at: string | null;
+  version: number;
 }
 
 export interface RunEvent {
@@ -310,6 +323,9 @@ export interface Question {
   answered_by: { kind: string; id: string } | null;
   answered_at: string | null;
   version: number;
+  /** Set only on a question that takes a default answer if the owner does not reply. */
+  default_choice?: string;
+  default_at?: string;
 }
 
 export interface DamagedQuestion {

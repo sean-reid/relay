@@ -14,7 +14,7 @@ from bundle_fixture import Bundle
 from records_fixture import T0
 from relay_api import answer_links
 from relay_domain.answer_link import Claims, mint
-from relay_domain.events import ActorKind
+from relay_domain.events import Actor, ActorKind
 from relay_domain.questions import AskedQuestion, Asker, Question, QuestionKind, raised
 from relay_store.backend import Backend
 
@@ -46,9 +46,10 @@ def ask(
     kind: QuestionKind = QuestionKind.CONFLICT,
     choices: tuple[str, ...] = ("Use A", "Use B"),
     by: Asker = Asker.WORKER,
+    default: str | None = None,
 ) -> Question:
     question = raised(
-        AskedQuestion(kind=kind, text="Which wins?", choices=choices),
+        AskedQuestion(kind=kind, text="Which wins?", choices=choices, default_choice=default),
         run_id=run_id,
         task_id="rust-implementation",
         attempt_id="rust-implementation-1",
@@ -56,6 +57,7 @@ def ask(
         position=1,
         asked_by=by,
         at=T0,
+        default_after=timedelta(hours=8) if default else None,
     )
     cloud.records.ask([question])
     return question
@@ -104,6 +106,34 @@ def test_a_get_shows_the_question_and_changes_nothing(
             }
         }
     assert stored(cloud, question) == before
+
+
+def test_a_get_says_which_choice_is_taken_and_when(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    question = ask(cloud, make_run(api, idp, bundle), default="Use B")
+    shown = get(api, token(question)).json()["question"]
+    assert shown["default"] == {"choice": "Use B", "at": "2026-11-25T20:00:00Z"}
+    assert shown["choices"] == ["Use A", "Use B"]
+
+
+def test_a_get_of_a_question_with_no_default_names_none(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    question = ask(cloud, make_run(api, idp, bundle))
+    assert "default" not in get(api, token(question)).json()["question"]
+
+
+def test_a_link_to_a_question_the_default_answered_is_refused(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    question = ask(cloud, make_run(api, idp, bundle), default="Use B")
+    actor = Actor(kind=ActorKind.DEFAULT, id="default")
+    cloud.records.answer_question(question, "Use B", actor, T0 + timedelta(hours=8))
+    link = token(question)
+    assert get(api, link).status_code == 409
+    assert choose(api, link, 0).status_code == 409
+    assert stored(cloud, question).answered_by == actor
 
 
 def test_a_post_answers_once_as_the_link(

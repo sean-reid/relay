@@ -118,6 +118,7 @@ def test_a_run_reads_as_detail_events_and_both_report_forms(
         "control_damaged",
         "questions",
         "damaged",
+        "hints",
     }
     assert detail["run"] == run
     assert detail["tasks"]

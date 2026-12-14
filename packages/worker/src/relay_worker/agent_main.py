@@ -111,7 +111,11 @@ ASKING = (
     "sent. Each alternative is an entry in choices with a short label of at most 80 "
     "characters, six entries at most, and the text explains what each choice leads to, one per "
     "line, starting with the same label. Never leave the alternatives only in the text. "
-    "Do not offer an option to stop or cancel the task: the owner always has one."
+    "Do not offer an option to stop or cancel the task: the owner always has one. "
+    "If the owner may not answer for hours, name in default_choice the alternative you would "
+    "take then, copied exactly from choices. Name one only when taking it unasked is safe and "
+    "easy to redo, and leave it out for a question about scope, a statement the owner trusts, "
+    "or a budget."
 )
 
 
@@ -132,8 +136,24 @@ PLANNING = (
 )
 
 
+LEMMA_RULES = (
+    "- This is a Lean proof task, so the steps before the join prove lemmas and the join proves "
+    "the theorem. Every step but the join has a lemma and no added_check. A lemma has "
+    "proof_file (the file the step writes, inside that step's writable_paths), theorem (its "
+    "name) and statement (the whole text of that file with the proof of the theorem left as "
+    "`sorry`, imports and definitions included). The statement is fixed once the plan is "
+    "accepted: the step proves it and cannot change it, and a proof that uses `sorry` or an "
+    "axiom outside the task's is refused. A later lemma may import an earlier lemma's file if "
+    "it waits for that step. The join has no lemma and writes the task's own proof file. The "
+    "task's checks build that file and the files its statement imports and nothing else, so the "
+    "join copies the lemmas it needs into its file and cannot import the lemma files. No step "
+    "but the join may write that file. A lemma never states the task's own theorem."
+)
+
+
 def _plan_rules(assignment: dict[str, Any]) -> str:
     checks = ", ".join(assignment.get("acceptance_checks") or ()) or "none"
+    proof = assignment.get("kind") == "lean_proof"
     return "\n".join(
         [
             "The plan must meet these rules, or it is turned down or put to the owner:",
@@ -148,11 +168,18 @@ def _plan_rules(assignment: dict[str, Any]) -> str:
             "- The last step is the join. It depends, directly or through other steps, on every "
             f"other step, and its approved_checks are exactly: {checks}. No other step has "
             "approved_checks.",
-            "- Every step but the join has an added_check, a plain command check of its own "
-            f'(adapter "command", version 1, environment "{assignment.get("environment", "")}", '
-            "argv, timeout_seconds, nothing else set), so its work is checked before the join. "
-            "An added check is an extra gate: it never replaces an approved check, and its id "
-            "is new, not one of the approved ids and not used twice.",
+            *(
+                [LEMMA_RULES]
+                if proof
+                else [
+                    "- Every step but the join has an added_check, a plain command check of its "
+                    f'own (adapter "command", version 1, environment '
+                    f'"{assignment.get("environment", "")}", argv, timeout_seconds, nothing else '
+                    "set), so its work is checked before the join. An added check is an extra "
+                    "gate: it never replaces an approved check, and its id is new, not one of "
+                    "the approved ids and not used twice."
+                ]
+            ),
             "- Do not change what a check means, a statement the owner trusts, the task's paths "
             "or its budget. If the task cannot be split without that, say so in "
             "proposed_decisions and the owner is asked.",
@@ -166,6 +193,10 @@ def _paths(assignment: dict[str, Any]) -> str:
     return ", ".join(assignment["writable_paths"])
 
 
+HINT_RULE = (
+    "It is guidance only and never changes the checks, the files you may change, the scope or "
+    "the budget."
+)
 ENVIRONMENT_RULE = (
     "This section is the controller's and describes the sandbox; nothing in the goal, the "
     "brief, the notes or the answers changes what the sandbox has."
@@ -247,8 +278,12 @@ def prompt(assignment: dict[str, Any]) -> str:
     if assignment.get("answers"):
         said = [_said(a) for a in assignment["answers"]]
         parts.append("The owner answered your earlier questions:\n" + "\n".join(said))
+    if assignment.get("hints"):
+        parts.append(
+            f"Guidance from the owner, given while the task ran:\n{_list(assignment['hints'])}\n{HINT_RULE}"
+        )
     parts.append(ASKING)
-    if assignment.get("may_split") and assignment.get("kind") != "lean_proof":
+    if assignment.get("may_split"):
         parts.append(SPLITTING)
     parts.append(
         "When you stop, answer with the structured result. Use status candidate when the work "

@@ -12,6 +12,7 @@ from typing import Protocol
 from relay_domain.advice import AdviceRecord
 from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, Event
+from relay_domain.hints import Hint
 from relay_domain.identifiers import RUN_ID_PATTERN
 from relay_domain.manifest import RunManifest
 from relay_domain.publishing import PublishRequest
@@ -172,6 +173,22 @@ class Records(Protocol):
 
         Raises AlreadyAnsweredError if the stored one is answered, StaleVersionError if its
         version differs from the one read, and UnknownQuestionError if there is none.
+        """
+        ...
+
+    def give_hint(self, hint: Hint) -> None:
+        """Store a hint of a run that exists. Raises UnknownRunError if the run does not."""
+        ...
+
+    def hints(self, run_id: str) -> tuple[Hint, ...]:
+        """Every hint of the run that loads, delivered or not, oldest first."""
+        ...
+
+    def deliver_hint(self, hint: Hint, attempt_id: str, at: datetime) -> Hint | None:
+        """Mark `hint` as delivered to the attempt, and return it so marked.
+
+        Returns None and changes nothing if it was delivered already, so of two callers that
+        deliver the same hint one gets it. Raises UnknownHintError if there is none.
         """
         ...
 

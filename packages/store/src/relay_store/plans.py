@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 
-from relay_domain.acceptance import CheckDefinition
+from relay_domain.acceptance import AcceptanceManifest, CheckDefinition
 from relay_domain.manifest import RunManifest, Task
 from relay_domain.splitting import SplitPlan, added_checks, sub_tasks
 from relay_domain.states import AttemptState
@@ -41,5 +41,13 @@ def every_task(manifest: RunManifest, plans: dict[str, SplitPlan]) -> tuple[Task
     return tuple(tasks)
 
 
-def added_of(plans: dict[str, SplitPlan]) -> dict[str, CheckDefinition]:
-    return {name: check for plan in plans.values() for name, check in added_checks(plan).items()}
+def added_of(
+    manifest: RunManifest, acceptance: AcceptanceManifest, plans: dict[str, SplitPlan]
+) -> dict[str, CheckDefinition]:
+    """The checks the accepted plans add, derived from the approved checks of each split task."""
+    by_id = {task.id: task for task in manifest.tasks}
+    found: dict[str, CheckDefinition] = {}
+    for task_id, plan in plans.items():
+        approved = [acceptance.check(each) for each in by_id[task_id].acceptance_checks]
+        found |= added_checks(plan, approved)
+    return found

@@ -1,7 +1,7 @@
 """The questions the controller writes itself, and whether a run with questions can be worked."""
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from relay_controller import feedback
 from relay_domain.events import Actor, ActorKind
@@ -131,11 +131,14 @@ def controller_question(
     at: datetime,
     attempt_id: str | None = None,
     tail: str = "",
+    default_after: timedelta | None = None,
+    default_choice: str | None = None,
 ) -> Question:
     """A question of the controller's about attempt `number`, after the ones the task has.
 
     `body` is cut to what the text limit leaves after `tail`, which is always kept whole: it
-    holds what tells the owner how to answer.
+    holds what tells the owner how to answer. `default_choice` is taken `default_after` from
+    `at` if the owner has not answered.
     """
     text = _clip(body, TEXT_LIMIT - len(tail) - 1) + "\n" + tail if tail else _clip(body)
     attempt = attempt_id or f"{task_id}-{number}"
@@ -143,7 +146,7 @@ def controller_question(
         question.attempt_id == attempt for question in held if question.task_id == task_id
     )
     return raised(
-        AskedQuestion(kind=kind, text=text, choices=choices),
+        AskedQuestion(kind=kind, text=text, choices=choices, default_choice=default_choice),
         run_id=run_id,
         task_id=task_id,
         attempt_id=attempt,
@@ -151,6 +154,7 @@ def controller_question(
         position=position + 1,
         asked_by=Asker.CONTROLLER,
         at=at,
+        default_after=default_after,
     )
 
 
@@ -177,7 +181,12 @@ def blocked_question(
 
 
 def _raise(
-    attempt: AttemptRecord, asked: AskedQuestion, position: int, by: Asker, at: datetime
+    attempt: AttemptRecord,
+    asked: AskedQuestion,
+    position: int,
+    by: Asker,
+    at: datetime,
+    default_after: timedelta | None = None,
 ) -> Question:
     return raised(
         asked,
@@ -188,20 +197,24 @@ def _raise(
         position=position,
         asked_by=by,
         at=at,
+        default_after=default_after,
     )
 
 
-def owner_questions(attempt: AttemptRecord, at: datetime) -> list[Question]:
+def owner_questions(
+    attempt: AttemptRecord, at: datetime, default_after: timedelta | None = None
+) -> list[Question]:
     """The questions an attempt that stopped for the owner leaves.
 
-    The worker's own when it asked any; otherwise one for each decision it proposed that needs
-    the owner, or one from its summary.
+    The worker's own when it asked any, each taking the default the worker named after
+    `default_after`; otherwise one for each decision it proposed that needs the owner, or one
+    from its summary, none of which takes a default.
     """
     result = attempt.result
     assert result is not None
     if result.questions:
         return [
-            _raise(attempt, asked, place, Asker.WORKER, at)
+            _raise(attempt, asked, place, Asker.WORKER, at, default_after)
             for place, asked in enumerate(result.questions, 1)
         ]
     found = [
@@ -234,8 +247,12 @@ def stuck_question(
     held: Sequence[Question],
     at: datetime,
     note: str = "",
+    default_after: timedelta | None = None,
 ) -> Question:
-    """Attempt `latest` failed what `earlier` did, line for line: ask instead of trying again."""
+    """Attempt `latest` failed what `earlier` did, line for line: ask instead of trying again.
+
+    Trying again spends one attempt of the task's own ceiling, so it is the default, unless
+    `note` says why the controller held back from retrying itself: then the owner decides."""
     entries = feedback.failures(latest)
     checks = list(dict.fromkeys(entry.check_id for entry in entries))
     lines = list(
@@ -269,6 +286,8 @@ def stuck_question(
         at,
         latest.attempt_id,
         tail=f"Try again, or stop the task?\n{STOP_NOTE}",
+        default_after=None if note else default_after,
+        default_choice=None if note else TRY_AGAIN,
     )
 
 

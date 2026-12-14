@@ -14,6 +14,7 @@ from relay_api.reports import (
     detail,
     held_control,
     render_report,
+    run_hints,
     run_questions,
 )
 from relay_domain.events import Event
@@ -105,6 +106,7 @@ def get_run(run_id: str, stores: Stores) -> dict[str, Any]:
         *held_control(stores, known),
         carry_view(stores, data),
         estimate_of(stores, run) if stores.pass_chance is not None else None,
+        run_hints(stores, known),
     )
 
 

@@ -3,7 +3,7 @@
 Keys, all strings in `pk` and `sk`:
 
     RUN#<run id>      RUN, TASK#<task>, ATTEMPT#<task>#<number>, CANDIDATE, PUBLISH, SUMMARY,
-                      ADVICE, QUESTION#<id>, EVENT#<sequence>
+                      ADVICE, QUESTION#<id>, HINT#<id>, EVENT#<sequence>
     KEY#<sha256 key>  CLAIM
 
 The RUN item also holds `gsi1pk` and `gsi1sk`, which place it in the index `gsi1` that lists runs
@@ -20,6 +20,7 @@ from uuid import uuid4
 from relay_domain.advice import AdviceRecord
 from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, Event
+from relay_domain.hints import Hint
 from relay_domain.manifest import RunManifest
 from relay_domain.publishing import PublishRequest
 from relay_domain.questions import Question
@@ -30,6 +31,7 @@ from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advan
 from relay_store import (
     dynamo_advice,
     dynamo_asks,
+    dynamo_hints,
     dynamo_listing,
     dynamo_questions,
     dynamo_requests,
@@ -349,6 +351,15 @@ class DynamoRecords:
 
     def questions(self, run_id: str) -> tuple[Question, ...]:
         return dynamo_questions.listing(self, run_id)
+
+    def give_hint(self, hint: Hint) -> None:
+        dynamo_hints.give(self, hint)
+
+    def hints(self, run_id: str) -> tuple[Hint, ...]:
+        return dynamo_hints.listing(self, run_id)
+
+    def deliver_hint(self, hint: Hint, attempt_id: str, at: datetime) -> Hint | None:
+        return dynamo_hints.deliver(self, hint, attempt_id, at)
 
     def damaged_questions(self, run_id: str) -> tuple[str, ...]:
         return dynamo_questions.scan(self, run_id)[1]

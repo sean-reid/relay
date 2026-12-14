@@ -32,6 +32,7 @@ from asking import (
     MANY,
     STUCK,
     WORKER_ASKS,
+    WORKER_ASKS_DEFAULT,
     WORKER_ASKS_INLINE,
     WORKER_ASKS_LONG,
     WORKER_ASKS_PLAIN,
@@ -306,6 +307,23 @@ class Seeder:
         for name, run in made.items():
             assert run.state is RunState.NEEDS_INPUT, (name, run.state)
         return {name: run.run_id for name, run in made.items()}
+
+    def default_question(self) -> dict[str, str]:
+        """One run, with a default answer after 8 hours, whose worker asked a question that names
+        its default, asked by a real carry."""
+
+        def wait(run: dict[str, Any]) -> None:
+            run["schema_version"] = "1.3"
+            run["execution"]["answer_default_hours"] = 8
+
+        run = self.carried(
+            "durations-default",
+            datetime.now(UTC) - 5 * MINUTE,
+            self._asking(WORKER_ASKS_DEFAULT),
+            edit=wait,
+        )
+        assert run.state is RunState.NEEDS_INPUT, run.state
+        return {"defaulted": run.run_id}
 
     def inline_question(self) -> dict[str, str]:
         """One run whose worker's question lists its options in the text and has no choices, as

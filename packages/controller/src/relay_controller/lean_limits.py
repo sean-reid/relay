@@ -9,7 +9,7 @@ there to set the option another way.
 
 from collections.abc import Sequence
 
-from relay_controller.lean_scan import live_tokens
+from relay_domain.lean_scan import live_tokens
 
 CEILINGS = {
     "maxHeartbeats": 10_000_000,

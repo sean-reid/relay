@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from held_out_support import submit_held_out
 from loop_support import Shop
+from question_support import WRONG
 from recording_channel import RecordingChannel
 from slice_support import GOOD, OWNER, altered, scripted
 from telling_support import (
@@ -33,10 +34,12 @@ from relay_controller.channels import ChannelError
 from relay_controller.detecting import Found
 from relay_controller.local import carry
 from relay_controller.messages import Kind
+from relay_controller.scripted import Step
 from relay_domain.control import Wanted
 from relay_domain.outbox import DeliveryState
-from relay_domain.questions import STOP
-from relay_domain.states import RunState
+from relay_domain.questions import STOP, AskedQuestion, QuestionKind
+from relay_domain.results import ResultStatus
+from relay_domain.states import RunState, is_terminal
 from relay_publish.publish import WORKSPACE_REPOSITORY
 from relay_store.local import RUN_RECORD_FILE
 
@@ -422,3 +425,72 @@ def test_with_no_channel_the_loop_reads_no_more_records_than_without_telling(
     shop.cycles(5)
     assert sum(without.values()) > 0
     assert reads.calls == without
+
+
+def with_wait(hours: int | None) -> Callable[[dict[str, Any]], None]:
+    def edit(run: dict[str, Any]) -> None:
+        patient(run)
+        run["execution"]["max_semantic_attempts_per_task"] = 1
+        if hours is not None:
+            run["schema_version"] = "1.3"
+            run["execution"]["answer_default_hours"] = hours
+
+    return edit
+
+
+def asking_by_default(shop: Shop, *after: Step) -> None:
+    ask = Step(
+        status=ResultStatus.BLOCKED,
+        summary="they disagree",
+        questions=(
+            AskedQuestion(
+                kind=QuestionKind.CONFLICT,
+                text="Which wins?",
+                choices=("The check", "The brief"),
+                default_choice="The brief",
+            ),
+        ),
+    )
+    shop.script = altered(api=(ask, *(after or GOOD.tasks["api"])))
+
+
+def test_a_default_that_was_taken_is_told_once_however_often_the_run_is_scanned(
+    shop: Shop,
+) -> None:
+    asking_by_default(shop)
+    channel = RecordingChannel()
+    start(shop, channel)
+    run = shop.submit("defaults", with_wait(8), at=shop.wall())
+    shop.until(lambda: waiting(shop, run), channel=channel)
+    assert about(channel, Kind.QUESTION_DEFAULTED) == []
+    shop.wall.jump(timedelta(hours=9))
+    shop.until(lambda: not waiting(shop, run), channel=channel)
+    settle(shop, channel)
+    (told,) = about(channel, Kind.QUESTION_DEFAULTED)
+    assert told.key == f"defaulted/{run}/api-1-1"
+    assert "choice 2 was taken" in told.body
+
+
+def test_a_default_taken_in_the_carry_that_ends_the_run_is_still_told(shop: Shop) -> None:
+    asking_by_default(shop, WRONG, WRONG)
+    channel = RecordingChannel()
+    start(shop, channel)
+    run = shop.submit("ending", with_wait(8), at=shop.wall())
+    shop.until(lambda: waiting(shop, run), channel=channel)
+    shop.wall.jump(timedelta(hours=9))
+    shop.until(lambda: is_terminal(shop.state(run)), channel=channel)
+    settle(shop, channel)
+    assert len(about(channel, Kind.QUESTION_DEFAULTED)) == 1
+
+
+def test_with_no_wait_set_no_default_is_told(shop: Shop) -> None:
+    asking_by_default(shop)
+    channel = RecordingChannel()
+    start(shop, channel)
+    run = shop.submit("no wait", with_wait(None), at=shop.wall())
+    shop.until(lambda: waiting(shop, run), channel=channel)
+    shop.wall.jump(timedelta(hours=100))
+    shop.loop(channel=channel)
+    settle(shop, channel)
+    assert waiting(shop, run)
+    assert about(channel, Kind.QUESTION_DEFAULTED) == []

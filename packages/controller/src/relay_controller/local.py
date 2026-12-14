@@ -13,10 +13,12 @@ from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER
 from relay_controller.control import CANCEL_ATTEMPT, Wishes
 from relay_controller.crashes import crash_detail
+from relay_controller.defaults import take_defaults
 from relay_controller.deps_types import DependencyError, DependencyOutageError, Prepare, refused
 from relay_controller.enduring import Enduring
 from relay_controller.environments import note_of
 from relay_controller.held import read_store
+from relay_controller.hints import claim_hints, unclaimed
 from relay_controller.holds import owes_stop
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.kept import awaiting_checks
@@ -126,6 +128,12 @@ def carry(
             return record
         if record.state is RunState.NEEDS_INPUT:
             heal(records, record, clock())
+            take_defaults(
+                records,
+                evidence or FileEvidence(scratch),
+                workability(records, record).waiting,
+                clock,
+            )
         if not workability(records, record).workable:
             return record
         carried = _Session(
@@ -389,6 +397,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         attempt = self._move(attempt, AttemptState.RUNNING, "the worker started")
 
         attempts = self.records.attempts(self.run_id, task.id)
+        told = unclaimed(self.records, self.run_id, task.id)
         tree = self.workspace.checkout(base, attempt.attempt_id)
         assignment = Assignment(
             run_id=self.run_id,
@@ -404,6 +413,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             feedback=feedback.history(attempts),
             notes=feedback.notes(attempts),
             answers=self._answers(task.id),
+            hints=tuple(h.text for h in told),
             environment_note=note_of(task.environment, self.installed.get(task.environment)),
             dependencies=self.installed,
         )
@@ -432,6 +442,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             return
         finally:
             self.workspace.remove(tree)
+        claim_hints(self.records, told, attempt.attempt_id, self.clock())
         if self.wishes.cancelling(self.run_id):
             self._move(attempt, AttemptState.CANCELLED, CANCEL_ATTEMPT)
             return
@@ -543,6 +554,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         if record.state is TaskState.RUNNING:
             record = self._move(record, TaskState.VERIFYING, "a candidate was produced")
         definitions = [self._check(check_id) for check_id in task.acceptance_checks]
+        self._hold_lemmas()
         try:
             verdict = verify(
                 self.workspace,

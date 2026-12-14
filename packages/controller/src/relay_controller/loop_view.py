@@ -8,6 +8,7 @@ from relay_controller.questions import heal, workability
 from relay_domain.choice import asked_of
 from relay_domain.manifest import publishes_automatically
 from relay_domain.publishing import PublishRequest, current_request, retry_not_before
+from relay_domain.questions import next_default
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_publish.publish import WORKSPACE_REPOSITORY
@@ -30,8 +31,13 @@ class Viewer:
         if run.state is RunState.NEEDS_INPUT:
             records = self._backend.records
             heal(records, run, now)
-            workable = workability(records, run).workable
-            return RunView(run.state, workable=workable, step_not_before=wait)
+            found = workability(records, run)
+            return RunView(
+                run.state,
+                workable=found.workable,
+                step_not_before=wait,
+                default_at=next_default(found.waiting),
+            )
         if run.state is not RunState.PUBLISHING:
             return RunView(run.state, step_not_before=wait, idle_until=idle_until)
         request = self.current_request(run)

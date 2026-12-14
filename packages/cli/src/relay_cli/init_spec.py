@@ -22,6 +22,7 @@ from relay_domain.acceptance import (
 from relay_domain.base import Contract
 from relay_domain.environments import GENERIC, GO, LEAN, NODE, OPS, RUST, SHELL, TOFU
 from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug, may_write
+from relay_domain.lean_checks import PROOF_SUFFIXES
 from relay_domain.loading import explain, load_yaml
 from relay_domain.manifest import MAX_CARRY, Publication, PullDescription, PullTitle, TaskKind
 from relay_domain.money import Usd
@@ -35,7 +36,6 @@ from relay_domain.routes import (
 from relay_domain.worksource import MAX_CLOSES, WorkSource
 
 DERIVED = frozenset({"lean_build", "lean_axioms", "lean_challenge", "lean_recheck"})
-PROOF_SUFFIXES = ("builds", "statement", "axioms", "kernel")
 DOCUMENT_SUFFIXES = ("sections", "words", "links", "claims", "build")
 DOCUMENT_SUFFIXES_LONGEST = max(len(name) for name in DOCUMENT_SUFFIXES)
 MARKDOWN = (".md", ".markdown")
@@ -249,6 +249,7 @@ class TaskSpec(Contract):
     document: DocumentSpec | None = None
     language: Literal["go", "rust", "typescript", "shell", "tofu"] | None = None
     refactor: bool = False
+    may_split: bool = False
     dependencies: Literal["change"] | None = None
     covers: tuple[Slug, ...] = ()
     source: str | None = Field(
@@ -271,6 +272,8 @@ class TaskSpec(Contract):
     def _supported(self) -> Self:
         if self.refactor and (self.kind is not TaskKind.CODE or self.document):
             raise ValueError(f"task {self.id}: refactor belongs to a code task")
+        if self.may_split and self.proof_file is None:
+            raise ValueError(f"task {self.id}: may_split belongs to a proof task")
         if self.covers and self.document is None and self.proof_file is None:
             raise ValueError(
                 f"task {self.id}: covers on a task is for the checks init derives from a "
@@ -347,6 +350,7 @@ class HandoffSpec(Contract):
     closes: tuple[PositiveInt | str, ...] = Field(default=(), max_length=MAX_CLOSES)
     publication: Publication = Publication.ON_REQUEST
     deadline_hours: int | None = Field(default=None, ge=1, le=720)
+    answer_default_hours: int | None = Field(default=None, ge=1, le=720)
     brief: RelativePath
     tasks: tuple[TaskSpec, ...] = Field(min_length=1)
     checks: tuple[CheckSpec, ...] = ()

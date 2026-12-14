@@ -1,6 +1,6 @@
 import { ApiError } from "../api/client.ts";
 import type { DamagedQuestion, Question } from "../api/types.ts";
-import { shortId } from "../format.ts";
+import { formatClock, shortId } from "../format.ts";
 
 export const MAX_ANSWER = 2000;
 export const NEAR_LIMIT = 1800;
@@ -217,4 +217,9 @@ export function sentLine(drops: boolean): string {
   return drops
     ? "Answer recorded. The task will be failed when the run is next worked."
     : "Answer recorded. The run continues when the controller next works it.";
+}
+
+/** The line that says which choice is taken when the owner does not answer, and when. */
+export function defaultLine(choice: string, at: string, now: number): string {
+  return `If unanswered, "${choice}" is taken at ${formatClock(at, now)}.`;
 }

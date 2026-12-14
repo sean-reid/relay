@@ -39,6 +39,7 @@ PLAIN: dict[str, Any] = {
     "control_damaged": False,
     "store_paused": False,
     "stop_due": False,
+    "default_at": None,
 }
 
 
@@ -68,9 +69,14 @@ class Rig:
         move(self.records, ready, TaskState.BLOCKED, 2)
         return task.task_id
 
-    def ask(self, task_id: str) -> Any:
+    def ask(self, task_id: str, kind: QuestionKind = QuestionKind.OTHER, wait: bool = False) -> Any:
         question = raised(
-            AskedQuestion(kind=QuestionKind.OTHER, text="Which one?", choices=("A", "B")),
+            AskedQuestion(
+                kind=kind,
+                text="Which one?",
+                choices=("A", "B"),
+                default_choice="A" if wait else None,
+            ),
             run_id=self.run_id,
             task_id=task_id,
             attempt_id=f"{task_id}-1",
@@ -78,6 +84,7 @@ class Rig:
             position=1,
             asked_by=Asker.WORKER,
             at=minutes(3),
+            default_after=timedelta(hours=8) if wait else None,
         )
         self.records.ask([question])
         return question
@@ -243,6 +250,21 @@ def test_a_store_control_that_does_not_load_holds_every_run(one: Rig, records: R
 def test_a_blocked_task_with_a_pending_question_is_not_workable(one: Rig) -> None:
     one.run_to(RunState.RUNNING, RunState.NEEDS_INPUT)
     one.ask(one.block_a_task())
+    assert one.views() == [RunView.from_store(RunState.NEEDS_INPUT, **PLAIN)]
+
+
+def test_a_pending_question_with_a_default_gives_the_view_the_time_it_is_taken(one: Rig) -> None:
+    one.run_to(RunState.RUNNING, RunState.NEEDS_INPUT)
+    question = one.ask(one.block_a_task(), wait=True)
+    assert one.views() == [
+        RunView.from_store(RunState.NEEDS_INPUT, **{**PLAIN, "default_at": question.default_at})
+    ]
+    assert one.records.questions(one.run_id)[0].default_at == minutes(3) + timedelta(hours=8)
+
+
+def test_a_question_that_cannot_take_a_default_gives_the_view_no_time(one: Rig) -> None:
+    one.run_to(RunState.RUNNING, RunState.NEEDS_INPUT)
+    one.ask(one.block_a_task(), QuestionKind.SCOPE, wait=True)
     assert one.views() == [RunView.from_store(RunState.NEEDS_INPUT, **PLAIN)]
 
 
