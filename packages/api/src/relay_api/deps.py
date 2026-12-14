@@ -14,6 +14,7 @@ from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore
 from relay_store.evidence_digest import DigestedEvidence
 from relay_store.lifecycle import LifecycleRecords
+from relay_store.notes import NoteRecords
 from relay_store.records import Records
 from relay_store.s3 import S3Inputs
 
@@ -29,6 +30,7 @@ class Services:
     evidence: EvidenceStore
     control: ControlRecords
     lifecycle: LifecycleRecords
+    notes: NoteRecords
     authenticate: Authenticate
     version: str
     month_limit_usd: str | None = None

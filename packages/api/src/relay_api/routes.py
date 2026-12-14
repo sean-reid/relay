@@ -7,6 +7,7 @@ from relay_api import (
     budget,
     control,
     history,
+    notes,
     publishing,
     questions,
     runs,
@@ -23,4 +24,5 @@ router.include_router(publishing.router)
 router.include_router(questions.router)
 router.include_router(control.router)
 router.include_router(answer_links.router)
+router.include_router(notes.router)
 router.include_router(worker.router)

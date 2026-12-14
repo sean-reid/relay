@@ -17,6 +17,7 @@ from relay_store.evidence import EvidenceStore
 from relay_store.evidence_digest import DigestedEvidence
 from relay_store.inputs import Inputs
 from relay_store.lifecycle import LifecycleRecords
+from relay_store.notes import NoteRecords
 from relay_store.records import Records
 from relay_store.s3 import S3Inputs
 
@@ -27,6 +28,7 @@ def create_app(
     evidence: EvidenceStore,
     control: ControlRecords,
     lifecycle: LifecycleRecords,
+    notes: NoteRecords,
     authenticate: Authenticate,
     version: str,
     request_seconds: float = REQUEST_SECONDS,
@@ -53,6 +55,7 @@ def create_app(
         evidence,
         control,
         lifecycle,
+        notes,
         authenticate,
         version,
         month_limit_usd,

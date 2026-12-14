@@ -17,6 +17,7 @@ import yaml
 from relay_cli.held_out import held_out_problems
 from relay_cli.init_closes import closing_issues
 from relay_cli.init_files import (
+    DEPENDENCY_PATHS,
     FOREIGN_LOCKS,
     default_protected,
     go_protected,
@@ -25,6 +26,7 @@ from relay_cli.init_files import (
     inside,
     install_scripts,
     looks_python,
+    opened_paths,
     ops_protected,
     rust_lock,
     rust_protected,
@@ -33,7 +35,9 @@ from relay_cli.init_files import (
     typescript_inputs_missing,
     typescript_protected,
     vendors_crates_io,
+    without_dependency_files,
 )
+from relay_cli.init_installs import change_notes, install_warnings
 from relay_cli.init_lean import (
     held_dir,
     proof_checks,
@@ -271,6 +275,7 @@ def _protection(
     for check in spec.checks:
         if check.protected_paths is not None:
             found[check.id] = check.protected_paths
+            problems += _held_closed(spec, check.id, check.protected_paths)
             continue
         language = check_environment(spec, check.id)
         left_out: list[str] = []
@@ -290,6 +295,7 @@ def _protection(
             found[check.id] = tofu_protected()
         elif check.held_out is not None or looks_python(paths):
             found[check.id] = default_protected(paths, left_out)
+        warnings += _opened_locks(spec, check.id, found, problems)
         if found.get(check.id):
             warnings += _left_unprotected(spec, check.id, found, derived)
             used = ", ".join(found[check.id])
@@ -303,6 +309,51 @@ def _protection(
             warnings += _blocked(spec, check.id, found[check.id])
             problems += _unwritable(spec, check.id, found[check.id])
     return found
+
+
+def _held_closed(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> list[str]:
+    """A problem for each task that changes dependencies and whose check's own protected_paths
+    cover a lock file or manifest it may write: every attempt would be refused."""
+    return [
+        f"task {task.id} changes dependencies and may write {path}, but the protected_paths of "
+        f"check {check_id} cover it, so every attempt would be refused; leave it out of them"
+        for task in spec.tasks
+        if task.dependencies == "change" and check_id in task.check_ids
+        for path in DEPENDENCY_PATHS
+        if may_write(task.writable, path) and any(glob_covers(p, path) for p in protected)
+    ]
+
+
+def _opened_locks(
+    spec: HandoffSpec,
+    check_id: str,
+    found: dict[str, tuple[str, ...]],
+    problems: list[str],
+) -> list[str]:
+    """Take the lock files and manifests out of a check's default protected paths when a task that
+    changes dependencies uses it. A task that does not change them and may write one of them is a
+    problem, since the check would no longer stop it; one that cannot reach them is a warning."""
+    users = [task for task in spec.tasks if check_id in task.check_ids]
+    if check_id not in found or not any(task.dependencies == "change" for task in users):
+        return []
+    before = found[check_id]
+    found[check_id] = without_dependency_files(before)
+    opened = opened_paths(before, found[check_id])
+    others = [task for task in users if task.dependencies != "change"]
+    for task in others:
+        reach = [path for path in opened if may_write(task.writable, path)]
+        if reach:
+            problems.append(
+                f"task {task.id} may write {', '.join(reach)}, which check {check_id} stops "
+                "protecting because a task of it changes dependencies; give the tasks separate "
+                "checks, or narrow its writable_paths"
+            )
+    if not others:
+        return []
+    return [
+        f"check {check_id} no longer protects the lock files and manifests, and task "
+        f"{', '.join(task.id for task in others)} uses it too, though it cannot write them"
+    ]
 
 
 def _vendoring(spec: HandoffSpec, repo: Path) -> list[str]:
@@ -337,7 +388,7 @@ def _link_targets(repo: Path) -> list[str]:
                 if item.get("link") is True and isinstance(item.get("resolved"), str)
             }
         )
-    except (ValueError, AttributeError, TypeError):
+    except (ValueError, AttributeError, TypeError, RecursionError):
         return []
 
 
@@ -666,7 +717,11 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
     if result.problems:
         return result
     result.warnings += (
-        _vendoring(spec, repo) + _packages(spec, repo) + _links(spec, repo, protection)
+        _vendoring(spec, repo)
+        + _packages(spec, repo)
+        + install_warnings(spec, repo)
+        + _links(spec, repo, protection)
+        + change_notes(spec)
     )
     files = {
         RUN_FILE: _yaml(_manifest(spec, repository, commit, branch, project, closed)).encode(),
