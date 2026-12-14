@@ -11,6 +11,10 @@ changes how prove grades the task, not what is accepted), and a check's feedback
 regression_guard, expected_failure, covers, source and instances (they shape what a worker is
 told and how a check is scoped, not what it accepts).
 
+A repository's notes are read in through relay_domain.handoff_notes.protect before anything is
+hashed: a narrow note adds a protected path to every check, which decides acceptance, so it
+changes the fingerprints. An inform note only shapes the brief and is never hashed.
+
 Fields left at their default are not hashed, so adding a field with a default changes nothing.
 FORMAT is the version of the encoding and of the field set; dropping a field or changing an
 existing default bumps it, so a fingerprint of one format never equals one of another.

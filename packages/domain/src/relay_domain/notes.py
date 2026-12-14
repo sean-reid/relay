@@ -122,6 +122,12 @@ def brief_text(notes: Sequence[Note]) -> str:
     )
 
 
+def fit(text: str) -> str:
+    """`text` on one line, cut to the longest a note may be."""
+    one = " ".join(text.split())
+    return one if len(one) <= MAX_TEXT else one[: MAX_TEXT - 3].rstrip() + "..."
+
+
 def check_text(text: str, kind: NoteKind) -> str:
     """The text trimmed, or a refusal naming the problem."""
     cleaned = text.strip()
@@ -238,3 +244,15 @@ def drop(held: RepoNotes, note_id: str) -> tuple[RepoNotes, Note]:
     note = _find(held, note_id)
     kept = tuple(item for item in held.notes if item.id != note_id)
     return held.model_copy(update={"notes": kept, "version": held.version + 1}), note
+
+
+def propose(
+    held: RepoNotes, text: str, origin: NoteOrigin, now: datetime, note_id: str | None = None
+) -> tuple[RepoNotes, Note | None]:
+    """`held` with `text` as a proposed inform note, and that note; `held` itself and None when a
+    note of the same text, active or proposed, is already there."""
+    cleaned = check_text(fit(text), NoteKind.INFORM)
+    wanted = cleaned.casefold()
+    if any(item.kind is NoteKind.INFORM and item.text.casefold() == wanted for item in held.notes):
+        return held, None
+    return add(held, cleaned, NoteKind.INFORM, NoteStatus.PROPOSED, origin, now, None, note_id)

@@ -17,6 +17,7 @@ from relay_domain.carry import (
     unrecorded,
 )
 from relay_domain.fingerprint import check_fingerprints, task_fingerprints
+from relay_domain.handoff_notes import protect
 from relay_domain.hashing import manifest_hash
 from relay_domain.loading import load_json
 from relay_domain.manifest import RunManifest, Task
@@ -32,6 +33,7 @@ from relay_store.errors import (
     UnknownRunError,
 )
 from relay_store.evidence import EvidenceStore
+from relay_store.handoff_notes import read_attached
 from relay_store.history import run_rows
 from relay_store.inputs import Inputs
 from relay_store.records import Records
@@ -57,7 +59,7 @@ def read_inputs(inputs: Inputs, revision: str) -> Handoff:
     index = inputs.index(revision)
     checks = inputs.input_file(revision, manifest.acceptance.checks_manifest)
     acceptance = AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8")))
-    return Handoff(manifest, acceptance, index.files)
+    return Handoff(manifest, protect(acceptance, read_attached(inputs, revision)), index.files)
 
 
 def in_order(manifest: RunManifest) -> list[Task]:
