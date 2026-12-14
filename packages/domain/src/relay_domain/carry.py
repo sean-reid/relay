@@ -1,5 +1,6 @@
 """`attachments/carry.json`: the tasks of an earlier run a new run takes over, and why the rest run."""
 
+import hashlib
 from collections.abc import Sequence
 from decimal import Decimal
 from typing import Literal, Self
@@ -19,6 +20,7 @@ from relay_domain.tasks import CarriedFrom, CheckRecord, KeptBundle, TaskRecord
 CARRY_FILE = "attachments/carry.json"
 CARRY_MAX_BYTES = 1 << 20
 MAX_TASKS = 200
+NO_PROTECTED = hashlib.sha256(b"[]").hexdigest()
 AGAIN = "run agentctl prepare --from-run again"
 UNTRIED = (
     "The carried commits were not tried against this source; that is checked when the run "
@@ -88,6 +90,7 @@ class CarryRecord(Contract):
     carried: tuple[CarriedTask, ...] = Field(max_length=MAX_TASKS)
     open: tuple[OpenTask, ...] = Field(max_length=MAX_TASKS)
     merge_untried: bool = False
+    protected_sha256: Sha256 | None = None
 
     @model_validator(mode="after")
     def _once(self) -> Self:
@@ -108,8 +111,11 @@ def open_ceiling_usd(manifest: RunManifest, carried: set[str]) -> Decimal:
     return manifest.budget.gross_ceiling_usd - held
 
 
-def carry_problems(data: bytes, manifest: RunManifest, acceptance_sha256: str) -> list[str]:
-    """Why a carry record describes some other handoff than `manifest`, or is not one."""
+def carry_problems(
+    data: bytes, manifest: RunManifest, acceptance_sha256: str, protected_sha256: str
+) -> list[str]:
+    """Why a carry record describes some other handoff than `manifest`, or is not one.
+    `protected_sha256` is the hash of the protected paths the repository's notes add now."""
     if len(data) > CARRY_MAX_BYTES:
         return [f"{CARRY_FILE} is over {CARRY_MAX_BYTES} bytes; {AGAIN}"]
     try:
@@ -122,6 +128,11 @@ def carry_problems(data: bytes, manifest: RunManifest, acceptance_sha256: str) -
             ("commit", record.commit, manifest.source.commit),
             ("acceptance.json sha256", record.acceptance_sha256, acceptance_sha256),
             ("manifest hash", record.manifest_sha256, manifest_hash(manifest)),
+            (
+                "notes' protected paths",
+                record.protected_sha256 or NO_PROTECTED,
+                protected_sha256 or NO_PROTECTED,
+            ),
         )
         if theirs != ours
     ]

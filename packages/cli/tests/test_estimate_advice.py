@@ -64,7 +64,6 @@ def test_the_chance_asked_of_the_route_is_written_and_review_prints_it_with_its_
         written = EstimateRecord.model_validate_json((prepared / ESTIMATE_FILE).read_bytes())
         prepare(repo, prepared)
         again = estimate_advice(prepared)
-        prepare(repo, prepared)
     assert again[0] == 0
     assert len(jev.requests) == 1
     assert written.advice is not None
@@ -74,6 +73,7 @@ def test_the_chance_asked_of_the_route_is_written_and_review_prints_it_with_its_
         "cli": 0.8,
         "guide": None,
     }
+    prepare(repo, prepared)
     code, output = agentctl("review", str(prepared))
     assert code == 0, output
     money = " ".join(output.split("MONEY")[1].split("PUBLICATION")[0].split())
@@ -105,14 +105,14 @@ def test_a_repository_off_the_list_writes_the_cost_estimate_and_says_why_there_i
     with local_api(tmp_path / "store", idp, pass_chance=chances) as (api, _, _):
         through(monkeypatch, api, idp)
         code, output = estimate_advice(prepared)
-        written = EstimateRecord.model_validate_json((prepared / ESTIMATE_FILE).read_bytes())
-        prepare(repo, prepared)
-        review = " ".join(agentctl("review", str(prepared))[1].split())
     assert code == 0, output
     assert "no pass chances: not asked: the repository is not on the list" in output
+    written = EstimateRecord.model_validate_json((prepared / ESTIMATE_FILE).read_bytes())
     assert written.advice is None
     assert written.advice_note is not None
     assert jev.requests == []
+    prepare(repo, prepared)
+    review = " ".join(agentctl("review", str(prepared))[1].split())
     assert "No chance of passing: not asked: the repository is not on the list." in review
 
 

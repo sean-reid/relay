@@ -17,6 +17,12 @@ from relay_domain.bundle import (
     SourceRecord,
     parse_decisions,
 )
+from relay_domain.handoff_notes import (
+    NOTES_FILE,
+    AttachedNotes,
+    notes_problems,
+    overlap_problems,
+)
 from relay_domain.hashing import manifest_hash
 from relay_domain.held_out import held_out_prefixes, held_out_problems, within
 from relay_domain.loading import explain, load_json, load_yaml
@@ -53,6 +59,13 @@ def input_problems(
         problems += bundle_problems(manifest, acceptance)
         problems += held_out_problems(manifest, acceptance, index.files)
         held = held_out_prefixes(acceptance)
+
+    if NOTES_FILE in listed:
+        found = notes_problems(read(NOTES_FILE), manifest.source.repository)
+        problems += found
+        if not found and acceptance is not None:
+            attached = AttachedNotes.model_validate(load_json(read(NOTES_FILE).decode("utf-8")))
+            problems += overlap_problems(manifest, acceptance, attached)
 
     context = load(manifest.context, lambda text: ContextManifest.model_validate(load_json(text)))
     if context is not None:

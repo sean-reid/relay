@@ -269,7 +269,14 @@ def _attached(kept: dict[str, bytes]) -> AttachedNotes | None:
 def _notes(record: AttachedNotes | None) -> dict[str, Any]:
     """The active notes the run will use and how many proposed ones wait for the owner."""
     if record is None:
-        return {"present": False, "repository": None, "active": [], "proposed": 0, "accept": None}
+        return {
+            "present": False,
+            "repository": None,
+            "active": [],
+            "proposed": 0,
+            "accept": None,
+            "unread": None,
+        }
     return {
         "present": True,
         "repository": record.repository,
@@ -279,6 +286,7 @@ def _notes(record: AttachedNotes | None) -> dict[str, Any]:
         ],
         "proposed": record.proposed,
         "accept": f"agentctl notes {shown(record.repository)}",
+        "unread": None if record.unread is None else shown(record.unread),
     }
 
 

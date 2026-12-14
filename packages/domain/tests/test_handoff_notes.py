@@ -3,12 +3,14 @@ from datetime import UTC, datetime
 import pytest
 
 from relay_domain import notes as rules
+from relay_domain.carry import NO_PROTECTED
 from relay_domain.events import Actor, ActorKind
 from relay_domain.handoff_notes import (
     BRIEF_HEADING,
     AttachedNotes,
     attach,
     brief_with_notes,
+    narrow_digest,
 )
 from relay_domain.notes import NoteKind, NoteOrigin, NoteRefusedError, NoteStatus, OriginKind
 
@@ -86,3 +88,39 @@ def test_a_proposal_with_a_credential_is_refused() -> None:
     with pytest.raises(NoteRefusedError) as error:
         rules.propose(rules.empty("octo-org/example"), "key ghp_" + "a1" * 18, RUN, NOW)
     assert error.value.code == "note_has_credential"
+
+
+def test_a_dropped_machine_proposal_stays_as_a_record_and_is_not_proposed_again() -> None:
+    held, note = rules.propose(rules.empty("octo-org/example"), "Task api ran out", RUN, NOW)
+    assert note is not None
+    dropped, _ = rules.drop(held, note.id)
+    assert [item.status for item in dropped.notes] == [NoteStatus.DROPPED]
+    assert rules.waiting(dropped) == 0
+    assert attach(dropped) is None
+    again, repeated = rules.propose(dropped, "TASK api ran   out", RUN, NOW)
+    assert (again, repeated) == (dropped, None)
+    with pytest.raises(NoteRefusedError):
+        rules.accept(dropped, note.id, OWNER, NOW)
+
+
+def test_an_owner_note_is_removed_when_dropped() -> None:
+    held = held_with(("tests need docker", NoteKind.INFORM, NoteStatus.ACTIVE))
+    assert rules.drop(held, held.notes[0].id)[0].notes == ()
+
+
+def test_a_full_record_gives_up_its_oldest_dropped_note_for_a_proposal() -> None:
+    held = rules.empty("octo-org/example")
+    for number in range(rules.MAX_STORED):
+        held, _ = rules.propose(held, f"note {number}", RUN, NOW)
+    held, _ = rules.drop(held, held.notes[0].id)
+    full, added = rules.propose(held, "one more", RUN, NOW)
+    assert added is not None
+    assert len(full.notes) == rules.MAX_STORED
+    assert "note 0" not in [item.text for item in full.notes]
+
+
+def test_the_protected_path_digest_is_the_same_for_no_record_and_for_no_narrow_note() -> None:
+    inform = attach(held_with(("tests need docker", NoteKind.INFORM, NoteStatus.ACTIVE)))
+    narrow = attach(held_with(("src/billing/**", NoteKind.NARROW, NoteStatus.ACTIVE)))
+    assert narrow_digest(None) == narrow_digest(inform) == NO_PROTECTED
+    assert narrow_digest(narrow) != NO_PROTECTED

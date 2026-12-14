@@ -290,7 +290,13 @@ def prepare(
     try:
         owners = tuple(owner_email or os.environ.get("RELAY_OWNER_EMAIL", "").split(","))
         carry_from = None
-        client = client_for(context, store, api_url, auth_dir)
+        blocked = None
+        try:
+            client = client_for(context, store, api_url, auth_dir)
+        except typer.Exit:
+            if from_run is not None:
+                raise
+            client, blocked = None, "the API settings are incomplete"
         if from_run is not None:
             if client is None and selects_cloud(store):
                 typer.echo(
@@ -307,7 +313,15 @@ def prepare(
         notes_from = (
             NotesFrom(client=client)
             if client is not None
-            else NotesFrom(backend=_open(absolute(store) if store else None))
+            else NotesFrom(
+                root=absolute(store) if store else default_root(),
+                blocked=blocked
+                or (
+                    "the notes are in the cloud store, which prepare reads through the API"
+                    if selects_cloud(store)
+                    else None
+                ),
+            )
         )
         with refused():
             result = prepare_bundle(

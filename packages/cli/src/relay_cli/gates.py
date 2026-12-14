@@ -11,6 +11,7 @@ from relay_cli.options import prepare_command
 from relay_domain.bundle import RUN_FILE, BundleIndex
 from relay_domain.carry import CARRY_FILE, CarryRecord, carry_problems, open_ceiling_usd
 from relay_domain.estimate import ESTIMATE_FILE, EstimateRecord, estimate_problems
+from relay_domain.handoff_notes import NOTES_FILE, AttachedNotes, narrow_digest
 from relay_domain.loading import explain, load_json, load_yaml
 from relay_domain.manifest import RunManifest
 from relay_domain.proof import (
@@ -99,6 +100,17 @@ def read_estimate(
     return None, {"state": "stale", "reasons": [shown(item) for item in faults]}
 
 
+def _protected_digest(kept: dict[str, bytes]) -> str:
+    """The hash of the protected paths the bundle's notes add; the bundle's checks have caught a
+    notes record that does not load."""
+    data = kept.get(NOTES_FILE)
+    try:
+        record = None if data is None else AttachedNotes.model_validate(load_json(data.decode()))
+    except ValueError:
+        record = None
+    return narrow_digest(record)
+
+
 def read_carry(
     kept: dict[str, bytes], manifest: RunManifest, acceptance_sha256: str, listed: bool = False
 ) -> tuple[CarryRecord | None, dict[str, Any]]:
@@ -108,7 +120,7 @@ def read_carry(
         return None, {"state": "stale", "reasons": [f"{CARRY_FILE} is too large to read"]}
     if data is None:
         return None, {"state": "absent", "reasons": []}
-    faults = carry_problems(data, manifest, acceptance_sha256)
+    faults = carry_problems(data, manifest, acceptance_sha256, _protected_digest(kept))
     if not faults:
         try:
             return CarryRecord.model_validate(load_json(data.decode("utf-8"))), {

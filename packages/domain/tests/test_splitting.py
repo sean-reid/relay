@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -5,7 +6,10 @@ import pytest
 from pydantic import ValidationError
 
 from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.events import Actor, ActorKind
+from relay_domain.handoff_notes import AttachedNotes, protect
 from relay_domain.manifest import Task
+from relay_domain.notes import Note, NoteKind, NoteOrigin, NoteStatus, OriginKind
 from relay_domain.splitting import SplitPlan, budget_problem, split_problems, sub_tasks
 
 COMMAND = {
@@ -228,3 +232,20 @@ def test_the_sub_tasks_of_a_refactor_are_refactors() -> None:
     pieces = sub_tasks(parent, plan(budget_usd="1.50"))
     assert all(item.refactor for item in pieces)
     assert not any(item.refactor for item in sub_tasks(PARENT, plan(budget_usd="1.50")))
+
+
+def test_a_narrow_note_on_the_approved_checks_does_not_stop_a_plan() -> None:
+    now = datetime(2026, 12, 13, 9, 0, tzinfo=UTC)
+    narrow = Note(
+        id="n-00000001",
+        text="src/billing/**",
+        kind=NoteKind.NARROW,
+        status=NoteStatus.ACTIVE,
+        origin=NoteOrigin(kind=OriginKind.OWNER),
+        created_at=now,
+        updated_at=now,
+        accepted_by=Actor(kind=ActorKind.OWNER, id="owner"),
+    )
+    protected = protect(APPROVED, AttachedNotes(repository="owner/repo", notes=(narrow,)))
+    assert protected.checks[0].protected_paths == ("src/billing/**",)
+    assert split_problems(PARENT, plan(), protected, ("api", "base")) == []

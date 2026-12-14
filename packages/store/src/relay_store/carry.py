@@ -17,7 +17,7 @@ from relay_domain.carry import (
     unrecorded,
 )
 from relay_domain.fingerprint import check_fingerprints, task_fingerprints
-from relay_domain.handoff_notes import protect
+from relay_domain.handoff_notes import narrow_digest, protect
 from relay_domain.hashing import manifest_hash
 from relay_domain.loading import load_json
 from relay_domain.manifest import RunManifest, Task
@@ -328,6 +328,13 @@ def _stamped(
     )
 
 
+def _protected_digest(inputs: Inputs, revision: str) -> str:
+    try:
+        return narrow_digest(read_attached(inputs, revision))
+    except ValueError:
+        return narrow_digest(None)
+
+
 def problems(
     records: Records, inputs: Inputs, index: BundleIndex, manifest: RunManifest
 ) -> list[str]:
@@ -338,7 +345,12 @@ def problems(
         return []
     data = inputs.input_file(index.content_sha256, CARRY_FILE).read_bytes()
     checks = manifest.acceptance.checks_manifest
-    found = carry_problems(data, manifest, next(f.sha256 for f in index.files if f.path == checks))
+    found = carry_problems(
+        data,
+        manifest,
+        next(f.sha256 for f in index.files if f.path == checks),
+        _protected_digest(inputs, index.content_sha256),
+    )
     if found:
         return found
     try:

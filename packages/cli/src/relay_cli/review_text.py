@@ -275,6 +275,12 @@ def _carry(found: dict[str, Any]) -> list[str]:
 def _notes(found: dict[str, Any]) -> list[str]:
     """The notes the run will use, and the proposed ones the owner has not yet decided on."""
     lines = []
+    if found["unread"]:
+        lines += _wrap(
+            f"The notes of {found['repository']} were not read, so none of them applies to this "
+            f"run: {found['unread']}. Run agentctl prepare again once they can be read.",
+            INDENT,
+        )
     for item in found["active"]:
         lines += _wrap(f"{item['id']}  {item['kind']}: {item['text']}", INDENT, INDENT * 2)
     if found["proposed"]:

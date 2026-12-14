@@ -15,6 +15,7 @@ from relay_domain.carry import (
     EarlierRun,
     carry_problems,
 )
+from relay_domain.handoff_notes import AttachedNotes, narrow_digest
 from relay_domain.loading import load_json
 from relay_domain.manifest import RunManifest
 from relay_store.attachment import write_attachment
@@ -57,6 +58,7 @@ def write_carry(
     acceptance: AcceptanceManifest,
     commit: str,
     files: Sequence[BundleFile],
+    attached: AttachedNotes | None = None,
 ) -> tuple[CarryRecord | None, list[str]]:
     """Resolve the carry set against the earlier run and write it. Returns the record, or the
     problems that stopped it."""
@@ -78,6 +80,7 @@ def write_carry(
         return None, [f"--from-run {source.run}: {error}"]
     except (StoreError, ValueError, KeyError, OSError) as error:
         return None, [f"--from-run {source.run}: {error}"]
+    record = record.model_copy(update={"protected_sha256": narrow_digest(attached)})
     data = (record.model_dump_json(indent=2) + "\n").encode()
     if len(data) > CARRY_MAX_BYTES:
         return None, [f"the carry record is {len(data)} bytes, over {CARRY_MAX_BYTES}"]
@@ -86,14 +89,19 @@ def write_carry(
 
 
 def kept_carry(
-    directory: Path, manifest: RunManifest, files: Sequence[BundleFile]
+    directory: Path,
+    manifest: RunManifest,
+    files: Sequence[BundleFile],
+    attached: AttachedNotes | None = None,
 ) -> tuple[CarryRecord | None, list[str]]:
     """The carry record already in the directory, or why it does not describe this handoff."""
     path = directory / CARRY_FILE
     if not path.is_file() or path.is_symlink():
         return None, []
     data = path.read_bytes()
-    faults = carry_problems(data, manifest, _acceptance_sha(manifest, files))
+    faults = carry_problems(
+        data, manifest, _acceptance_sha(manifest, files), narrow_digest(attached)
+    )
     if faults:
         return None, faults
     return CarryRecord.model_validate(load_json(data.decode("utf-8"))), []

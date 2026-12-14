@@ -49,14 +49,15 @@ def _show(held: RepoNotes, as_json: bool) -> None:
         typer.echo(json.dumps(held.model_dump(mode="json"), indent=2, sort_keys=True))
         return
     live = rules.active(held)
+    shown = [note for note in held.notes if note.status is not NoteStatus.DROPPED]
     typer.echo(
-        f"{held.repository}: {len(held.notes)} notes, {len(live)} active "
+        f"{held.repository}: {len(shown)} notes, {len(live)} active "
         f"(limit {rules.MAX_ACTIVE}), {len(rules.brief_text(live))} of "
         f"{rules.MAX_BRIEF_CHARS} brief characters"
     )
-    for note in held.notes:
+    for note in shown:
         typer.echo(_line(note))
-    proposed = len(held.notes) - len(live)
+    proposed = rules.waiting(held)
     if proposed:
         typer.echo(f"{proposed} proposed; none reaches a brief until accepted")
 

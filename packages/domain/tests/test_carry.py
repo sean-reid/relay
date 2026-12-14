@@ -6,6 +6,7 @@ import pytest
 from relay_domain.acceptance import CheckAdapter, CheckOutcome
 from relay_domain.carry import (
     CARRY_FILE,
+    NO_PROTECTED,
     CarriedTask,
     CarryRecord,
     OpenTask,
@@ -58,14 +59,14 @@ def test_a_record_that_lists_every_task_once_describes_its_handoff(
 ) -> None:
     manifest = _manifest(run_data)
     data = _record(manifest, "lean-proof").model_dump_json().encode()
-    assert carry_problems(data, manifest, ACCEPTANCE) == []
+    assert carry_problems(data, manifest, ACCEPTANCE, NO_PROTECTED) == []
 
 
 def test_a_record_of_another_handoff_is_named_with_what_differs(run_data: dict[str, Any]) -> None:
     manifest = _manifest(run_data)
     data = _record(manifest, "lean-proof").model_dump_json().encode()
     other = _manifest({**run_data, "brief": "other.md"})
-    found = carry_problems(data, other, "b" * 64)
+    found = carry_problems(data, other, "b" * 64, NO_PROTECTED)
     assert [item.split(" describes ")[1].split(" ")[0] for item in found[:2]] == [
         "acceptance.json",
         "manifest",
@@ -78,15 +79,17 @@ def test_a_record_missing_a_task_or_listing_one_twice_is_refused(run_data: dict[
     short = _record(manifest, "lean-proof", open=())
     assert (
         "does not list the tasks"
-        in carry_problems(short.model_dump_json().encode(), manifest, ACCEPTANCE)[0]
+        in carry_problems(short.model_dump_json().encode(), manifest, ACCEPTANCE, NO_PROTECTED)[0]
     )
     twice = _record(manifest, "lean-proof").model_dump(mode="json")
     twice["open"].append({"id": "lean-proof", "reason": "again"})
     assert (
         "listed twice"
-        in carry_problems(__import__("json").dumps(twice).encode(), manifest, ACCEPTANCE)[0]
+        in carry_problems(
+            __import__("json").dumps(twice).encode(), manifest, ACCEPTANCE, NO_PROTECTED
+        )[0]
     )
-    assert carry_problems(b"{}", manifest, ACCEPTANCE)[0].startswith(CARRY_FILE)
+    assert carry_problems(b"{}", manifest, ACCEPTANCE, NO_PROTECTED)[0].startswith(CARRY_FILE)
 
 
 def test_the_ceiling_of_a_run_that_carries_leaves_out_the_budgets_of_what_it_carries(
@@ -101,13 +104,18 @@ def test_the_ceiling_of_a_run_that_carries_leaves_out_the_budgets_of_what_it_car
 
 
 def test_a_record_over_the_limit_is_refused(run_data: dict[str, Any]) -> None:
-    assert "is over" in carry_problems(b" " * (2 << 20), _manifest(run_data), ACCEPTANCE)[0]
+    assert (
+        "is over"
+        in carry_problems(b" " * (2 << 20), _manifest(run_data), ACCEPTANCE, NO_PROTECTED)[0]
+    )
 
 
 def test_the_untried_flag_is_set_exactly_when_the_schema_is_1_1(run_data: dict[str, Any]) -> None:
     manifest = _manifest(run_data)
     untried = _record(manifest, "lean-proof", schema_version="1.1", merge_untried=True)
-    assert carry_problems(untried.model_dump_json().encode(), manifest, ACCEPTANCE) == []
+    assert (
+        carry_problems(untried.model_dump_json().encode(), manifest, ACCEPTANCE, NO_PROTECTED) == []
+    )
     for changes in ({"merge_untried": True}, {"schema_version": "1.1"}):
         with pytest.raises(ValueError, match="merge_untried"):
             _record(manifest, "lean-proof", **changes)
