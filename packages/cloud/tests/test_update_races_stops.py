@@ -8,6 +8,7 @@ from update_support import (
     LIFECYCLE,
     NOTIFY,
     ORDER,
+    RELEASE,
     TOKEN,
     Installed,
     machine_id,
@@ -32,7 +33,7 @@ def test_a_worker_that_wakes_before_the_api_moves_stops_the_update_where_it_is(
 ) -> None:
     moto = installed.moto
     ec2 = moto.client("ec2")
-    moto.hold("ssm:PutParameter")
+    moto.hold_only("ssm:PutParameter", RELEASE)
     terminal = Terminal(installed.sandbox, ARGS, command="update")
     terminal.wait_for("Type yes to go ahead")
     terminal.send("yes")
@@ -64,7 +65,7 @@ def test_an_alias_moved_by_something_else_stops_the_update_with_a_clear_sentence
     lam.update_function_configuration(
         FunctionName=LIFECYCLE, Environment={"Variables": kept["Environment"]["Variables"]}
     )
-    moto.hold("lambda:PublishVersion")
+    moto.hold_only("lambda:PublishVersion", TOKEN)
     terminal = Terminal(installed.sandbox, ARGS, command="update")
     terminal.wait_for("Type yes to go ahead")
     terminal.send("yes")

@@ -719,6 +719,17 @@ def _too_big_for_the_owner(environ: dict[str, Any]) -> bool:
     return sent > CODE_LIMIT and not (key and key.group(1) == TESTS_OWN_KEY)
 
 
+def _names_what_is_held(environ: dict[str, Any], action: str) -> bool:
+    """False when a test held only the calls whose path or body holds some text, and this one's does not."""
+    only = os.path.join(CONTROL or "", f"holdonly-{action}")
+    if not os.path.exists(only):
+        return True
+    size = int(environ.get("CONTENT_LENGTH") or 0)
+    sent = environ["wsgi.input"].read(size)
+    environ["wsgi.input"] = io.BytesIO(sent)
+    return _text(only) in environ.get("PATH_INFO", "") + sent.decode(errors="replace")
+
+
 def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], respond: Any) -> Any:
     """A test can hold a call until it removes its hold file, or have a call done and its answer
     dropped by closing the connection, to cut a create short at a known place."""
@@ -742,6 +753,8 @@ def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], resp
         hold = os.path.join(CONTROL or "", f"hold-{action}")
         spared = _KEY.search(environ.get("HTTP_AUTHORIZATION", ""))
         if os.path.exists(hold) and spared and _text(hold) == spared.group(1):
+            return _dispatch(self, environ, respond)
+        if os.path.exists(hold) and not _names_what_is_held(environ, action):
             return _dispatch(self, environ, respond)
         if os.path.exists(hold):
             open(os.path.join(CONTROL or "", f"held-{action}"), "w").close()
