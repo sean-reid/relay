@@ -146,13 +146,24 @@ class Execution(Contract):
     max_infrastructure_retries: int = Field(default=2, ge=0, le=10)
     max_semantic_attempts_per_task: int = Field(default=3, ge=1, le=10)
     escalation: Escalation | None = None
+    answer_default_hours: int | None = Field(
+        default=None,
+        ge=1,
+        le=720,
+        description=(
+            "Hours a question waits for the owner before the controller answers it with the "
+            "question's own default, where it has one. Unset, no question takes a default."
+        ),
+    )
 
     @model_serializer(mode="wrap")
     def _omit_no_escalation(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """Execution without escalation serializes as before the field existed."""
+        """Execution without escalation or an answer default serializes as before those fields
+        existed."""
         data: dict[str, Any] = handler(self)
-        if data.get("escalation") is None:
-            data.pop("escalation", None)
+        for name in ("escalation", "answer_default_hours"):
+            if data.get(name) is None:
+                data.pop(name, None)
         return data
 
     @model_validator(mode="after")
@@ -226,7 +237,7 @@ class Acceptance(Contract):
 
 
 class RunManifest(Contract):
-    schema_version: Literal["1.0", "1.1", "1.2"]
+    schema_version: Literal["1.0", "1.1", "1.2", "1.3"]
     project_id: Slug
     source: Source
     brief: RelativePath
@@ -246,7 +257,7 @@ class RunManifest(Contract):
     @field_validator("schema_version", mode="before")
     @classmethod
     def _readable(cls, value: object) -> object:
-        return known_version(value, ("1.0", "1.1", "1.2"))
+        return known_version(value, ("1.0", "1.1", "1.2", "1.3"))
 
     @model_serializer(mode="wrap")
     def _omit_what_is_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -264,7 +275,10 @@ class RunManifest(Contract):
     @model_validator(mode="after")
     def _consistent(self) -> Self:
         names_source = self.work_source is not None or bool(self.closes)
-        if names_source and self.schema_version != "1.2":
+        waits = self.execution.answer_default_hours is not None
+        if waits != (self.schema_version == "1.3"):
+            raise ValueError("an answer default is schema_version 1.3, and only that version")
+        if names_source and self.schema_version not in ("1.2", "1.3"):
             raise ValueError("a source or closed issues need schema_version 1.2")
         if self.schema_version == "1.2" and not names_source:
             raise ValueError("schema_version 1.2 is for a manifest with a source or closed issues")

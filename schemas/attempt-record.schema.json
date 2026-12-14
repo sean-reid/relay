@@ -41,6 +41,21 @@
           "title": "Choices",
           "type": "array"
         },
+        "default_choice": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The choice you would take if the owner does not answer in time, copied exactly from choices. Leave it out when no choice is safe to take unasked.",
+          "title": "Default Choice"
+        },
         "kind": {
           "$ref": "#/$defs/QuestionKind"
         },
