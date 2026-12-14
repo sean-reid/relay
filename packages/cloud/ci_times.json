@@ -41,6 +41,7 @@
    "test_module_resume.py": 374,
    "test_module_two_runs.py": 688,
    "test_old_addresses.py": 598,
+   "test_update_addresses.py": 400,
    "test_platform_moves.py": 451,
    "test_platform_moves_options.py": 577,
    "test_provider_mirror_init.py": 4,
