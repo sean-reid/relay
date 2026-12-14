@@ -4,8 +4,8 @@ import shlex
 import textwrap
 from typing import Any
 
-from relay_cli.text import shown
 from relay_domain.carry import UNINSTALLED, UNTRIED
+from relay_domain.text import shown
 
 WIDTH = 100
 INDENT = "  "

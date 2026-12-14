@@ -5,7 +5,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from relay_cli.text import shown
+from relay_domain.text import shown
 from relay_store.gitio import GitError, git, text
 
 _URL_REMOTE = re.compile(

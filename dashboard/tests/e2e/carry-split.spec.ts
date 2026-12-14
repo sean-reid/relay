@@ -1,0 +1,160 @@
+import type { Locator, Page } from "@playwright/test";
+import { seedCarrying, type Carrying, type Seeded } from "./backend.ts";
+import { expect, expectAccessible, shot, signIn, test } from "./helpers.ts";
+
+let ids: Seeded & Carrying;
+
+test.beforeEach(async () => {
+  ids = await seedCarrying();
+});
+
+function task(page: Page, name: string): Locator {
+  return page
+    .locator("article")
+    .filter({ has: page.getByRole("heading", { name, exact: true, level: 3 }) })
+    .last();
+}
+
+async function expectNoSidewaysScroll(page: Page): Promise<void> {
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(wide).toBe(false);
+}
+
+async function expectTouchTargets(target: Locator): Promise<void> {
+  for (const link of await target.getByRole("link").all()) {
+    const box = await link.boundingBox();
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+  }
+}
+
+test("a task carried from an earlier run says so, links to it and shows the old spend @layout", async ({
+  page,
+}, info) => {
+  await signIn(page, `/runs/${ids.carrying}`);
+  const api = task(page, "api");
+  await expect(api).toContainText("carried");
+  await expect(api).toContainText("accepted");
+  const origin = api.locator('[data-key="carried:api"]');
+  await expect(origin).toContainText("Carried from run");
+  await expect(origin).toContainText("attempt api-1");
+  await expect(api).toContainText("$0.0125 was spent there, not counted here.");
+  await expect(api).not.toContainText("No attempt has started");
+  await expectTouchTargets(api);
+  await expect(task(page, "cli")).toContainText("carried");
+
+  const guide = task(page, "guide");
+  await expect(guide).not.toContainText("carried");
+  await expect(guide).toContainText("Attempt 1");
+  await expect(page.locator('[data-key="untried"]')).toHaveCount(0);
+  await expectNoSidewaysScroll(page);
+  await shot(page, info, "carry-run", true);
+  await expectAccessible(page);
+
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(api).toContainText("carried");
+  await shot(page, info, "carry-run-dark", true);
+  await expectAccessible(page);
+  await page.emulateMedia({ colorScheme: "light" });
+
+  await origin.getByRole("link").click();
+  await expect(page).toHaveURL(/\/runs\/[0-9a-f-]+$/);
+  await expect(page.getByRole("heading", { name: "carry-source", level: 1 })).toBeVisible();
+});
+
+test("a task the carry record reopened gives its reason, and an untried carry says so @layout", async ({
+  page,
+}, info) => {
+  await signIn(page, `/runs/${ids.reopening}`);
+  const state = page.getByRole("region", { name: "State" });
+  await expect(state.locator('[data-key="untried"]')).toContainText(
+    "They are tried when it starts",
+  );
+  const api = task(page, "api");
+  await expect(api).toContainText("reopened");
+  await expect(api).toContainText("Reopened: check api-has-reach changed");
+  await expect(api).not.toContainText("carried");
+  const guide = task(page, "guide");
+  await expect(guide).toContainText("Reopened: its dependency api reopens");
+  await expect(task(page, "cli")).toContainText("carried");
+  await expect(task(page, "cli")).not.toContainText("reopened");
+  await expectNoSidewaysScroll(page);
+  await shot(page, info, "carry-reopened", true);
+  await expectAccessible(page);
+
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(api).toContainText("Reopened");
+  await shot(page, info, "carry-reopened-dark", true);
+  await page.emulateMedia({ colorScheme: "light" });
+});
+
+test("a run whose carry record cannot be read says so and still shows its tasks @layout", async ({
+  page,
+}, info) => {
+  await signIn(page, `/runs/${ids.damaged}`);
+  await expect(page.locator('[data-key="carry-damaged"]')).toContainText(
+    "carry record could not be read",
+  );
+  await expect(task(page, "api")).toBeVisible();
+  await expect(task(page, "api")).toContainText("Carried from run");
+  await expect(task(page, "api")).not.toContainText("was spent there");
+  await expectNoSidewaysScroll(page);
+  await shot(page, info, "carry-damaged", true);
+  await expectAccessible(page);
+
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(page.locator('[data-key="carry-damaged"]')).toBeVisible();
+  await shot(page, info, "carry-damaged-dark", true);
+  await expectAccessible(page);
+  await page.emulateMedia({ colorScheme: "light" });
+});
+
+test("a task that split shows its plan with the sub-tasks nested and the join marked @layout", async ({
+  page,
+}, info) => {
+  await signIn(page, `/runs/${ids.split}`);
+  const api = task(page, "api");
+  await expect(api).toContainText(
+    "Split into 3 tasks: reach and the state names are separate files, joined at the end",
+  );
+  await expect(api).toContainText("Joined by api-join.");
+  const nested = api.locator(".subs > article");
+  await expect(nested.getByRole("heading", { level: 3 })).toHaveText([
+    "api-reach",
+    "api-state",
+    "api-join",
+  ]);
+  await expect(nested.nth(2)).toContainText("joined");
+  await expect(nested.nth(2)).toContainText("Its commit is what api was accepted with.");
+  await expect(nested.nth(0)).not.toContainText("joined");
+  await expect(nested.nth(0)).toContainText("Attempt 1");
+  await expect(nested.nth(0)).toContainText("$0.0125");
+  await expect(page.locator("article > .row h3", { hasText: /^api-reach$/ })).toHaveCount(1);
+  await expectNoSidewaysScroll(page);
+  await shot(page, info, "split-joined", true);
+  await expectAccessible(page);
+
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(nested.nth(2)).toContainText("joined");
+  await shot(page, info, "split-joined-dark", true);
+  await expectAccessible(page);
+  await page.emulateMedia({ colorScheme: "light" });
+});
+
+test("a task still splitting reads splitting and has no join yet @layout", async ({
+  page,
+}, info) => {
+  await signIn(page, `/runs/${ids.splitting}`);
+  const api = task(page, "api");
+  await expect(api.locator(".row").first()).toContainText("splitting");
+  await expect(api).toContainText("Split into 3 tasks");
+  await expect(api).not.toContainText("Joined by");
+  const nested = api.locator(".subs > article");
+  await expect(nested.nth(0)).toContainText("accepted");
+  await expect(nested.nth(2)).toContainText("pending");
+  await expect(nested.nth(2)).not.toContainText("joined");
+  await expectNoSidewaysScroll(page);
+  await shot(page, info, "split-midway", true);
+  await expectAccessible(page);
+});

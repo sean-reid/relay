@@ -1,5 +1,5 @@
 import { ApiError, EVENT_PAGE } from "../api/client.ts";
-import type { RunDetail, RunEvent, StoreControl } from "../api/types.ts";
+import type { RunDetail, RunEvent, RunTask, StoreControl } from "../api/types.ts";
 import { holdLine, storeAnnouncement, storeView, type StoreView } from "../control/state.ts";
 import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
@@ -12,6 +12,7 @@ import {
   runMoved,
   type PublishView,
 } from "../publish/state.ts";
+import { DAMAGED_LINE, taskRows, UNTRIED_LINE, type TaskRow } from "../runs/carry.ts";
 import { poolText } from "../runs/escalation.ts";
 import { pillFor } from "../runs/group.ts";
 import { pageHeader, pill } from "./chrome.ts";
@@ -19,7 +20,7 @@ import { publishPanel } from "./publish-panel.ts";
 import { runControls } from "./run-controls.ts";
 import { damagedLine } from "../questions/state.ts";
 import { taskQuestions } from "./question-history.ts";
-import { candidateCard, history, safeHttpsUrl, taskCard } from "./run-parts.ts";
+import { candidateCard, history, safeHttpsUrl, taskCard, type TaskContext } from "./run-parts.ts";
 import { banner, errorNotice, notice } from "./states.ts";
 
 const MAX_EVENT_PAGES = 50;
@@ -37,6 +38,24 @@ function otherQuestions(detail: RunDetail, now: number): HTMLElement[] {
   return found === null
     ? []
     : [h("h2", { class: "sec" }, "Other questions"), h("div", { class: "card" }, found)];
+}
+
+function taskRow(detail: RunDetail, { task, subs }: TaskRow, now: number): HTMLElement {
+  const { carry, escalation: pool, questions } = detail;
+  const card = (each: RunTask, extra: TaskContext = {}): HTMLElement =>
+    taskCard(
+      each,
+      taskQuestions(
+        questions.filter((item) => item.task_id === each.id),
+        now,
+      ),
+      pool,
+      { carry, ...extra },
+    );
+  const joined = task.record?.joined_by;
+  return card(task, {
+    subs: subs.map((sub) => card(sub, { joins: sub.id === joined ? task.id : null })),
+  });
 }
 
 export function runDetailScreen(ctx: Ctx, id: string): Screen {
@@ -195,7 +214,6 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     const { label, tone } = pillFor(run.state);
     const pr = safeHttpsUrl(detail.pull_request);
     const view = publishView(detail);
-    const asked = detail.questions;
     const held = storeView(store);
     const holding = holdLine(held, now);
     const control = controls.render(detail, now);
@@ -235,6 +253,8 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
             : `Gross ceiling ${formatMoney(run.budget_total_usd)}, pool included`,
         ),
         pool !== null && h("p", { class: "m", "data-key": "pool" }, poolText(pool)),
+        detail.carry?.merge_untried === true &&
+          h("p", { class: "m", "data-key": "untried" }, UNTRIED_LINE),
         ...publishPanel({
           view,
           repository: run.repository,
@@ -265,18 +285,11 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       publishError !== null && keyed(errorNotice(publishError, { retry: retryPublish, signIn })),
       damagedLine(detail.damaged) !== null &&
         h("p", { class: "banner", "data-key": "damaged" }, damagedLine(detail.damaged)),
+      detail.carry_damaged &&
+        h("p", { class: "banner", "data-key": "carry-damaged" }, DAMAGED_LINE),
       h("h2", { class: "sec" }, "Tasks"),
       ...(detail.tasks.length > 0
-        ? detail.tasks.map((task) =>
-            taskCard(
-              task,
-              taskQuestions(
-                asked.filter((item) => item.task_id === task.id),
-                now,
-              ),
-              pool,
-            ),
-          )
+        ? taskRows(detail.tasks).map((row) => taskRow(detail as RunDetail, row, now))
         : [h("p", { class: "muted pad" }, "No tasks are recorded for this run.")]),
       ...otherQuestions(detail, now),
       ...(detail.candidate === null
