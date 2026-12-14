@@ -285,6 +285,14 @@ def test_the_work_a_store_has(name: str, runs: list[RunView], month: Month, expe
     assert next_work(runs, CUTOVER, NOW, month) == expected
 
 
+def test_a_run_waiting_for_input_is_work_once_a_question_takes_its_default() -> None:
+    waiting = [view(RunState.NEEDS_INPUT, default_at=SOON)]
+    assert next_work(waiting, CUTOVER, NOW, NOT_HELD) == Due(False, SOON, Why.REST)
+    assert next_work(waiting, CUTOVER, SOON, NOT_HELD) == WORK
+    assert next_work(waiting, CUTOVER, LATER, NOT_HELD) == WORK
+    assert next_work([view(RunState.NEEDS_INPUT)], CUTOVER, NOW, NOT_HELD) == OWNER
+
+
 def test_a_view_from_the_store_alone_takes_a_run_as_free_of_loop_facts() -> None:
     run = RunView.from_store(
         RunState.PUBLISHING,
@@ -298,6 +306,7 @@ def test_a_view_from_the_store_alone_takes_a_run_as_free_of_loop_facts() -> None
         control_damaged=False,
         store_paused=False,
         stop_due=False,
+        default_at=None,
     )
     assert run.held_here
     assert run.step_not_before is None

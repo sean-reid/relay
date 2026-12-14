@@ -15,6 +15,7 @@ from relay_domain.control import StoreControl
 from relay_domain.held import holds_every_run, stored_month
 from relay_domain.manifest import publishes_automatically
 from relay_domain.publishing import current_request, retry_not_before
+from relay_domain.questions import next_default
 from relay_domain.runs import RunRecord
 from relay_domain.states import CARRIED, RunState, is_terminal
 from relay_domain.work import Due, Month, Why, next_work
@@ -134,16 +135,18 @@ def _view(
     paused = holds_every_run(store)
     decided = wish.pending or paused
     workable = False
+    default_at = None
     asked, automatic = Asked.NO, False
     reached = retry = None
     if not decided and run.state is RunState.NEEDS_INPUT:
-        workable = _workable(records, run)
+        workable, default_at = _workable(records, run)
     if not decided and run.state is RunState.PUBLISHING:
         request = current_request(records.publish_request(run.run_id), run)
         asked, retry = asked_of(request), retry_not_before(request)
         automatic = request is None and _facts(inputs, run, known).automatic
         reached = reached_publishing(records, run.run_id) if automatic else None
-    carries = run.state in CARRIED or (run.state is RunState.NEEDS_INPUT and workable)
+    due = default_at is not None and default_at <= now
+    carries = run.state in CARRIED or (run.state is RunState.NEEDS_INPUT and (workable or due))
     stop = False
     if not decided and carries and run.state is not RunState.VERIFYING and month.holding(now):
         hours = _facts(inputs, run, known).deadline_hours
@@ -160,18 +163,20 @@ def _view(
         control_damaged=False,
         store_paused=paused,
         stop_due=stop,
+        default_at=default_at,
     )
 
 
-def _workable(records: Records, run: RunRecord) -> bool:
-    """Whether a run waiting for input has anything to start. A blocked task with no question
-    counts: the loop's healing writes the question, and nothing else would start it."""
+def _workable(records: Records, run: RunRecord) -> tuple[bool, datetime | None]:
+    """Whether a run waiting for input has anything to start, and when a question it waits on
+    takes its default. A blocked task with no question counts: the loop's healing writes the
+    question, and nothing else would start it."""
     tasks = records.tasks(run.run_id)
     questions = records.questions(run.run_id)
     damaged = records.damaged_questions(run.run_id)
-    return workability_of(run, tasks, questions, damaged).workable or unasked_blocked(
-        tasks, questions, damaged
-    )
+    found = workability_of(run, tasks, questions, damaged)
+    workable = found.workable or unasked_blocked(tasks, questions, damaged)
+    return workable, next_default(found.waiting)
 
 
 def _facts(inputs: Inputs, run: RunRecord, known: dict[str, _Facts]) -> _Facts:
