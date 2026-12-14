@@ -1,5 +1,6 @@
 """Runs that carry tasks from earlier ones, on the file store and the cloud store."""
 
+import contextlib
 import json
 import subprocess
 from collections.abc import Callable
@@ -14,6 +15,8 @@ from relay_cli.carry import CarryFrom
 from relay_cli.gates import gross_ceiling
 from relay_cli.prepare import prepare
 from relay_cli.submit import submit
+from relay_controller.deps_python import PYTHON
+from relay_controller.deps_types import Installed, Installs, Prepare
 from relay_controller.local import carry
 from relay_controller.scripted import Script
 from relay_domain.carry import CARRY_FILE, CarryRecord
@@ -39,8 +42,24 @@ def backend(request: pytest.FixtureRequest, tmp_path: Path) -> Backend:
     return chosen
 
 
+def installing(digests: dict[str, str]) -> Prepare:
+    """A `prepare` that gives each environment of `digests` an install with that digest."""
+    found = Installs(
+        {
+            name: Installed(PYTHON, "k" * 64, "d" * 64, 1, Path("/tree"), digest)
+            for name, digest in digests.items()
+        }
+    )
+    return lambda source, names: contextlib.nullcontext(found)
+
+
 def work(
-    backend: Backend, run_id: str, clock: Clock, make: Any, bundles: Bundles | None = None
+    backend: Backend,
+    run_id: str,
+    clock: Clock,
+    make: Any,
+    bundles: Bundles | None = None,
+    dependencies: Prepare | None = None,
 ) -> RunRecord:
     return carry(
         backend.records,
@@ -51,6 +70,7 @@ def work(
         clock,
         evidence=backend.evidence,
         bundles=bundles or backend.bundles,
+        dependencies=dependencies,
     )
 
 

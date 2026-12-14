@@ -173,6 +173,11 @@ class Workspace:
         """Whether `commit` has a file, link or directory at `path`."""
         return bool(self._git(self.repo, "ls-tree", "-z", commit, "--", path).strip(b"\0"))
 
+    def tree_id(self, commit: str, path: str) -> str | None:
+        """The object id of the directory `path` in `commit`, or None when it has none."""
+        listed = self._git(self.repo, "ls-tree", "-d", "-z", commit, "--", path).split(b"\0")[0]
+        return listed.partition(b"\t")[0].decode().split(" ")[2] if listed else None
+
     def paths(self, commit: str) -> tuple[str, ...]:
         """Every file and gitlink path in the tree of `commit`."""
         return tuple(path for _, _, _, path in self._entries(commit))

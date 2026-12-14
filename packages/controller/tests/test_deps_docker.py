@@ -330,7 +330,7 @@ def test_a_mount_at_the_root_of_a_read_only_image_works(docker_image: str, tmp_p
     (tree / "bin" / "tool").write_text("#!/bin/sh\necho from-the-mount\n")
     (tree / "bin" / "tool").chmod(0o755)
     ecosystem = replace(PYTHON, mount="/.cargo", variables={"CARGO_HOME": "/.cargo"})
-    installed = Installed(ecosystem, "k" * 64, "d" * 64, 1, tree)
+    installed = Installed(ecosystem, "k" * 64, "d" * 64, 1, tree, "i" * 64)
     sandbox = DockerSandbox(docker_image).with_dependencies(installed)
     out, work, log = tmp_path / "out", tmp_path / "work", tmp_path / "log"
     for path in (out, work):

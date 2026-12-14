@@ -13,6 +13,8 @@ from relay_domain.carry import (
     EarlierRun,
     OpenTask,
     carry_problems,
+    schema_of,
+    unrecorded,
 )
 from relay_domain.fingerprint import check_fingerprints, task_fingerprints
 from relay_domain.hashing import manifest_hash
@@ -223,7 +225,8 @@ def resolve(earlier_run: EarlierRun, source: Source, bundles: Bundles | None) ->
 
     A task is carried when the earlier run has it accepted with a kept bundle, its fingerprint is
     the one the new run gives it, every task it depends on is carried, and its commit applies onto
-    the new source. A task is paired with the earlier one of the same id, or the one the manifest's
+    the new source, and every check it was accepted by recorded its install digest. The digest is
+    compared with the new run's when the run starts. A task is paired with the earlier one of the same id, or the one the manifest's
     carry map names. With no `bundles` the commits are not tried against the source; the
     controller does that when the run starts.
     """
@@ -260,6 +263,8 @@ def resolve(earlier_run: EarlierRun, source: Source, bundles: Bundles | None) ->
                     reason = f"its dependency {away} reopens"
                 elif (origin := earlier_run.origins.get(record.task_id)) is None:
                     reason = "no accepted attempt produced its commit"
+                elif unrecorded(origin.checks, task.acceptance_checks):
+                    reason = "its dependencies were not recorded"
                 else:
                     found[task.id] = (record, origin)
                     continue
@@ -298,7 +303,7 @@ def resolve(earlier_run: EarlierRun, source: Source, bundles: Bundles | None) ->
                 )
             )
     return CarryRecord(
-        schema_version="1.1" if bundles is None else "1.0",
+        schema_version=schema_of(tuple(carried), bundles is None),
         merge_untried=bundles is None,
         from_run=from_run,
         commit=source.commit,

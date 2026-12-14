@@ -541,4 +541,6 @@ NODE = Ecosystem(
     optional=("package.json", *OTHER_LOCKS),
     why_not=why_not,
     more_what="workspace package.json files",
+    locks=LOCKS,
+    copies=(COMMITTED,),
 )

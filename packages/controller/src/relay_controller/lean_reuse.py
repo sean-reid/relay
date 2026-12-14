@@ -109,9 +109,18 @@ class Reuse:
 
 
 def stamped(
-    fingerprints: Mapping[str, str], checks: Sequence[CheckRecord]
+    fingerprints: Mapping[str, str],
+    checks: Sequence[CheckRecord],
+    digests: Mapping[str, str] | None = None,
 ) -> tuple[CheckRecord, ...]:
-    """`checks`, each with the fingerprint its check has in the bundle."""
+    """`checks`, each with the fingerprint its check has in the bundle and, when `digests` is
+    given, the install digest of its environment."""
     return tuple(
-        item.model_copy(update={"fingerprint": fingerprints.get(item.check_id)}) for item in checks
+        item.model_copy(
+            update={
+                "fingerprint": fingerprints.get(item.check_id),
+                "dependency_digest": (digests or {}).get(item.check_id, item.dependency_digest),
+            }
+        )
+        for item in checks
     )

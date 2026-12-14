@@ -14,7 +14,7 @@ from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER, let_go
 from relay_controller.control import CONTROLLER, Wishes
 from relay_controller.deps_source import CommitSource
-from relay_controller.deps_types import Installed, Prepare
+from relay_controller.deps_types import NO_DEPENDENCIES, Installed, Prepare
 from relay_controller.environments import names_in
 from relay_controller.held import NOT_HELD, Held, hold_spans, read_store
 from relay_controller.held_out import HeldOutFiles, collect, source_conflicts
@@ -112,6 +112,8 @@ class Session:
         self.dependencies = dependencies
         self.bundles = bundles or FileBundles(scratch)
         self.installed: dict[str, Installed] = {}
+        self.kept: dict[str, str] = {}
+        self.bound = False
         self.scripted = scripted
         self.enduring = enduring
         self.notifier = notifier or FileNotifier(scratch.root)
@@ -151,9 +153,28 @@ class Session:
         source = CommitSource(self.workspace, self.record.source_commit)
         return self.dependencies(source, names_in(self.manifest, self.acceptance))
 
+    def dependency_digest(self, environment: str) -> str:
+        """The install digest of `environment` in this run: that of its install, that of the lock
+        or committed copy it is left with, or the empty one when it has none. Only once the run's
+        installs are bound."""
+        assert self.bound, "the installs of the run are not bound"
+        if (found := self.installed.get(environment)) is not None:
+            return found.dependency_digest
+        return self.kept.get(environment, NO_DEPENDENCIES)
+
+    def install_digests(self) -> dict[str, str]:
+        """The install digest of each check's environment, by check id; none until bound."""
+        if not self.bound:
+            return {}
+        return {
+            check.id: self.dependency_digest(check.environment) for check in self.acceptance.checks
+        }
+
     def bind(self, installed: dict[str, Installed]) -> None:
         """Give the checks and the attempts of this run the installs."""
         self.installed = installed
+        self.kept = dict(getattr(installed, "kept", {}))
+        self.bound = True
         bound = getattr(self.runner, "bound", None)
         if installed and bound is not None:
             self.runner = bound(installed)

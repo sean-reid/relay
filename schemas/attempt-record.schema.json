@@ -337,7 +337,7 @@
     },
     "CheckRecord": {
       "additionalProperties": false,
-      "description": "One check as the verifier ran it. `output` is an evidence path inside the run.\n\n`input_digest` is set by the controller on a Lean check whose inputs it could all account\nfor: one sha256 over everything the verification read. `fingerprint` is the check's\nfingerprint in the bundle the run was submitted with.",
+      "description": "One check as the verifier ran it. `output` is an evidence path inside the run.\n\n`input_digest` is set by the controller on a Lean check whose inputs it could all account\nfor: one sha256 over everything the verification read. `fingerprint` is the check's\nfingerprint in the bundle the run was submitted with. `dependency_digest` is the install digest\nof the check's environment in the run that recorded it.",
       "properties": {
         "adapter": {
           "$ref": "#/$defs/CheckAdapter"
@@ -359,6 +359,19 @@
           "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
           "title": "Commit",
           "type": "string"
+        },
+        "dependency_digest": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dependency Digest"
         },
         "detail": {
           "default": "",

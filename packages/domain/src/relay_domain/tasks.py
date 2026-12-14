@@ -32,7 +32,8 @@ class CheckRecord(Contract):
 
     `input_digest` is set by the controller on a Lean check whose inputs it could all account
     for: one sha256 over everything the verification read. `fingerprint` is the check's
-    fingerprint in the bundle the run was submitted with."""
+    fingerprint in the bundle the run was submitted with. `dependency_digest` is the install digest
+    of the check's environment in the run that recorded it."""
 
     check_id: Slug
     version: int = Field(ge=1)
@@ -47,12 +48,13 @@ class CheckRecord(Contract):
     held_out: bool = False
     input_digest: Sha256 | None = None
     fingerprint: Sha256 | None = None
+    dependency_digest: Sha256 | None = None
 
     @model_serializer(mode="wrap")
     def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         """A record without a digest or a fingerprint serializes as before the fields existed."""
         data: dict[str, Any] = handler(self)
-        for name in ("input_digest", "fingerprint"):
+        for name in ("input_digest", "fingerprint", "dependency_digest"):
             if data.get(name) is None:
                 data.pop(name, None)
         return data

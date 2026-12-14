@@ -48,7 +48,7 @@ from relay_controller.local import carry
 from relay_controller.scripted import Script, Step
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
-from relay_domain.carry import CARRY_FILE
+from relay_domain.carry import CARRY_FILE, CarryRecord, schema_of
 from relay_domain.control import Wanted
 from relay_domain.events import Actor, ActorKind
 from relay_domain.evidence import Evidence
@@ -203,7 +203,8 @@ class Seeder:
     def _leave_untried(directory: Path) -> None:
         path = directory / CARRY_FILE
         record = json.loads(path.read_text())
-        path.write_text(json.dumps({**record, "schema_version": "1.1", "merge_untried": True}))
+        version = schema_of(CarryRecord.model_validate(record).carried, True)
+        path.write_text(json.dumps({**record, "schema_version": version, "merge_untried": True}))
 
     def move(self, run: RunRecord, *targets: RunState, at: datetime) -> RunRecord:
         """Advance the record one state at a time with `Records.advance`; no controller runs."""
