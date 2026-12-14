@@ -37,6 +37,7 @@ function detail(state: RunState, request: Partial<PublishRequest> | null): RunDe
     carry: null,
     carry_damaged: false,
     damaged: [],
+    hints: [],
     control: null,
     control_damaged: false,
     publish_request:

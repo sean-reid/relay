@@ -17,6 +17,7 @@ import { count, list, MalformedError, obj, page, strings, type Obj } from "./sha
 import { lenientCarry, lenientSplitFields } from "./validate-carry.ts";
 import { lenientRunEscalation, lenientTaskEscalation } from "./validate-escalation.ts";
 import { lenientRunEstimate } from "./validate-estimate.ts";
+import { lenientHints } from "./validate-hints.ts";
 import { damagedList, lenientQuestions } from "./validate-questions.ts";
 
 export { MalformedError };
@@ -159,6 +160,7 @@ export function runDetail(value: unknown): RunDetail {
     ...heldControl(body["control"] ?? null, body["control_damaged"]),
     questions: lenientQuestions(body["questions"]),
     damaged: damagedList(body["damaged"]),
+    hints: lenientHints(body["hints"]),
   } as unknown as RunDetail;
 }
 

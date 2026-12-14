@@ -5,6 +5,7 @@ from typing import Any
 import advice
 import carrying
 import escalation
+import hinted
 import question_controls
 import sample
 from seed import Seeder
@@ -42,6 +43,7 @@ def build(seeder: Seeder, name: str) -> dict[str, Any]:
     if name == "unusable":
         seeder.damaged()
     ids |= question_controls.seed(seeder, name)
+    ids |= hinted.seed(seeder, name)
     if name == "sample":
         ids = sample.seed(seeder)
     if name == "wide":
