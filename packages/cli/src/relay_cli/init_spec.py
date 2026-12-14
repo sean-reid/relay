@@ -249,6 +249,7 @@ class TaskSpec(Contract):
     document: DocumentSpec | None = None
     language: Literal["go", "rust", "typescript", "shell", "tofu"] | None = None
     refactor: bool = False
+    dependencies: Literal["change"] | None = None
     covers: tuple[Slug, ...] = ()
     source: str | None = Field(
         default=None, min_length=1, max_length=MAX_SOURCE_CHARS, pattern=r"^[^\x00-\x1f\x7f]*$"
@@ -277,6 +278,8 @@ class TaskSpec(Contract):
             )
         if (self.source or self.instances) and self.proof_file is None:
             raise ValueError(f"task {self.id}: source and instances belong to a proof task")
+        if self.dependencies is not None and (self.kind is not TaskKind.CODE or self.document):
+            raise ValueError(f"task {self.id}: dependencies: change belongs to a code task")
         if self.language is not None and (self.kind is not TaskKind.CODE or self.document):
             raise ValueError(f"task {self.id}: language {self.language} belongs to a code task")
         if self.document is not None:

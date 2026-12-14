@@ -74,7 +74,8 @@ def test_the_defaults_cover_the_package_files_the_cache_the_configs_and_committe
         "unit": PINNED,
         "held": PINNED,
     }
-    assert made.warnings == [
+    assert any(w.startswith("the commit holds .npm-cache/ (") for w in made.warnings)
+    assert [w for w in made.warnings if not w.startswith("the commit holds")] == [
         f"check {name} gave no protected_paths, so init used {', '.join(PINNED)}"
         for name in ("unit", "held")
     ] + ["task toy runs in node@26, and the lock lists esbuild: its install script won't run"]
