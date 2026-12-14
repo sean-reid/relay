@@ -20,6 +20,7 @@ from relay_controller.held import NOT_HELD, Held, hold_spans, read_store
 from relay_controller.held_out import HeldOutFiles, collect, source_conflicts
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.notices import FileNotifier, Notifier
+from relay_controller.questions import DROPPED
 from relay_controller.verify import Verdict
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
@@ -28,9 +29,11 @@ from relay_domain.deadline_stop import past_deadline
 from relay_domain.escalation import FINISHED, EscalatedTask, pool_standing
 from relay_domain.events import Actor
 from relay_domain.fingerprint import check_fingerprints
+from relay_domain.handoff_notes import brief_with_notes, protect
 from relay_domain.loading import load_json
 from relay_domain.manifest import Escalation, Task
 from relay_domain.money import to_nanos
+from relay_domain.notes import OriginKind
 from relay_domain.opening import unlogged
 from relay_domain.routes import can_escalate
 from relay_domain.runs import RunRecord
@@ -48,7 +51,9 @@ from relay_domain.tasks import (
 from relay_store.bundles import Bundles, FileBundles
 from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore, FileEvidence
+from relay_store.handoff_notes import proposal_id, propose_note, read_attached
 from relay_store.inputs import Inputs
+from relay_store.notes import NoteRecords
 from relay_store.plans import added_of, every_task, plans_of
 from relay_store.records import Records
 from relay_store.scratch import Scratch
@@ -108,7 +113,9 @@ class Session:
         wishes: Wishes | None = None,
         dependencies: Prepare | None = None,
         bundles: Bundles | None = None,
+        notes: NoteRecords | None = None,
     ) -> None:
+        self.notes = notes
         self.dependencies = dependencies
         self.bundles = bundles or FileBundles(scratch)
         self.installed: dict[str, Installed] = {}
@@ -134,13 +141,18 @@ class Session:
         self.clock = clock
         self.manifest = inputs.manifest(self.revision)
         checks = inputs.input_file(self.revision, self.manifest.acceptance.checks_manifest)
-        self.acceptance = AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8")))
+        attached = read_attached(inputs, self.revision)
+        self.acceptance = protect(
+            AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8"))), attached
+        )
         index = inputs.index(self.revision)
         self.fingerprints = check_fingerprints(self.acceptance, index.files)
         self.held_out: HeldOutFiles = collect(
             self.acceptance, index, lambda path: inputs.input_file(self.revision, path)
         )
-        self.brief = inputs.input_file(self.revision, self.manifest.brief).read_text("utf-8")
+        self.brief = brief_with_notes(
+            inputs.input_file(self.revision, self.manifest.brief).read_text("utf-8"), attached
+        )
         self.directory = scratch.run_directory(self.run_id)
         self.workspace = Workspace(scratch.workspace(self.run_id), record.submitted_at, identity)
         self.worker = make_worker(self.workspace)
@@ -238,9 +250,26 @@ class Session:
         if isinstance(moved, TaskRecord):
             self.tally.moved_task(moved)
             self._summarise()
+            if target is TaskState.FAILED:
+                self._propose_note(moved)
         else:
             self._learn(moved)
         return moved
+
+    def _propose_note(self, record: TaskRecord) -> None:
+        """Propose what sank a task that failed for good as a note for later handoffs."""
+        reason = record.blocker or ""
+        if not reason or reason == DROPPED:
+            return
+        propose_note(
+            self.notes,
+            self.manifest.source.repository,
+            f"Task {record.task_id} failed: {reason}",
+            OriginKind.RUN,
+            self.run_id,
+            self._say,
+            proposal_id(self.run_id, record.task_id),
+        )
 
     def _learn(self, attempt: AttemptRecord) -> None:
         """Take an attempt's settled cost from the evidence store once it has left the worker."""

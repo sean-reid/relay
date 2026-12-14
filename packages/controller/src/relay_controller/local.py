@@ -54,6 +54,7 @@ from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore, FileEvidence
 from relay_store.gitio import GitError
 from relay_store.inputs import Inputs
+from relay_store.notes import NoteRecords
 from relay_store.records import Records
 from relay_store.scratch import Scratch
 
@@ -78,6 +79,7 @@ def carry(
     control: ControlRecords | None = None,
     dependencies: Prepare | None = None,
     bundles: Bundles | None = None,
+    notes: NoteRecords | None = None,
 ) -> RunRecord:
     """Work a run until it needs publishing, needs its owner, or cannot go on.
 
@@ -145,6 +147,7 @@ def carry(
             wishes,
             dependencies,
             bundles,
+            notes,
         ).carry()
         return carried if control is None else wishes.settle(run_id)
 

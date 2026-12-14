@@ -506,6 +506,7 @@ class _Loop:
             control=self.backend.control,
             dependencies=self.dependencies,
             bundles=self.backend.bundles,
+            notes=self.backend.notes,
         )
         self.state.step_ok(run.run_id)
         moved = self._mark(run.run_id) != before
