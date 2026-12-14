@@ -607,6 +607,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             else:
                 self._block(record, detail)
             return
+        self._keep_logs(attempt, verdict.checks)
         attempt = self._move(
             attempt,
             AttemptState.ACCEPTED,
