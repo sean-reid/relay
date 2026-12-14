@@ -547,6 +547,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         if record.state is TaskState.RUNNING:
             record = self._move(record, TaskState.VERIFYING, "a candidate was produced")
         definitions = [self._check(check_id) for check_id in task.acceptance_checks]
+        self._hold_lemmas()
         try:
             verdict = verify(
                 self.workspace,

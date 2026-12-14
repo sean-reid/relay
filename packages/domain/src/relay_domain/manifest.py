@@ -214,8 +214,8 @@ class Task(Contract):
     def _shape(self) -> Self:
         if self.refactor and self.kind is not TaskKind.CODE:
             raise ValueError(f"task {self.id} is a refactor but is not a code task")
-        if self.may_split and self.kind is not TaskKind.CODE:
-            raise ValueError(f"task {self.id} may split but is not a code task")
+        if self.may_split and self.kind not in (TaskKind.CODE, TaskKind.LEAN_PROOF):
+            raise ValueError(f"task {self.id} may split but is not a code or proof task")
         if len(set(self.depends_on)) != len(self.depends_on):
             raise ValueError(f"task {self.id} lists a dependency twice")
         if self.id in self.depends_on:

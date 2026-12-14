@@ -5,11 +5,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from relay_cli.init_files import head_paths, tracked_file
-from relay_cli.init_spec import PROOF_SUFFIXES, HandoffSpec, TaskSpec
-from relay_cli.lean_source import qualified_sorry_theorems, theorem_matches
-from relay_domain.acceptance import CheckAdapter
-from relay_domain.environments import LEAN
+from relay_cli.init_spec import HandoffSpec, TaskSpec
 from relay_domain.identifiers import may_write
+from relay_domain.lean_checks import proof_check_set
 from relay_domain.lean_imports import (
     LIBRARY_ROOTS,
     MAX_UPSTREAM_FILE_BYTES,
@@ -22,9 +20,8 @@ from relay_domain.lean_imports import (
     is_module,
     module_path,
 )
+from relay_domain.lean_source import qualified_sorry_theorems, theorem_matches
 from relay_store.gitio import git
-
-ALLOWED_AXIOMS = ("propext", "Classical.choice", "Quot.sound")
 
 
 def held_dir(task: TaskSpec) -> str:
@@ -238,48 +235,19 @@ def proof_checks(
     task: TaskSpec, statement: bytes, upstream: list[dict[str, Any]] | None = None
 ) -> list[dict[str, Any]]:
     """The build, statement, axioms and kernel checks of a proof task, in the order tasks list them."""
-    base = {"version": 1, "environment": LEAN}
-    proof = {"proof_file": task.proof_file}
-    ids = {name: f"{task.id}-{name}" for name in PROOF_SUFFIXES}
-    return [
-        {
-            "id": ids["builds"],
-            "adapter": CheckAdapter.LEAN_BUILD.value,
-            **base,
-            "timeout_seconds": task.build_timeout_seconds,
-            **proof,
-        },
-        {
-            "id": ids["statement"],
-            "adapter": CheckAdapter.LEAN_CHALLENGE.value,
-            **base,
-            "timeout_seconds": task.check_seconds,
-            **proof,
-            "target": trusted_target(task),
-            "target_sha256": hashlib.sha256(statement).hexdigest(),
-            "theorem": theorem_of(task, statement),
-            "held_out": held_dir(task),
-            **({"upstream": upstream} if upstream else {}),
-            **({"source": task.source} if task.source else {}),
-            **(
-                {"instances": [item.model_dump() for item in task.instances]}
-                if task.instances
-                else {}
-            ),
-        },
-        {
-            "id": ids["axioms"],
-            "adapter": CheckAdapter.LEAN_AXIOMS.value,
-            **base,
-            "timeout_seconds": task.check_seconds,
-            **proof,
-            "allowed_axioms": list(ALLOWED_AXIOMS),
-        },
-        {
-            "id": ids["kernel"],
-            "adapter": CheckAdapter.LEAN_RECHECK.value,
-            **base,
-            "timeout_seconds": task.check_seconds,
-            **proof,
-        },
-    ]
+    extra: dict[str, Any] = {
+        **({"source": task.source} if task.source else {}),
+        **({"instances": [item.model_dump() for item in task.instances]} if task.instances else {}),
+    }
+    return proof_check_set(
+        task.id,
+        task.proof_file or "",
+        statement,
+        theorem_of(task, statement),
+        target=trusted_target(task),
+        held_out=held_dir(task),
+        build_seconds=task.build_timeout_seconds,
+        check_seconds=task.check_seconds,
+        upstream=upstream,
+        extra=extra,
+    )
