@@ -2,8 +2,8 @@
 
     git diff --no-renames --name-only BASE HEAD | python3 scripts/ci_changes.py
 
-Prints `python=`, `dashboard=`, `infra=`, `cloud=`, `pages=` and `lean=` lines, each `true` or `false`. A path
-this file does not know turns every group on.
+Prints `python=`, `dashboard=`, `infra=`, `cloud=`, `pages=`, `lean=` and `container=` lines, each `true`
+or `false`. A path this file does not know turns every group on.
 
 A last line, `heavy=`, says whether the jobs that nothing in LEAF can change must run: it is `python`
 unless --narrow is given, and with it a change that touches only LEAF files turns it off.
@@ -15,8 +15,33 @@ change a pull request already tested in full.
 import sys
 from collections.abc import Iterable
 
-GROUPS = ("python", "dashboard", "infra", "cloud", "pages", "lean")
+GROUPS = ("python", "dashboard", "infra", "cloud", "pages", "lean", "container")
 FAST = ("python", "pages")
+CONTAINER = (
+    "packages/api/",
+    "packages/auth/",
+    "packages/cli/",
+    "packages/controller/",
+    "packages/domain/",
+    "packages/gateway/",
+    "packages/publish/",
+    "packages/routing/",
+    "packages/store/",
+    "packages/worker/",
+    "scripts/tests/",
+    "scripts/ci_shard_plugin.py",
+    "scripts/ci_shards.py",
+    "scripts/deploy_dashboard.py",
+    "dashboard/",
+    "schemas/",
+    "fixtures/",
+    "images/",
+    "conftest.py",
+    "pyproject.toml",
+    "uv.lock",
+    ".python-version",
+    "version.txt",
+)
 PREFIXES = {
     "python": (
         "packages/",
@@ -75,6 +100,7 @@ PREFIXES = {
         "packages/domain/tests/test_lean_",
         "packages/worker/tests/test_script_lean.py",
     ),
+    "container": CONTAINER,
 }
 LEAF = (
     "packages/cloud/",
