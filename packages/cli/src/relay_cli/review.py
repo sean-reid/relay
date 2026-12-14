@@ -44,7 +44,7 @@ from relay_domain.money import format_usd
 from relay_domain.proof import SCOPING_FILE, TIERS, ScopedTask, Strength
 from relay_domain.routes import CODE_TIERS
 from relay_domain.text import shown
-from relay_domain.vetting import VETTING_FILE, VettingRecord
+from relay_domain.vetting import VETTING_FILE, ProofAttempt, StatementAttack, VettingRecord
 from relay_domain.vetting import flags as vetting_flags
 from relay_publish.pulltext import rendered_description, rendered_title
 from relay_store.gitio import GitError, text
@@ -258,6 +258,27 @@ def _carry(record: CarryRecord | None, state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _attempt(found: ProofAttempt) -> dict[str, Any]:
+    return {
+        "outcome": found.outcome,
+        "turns": found.turns,
+        "proof_lines": found.proof_lines,
+        "spent_usd": format_usd(found.spent_usd),
+        "detail": shown(found.detail),
+    }
+
+
+def _attack(found: StatementAttack | None) -> dict[str, Any] | None:
+    """What a cheap model made of a statement and of its negation, None when it was not tried."""
+    if found is None:
+        return None
+    return {
+        "reading": found.reading,
+        "proof": _attempt(found.proof),
+        "negation": _attempt(found.negation),
+    }
+
+
 def _vetting(record: VettingRecord | None, state: dict[str, Any]) -> dict[str, Any]:
     """Each requirement beside the checks that enforce it, and what the trace found wanting."""
     return {
@@ -291,6 +312,7 @@ def _vetting(record: VettingRecord | None, state: dict[str, Any]) -> dict[str, A
                 "has_hypotheses": item.has_hypotheses,
                 "evaluated": item.evaluated,
                 "note": shown(item.note),
+                "attack": _attack(item.attack),
                 "instances": [
                     {
                         "args": shown(one.args),

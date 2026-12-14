@@ -1,36 +1,98 @@
 """`relay-controller vet DIR`: trace each requirement of a handoff to the checks that cover it,
-and evaluate each proof statement on the instances its task lists."""
+evaluate each proof statement on the instances its task lists, and with `--try-proofs` let a cheap
+model try to prove each statement and its negation."""
 
 import argparse
+import importlib
 import sys
 import tempfile
+from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from relay_controller.check_result import sandbox_failed_line
 from relay_controller.container import SandboxError
+from relay_controller.container_checks import ContainerRunner
 from relay_controller.dockerio import available
-from relay_controller.environments import UnknownEnvironmentError, container_sandboxes
+from relay_controller.environments import Sandboxes, UnknownEnvironmentError, container_sandboxes
 from relay_controller.lean_eval import Evaluation, evaluate
 from relay_controller.lean_steps import Ended, Plan, Step
-from relay_controller.prove_handoff import NotReadyError, load_handoff
+from relay_controller.prove_handoff import Handoff, NotReadyError, load_handoff
 from relay_controller.sandbox_labels import sandbox_labels
+from relay_controller.vet_attack import (
+    DEFAULT_SPEND_USD,
+    DEFAULT_TURNS,
+    Attack,
+    CannotTryError,
+    statement_key,
+)
 from relay_controller.vet_lean import Run, statements
-from relay_domain.vetting import NOT_LISTED, VETTING_FILE, VETTING_MAX_BYTES, flags, vet
+from relay_controller.workspace import Workspace
+from relay_domain.money import format_usd
+from relay_domain.vetting import (
+    NOT_LISTED,
+    VETTING_FILE,
+    VETTING_MAX_BYTES,
+    VettedStatement,
+    VettingRecord,
+    flags,
+    vet,
+)
 from relay_store.attachment import write_attachment
 
 NOT_READY = 2
 BROKE = 3
+REFUSED = 4
+
+
+def _usd(text: str) -> Decimal:
+    try:
+        amount = Decimal(text)
+    except InvalidOperation:
+        amount = Decimal(-1)
+    if not amount.is_finite() or amount <= 0 or amount.as_tuple().exponent < -9:  # type: ignore[operator]
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive amount in USD")
+    return amount
+
+
+def _count(text: str) -> int:
+    if not text.isdigit() or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive whole number")
+    return int(text)
 
 
 def add_vet_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("directory", type=Path, help="a handoff directory that prepare made ready")
+    parser.add_argument(
+        "--try-proofs",
+        action="store_true",
+        help="spend model money: for each Lean statement, a cheap model tries to prove it and to "
+        "prove its negation, in the Lean image with no network. A proved negation means the "
+        "statement is false as written; a quick proof of the statement means it may be trivial "
+        "or vacuous. Needs Docker and RELAY_PROVIDER_API_KEY",
+    )
+    parser.add_argument(
+        "--try-spend-usd",
+        type=_usd,
+        default=DEFAULT_SPEND_USD,
+        help=f"most one attempt may spend, in USD (default: {DEFAULT_SPEND_USD})",
+    )
+    parser.add_argument(
+        "--try-turns",
+        type=_count,
+        default=DEFAULT_TURNS,
+        help=f"most turns one attempt may take (default: {DEFAULT_TURNS})",
+    )
+    parser.add_argument(
+        "--provider-base",
+        metavar="URL",
+        help="send the attempts' requests here instead of the provider's API, and the provider "
+        "key with them, so only https or http to this machine is accepted; for tests",
+    )
 
 
-def _evaluator(scratch: Path) -> Run | None:
-    """The way to evaluate a statement in the Lean image, or None when Docker does not answer."""
-    if not available():
-        return None
-    sandboxes = container_sandboxes(sandbox_labels(scratch))
+def _evaluator(sandboxes: Sandboxes) -> Run:
+    """The way to evaluate a statement in the Lean image."""
 
     def run(plan: Plan, text: str) -> Evaluation:
         try:
@@ -41,6 +103,81 @@ def _evaluator(scratch: Path) -> Run | None:
     return run
 
 
+def _tried(
+    handoff: Handoff,
+    sandboxes: Sandboxes,
+    run: Run,
+    scratch: Path,
+    kept: tuple[VettedStatement, ...],
+    args: argparse.Namespace,
+    found: list[VettedStatement],
+) -> None:
+    """Append to `found` each statement of `kept` with what a cheap model made of it and of its
+    negation, one at a time, so what was tried survives a failure. Raises CannotTryError when the
+    attempts cannot start."""
+    attempts = importlib.import_module("relay_worker.statement_attempts")
+    workspace = Workspace(scratch / "work", datetime.now(UTC))
+    workspace.import_bundle(handoff.bundle, handoff.commit)
+    with attempts.attempter(
+        workspace.commit_all,
+        sandboxes,
+        handoff.manifest.execution,
+        spend_usd=args.try_spend_usd,
+        turns=args.try_turns,
+        attempts=2 * max(len(kept), 1),
+        api_base=args.provider_base,
+    ) as attempt:
+        try:
+            sandboxes.ready(
+                {t.environment for t in handoff.manifest.tasks if t.id in {i.task for i in kept}}
+            )
+        except (SandboxError, UnknownEnvironmentError, OSError) as error:
+            raise CannotTryError(sandbox_failed_line(error)) from error
+        attack = Attack(
+            handoff,
+            workspace,
+            ContainerRunner(sandboxes),
+            attempt,
+            run,
+            scratch,
+            args.try_spend_usd,
+        )
+        for item in kept:
+            print(f"relay-controller: trying task {item.task}", file=sys.stderr, flush=True)
+            found.append(item.model_copy(update={"attack": attack.statement(item.task)}))
+
+
+def _carried(handoff: Handoff, kept: tuple[VettedStatement, ...]) -> tuple[VettedStatement, ...]:
+    """`kept` with the proof attempts an earlier vet recorded, for each statement that has not
+    changed since, so a plain rerun does not discard money already spent."""
+    path = handoff.directory / VETTING_FILE
+    try:
+        if path.is_symlink():
+            return kept
+        before = VettingRecord.model_validate_json(path.read_bytes())
+    except (OSError, ValueError):
+        return kept
+    old = {i.task: i.attack for i in before.statements if i.attack and i.attack.statement_key}
+    found = []
+    for item in kept:
+        earlier = old.get(item.task)
+        if earlier and earlier.statement_key == statement_key(handoff, item.task):
+            item = item.model_copy(update={"attack": earlier})
+        found.append(item)
+    return tuple(found)
+
+
+def _reading(item: VettedStatement) -> str:
+    attack = item.attack
+    if attack is None:
+        return ""
+    if attack.reading == "negation_proved":
+        return "negation proved, the statement is false as written"
+    if attack.reading == "proved":
+        return f"proved in {attack.proof.turns} turns, likely trivial or vacuous"
+    return "neither proved" if attack.reading == "neither" else "not tried"
+
+
 def vet_command(args: argparse.Namespace) -> int:
     try:
         handoff = load_handoff(args.directory, (VETTING_FILE,))
@@ -49,8 +186,30 @@ def vet_command(args: argparse.Namespace) -> int:
         return NOT_READY
     with tempfile.TemporaryDirectory(prefix="relay-vet-") as scratch:
         listed = any(check.instances for check in handoff.acceptance.checks)
-        run = _evaluator(Path(scratch)) if listed else None
-        kept = statements(handoff, run)
+        sandboxes = None
+        if (listed or args.try_proofs) and available():
+            sandboxes = container_sandboxes(sandbox_labels(Path(scratch)))
+        run = _evaluator(sandboxes) if sandboxes is not None and listed else None
+        kept = _carried(handoff, statements(handoff, run))
+        tried: list[VettedStatement] = []
+        failure: BaseException | None = None
+        if args.try_proofs and kept:
+            if sandboxes is None:
+                print("--try-proofs needs Docker, which does not answer", file=sys.stderr)
+                return REFUSED
+            try:
+                _tried(handoff, sandboxes, _evaluator(sandboxes), Path(scratch), kept, args, tried)
+            except (ImportError, CannotTryError) as error:
+                print(f"cannot try the proofs: {error}", file=sys.stderr)
+                return REFUSED
+            except BaseException as error:
+                failure = error
+            finally:
+                spent = sum((i.attack.spent_usd for i in tried if i.attack), Decimal("0"))
+                print(f"spent ${format_usd(spent)} on the proof attempts")
+            kept = (*tried, *kept[len(tried) :])
+        elif args.try_proofs:
+            print("no Lean statements to try")
     record = vet(handoff.manifest, handoff.acceptance, handoff.acceptance_sha256, kept)
     data = (record.model_dump_json(indent=2) + "\n").encode()
     if len(data) > VETTING_MAX_BYTES:
@@ -73,9 +232,20 @@ def vet_command(args: argparse.Namespace) -> int:
             print(f"task {item.task}: {len(item.instances)} instances evaluated: {tally}")
     if not record.requirements_listed:
         print(f"{NOT_LISTED}: spec.yaml has no requirements, so there is nothing to trace")
+    for item in record.statements:
+        if item.attack is not None:
+            print(f"task {item.task}: {_reading(item)}")
     for line in flags(record):
         print(line)
     print(
         f"wrote {path}; run agentctl prepare {handoff.directory} --repo REPO again so the bundle lists it"
     )
+    if isinstance(failure, KeyboardInterrupt):
+        raise failure
+    if failure is not None:
+        print(
+            f"the proof attempts stopped early: {type(failure).__name__}: {failure}",
+            file=sys.stderr,
+        )
+        return BROKE
     return 0
