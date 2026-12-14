@@ -61,10 +61,50 @@ def _bounds(text: str, start: int) -> tuple[int, int]:
     raise NegationError("the theorem has no `:=` after its statement")
 
 
+def _own_doc(text: str, end: int) -> int:
+    """Where the doc comment that ends at `end`, just before the theorem, begins; `end` when the
+    theorem has none. A plain or module comment between the two means it has none."""
+    spans: list[tuple[int, int]] = []
+    at, depth, begin = 0, 0, 0
+    while at < end:
+        pair = text[at : at + 2]
+        if depth:
+            if pair == "/-":
+                depth += 1
+                at += 2
+            elif pair == "-/":
+                depth -= 1
+                at += 2
+                if not depth:
+                    spans.append((begin, at))
+            else:
+                at += 1
+        elif pair == "--":
+            line = text.find("\n", at)
+            at = end if line < 0 else line
+        elif pair == "/-":
+            begin, depth = at, 1
+            at += 2
+        elif text[at] == '"':
+            at += 1
+            while at < end and text[at] != '"':
+                at += 2 if text[at] == "\\" else 1
+            at += 1
+        else:
+            at += 1
+    if spans and text[spans[-1][1] : end].strip() == "" and text.startswith("/--", spans[-1][0]):
+        return spans[-1][0]
+    return end
+
+
 def negate(text: str, theorem: str) -> Negation:
-    """The negation of `theorem` in the trusted file `text`."""
+    """The negation of `theorem` in the trusted file `text`. The file before the theorem is kept
+    byte for byte, in the statement and in the elaboration alike."""
     found = declaration(theorem).search(text)
     if found is None:
+        last = re.escape(theorem.rsplit(".", 1)[-1])
+        if re.search(rf"\b(?:theorem|lemma)\s+(?:[\w.«»']*\.)?{last}\.\{{", text):
+            raise NegationError("the theorem names its universes, which is not supported")
         raise NegationError(f"theorem {theorem} is not declared in the file")
     keyword = KEYWORD.search(found.group())
     assert keyword is not None
@@ -79,16 +119,15 @@ def negate(text: str, theorem: str) -> Negation:
         raise NegationError("the theorem has no statement after its binders")
     quantified = f"∀ {binders}, {conclusion}" if binders else f"({conclusion})"
     negated = f"{name}{SUFFIX}"
-    before = text[: found.start()].rstrip()
-    if before.endswith("-/") and (opened := before.rfind("/--")) >= 0:
-        before = before[:opened].rstrip()
-    lead = before + "\n\n" if before else ""
+    lead = text[: _own_doc(text, found.start())]
+    if any(True for _ in live_tokens(lead)) and [t for t, _ in live_tokens(lead)][-1] == "in":
+        raise NegationError("a command modifier ending in `in` applies to the theorem alone")
     declared = f"/-- The negation of `{name}`. -/\n{prefix}theorem {negated} : ¬ {quantified}"
     nonce = secrets.token_hex(4)
     elaboration = (
-        f"{text[: found.start()]}{header.rstrip()} := by sorry\n\n"
-        f"theorem {negated} : ¬ {quantified} := by sorry\n\n"
+        f"{lead}{header.rstrip()} := by sorry\n\n"
+        f"{declared} := by sorry\n\n"
         f"example := (rfl : (type_of% @{theorem}) = ({quantified}))\n\n"
         f"theorem relay_discard_{nonce} : True {text[end:]}"
     )
-    return Negation(f"{theorem}{SUFFIX}", lead + declared + " " + text[end:], elaboration)
+    return Negation(f"{theorem}{SUFFIX}", f"{lead}{declared} {text[end:]}", elaboration)

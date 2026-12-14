@@ -80,10 +80,12 @@ class ProofAttempt(Contract):
 
 
 class StatementAttack(Contract):
-    """What a cheap model made of a statement and of its negation."""
+    """What a cheap model made of a statement and of its negation. `statement_key` names the
+    statement it was made of, so a later vet can tell the result still stands."""
 
     proof: ProofAttempt
     negation: ProofAttempt
+    statement_key: str = Field(default="", max_length=64)
 
     @property
     def reading(self) -> Reading:

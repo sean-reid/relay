@@ -16,11 +16,17 @@ from relay_controller.container_checks import ContainerRunner
 from relay_controller.dockerio import available
 from relay_controller.environments import Sandboxes, UnknownEnvironmentError, container_sandboxes
 from relay_controller.lean_eval import Evaluation, evaluate
-from relay_controller.lean_steps import Ended, Plan, Step
+from relay_controller.lean_steps import Ended, Plan, Step, shared_steps
 from relay_controller.prove_handoff import Handoff, NotReadyError, load_handoff
 from relay_controller.sandbox_labels import sandbox_labels
-from relay_controller.vet_attack import DEFAULT_SPEND_USD, DEFAULT_TURNS, Attack, CannotTryError
-from relay_controller.vet_lean import Run, statements
+from relay_controller.vet_attack import (
+    DEFAULT_SPEND_USD,
+    DEFAULT_TURNS,
+    Attack,
+    CannotTryError,
+    statement_key,
+)
+from relay_controller.vet_lean import Run, proof_checks, statements
 from relay_controller.workspace import Workspace
 from relay_domain.money import format_usd
 from relay_domain.vetting import (
@@ -28,6 +34,7 @@ from relay_domain.vetting import (
     VETTING_FILE,
     VETTING_MAX_BYTES,
     VettedStatement,
+    VettingRecord,
     flags,
     vet,
 )
@@ -103,9 +110,11 @@ def _tried(
     scratch: Path,
     kept: tuple[VettedStatement, ...],
     args: argparse.Namespace,
-) -> tuple[VettedStatement, ...]:
-    """`kept` with what a cheap model made of each statement and its negation. Raises
-    CannotTryError when the attempts cannot start."""
+    found: list[VettedStatement],
+) -> None:
+    """Append to `found` each statement of `kept` with what a cheap model made of it and of its
+    negation, one at a time, so what was tried survives a failure. Raises CannotTryError when the
+    attempts cannot start."""
     attempts = importlib.import_module("relay_worker.statement_attempts")
     workspace = Workspace(scratch / "work", datetime.now(UTC))
     workspace.import_bundle(handoff.bundle, handoff.commit)
@@ -119,7 +128,9 @@ def _tried(
         api_base=args.provider_base,
     ) as attempt:
         try:
-            sandboxes.ready({task.environment for task in handoff.manifest.tasks})
+            sandboxes.ready(
+                {t.environment for t in handoff.manifest.tasks if t.id in {i.task for i in kept}}
+            )
         except (SandboxError, UnknownEnvironmentError, OSError) as error:
             raise CannotTryError(sandbox_failed_line(error)) from error
         attack = Attack(
@@ -131,10 +142,29 @@ def _tried(
             scratch,
             args.try_spend_usd,
         )
-        found = []
         for item in kept:
             print(f"relay-controller: trying task {item.task}", file=sys.stderr, flush=True)
             found.append(item.model_copy(update={"attack": attack.statement(item.task)}))
+
+
+def _carried(handoff: Handoff, kept: tuple[VettedStatement, ...]) -> tuple[VettedStatement, ...]:
+    """`kept` with the proof attempts an earlier vet recorded, for each statement that has not
+    changed since, so a plain rerun does not discard money already spent."""
+    path = handoff.directory / VETTING_FILE
+    try:
+        if path.is_symlink():
+            return kept
+        before = VettingRecord.model_validate_json(path.read_bytes())
+    except (OSError, ValueError):
+        return kept
+    old = {i.task: i.attack for i in before.statements if i.attack and i.attack.statement_key}
+    found = []
+    for item in kept:
+        steps = shared_steps(proof_checks(handoff, item.task))
+        earlier = old.get(item.task)
+        if steps and earlier and earlier.statement_key == statement_key(steps.challenge):
+            item = item.model_copy(update={"attack": earlier})
+        found.append(item)
     return tuple(found)
 
 
@@ -161,16 +191,26 @@ def vet_command(args: argparse.Namespace) -> int:
         if (listed or args.try_proofs) and available():
             sandboxes = container_sandboxes(sandbox_labels(Path(scratch)))
         run = _evaluator(sandboxes) if sandboxes is not None and listed else None
-        kept = statements(handoff, run)
-        if args.try_proofs:
+        kept = _carried(handoff, statements(handoff, run))
+        tried: list[VettedStatement] = []
+        failure: BaseException | None = None
+        if args.try_proofs and kept:
             if sandboxes is None:
                 print("--try-proofs needs Docker, which does not answer", file=sys.stderr)
                 return REFUSED
             try:
-                kept = _tried(handoff, sandboxes, _evaluator(sandboxes), Path(scratch), kept, args)
+                _tried(handoff, sandboxes, _evaluator(sandboxes), Path(scratch), kept, args, tried)
             except (ImportError, CannotTryError) as error:
                 print(f"cannot try the proofs: {error}", file=sys.stderr)
                 return REFUSED
+            except BaseException as error:
+                failure = error
+            finally:
+                spent = sum((i.attack.spent_usd for i in tried if i.attack), Decimal("0"))
+                print(f"spent ${format_usd(spent)} on the proof attempts")
+            kept = (*tried, *kept[len(tried) :])
+        elif args.try_proofs:
+            print("no Lean statements to try")
     record = vet(handoff.manifest, handoff.acceptance, handoff.acceptance_sha256, kept)
     data = (record.model_dump_json(indent=2) + "\n").encode()
     if len(data) > VETTING_MAX_BYTES:
@@ -196,12 +236,17 @@ def vet_command(args: argparse.Namespace) -> int:
     for item in record.statements:
         if item.attack is not None:
             print(f"task {item.task}: {_reading(item)}")
-    spent = sum((i.attack.spent_usd for i in record.statements if i.attack), Decimal("0"))
-    if args.try_proofs:
-        print(f"spent ${format_usd(spent)} on the proof attempts")
     for line in flags(record):
         print(line)
     print(
         f"wrote {path}; run agentctl prepare {handoff.directory} --repo REPO again so the bundle lists it"
     )
+    if isinstance(failure, KeyboardInterrupt):
+        raise failure
+    if failure is not None:
+        print(
+            f"the proof attempts stopped early: {type(failure).__name__}: {failure}",
+            file=sys.stderr,
+        )
+        return BROKE
     return 0

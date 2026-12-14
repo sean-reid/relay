@@ -4,6 +4,7 @@ import dataclasses
 import json
 import re
 from collections.abc import Callable
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -14,10 +15,11 @@ from relay_cli.main import app
 from relay_cli.prepare import prepare
 from relay_controller import vet_main
 from relay_controller.lean_eval import Evaluation
-from relay_controller.lean_steps import Ended, Step
+from relay_controller.lean_steps import Ended, Step, shared_steps
 from relay_controller.main import main as controller
-from relay_controller.prove_handoff import load_handoff
-from relay_controller.vet_lean import statements
+from relay_controller.prove_handoff import Handoff, load_handoff
+from relay_controller.vet_attack import statement_key
+from relay_controller.vet_lean import proof_checks, statements
 from relay_domain.vetting import (
     VETTING_FILE,
     ProofAttempt,
@@ -134,16 +136,22 @@ def _attempt(outcome: str, turns: int = 0, lines: int = 0, cost: str = "0") -> P
     )
 
 
-def _tried_as(found: dict[str, StatementAttack]) -> Callable[..., tuple[VettedStatement, ...]]:
+def _tried_as(found: dict[str, StatementAttack]) -> Callable[..., None]:
     def tried(
-        handoff: object,
+        handoff: Handoff,
         sandboxes: object,
         run: object,
         scratch: object,
         kept: tuple[VettedStatement, ...],
         args: object,
-    ) -> tuple[VettedStatement, ...]:
-        return tuple(item.model_copy(update={"attack": found.get(item.task)}) for item in kept)
+        done: list[VettedStatement],
+    ) -> None:
+        for item in kept:
+            attack = found.get(item.task)
+            steps = shared_steps(proof_checks(handoff, item.task))
+            if attack is not None and steps is not None:
+                attack = attack.model_copy(update={"statement_key": statement_key(steps.challenge)})
+            done.append(item.model_copy(update={"attack": attack}))
 
     return tried
 
@@ -252,3 +260,92 @@ def test_a_spend_or_turn_limit_must_be_positive(
     with pytest.raises(SystemExit):
         controller(["vet", str(out), "--try-proofs", *flag])
     assert "positive" in capsys.readouterr().err
+
+
+def test_a_failure_part_way_keeps_what_was_tried_and_says_what_was_spent(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(vet_main, "available", lambda: True)
+    whole = _tried_as(ATTACKS)
+
+    def stops(
+        handoff: Handoff,
+        sandboxes: object,
+        run: object,
+        scratch: object,
+        kept: tuple[VettedStatement, ...],
+        *rest: object,
+    ) -> None:
+        whole(handoff, sandboxes, run, scratch, kept[:1], *rest)
+        raise OSError("the disk is full")
+
+    monkeypatch.setattr(vet_main, "_tried", stops)
+    out = build(repo, tmp_path, listed=False)
+    assert controller(["vet", str(out), "--try-proofs"]) == 3
+    seen = capsys.readouterr()
+    assert "spent $0.03 on the proof attempts" in seen.out
+    assert "stopped early: OSError: the disk is full" in seen.err
+    record = VettingRecord.model_validate_json((out / VETTING_FILE).read_text())
+    by_task = {item.task: item.attack for item in record.statements}
+    assert by_task["odd-sum"] is not None
+    assert by_task["off-by-one"] is None
+
+
+def test_a_plain_rerun_keeps_the_attempts_of_a_statement_that_has_not_changed(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(vet_main, "available", lambda: True)
+    monkeypatch.setattr(vet_main, "_tried", _tried_as(ATTACKS))
+    out = build(repo, tmp_path, listed=False)
+    assert controller(["vet", str(out), "--try-proofs"]) == 0
+    assert controller(["vet", str(out)]) == 0
+    path = out / VETTING_FILE
+    kept = VettingRecord.model_validate_json(path.read_text())
+    assert {i.task for i in kept.statements if i.attack} == set(ATTACKS)
+    data = json.loads(path.read_text())
+    for item in data["statements"]:
+        if item["attack"]:
+            item["attack"]["statement_key"] = "0" * 64
+    path.write_text(json.dumps(data))
+    assert controller(["vet", str(out)]) == 0
+    dropped = VettingRecord.model_validate_json(path.read_text())
+    assert not [i for i in dropped.statements if i.attack]
+
+
+def test_with_no_lean_statements_nothing_is_asked_for(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(vet_main, "available", lambda: False)
+    monkeypatch.setattr(vet_main, "statements", lambda handoff, run: ())
+    monkeypatch.delenv("RELAY_PROVIDER_API_KEY", raising=False)
+    out = build(repo, tmp_path, listed=False)
+    assert controller(["vet", str(out), "--try-proofs"]) == 0
+    assert "no Lean statements to try" in capsys.readouterr().out
+
+
+def test_a_route_the_model_catalog_refuses_is_reported_and_not_raised(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from relay_worker import statement_attempts
+    from relay_worker.sdk_worker import RouteError
+
+    def refuse(routes: object, api_base: object) -> None:
+        raise RouteError("small-code@1: no such effort")
+
+    monkeypatch.setattr(vet_main, "available", lambda: True)
+    monkeypatch.setattr(statement_attempts, "refuse_unless_configured", refuse)
+    out = build(repo, tmp_path, listed=False)
+    assert controller(["vet", str(out), "--try-proofs"]) == 4
+    assert "cannot try the proofs: small-code@1: no such effort" in capsys.readouterr().err
+
+
+def test_an_attempt_that_ended_before_settlement_is_counted_at_its_limit() -> None:
+    from relay_worker.statement_attempts import _spent
+
+    assert _spent({"ledger_nanos": 30_000_000, "held_nanos": 100_000_000}) == (
+        Decimal("0.03"),
+        False,
+    )
+    assert _spent({"ledger_nanos": 0}) == (Decimal("0"), False)
+    assert _spent({"held_nanos": 100_000_000}) == (Decimal("0.1"), True)
+    assert _spent({}) == (Decimal("0"), False)

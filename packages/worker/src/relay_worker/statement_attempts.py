@@ -34,9 +34,14 @@ def _evidence(stem: Path) -> dict[str, object]:
     return found if isinstance(found, dict) else {}
 
 
-def _spent(facts: dict[str, object]) -> Decimal:
-    nanos = facts.get("ledger_nanos")
-    return from_nanos(nanos) if isinstance(nanos, int) and nanos > 0 else Decimal("0")
+def _spent(facts: dict[str, object]) -> tuple[Decimal, bool]:
+    """What the attempt cost and whether that is a guess: an attempt that ended before its spend
+    was settled is counted at the limit it held."""
+    for key, guess in (("ledger_nanos", False), ("held_nanos", True)):
+        nanos = facts.get(key)
+        if isinstance(nanos, int) and nanos >= 0:
+            return from_nanos(nanos), guess
+    return Decimal("0"), False
 
 
 def _turns(facts: dict[str, object]) -> int:
@@ -65,7 +70,7 @@ def attempter(
     routes = {SMALL_CODE: route}
     try:
         refuse_unless_configured(routes, api_base)
-    except RefusedError as error:
+    except (RefusedError, RouteError) as error:
         raise CannotTryError(str(error)) from error
     budget = Budget(
         total_usd=spend_usd,
@@ -79,17 +84,20 @@ def attempter(
         serving(host=bind_address(), api_base=api_base) as gateway,
     ):
         evidence = Path(scratch)
-        worker = SdkWorker(
-            sandboxes,
-            gateway,
-            commit,
-            budget=budget,
-            execution=execution,
-            month_limit_usd=spend_usd * attempts,
-            evidence_dir=evidence,
-            routes=routes,
-            month=datetime.now(UTC).strftime("%Y-%m"),
-        )
+        try:
+            worker = SdkWorker(
+                sandboxes,
+                gateway,
+                commit,
+                budget=budget,
+                execution=execution,
+                month_limit_usd=spend_usd * attempts,
+                evidence_dir=evidence,
+                routes=routes,
+                month=datetime.now(UTC).strftime("%Y-%m"),
+            )
+        except RouteError as error:
+            raise CannotTryError(str(error)) from error
 
         def attempt(assignment: Assignment) -> Tried:
             stem = evidence_stem(
@@ -107,6 +115,7 @@ def attempter(
                 else:
                     detail = result.summary
             facts = _evidence(stem)
-            return Tried(handed, _turns(facts), _spent(facts), detail)
+            spent, estimated = _spent(facts)
+            return Tried(handed, _turns(facts), spent, detail, estimated)
 
         yield attempt

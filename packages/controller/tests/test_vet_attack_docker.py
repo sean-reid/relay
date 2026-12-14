@@ -34,6 +34,8 @@ WRITTEN: Written = {
     ("native", "proof"): (
         "axiom cheat : 2 ^ 20 % 7 = 4\n\ntheorem power : 2 ^ 20 % 7 = 4 := cheat\n"
     ),
+    ("original", "negation"): "theorem keep (n : Nat) : n + 0 = n := by\n  simp\n",
+    ("renamed", "negation"): "theorem renamed_negation (n : Nat) : n + 0 = n := by\n  simp\n",
     ("different", "proof"): "theorem square (n : Nat) : n * n = n * n := rfl\n",
     ("different", "negation"): (
         "theorem square_negation : ¬ ∀ (n : Nat), n * n = n ^ 2 + 1 := by\n"
@@ -93,6 +95,12 @@ def test_each_attempt_is_checked_as_a_worker_proof_is_and_read_as_a_statement_fi
     assert different.reading == "neither"
     assert "statement: changed" in different.proof.detail
     assert "statement: changed" in different.negation.detail
+
+    for name in ("original", "renamed"):
+        attack_of = seen(name)
+        assert attack_of.negation.outcome == "not_proved"
+        assert attack_of.reading == "neither"
+    assert "statement: changed" in seen("renamed").negation.detail
 
     assert unstated.negation.outcome == "not_stated"
     assert "Lean does not accept it as the negation" in unstated.negation.detail

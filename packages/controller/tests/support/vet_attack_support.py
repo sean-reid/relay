@@ -29,6 +29,8 @@ POWER = "theorem power : 2 ^ 20 % 7 = 4 := by\n  sorry\n"
 SQUARE = "theorem square (n : Nat) : n * n = n ^ 2 := by\n  sorry\n"
 SHARED = "variable (n : Nat)\n\ntheorem shared : n + 0 = n := by\n  sorry\n"
 
+KEEP = "theorem keep (n : Nat) : n + 0 = n := by\n  sorry\n"
+
 STATEMENTS = {
     "off-by-one": (OFF_BY_ONE, "odd_sum_late"),
     "vacuous": (NEVER, "never"),
@@ -36,6 +38,8 @@ STATEMENTS = {
     "native": (POWER, "power"),
     "different": (SQUARE, "square"),
     "unstated": (SHARED, "shared"),
+    "original": (KEEP, "keep"),
+    "renamed": (KEEP.replace("keep", "renamed"), "renamed"),
 }
 
 Written = Mapping[tuple[str, str], str | None]

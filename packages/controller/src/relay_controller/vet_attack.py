@@ -51,15 +51,24 @@ class CannotTryError(Exception):
 
 class Tried(NamedTuple):
     """How an attempt ended: `commit` is the candidate it handed in, None when it handed in none,
-    and `detail` says why when that is so."""
+    and `detail` says why when that is so. `estimated` means `spent` is the attempt's limit
+    because the attempt ended before its spend was settled."""
 
     commit: str | None
     turns: int
     spent: Decimal
     detail: str = ""
+    estimated: bool = False
 
 
 Attempter = Callable[[Assignment], Tried]
+
+
+def statement_key(challenge: CheckDefinition) -> str:
+    """A hash of what a statement is: its trusted file, its theorem, and its upstream files."""
+    parts = [challenge.target_sha256 or "", challenge.theorem or ""]
+    parts += [f"{item.module}={item.sha256}" for item in challenge.upstream]
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
 
 def _flat(text: str) -> str:
@@ -115,11 +124,13 @@ class Attack:
         if path is None or upstream is None:
             skipped = _not_run("not_tried", UNTRUSTED)
             return StatementAttack(proof=skipped, negation=skipped)
+        key = statement_key(steps.challenge)
         plan = dataclasses.replace(steps, trusted_upstream=upstream)
         text = path.read_text(encoding="utf-8")
         task = next(item for item in self._handoff.manifest.tasks if item.id == task_id)
         proof = self._try("proof", task, definitions, held, text, steps.challenge, False)
-        return StatementAttack(proof=proof, negation=self._negation(task, definitions, plan, text))
+        negation = self._negation(task, definitions, plan, text)
+        return StatementAttack(proof=proof, negation=negation, statement_key=key)
 
     def _negation(
         self, task: Task, definitions: list[CheckDefinition], plan: Plan, text: str
@@ -223,6 +234,8 @@ class Attack:
 
     @staticmethod
     def _ended(tried: Tried, outcome: str, detail: str, lines: int = 0) -> ProofAttempt:
+        if tried.estimated:
+            detail = f"{detail}; the spend was not settled, so the attempt's limit is counted"
         return ProofAttempt(
             outcome=outcome,
             turns=tried.turns,
