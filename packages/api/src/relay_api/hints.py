@@ -41,5 +41,4 @@ def give(run_id: str, task_id: str, body: HintBody, stores: Stores, owner: Owner
         )
     except HintRefusedError as error:
         raise ApiError(_STATUS.get(error.code, 422), error.code, str(error)) from None
-    stores.nudge()
     return JSONResponse({"hint": hint.model_dump(mode="json")}, 201)
