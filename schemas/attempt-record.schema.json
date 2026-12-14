@@ -175,6 +175,16 @@
           "title": "Id",
           "type": "string"
         },
+        "instances": {
+          "default": [],
+          "description": "Concrete arguments the statement's proposition is evaluated on before submit, with the result the owner expects.",
+          "items": {
+            "$ref": "#/$defs/StatementInstance"
+          },
+          "maxItems": 50,
+          "title": "Instances",
+          "type": "array"
+        },
         "known_diffs": {
           "default": [],
           "description": "Regular expressions for the lines the owner expects to differ between the recorded and the replayed output; a replay check ignores them. The check's process reads them as a JSON list in RELAY_KNOWN_DIFFS.",
@@ -227,6 +237,22 @@
           },
           "title": "Required Outputs",
           "type": "array"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The sentence the trusted statement formalizes, shown beside it in review.",
+          "title": "Source"
         },
         "target": {
           "anyOf": [
@@ -584,6 +610,30 @@
         "tasks"
       ],
       "title": "SplitPlan",
+      "type": "object"
+    },
+    "StatementInstance": {
+      "additionalProperties": false,
+      "description": "Arguments to apply a theorem to, and whether its proposition should hold on them.",
+      "properties": {
+        "args": {
+          "description": "Lean text for the theorem's explicit arguments, on one line.",
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+          "title": "Args",
+          "type": "string"
+        },
+        "expect": {
+          "default": true,
+          "title": "Expect",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "args"
+      ],
+      "title": "StatementInstance",
       "type": "object"
     },
     "SubTask": {

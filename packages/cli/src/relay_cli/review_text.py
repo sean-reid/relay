@@ -169,6 +169,36 @@ def _vetting(found: dict[str, Any], directory: str) -> list[str]:
     return lines
 
 
+def _statements(found: dict[str, Any]) -> list[str]:
+    lines = _wrap(
+        "Results are advisory: they come from running the statement's file, not from a proof.",
+        INDENT,
+    )
+    for item in found["statements"]:
+        lines.append(f"{INDENT}task {item['task']}")
+        for label, text in (("source", item["source"]), ("statement", item["statement"])):
+            lines += _wrap(f"{label}: {text or 'none given'}", INDENT * 2, INDENT * 3)
+        if item["has_hypotheses"] and item["instances"]:
+            note = (
+                "the statement has hypotheses, so true is the implication and also holds "
+                "when they are false; pick arguments that satisfy them"
+            )
+            lines += _wrap(note, INDENT * 2, INDENT * 3)
+        if not item["instances"]:
+            lines.append(f"{INDENT * 2}no instances listed, so the statement was not evaluated")
+        elif not item["evaluated"]:
+            lines += _wrap(f"NOT EVALUATED: {item['note']}", INDENT * 2, INDENT * 3)
+        for one in item["instances"]:
+            wanted = "true" if one["expect"] else "false"
+            row = f"{one['args']}  expected {wanted}, evaluates {one['result']}"
+            if one["disagrees"]:
+                row += ", the statement may be mis-formalized"
+            elif one["detail"]:
+                row += f": {one['detail']}"
+            lines += _wrap(row, INDENT * 2, INDENT * 3)
+    return lines
+
+
 def _money(money: dict[str, Any], carry: dict[str, Any]) -> list[str]:
     line = (
         f"model ${money['model_usd']} (reserve ${money['verification_reserve_usd']}), "
@@ -497,6 +527,8 @@ def render(data: dict[str, Any]) -> str:
     prepare = _prepare(directory, data["repo"])
     lines += _section("PROOF", _proof(data["proof"], steps, prepare))
     lines += _section("REQUIREMENTS", _vetting(data["vetting"], directory))
+    if data["vetting"]["statements"]:
+        lines += _section("STATEMENTS", _statements(data["vetting"]))
     lines += _section("TASKS", [x for task in data["tasks"] for x in [*_task(task), ""]][:-1])
     if data["carry"]["state"] != "absent":
         lines += _section("CARRY", _carry(data["carry"]))
