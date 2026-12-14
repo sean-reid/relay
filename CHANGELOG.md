@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.11.0](https://github.com/sean-reid/relay/compare/v0.10.0...v0.11.0) (2026-12-14)
+
+
+### Features
+
+* answer a question with its default when the owner hasn't replied ([#428](https://github.com/sean-reid/relay/issues/428)) ([4334cdf](https://github.com/sean-reid/relay/commit/4334cdfce64e8a8660125031a39bb85dfd15d63f))
+* answer a worker's question from the notification ([#422](https://github.com/sean-reid/relay/issues/422)) ([6bba13c](https://github.com/sean-reid/relay/commit/6bba13c5abf8ea6410f6966de0d7a2b142e3f311))
+* carry a handoff's source and the issues it closes into its pull request ([#420](https://github.com/sean-reid/relay/issues/420)) ([d9ac030](https://github.com/sean-reid/relay/commit/d9ac03046dea54f49852a091ec09d7e84416d1e0))
+* carry from a run kept in the cloud ([#410](https://github.com/sean-reid/relay/issues/410)) ([845a83a](https://github.com/sean-reid/relay/commit/845a83a764268ac175eaaa95a65037999877109c))
+* carry passing tasks from an earlier run into a new one ([#403](https://github.com/sean-reid/relay/issues/403)) ([3942e4f](https://github.com/sean-reid/relay/commit/3942e4f7092cf417ee9d045c04e234d6c7e388a1))
+* **cli:** open a failed attempt locally and rerun its check ([#419](https://github.com/sean-reid/relay/issues/419)) ([81848b6](https://github.com/sean-reid/relay/commit/81848b6cfdec377611cc442f57e2bf1c07053bcf))
+* **cli:** protect lock files by default and warn about what won't install ([#413](https://github.com/sean-reid/relay/issues/413)) ([28550de](https://github.com/sean-reid/relay/commit/28550de372798c816e63eb2efcf67eace2801225))
+* **cli:** show what a run carries in review, and map renamed tasks ([#407](https://github.com/sean-reid/relay/issues/407)) ([5580b7c](https://github.com/sean-reid/relay/commit/5580b7cecd35bb5c43767f48583142b771d16f78))
+* **dashboard:** show carried, reopened and split tasks on the run page ([#423](https://github.com/sean-reid/relay/issues/423)) ([b5d4a63](https://github.com/sean-reid/relay/commit/b5d4a635493cc7dc78d801ef0967e1fdf275b5a7))
+* evaluate a Lean statement on instances before submit ([#414](https://github.com/sean-reid/relay/issues/414)) ([a4d0280](https://github.com/sean-reid/relay/commit/a4d0280e0d9f6ea1bc2431fd1a0e6db44a31e35b))
+* give a running task a hint from the CLI, the API or the dashboard ([#431](https://github.com/sean-reid/relay/issues/431)) ([7c7e17d](https://github.com/sean-reid/relay/commit/7c7e17d471cd5b711c05f0ea4be81a43a7d830f8))
+* hand off a refactor with its current behavior as the bar ([#402](https://github.com/sean-reid/relay/issues/402)) ([44b6bb3](https://github.com/sean-reid/relay/commit/44b6bb3b98af836c578c0a0d11665193521ac108))
+* keep per-repository notes, with agentctl notes to manage them ([#421](https://github.com/sean-reid/relay/issues/421)) ([fcb215d](https://github.com/sean-reid/relay/commit/fcb215d82abbc1d5f6eb3b346458e6f88da22ae2))
+* read a repository's notes into handoffs and propose new ones ([#432](https://github.com/sean-reid/relay/issues/432)) ([b8df6b3](https://github.com/sean-reid/relay/commit/b8df6b324bec807b90f840d2cc1b39a55cad157d))
+* reopen a carried task when its dependencies changed ([#415](https://github.com/sean-reid/relay/issues/415)) ([a2e2267](https://github.com/sean-reid/relay/commit/a2e2267125a58b36da8e11e7a8057e8afb5eca9f))
+* show each task's chance of passing before submit and on the dashboard ([#417](https://github.com/sean-reid/relay/issues/417)) ([5d889a9](https://github.com/sean-reid/relay/commit/5d889a9628330ef2831bbfaa60fe4d91e3ca001a))
+* split a code task that is too big into planned sub-tasks ([#411](https://github.com/sean-reid/relay/issues/411)) ([e8291a0](https://github.com/sean-reid/relay/commit/e8291a0269333b05d7e65402196f9d5c2f1a7c33))
+* split a proof task into lemmas and a join ([#430](https://github.com/sean-reid/relay/issues/430)) ([8983341](https://github.com/sean-reid/relay/commit/89833412f59601d7ef13ec8e08fbba789884c25f))
+* trace each requirement to the checks that enforce it ([#399](https://github.com/sean-reid/relay/issues/399)) ([f6a8f8e](https://github.com/sean-reid/relay/commit/f6a8f8e0eb45a8d2e81353495ef1f4a00934151f))
+* try proofs of each statement and its negation in vet ([#429](https://github.com/sean-reid/relay/issues/429)) ([532f182](https://github.com/sean-reid/relay/commit/532f182c2d2d5ff4613827dedd3e5b027dfbd579))
+* **worker:** say when a task is too big and plan its split ([#418](https://github.com/sean-reid/relay/issues/418)) ([6b8c86a](https://github.com/sean-reid/relay/commit/6b8c86ac2109e68b0e3f54651a5d9a97e05dd07e))
+
+
+### Bug Fixes
+
+* report a Lean target read or export killed by the memory limit ([#408](https://github.com/sean-reid/relay/issues/408)) ([a0de43c](https://github.com/sean-reid/relay/commit/a0de43c290c477fa7d77f3c0cf878e3b8abfb812))
+* tell a Lean build killed by the memory limit from a compile failure without Docker's flag ([#404](https://github.com/sean-reid/relay/issues/404)) ([344473c](https://github.com/sean-reid/relay/commit/344473cfdfd99eb772a9280901c8c947b888c084))
+
 ## [0.10.0](https://github.com/sean-reid/relay/compare/v0.9.0...v0.10.0) (2026-12-13)
 
 
