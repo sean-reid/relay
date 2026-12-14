@@ -56,7 +56,7 @@ def test_the_screen_lists_every_change_and_a_no_changes_nothing(installed: Insta
         "The worker isn't started, and your keys, GitHub App and answers stay as they are."
         in screen
     )
-    assert "This adds no monthly cost." in screen
+    assert "While idle: nothing else in this plan bills by the hour or the month." in screen
     positions = [
         screen.index(f"  {label:<20}")
         for label in (

@@ -1,5 +1,6 @@
 """An install made by `up` from the files before infra/relay, whose addresses have yet to move."""
 
+import contextlib
 import dataclasses
 import json
 from typing import Any
@@ -27,6 +28,7 @@ STATE_KEY = "platform/terraform.tfstate"
 NOTICE = "Updating the addresses in the state. Nothing in AWS changes."
 UP_SCREEN = "Addresses: "
 UPDATE_SCREEN = "  Addresses           "
+ANSWER_LINK_KEY = "/relay/secrets/answer-link-key"
 WRITTEN = {STATE_KEY, f"{STATE_KEY}.tflock"}
 
 
@@ -152,15 +154,14 @@ def install_before_the_module(
 
 def restore(installed: Installed) -> None:
     """The state as the earlier layout left it, with no lock, so a run moves it again, and without
-    the parameters a run since then has added."""
+    the answer link key an update since then has made."""
     s3 = installed.moto.client("s3")
     s3.put_object(Bucket=STATE_BUCKET, Key=STATE_KEY, Body=installed.state.encode())
     s3.delete_object(Bucket=STATE_BUCKET, Key=f"{STATE_KEY}.tflock")
     assert modules(installed.moto) == {None}
     ssm = installed.moto.client("ssm")
-    for name in inventory(installed.moto)["parameters"]:
-        if name not in installed.ids["parameters"]:
-            ssm.delete_parameter(Name=name)
+    with contextlib.suppress(ssm.exceptions.ParameterNotFound):
+        ssm.delete_parameter(Name=ANSWER_LINK_KEY)
 
 
 def only_state_written(installed: Installed) -> None:
