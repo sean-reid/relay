@@ -13,6 +13,7 @@ import {
   canSend,
   countLine,
   damagedLine,
+  defaultLine,
   dropsTask,
   kindLabel,
   movedLine,
@@ -278,5 +279,12 @@ describe("the announcements", () => {
       "Answer recorded. The run continues when the controller next works it.",
     );
     expect(sentLine(true)).toContain("will be failed");
+  });
+});
+
+describe("the default line", () => {
+  it("names the choice and the time it is taken", () => {
+    const line = defaultLine("Use B", "2026-11-27T18:30:00Z", Date.parse("2026-11-27T10:00:00Z"));
+    expect(line).toMatch(/^If unanswered, "Use B" is taken at \d{2}:\d{2}\.$/);
   });
 });

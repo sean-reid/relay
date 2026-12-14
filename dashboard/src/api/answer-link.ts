@@ -6,6 +6,7 @@ export interface LinkQuestion {
   kind: string;
   text: string;
   choices: string[];
+  default?: { choice: string; at: string };
 }
 
 export interface LinkPage {
@@ -58,6 +59,9 @@ export function linkPage(value: unknown): LinkPage {
   strings(found, ["task_id", "kind", "text"], "an answer link");
   for (const choice of list(found["choices"], "an answer link")) {
     if (typeof choice !== "string") throw new MalformedError("an answer link");
+  }
+  if (found["default"] !== undefined) {
+    strings(obj(found["default"], "an answer link"), ["choice", "at"], "an answer link");
   }
   return { question: found as unknown as LinkQuestion };
 }

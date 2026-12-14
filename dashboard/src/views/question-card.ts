@@ -7,6 +7,7 @@ import { swallowRepeat } from "../publish/state.ts";
 import {
   canSend,
   countLine,
+  defaultLine,
   dropsTask,
   dropWarning,
   kindLabel,
@@ -59,6 +60,10 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
     clampedText(`${id}-${suffix}`, `${key}:${suffix}`, title, text);
   const prose = proseFor("q", listed === null ? question.text : listed.lead);
   const trailing = listed !== null && listed.after !== "" ? proseFor("after", listed.after) : null;
+  const takes =
+    question.default_choice !== undefined && question.default_at !== undefined
+      ? h("p", { class: "m", "data-key": `default:${key}` }, "")
+      : null;
   const area = h("div", { class: "answer", "data-key": `area:${key}` });
   const field = h("textarea", {
     id: `${id}-text`,
@@ -189,6 +194,7 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
     ),
     meta,
     ...(listed !== null && listed.lead === "" ? [] : [prose.el]),
+    ...(takes === null ? [] : [takes]),
     area,
   );
 
@@ -205,6 +211,10 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
       trailing?.measure();
       const when = relativeTime(next.question.asked_at, at);
       if (asked.textContent !== when) asked.textContent = when;
+      const q = next.question;
+      if (takes !== null && q.default_choice !== undefined && q.default_at !== undefined) {
+        takes.textContent = defaultLine(q.default_choice, q.default_at, at);
+      }
     },
     setState(next) {
       const before = state;

@@ -310,6 +310,9 @@ export interface Question {
   answered_by: { kind: string; id: string } | null;
   answered_at: string | null;
   version: number;
+  /** Set only on a question that takes a default answer if the owner does not reply. */
+  default_choice?: string;
+  default_at?: string;
 }
 
 export interface DamagedQuestion {

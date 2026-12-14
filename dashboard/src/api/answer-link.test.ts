@@ -78,6 +78,14 @@ describe("AnswerLinkApi", () => {
     expect(calls).toEqual([]);
   });
 
+  it("reads the default a question takes and refuses one in another shape", async () => {
+    const taken = { choice: "Use B", at: "2026-11-27T18:00:00Z" };
+    const { api } = spying({ question: { ...page.question, default: taken } });
+    expect((await api.show("t")).question.default).toEqual(taken);
+    const bad = spying({ question: { ...page.question, default: { choice: 2 } } });
+    await expect(bad.api.show("t")).rejects.toMatchObject({ kind: "malformed" });
+  });
+
   it("reports a body in another shape as malformed", async () => {
     const { api } = spying({ question: { text: 1 } });
     await expect(api.show("t")).rejects.toMatchObject({ kind: "malformed" });
