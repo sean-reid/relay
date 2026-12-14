@@ -1,6 +1,6 @@
 """Run every check of a prepared handoff on its pinned commit and say how each one fails."""
 
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,6 +32,8 @@ from relay_domain.lean_imports import LIBRARY_ROOTS, HeaderError, header_imports
 from relay_domain.lean_scan import has_live_sorry
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
+
+EnvironmentProblem = Callable[[str], None]
 
 
 def _read(tree: Path, relative: str) -> str | None:
@@ -180,7 +182,12 @@ def _with_fakes(
 
 
 def _prove_task(
-    task: Task, handoff: Handoff, workspace: Workspace, runner: CheckRunner, logs: Path
+    task: Task,
+    handoff: Handoff,
+    workspace: Workspace,
+    runner: CheckRunner,
+    logs: Path,
+    environment_problem: EnvironmentProblem,
 ) -> list[CheckLine]:
     definitions = [handoff.acceptance.check(check_id) for check_id in task.acceptance_checks]
     commands = [item for item in definitions if item.adapter is CheckAdapter.COMMAND]
@@ -224,6 +231,10 @@ def _prove_task(
                 outputs[item.id],
                 by_id[item.id].outcome,
             )
+            if verdict.environment:
+                environment_problem(
+                    f"Check {item.id} could not run in {item.environment}: {verdict.reason}"
+                )
             line = _line(task, item, verdict, 0.0 if seen is None else seen[1])
             lines.append(
                 replace(
@@ -283,16 +294,18 @@ def prove(
     runner: CheckRunner = LOCAL,
     dependencies: Prepare | None = None,
     fakes: bool = False,
+    environment_problem: EnvironmentProblem = lambda _: None,
 ) -> Report:
     """Run each check of each task on the pinned commit. Everything is built under `scratch`.
 
     With `dependencies`, the lock the pinned commit holds is installed first, as a worker does
     before a run; a lock that cannot be used raises DependencyError. With `fakes`, each check that
-    fails now is rerun against trivial wrong implementations of its task's writable files."""
+    fails now is rerun against trivial wrong implementations of its task's writable files.
+    `environment_problem` hears one line for each check that did not run because of the sandbox."""
     workspace = Workspace(scratch / "work", datetime.now(UTC))
     workspace.import_bundle(handoff.bundle, handoff.commit)
     if dependencies is None:
-        return _prove(handoff, scratch, runner, workspace, fakes)
+        return _prove(handoff, scratch, runner, workspace, fakes, environment_problem)
     names = command_environments(handoff)
     with dependencies(CommitSource(workspace, handoff.commit), names) as installed:
         bound = getattr(runner, "bound", None)
@@ -302,11 +315,17 @@ def prove(
             bound(installed) if installed and bound else runner,
             workspace,
             fakes,
+            environment_problem,
         )
 
 
 def _prove(
-    handoff: Handoff, scratch: Path, runner: CheckRunner, workspace: Workspace, fakes: bool
+    handoff: Handoff,
+    scratch: Path,
+    runner: CheckRunner,
+    workspace: Workspace,
+    fakes: bool,
+    environment_problem: EnvironmentProblem,
 ) -> Report:
     logs = scratch / "logs"
     report = Report(
@@ -318,7 +337,7 @@ def _prove(
     )
     tracked = frozenset(workspace.paths(handoff.commit))
     for task in handoff.manifest.tasks:
-        proved = _prove_task(task, handoff, workspace, runner, logs)
+        proved = _prove_task(task, handoff, workspace, runner, logs, environment_problem)
         note = None
         if fakes:
             proved, note = _with_fakes(task, handoff, workspace, runner, logs, proved, tracked)

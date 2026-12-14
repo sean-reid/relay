@@ -46,6 +46,7 @@ from relay_store.evidence import EVIDENCE_DIRECTORY, EvidenceStore, FileEvidence
 from relay_store.inputs import Inputs
 from relay_store.loop_lock import LoopLock
 from relay_store.loop_lock_hold import LoopLockHold, holding
+from relay_store.notes import NoteRecords
 from relay_store.records import Records
 from relay_store.scratch import Scratch
 from relay_worker.evidence_sync import upload_missing
@@ -273,6 +274,7 @@ def work_run(
     loop_lock: LoopLock | None = None,
     script: Script | None = None,
     bundles: Bundles | None = None,
+    notes: NoteRecords | None = None,
 ) -> RunRecord:
     """Work the run to a stop with every attempt and every check in a container.
 
@@ -369,6 +371,7 @@ def work_run(
                 control=control,
                 pace=lambda _: bool(closed),
                 bundles=bundles,
+                notes=notes,
             )
         if closed:
             warn(

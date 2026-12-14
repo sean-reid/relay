@@ -275,6 +275,7 @@ def main(argv: list[str] | None = None) -> int:
                 control=backend.control,
                 loop_lock=backend.loop_lock,
                 bundles=backend.bundles,
+                notes=backend.notes,
                 script=script,
             )
         lines = attempt_lines(backend.records, backend.evidence, record.run_id)

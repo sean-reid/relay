@@ -1,7 +1,10 @@
+from datetime import UTC, datetime
+
 import pytest
 
 from relay_domain.acceptance import AcceptanceManifest, CheckDefinition, Requirement
 from relay_domain.bundle import BundleFile
+from relay_domain.events import Actor, ActorKind
 from relay_domain.fingerprint import (
     CHECK_FIELDS,
     NOT_DECIDING,
@@ -10,7 +13,9 @@ from relay_domain.fingerprint import (
     check_fingerprint,
     task_fingerprints,
 )
+from relay_domain.handoff_notes import AttachedNotes, protect
 from relay_domain.manifest import RunManifest, Task
+from relay_domain.notes import Note, NoteKind, NoteOrigin, NoteStatus, OriginKind
 
 CHECK = CheckDefinition.model_validate(
     {
@@ -200,3 +205,40 @@ def test_a_refactor_flag_does_not_change_the_digest() -> None:
     plain = task_fingerprints(_with_task(), acceptance, FILES)
     flagged = task_fingerprints(_with_task(refactor=True), acceptance, FILES)
     assert plain == flagged
+
+
+def _attached(*notes: tuple[str, NoteKind]) -> AttachedNotes:
+    now = datetime(2026, 12, 13, 9, 0, tzinfo=UTC)
+    return AttachedNotes(
+        repository="owner/repo",
+        notes=tuple(
+            Note(
+                id=f"n-{index:08x}",
+                text=text,
+                kind=kind,
+                status=NoteStatus.ACTIVE,
+                origin=NoteOrigin(kind=OriginKind.OWNER),
+                created_at=now,
+                updated_at=now,
+                accepted_by=Actor(kind=ActorKind.OWNER, id="owner"),
+            )
+            for index, (text, kind) in enumerate(notes)
+        ),
+    )
+
+
+def test_a_narrow_note_changes_the_fingerprint_and_an_inform_note_does_not() -> None:
+    acceptance = AcceptanceManifest(schema_version="1.0", checks=(CHECK,))
+    plain = task_fingerprints(_manifest(), acceptance, FILES)
+    informed = protect(acceptance, _attached(("tests need docker", NoteKind.INFORM)))
+    narrowed = protect(acceptance, _attached(("src/billing/**", NoteKind.NARROW)))
+    again = protect(acceptance, _attached(("src/billing/**", NoteKind.NARROW)))
+    assert task_fingerprints(_manifest(), informed, FILES) == plain
+    assert task_fingerprints(_manifest(), narrowed, FILES) != plain
+    assert task_fingerprints(_manifest(), narrowed, FILES) == task_fingerprints(
+        _manifest(), again, FILES
+    )
+    assert narrowed.checks[0].protected_paths == ("tests/**", "docs/**", "src/billing/**")
+    assert protect(narrowed, _attached(("tests/**", NoteKind.NARROW))).checks[
+        0
+    ].protected_paths == ("tests/**", "docs/**", "src/billing/**")

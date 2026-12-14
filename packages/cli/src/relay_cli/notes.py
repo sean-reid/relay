@@ -49,14 +49,15 @@ def _show(held: RepoNotes, as_json: bool) -> None:
         typer.echo(json.dumps(held.model_dump(mode="json"), indent=2, sort_keys=True))
         return
     live = rules.active(held)
+    shown = [note for note in held.notes if note.status is not NoteStatus.DROPPED]
     typer.echo(
-        f"{held.repository}: {len(held.notes)} notes, {len(live)} active "
+        f"{held.repository}: {len(shown)} notes, {len(live)} active "
         f"(limit {rules.MAX_ACTIVE}), {len(rules.brief_text(live))} of "
         f"{rules.MAX_BRIEF_CHARS} brief characters"
     )
-    for note in held.notes:
+    for note in shown:
         typer.echo(_line(note))
-    proposed = len(held.notes) - len(live)
+    proposed = rules.waiting(held)
     if proposed:
         typer.echo(f"{proposed} proposed; none reaches a brief until accepted")
 
@@ -71,7 +72,7 @@ def _usage(action: str) -> typer.Exit:
     return typer.Exit(2)
 
 
-def _parsed(data: object) -> RepoNotes:
+def parsed(data: object) -> RepoNotes:
     if not isinstance(data, dict):
         raise RemoteError(200, "bad_reply", "the API answered with something other than a record")
     try:
@@ -88,14 +89,14 @@ def _remote(
     path = f"/repos/{repository}/notes"
     kind = NoteKind.NARROW if narrow else NoteKind.INFORM
     if action == "list":
-        return _parsed(client.json("GET", path, tries=1, timeout=READ_SECONDS))
+        return parsed(client.json("GET", path, tries=1, timeout=READ_SECONDS))
     if action == "add":
-        return _parsed(client.json("POST", path, body={"text": text, "kind": kind.value}))
+        return parsed(client.json("POST", path, body={"text": text, "kind": kind.value}))
     if action == "edit":
-        return _parsed(client.json("PUT", f"{path}/{note_id}", body={"text": text}))
+        return parsed(client.json("PUT", f"{path}/{note_id}", body={"text": text}))
     if action == "accept":
-        return _parsed(client.json("POST", f"{path}/{note_id}/accept"))
-    return _parsed(client.json("DELETE", f"{path}/{note_id}"))
+        return parsed(client.json("POST", f"{path}/{note_id}/accept"))
+    return parsed(client.json("DELETE", f"{path}/{note_id}"))
 
 
 def _local(

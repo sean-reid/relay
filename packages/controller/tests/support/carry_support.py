@@ -26,6 +26,7 @@ from relay_domain.runs import RunRecord
 from relay_domain.states import TaskState
 from relay_store.backend import Backend, file_backend
 from relay_store.bundles import Bundles, S3Bundles, bundle_name
+from relay_store.notes import NoteRecords
 from repo_fixture import Repo
 
 OWNER = Actor(kind=ActorKind.OWNER, id="owner")
@@ -60,6 +61,7 @@ def work(
     make: Any,
     bundles: Bundles | None = None,
     dependencies: Prepare | None = None,
+    notes: NoteRecords | None = None,
 ) -> RunRecord:
     return carry(
         backend.records,
@@ -71,6 +73,7 @@ def work(
         evidence=backend.evidence,
         bundles=bundles or backend.bundles,
         dependencies=dependencies,
+        notes=notes,
     )
 
 

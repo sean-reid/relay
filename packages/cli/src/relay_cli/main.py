@@ -16,6 +16,7 @@ from relay_cli.config import ENV_FILE_FLAG_META_KEY, ENV_FILE_META_KEY
 from relay_cli.control import cancel, pause, resume, status_notes, store_pause
 from relay_cli.estimate import asker, next_step
 from relay_cli.estimate import estimate as estimate_handoff
+from relay_cli.handoff_notes import NotesFrom
 from relay_cli.hints import hint
 from relay_cli.init import initialize
 from relay_cli.login_commands import AuthDirOption, login, logout, whoami
@@ -267,11 +268,18 @@ def prepare(
         ),
     ] = None,
     from_run: FromRunOption = None,
+    without_notes: Annotated[
+        bool,
+        typer.Option(
+            "--without-notes",
+            help="Go on when the repository's notes cannot be read, and record that none apply.",
+        ),
+    ] = False,
     store: StoreOption = None,
     api_url: ApiUrlOption = None,
     auth_dir: AuthDirOption = None,
 ) -> None:
-    """Validate and package a handoff. Nothing leaves this machine and nothing runs.
+    """Validate and package a handoff. Nothing is submitted and nothing runs.
 
     --repo must be the top of a checkout whose origin is the repository run.yaml names; a
     different checkout is refused before anything is written.
@@ -283,6 +291,10 @@ def prepare(
     the API, that is checked when the run starts), and whose dependencies are carried too. Those are accepted without running and the rest run;
     review lists both with the reason each task that runs does. run.yaml's carry map (new task:
     earlier task) pairs a renamed task with its earlier one.
+
+    The repository's active notes are read from the same place and written to
+    attachments/notes.json: inform notes go into every worker's brief, and a narrow note is one
+    more protected path on every check.
     """
     path, repo = absolute(path), absolute(repo)
     if not (path / "run.yaml").is_file():
@@ -291,8 +303,14 @@ def prepare(
     try:
         owners = tuple(owner_email or os.environ.get("RELAY_OWNER_EMAIL", "").split(","))
         carry_from = None
-        if from_run is not None:
+        blocked = None
+        try:
             client = client_for(context, store, api_url, auth_dir)
+        except typer.Exit:
+            if from_run is not None:
+                raise
+            client, blocked = None, "the API settings are incomplete"
+        if from_run is not None:
             if client is None and selects_cloud(store):
                 typer.echo(
                     "prepare --from-run reads the cloud through the API; set an API URL or pass "
@@ -305,9 +323,29 @@ def prepare(
                 if client is not None
                 else CarryFrom(from_run, _open(absolute(store) if store else None))
             )
+        notes_from = (
+            NotesFrom(client=client)
+            if client is not None
+            else NotesFrom(
+                root=absolute(store) if store else default_root(),
+                blocked=blocked
+                or (
+                    "the notes are in the cloud store, which prepare reads through the API"
+                    if selects_cloud(store)
+                    else None
+                ),
+            )
+        )
         with refused():
             result = prepare_bundle(
-                path, repo, tuple(include or ()), tuple(exclude or ()), owners, carry_from
+                path,
+                repo,
+                tuple(include or ()),
+                tuple(exclude or ()),
+                owners,
+                carry_from,
+                notes_from,
+                without_notes,
             )
     except (GitError, OSError) as error:
         typer.echo(str(error), err=True)

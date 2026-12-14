@@ -55,6 +55,7 @@ class Verdict:
     reason: str
     caution: str | None = None
     note: str | None = None
+    environment: bool = False
 
 
 def clipped(reason: str) -> str:
@@ -78,14 +79,16 @@ def _verdict(
     caution: str | None = None,
     note: str | None = None,
     reproduced: bool | None = None,
+    environment: bool = False,
 ) -> Verdict:
     """`reason` for an ordinary check; for a held-out one only the status, the match count and
-    whether the reported failure was matched."""
+    whether the reported failure was matched. `environment` says the sandbox, not the check, is
+    why the run did not show a failure."""
     if definition.held_out is not None:
         reason = _held_out_reason(status, found)
         if reproduced is not None:
             reason += f", matches the reported failure: {'yes' if reproduced else 'no'}"
-    return Verdict(kind, status, clipped(reason), caution, note)
+    return Verdict(kind, status, clipped(reason), caution, note, environment)
 
 
 def _reproduces(pattern: str, output: bytes) -> bool | None:
@@ -130,7 +133,7 @@ def classify(
     with `detail` saying why; `recorded` is the outcome of the run's own record; `output` is
     what the check wrote, read here and never returned."""
     if executed is None:
-        return _verdict(Kind.WRONG_REASON, definition, None, detail)
+        return _verdict(Kind.WRONG_REASON, definition, None, detail, environment=True)
     status = executed.status
     if executed.outcome is CheckOutcome.PASSED:
         if recorded is CheckOutcome.FAILED:
@@ -143,13 +146,25 @@ def classify(
             )
         return _verdict(Kind.PASSES, definition, status, "passed on the pinned commit")
     if executed.fault is not None or executed.outcome is not CheckOutcome.FAILED:
-        return _verdict(Kind.WRONG_REASON, definition, status, executed.detail)
+        return _verdict(Kind.WRONG_REASON, definition, status, executed.detail, environment=True)
     if recorded is CheckOutcome.ENVIRONMENT_ERROR:
-        return _verdict(Kind.WRONG_REASON, definition, status, "the run could not be completed")
+        return _verdict(
+            Kind.WRONG_REASON,
+            definition,
+            status,
+            "the run could not be completed",
+            environment=True,
+        )
     if executed.detail.startswith(MEMORY_KILLED):
-        return _verdict(Kind.WRONG_REASON, definition, status, executed.detail)
+        return _verdict(Kind.WRONG_REASON, definition, status, executed.detail, environment=True)
     if (problem := _wrong_status(status)) is not None:
-        return _verdict(Kind.WRONG_REASON, definition, status, problem)
+        return _verdict(
+            Kind.WRONG_REASON,
+            definition,
+            status,
+            problem,
+            environment=status in CANNOT_RUN or status in SIGNALS,
+        )
     cargo = is_cargo(definition)
     js = is_js_test_run(definition)
     pytest = is_pytest(definition.argv) or (
@@ -157,8 +172,10 @@ def classify(
     )
     found = None
     wrong = None
+    broken = False
     if definition.environment == NODE and NPM_NO_PACKAGE.search(output):
         wrong = "npm could not find a package to run"
+        broken = True
     elif NO_TEST_RAN.search(output) and not (cargo and TESTS_RAN.search(output)):
         wrong = "the output shows no test ran"
     elif pytest:
@@ -177,7 +194,7 @@ def classify(
     if wrong is None and js and not JS_TEST_FAILED.search(output):
         wrong = "the runner did not get as far as running a test"
     if wrong is not None:
-        return _verdict(Kind.WRONG_REASON, definition, status, wrong, found)
+        return _verdict(Kind.WRONG_REASON, definition, status, wrong, found, environment=broken)
     reproduced = None
     if definition.expected_failure is not None:
         reproduced = _reproduces(definition.expected_failure, output)

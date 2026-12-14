@@ -300,6 +300,27 @@ def _carry(found: dict[str, Any]) -> list[str]:
     ]
 
 
+def _notes(found: dict[str, Any]) -> list[str]:
+    """The notes the run will use, and the proposed ones the owner has not yet decided on."""
+    lines = []
+    if found["skipped"]:
+        return _wrap(
+            f"No notes apply to this run: the handoff was prepared with --without-notes, so "
+            f"the notes of {found['repository']} were not read.",
+            INDENT,
+        )
+    for item in found["active"]:
+        lines += _wrap(f"{item['id']}  {item['kind']}: {item['text']}", INDENT, INDENT * 2)
+    if found["proposed"]:
+        count = found["proposed"]
+        lines += _wrap(
+            f"{count} proposed note{'' if count == 1 else 's'} not used; "
+            f"{found['accept']} lists them, and accept ID adds one",
+            INDENT,
+        )
+    return lines
+
+
 def _likely(task: dict[str, Any], found: dict[str, Any]) -> str:
     if task["low_usd"] is None:
         cost = f"no history ({task['history']} of {found['min_history']} past tasks of this tier and kind in the last {found['runs_read']} runs)"
@@ -590,6 +611,8 @@ def render(data: dict[str, Any]) -> str:
     lines += _section("TASKS", [x for task in data["tasks"] for x in [*_task(task), ""]][:-1])
     if data["carry"]["state"] != "absent":
         lines += _section("CARRY", _carry(data["carry"]))
+    if data["notes"]["present"]:
+        lines += _section("NOTES", _notes(data["notes"]))
     lines += _section("MONEY", _money(data["money"], data["carry"]))
     lines += _section(
         "PUBLICATION",

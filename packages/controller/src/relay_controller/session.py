@@ -23,14 +23,16 @@ from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.verify import Verdict
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
-from relay_domain.acceptance import AcceptanceManifest, CheckDefinition
+from relay_domain.acceptance import AcceptanceManifest, CheckDefinition, CheckOutcome
 from relay_domain.deadline_stop import past_deadline
 from relay_domain.escalation import FINISHED, EscalatedTask, pool_standing
 from relay_domain.events import Actor
 from relay_domain.fingerprint import check_fingerprints
+from relay_domain.handoff_notes import brief_with_notes, protect
 from relay_domain.loading import load_json
 from relay_domain.manifest import Escalation, Task
 from relay_domain.money import to_nanos
+from relay_domain.notes import OriginKind
 from relay_domain.opening import unlogged
 from relay_domain.routes import can_escalate
 from relay_domain.runs import RunRecord
@@ -48,7 +50,9 @@ from relay_domain.tasks import (
 from relay_store.bundles import Bundles, FileBundles
 from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore, FileEvidence
+from relay_store.handoff_notes import proposal_id, propose_note, read_attached
 from relay_store.inputs import Inputs
+from relay_store.notes import NoteRecords
 from relay_store.plans import added_of, every_task, plans_of
 from relay_store.records import Records
 from relay_store.scratch import Scratch
@@ -108,7 +112,9 @@ class Session:
         wishes: Wishes | None = None,
         dependencies: Prepare | None = None,
         bundles: Bundles | None = None,
+        notes: NoteRecords | None = None,
     ) -> None:
+        self.notes = notes
         self.dependencies = dependencies
         self.bundles = bundles or FileBundles(scratch)
         self.installed: dict[str, Installed] = {}
@@ -134,13 +140,18 @@ class Session:
         self.clock = clock
         self.manifest = inputs.manifest(self.revision)
         checks = inputs.input_file(self.revision, self.manifest.acceptance.checks_manifest)
-        self.acceptance = AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8")))
+        attached = read_attached(inputs, self.revision)
+        self.acceptance = protect(
+            AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8"))), attached
+        )
         index = inputs.index(self.revision)
         self.fingerprints = check_fingerprints(self.acceptance, index.files)
         self.held_out: HeldOutFiles = collect(
             self.acceptance, index, lambda path: inputs.input_file(self.revision, path)
         )
-        self.brief = inputs.input_file(self.revision, self.manifest.brief).read_text("utf-8")
+        self.brief = brief_with_notes(
+            inputs.input_file(self.revision, self.manifest.brief).read_text("utf-8"), attached
+        )
         self.directory = scratch.run_directory(self.run_id)
         self.workspace = Workspace(scratch.workspace(self.run_id), record.submitted_at, identity)
         self.worker = make_worker(self.workspace)
@@ -241,6 +252,34 @@ class Session:
         else:
             self._learn(moved)
         return moved
+
+    def _propose_note(self, record: TaskRecord, cause: str) -> None:
+        """Propose `cause`, which only the controller words, as a note for later handoffs."""
+        propose_note(
+            self.notes,
+            self.manifest.source.repository,
+            f"Task {record.task_id} {cause}",
+            OriginKind.RUN,
+            self.run_id,
+            self._say,
+            proposal_id(self.run_id, record.task_id),
+        )
+
+    def _rejected_by(self, record: TaskRecord) -> str:
+        """What the checks of the task's last attempt said, in the ids of the checks alone."""
+        attempts = self.records.attempts(self.run_id, record.task_id)
+        failed = sorted(
+            {
+                item.check_id
+                for item in (attempts[-1].checks if attempts else ())
+                if item.outcome is CheckOutcome.FAILED
+            }
+        )
+        return (
+            f"ran out of attempts; checks that failed: {', '.join(failed)}"
+            if failed
+            else ("ran out of attempts")
+        )
 
     def _learn(self, attempt: AttemptRecord) -> None:
         """Take an attempt's settled cost from the evidence store once it has left the worker."""
@@ -494,7 +533,7 @@ class Session:
         reason = (
             f"attempt {used} of {used} allowed was turned down{self._ran(record)}{why}: {detail}"
         )
-        self._give_up(record, reason, semantic_attempts=used)
+        self._give_up(record, reason, cause=self._rejected_by(record), semantic_attempts=used)
 
     def _out_of_budget(self, record: TaskRecord, attempt: AttemptRecord, detail: str) -> None:
         """Escalate the task when its own budget is spent and a dearer tier can be paid for, else
@@ -527,12 +566,21 @@ class Session:
         self._give_up(record, reason, own, semantic_attempts=record.semantic_attempts + 1)
 
     def _give_up(
-        self, record: TaskRecord, reason: str, splittable: bool = True, **changes: Any
+        self,
+        record: TaskRecord,
+        reason: str,
+        splittable: bool = True,
+        *,
+        cause: str | None = None,
+        **changes: Any,
     ) -> None:
         """Fail the task, unless it may be split into smaller ones first. A budget that is not the
-        task's own is not made larger by splitting the task."""
+        task's own is not made larger by splitting the task. A `cause` is proposed as a note once
+        the task has failed."""
         if not (splittable and self._split(record, reason, **changes)):
             self._move(record, TaskState.FAILED, reason, blocker=reason, **changes)
+            if cause is not None:
+                self._propose_note(record, cause)
 
     def _split(self, record: TaskRecord, reason: str, **changes: Any) -> bool:
         """Split the task into planned sub-tasks and say so; False when it cannot be."""
