@@ -8,7 +8,7 @@ from typing import Any, cast
 
 import httpx2
 import pytest
-from carry_support import WITHOUT_GUIDE, Clock, again, first, record_of, work
+from carry_support import WITHOUT_GUIDE, Clock, again, first, installing, record_of, work
 from carry_support import backend as backend
 from idp_fixture import FakeIdp
 from local_api import local_app
@@ -24,6 +24,7 @@ from relay_store.backend import Backend
 from relay_store.calls import counting
 from relay_store.errors import StoreUnavailableError
 from relay_store.local import FILES_DIR, LocalStore
+from relay_store.report import build, status
 from relay_store.s3 import S3Inputs
 from relay_store.s3_uploads import cache_path, inputs_prefix
 from repo_fixture import Repo
@@ -242,3 +243,32 @@ def test_a_run_without_carry_costs_one_index_read_and_the_next_costs_none(
         assert carry_view(stores, data) == (None, False)
     assert cold.count["s3"] <= 1
     assert warm.count["s3"] == 0
+
+
+def test_a_task_reopened_when_the_run_starts_says_why_in_the_detail_and_the_report(
+    backend: Backend, repo: Repo, clock: Clock
+) -> None:
+    earlier = first(backend, repo, clock)
+    run_id = again(backend, repo, earlier)
+
+    work(
+        backend,
+        run_id,
+        clock,
+        metered(backend.evidence, GOOD),
+        dependencies=installing({"shell@project": "b" * 64}),
+    )
+
+    why = "dependencies changed in environment shell@project"
+    assert record_of(backend, run_id).open == ()
+    body = detail(backend, run_id)
+    assert body["carry"]["reopened"] == [
+        {"id": "api", "reason": why},
+        {"id": "cli", "reason": why},
+        {"id": "guide", "reason": "its dependency api stays open"},
+    ]
+    held = {task.task_id: task for task in backend.records.tasks(run_id)}
+    assert held["api"].reopened == why
+    text = status(build(backend.records, backend.inputs, backend.evidence, run_id))
+    assert f"reopened: {why}" in text
+    assert text.count("reopened:") == 3

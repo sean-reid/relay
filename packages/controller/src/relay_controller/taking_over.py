@@ -12,6 +12,8 @@ from relay_domain.states import RunState, TaskState
 from relay_store.carry import in_order, problems
 from relay_store.gitio import GitError
 
+REASON_MAX = 500
+
 
 class TakingOver(Combining, Questioning):
     def _carried(self) -> CarryRecord | None:
@@ -58,7 +60,20 @@ class TakingOver(Combining, Questioning):
                 left_open.add(task.id)
                 why_open[task.id] = why
                 self._say(f"task {task.id} is not carried from run {record.from_run}: {why}")
+                self._record_reopened(task.id, record.from_run, why)
         return self._approved(record, [item.id for item in record.carried], why_open)
+
+    def _record_reopened(self, task_id: str, from_run: str, why: str) -> None:
+        """Keep the reason on the task record, once, so it outlives the log line."""
+        reason = why if len(why) <= REASON_MAX else f"{why[: REASON_MAX - 3]}..."
+        record = self._tasks()[task_id]
+        if record.reopened != reason:
+            self._move(
+                record,
+                TaskState.PENDING,
+                f"not carried from run {from_run}: {reason}",
+                reopened=reason,
+            )
 
     def _admit(self, from_run: str, item: CarriedTask) -> str | None:
         """Merge the carried commit into the run branch and accept the task, or say why not."""

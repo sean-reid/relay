@@ -99,15 +99,17 @@ class TaskRecord(Contract):
     carried: CarriedFrom | None = None
     joined_by: Slug | None = None
     allowed_plan: str | None = None
+    reopened: str | None = Field(default=None, min_length=1, max_length=500)
     blocker: str = ""
     rung: int = Field(default=0, ge=0)
     updated_at: UtcDatetime
 
     @model_serializer(mode="wrap")
     def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A record with no kept bundle, origin or join serializes as before those fields existed."""
+        """A record with no kept bundle, origin, join or reopen reason serializes as before those
+        fields existed."""
         data: dict[str, Any] = handler(self)
-        for name in ("bundle", "carried", "joined_by", "allowed_plan"):
+        for name in ("bundle", "carried", "joined_by", "allowed_plan", "reopened"):
             if data.get(name) is None:
                 data.pop(name, None)
         return data
