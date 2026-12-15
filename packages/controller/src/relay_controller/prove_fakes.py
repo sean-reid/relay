@@ -236,6 +236,26 @@ def _tally(
     return found
 
 
+def tally_overlay(
+    workspace: Workspace,
+    commit: str,
+    checks: Sequence[CheckDefinition],
+    held_out: HeldOutFiles,
+    runner: CheckRunner,
+    logs: Path,
+    name: str,
+    evidence: str,
+    lay: Overlay,
+) -> dict[str, Kind]:
+    """How each of `checks` fared on a tree of `commit` with `lay` applied, in `runner`, sorted
+    by the proof's own classifier. A check that did not conclude is left out."""
+    recording = Recording(runner)
+    records = checked(
+        workspace, checks, commit, name, logs, evidence, recording, held_out, overlay=lay
+    )
+    return _tally(checks, records, logs, recording)
+
+
 def tried(
     workspace: Workspace,
     commit: str,
@@ -255,19 +275,18 @@ def tried(
         return files if isinstance(files, Skipped) else {}
     tally: dict[str, dict[Kind, list[str]]] = {item.id: {} for item in failing}
     for number, fake in enumerate(FAKES):
-        recording = Recording(runner)
-        records = checked(
+        kinds = tally_overlay(
             workspace,
-            failing,
             commit,
-            f"prove-{task.id}-fake{number}",
-            logs,
-            f"{task.id}-fakes/{number}",
-            recording,
+            failing,
             held_out,
-            overlay=overlay(files, fake),
+            runner,
+            logs,
+            f"prove-{task.id}-fake{number}",
+            f"{task.id}-fakes/{number}",
+            overlay(files, fake),
         )
-        for check, kind in _tally(failing, records, logs, recording).items():
+        for check, kind in kinds.items():
             tally[check].setdefault(kind, []).append(fake)
     return {
         check: Rejects(
