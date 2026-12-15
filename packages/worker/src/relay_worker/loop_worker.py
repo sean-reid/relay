@@ -10,6 +10,7 @@ from relay_controller.dockerio import SandboxError
 from relay_controller.environments import Sandboxes
 from relay_controller.scripted import ModelDeniedError, OutageError
 from relay_controller.worker import Assignment, AttemptHeldError
+from relay_domain.breaker import BreakerReport
 from relay_domain.results import TaskResult
 from relay_domain.splitting import SplitPlan
 from relay_gateway.admission import attempt_scope
@@ -84,7 +85,14 @@ class LoopWorker:
         assert isinstance(found, SplitPlan)
         return found
 
-    def _attempt(self, assignment: Assignment, *, planning: bool) -> TaskResult | SplitPlan:
+    def break_result(self, assignment: Assignment) -> BreakerReport:
+        found = self._attempt(assignment, planning=False, breaking=True)
+        assert isinstance(found, BreakerReport)
+        return found
+
+    def _attempt(
+        self, assignment: Assignment, *, planning: bool, breaking: bool = False
+    ) -> TaskResult | SplitPlan | BreakerReport:
         gateway, seeding = self._serve()
         manifest = self._inputs.manifest(self._records.run(assignment.run_id).input_revision)
         month = self._clock().strftime("%Y-%m")
@@ -106,7 +114,13 @@ class LoopWorker:
         )
         scope = attempt_scope(assignment.run_id, assignment.task.id, assignment.attempt_id)
         try:
-            result = worker.plan(assignment) if planning else worker.work(assignment)
+            result: TaskResult | SplitPlan | BreakerReport
+            if breaking:
+                result = worker.break_result(assignment)
+            elif planning:
+                result = worker.plan(assignment)
+            else:
+                result = worker.work(assignment)
         except MonthClosedError as closed:
             self._month_closed(month)
             raise AttemptHeldError(str(closed)) from closed

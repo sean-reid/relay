@@ -1,0 +1,252 @@
+"""The real agent_main.py, the Agent SDK and its CLI, the real gateway and a scripted provider try
+to break a run's result once its checks pass, inside the budget the manifest set for it.
+
+Needs the optional dependency group: uv run --group agent pytest packages/worker
+"""
+
+import importlib
+import importlib.util
+import json
+import os
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from local_sandbox import LocalSandbox
+from question_support import Ticking
+from scripted import agent_answers
+from slice_support import init_repo, show, submit_slice_to
+
+from bundle_fixture import seam
+from relay_controller.local import carry
+from relay_controller.scripted import WorkerCrashError
+from relay_controller.workspace import Workspace
+from relay_domain.breaker import Finding
+from relay_domain.money import to_nanos
+from relay_domain.states import RunState
+from relay_gateway.admission import run_scope, task_scope
+from relay_gateway.fake_provider import FakeUpstream
+from relay_gateway.serve import Serving
+from relay_store.evidence import FileEvidence
+from relay_store.local import LocalStore
+from relay_worker import SdkWorker
+from relay_worker.agent_files import _breaker
+from relay_worker.run import _MonthWatch
+
+if os.environ.get("RELAY_REQUIRE_AGENT") == "1":
+    importlib.import_module("claude_agent_sdk")
+else:
+    pytest.importorskip("claude_agent_sdk")
+
+T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+BREAKING = "Try to break the accepted result"
+STEPS = {
+    "Add the reach function to the API notes.": "printf 'reach(start) lists every state reachable from start\\n' > src/api.txt",
+    "Add the command-line entry notes.": "mkdir -p cli && printf 'relay-demo\\n' > cli/main.txt",
+    "Describe the API and the command line together.": "mkdir -p docs && printf '# Guide\\n\\nCall reach with relay-demo.\\n' > docs/guide.md",
+}
+DONE = {
+    "status": "candidate",
+    "summary": "wrote the note",
+    "checks_claimed": [],
+    "uncertainties": [],
+    "proposed_decisions": [],
+    "next_context": "",
+}
+FOUND = {
+    "probes": [
+        {
+            "command": "grep -c reach src/api.txt",
+            "exit_status": 0,
+            "finding": "nothing_found",
+            "detail": "The word is there.",
+        },
+        {
+            "command": "grep -q nothing-of-the-kind src/api.txt",
+            "exit_status": 1,
+            "finding": "broke",
+            "detail": "No mention of the sink state.",
+        },
+    ]
+}
+
+
+def first_message(body: dict[str, Any]) -> str:
+    return json.dumps(body["messages"][0])
+
+
+def parts(body: dict[str, Any]) -> Any:
+    asked = first_message(body)
+    if BREAKING in asked:
+        return agent_answers("ls && grep -c reach src/api.txt", FOUND)(body)
+    for goal, command in STEPS.items():
+        if goal in asked:
+            return agent_answers(command, DONE)(body)
+    return agent_answers("ls", DONE | {"status": "failed"})(body)
+
+
+@pytest.fixture
+def scripted(upstream: tuple[FakeUpstream, str]) -> Iterator[FakeUpstream]:
+    fake, _ = upstream
+    fake.requests.clear()
+    fake.responder = parts
+    yield fake
+    fake.responder = None
+
+
+def with_breaker(usd: str) -> Callable[[dict[str, Any]], None]:
+    def edit(run: dict[str, Any]) -> None:
+        run["schema_version"] = "1.4"
+        run["budget"]["breaker_model_usd"] = usd
+
+    return edit
+
+
+def run_to_the_end(
+    tmp_path: Path, gateway: Serving, usd: str
+) -> tuple[LocalStore, str, Decimal, Any]:
+    store = LocalStore(tmp_path / "store")
+    run_id = submit_slice_to(
+        init_repo(tmp_path / "project"), store, store, with_breaker(usd), unfunded=True
+    )
+    manifest = store.manifest(store.run(run_id).input_revision)
+
+    def make(workspace: Workspace) -> Any:
+        return _MonthWatch(
+            SdkWorker(
+                LocalSandbox(),
+                gateway,
+                workspace.commit_all,
+                budget=manifest.budget,
+                execution=manifest.execution,
+                month_limit_usd=Decimal("50.00"),
+                evidence_dir=tmp_path / "evidence",
+                evidence=FileEvidence(store.scratch),
+                clock=lambda: T0,
+            ),
+            [],
+        )
+
+    record = carry(*seam(store), run_id, make, Ticking())
+    assert record.state is RunState.PUBLISHING
+    return store, run_id, manifest.budget.model_usd, FileEvidence(store.scratch)
+
+
+def tools_of(body: dict[str, Any]) -> set[str]:
+    return {tool["name"] for tool in body["tools"]}
+
+
+def test_the_controller_runs_the_breaker_a_real_session_made_and_the_cheap_tier_pays_for_it(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path
+) -> None:
+    store, run_id, model_usd, evidence = run_to_the_end(tmp_path, gateway, "0.40")
+
+    found = store.breaker(run_id)
+    assert found is not None
+    assert found.ended == "finished"
+    assert [(p.finding, p.reproduced) for p in found.probes] == [
+        (Finding.NOTHING_FOUND, None),
+        (Finding.BROKE, None),
+    ]
+    candidate = store.candidate(run_id)
+    assert candidate is not None
+    assert found.candidate == candidate.head
+    assert show(store, run_id, f"{candidate.head}:src/api.txt").startswith("reach(start)")
+
+    asked = [e for e in scripted.sent() if BREAKING in first_message(e["body"])]
+    assert len(asked) == 2
+    body = asked[0]["body"]
+    assert body["model"] == "claude-haiku-5-5"
+    assert not {"Write", "Edit"} & tools_of(body)
+    assert {"Read", "Glob", "Grep", "Bash"} <= tools_of(body)
+    first = first_message(body)
+    assert "Files changed: cli/main.txt, docs/guide.md, src/api.txt" in first
+    assert "- api-has-reach: grep -q reach src/api.txt" in first
+    (shown,) = [t for t in body["tools"] if "StructuredOutput" in t["name"]]
+    assert set(shown["input_schema"]["properties"]) == {"probes"}
+
+    item = evidence.read_one(run_id, "breaker", "breaker-1")
+    assert item is not None
+    assert item.body is not None
+    spent = json.loads(item.body)
+    assert (spent["outcome"], spent["requests"], spent["refused"]) == ("probed", 2, 0)
+    assert spent["ledger_nanos"] > 0
+    cap = to_nanos(Decimal("0.40"))
+    assert gateway.ledger.allowance(task_scope(run_id, "breaker")).limit == cap
+    assert gateway.ledger.allowance(run_scope(run_id)).limit == to_nanos(model_usd) + cap
+    assert gateway.ledger.allowance(task_scope(run_id, "breaker")).settled == spent["ledger_nanos"]
+
+
+def test_a_budget_the_gateway_refuses_ends_the_step_as_capped_and_the_run_still_publishes(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path
+) -> None:
+    store, run_id, model_usd, evidence = run_to_the_end(tmp_path, gateway, "0.01")
+
+    found = store.breaker(run_id)
+    assert found is not None
+    assert (found.ended, found.probes) == ("capped", ())
+    item = evidence.read_one(run_id, "breaker", "breaker-1")
+    assert item is not None
+    assert item.body is not None
+    spent = json.loads(item.body)
+    assert (spent["outcome"], spent["refusal_scope"]) == (
+        "out_of_funds",
+        task_scope(run_id, "breaker"),
+    )
+    assert spent["refusal_limit_usd"] == "0.01"
+    assert (spent["requests"], spent["ledger_nanos"]) == (0, 0)
+    assert not [e for e in scripted.sent() if BREAKING in first_message(e["body"])]
+    assert gateway.ledger.allowance(task_scope(run_id, "breaker")).limit == to_nanos(
+        Decimal("0.01")
+    )
+    assert gateway.ledger.allowance(run_scope(run_id)).limit == to_nanos(model_usd) + to_nanos(
+        Decimal("0.01")
+    )
+
+
+def write(path: Path, text: str) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "result.json").write_text(text, encoding="utf-8")
+
+
+def test_a_probe_with_control_characters_and_a_long_detail_is_cleaned_and_cut(
+    tmp_path: Path,
+) -> None:
+    write(
+        tmp_path,
+        json.dumps(
+            {
+                "probes": [
+                    {
+                        "command": "echo\x1b[31m hi\x00",
+                        "finding": "stub_passes",
+                        "detail": "x" * 5000,
+                    },
+                    {"command": "ls", "finding": "nothing_found"},
+                ]
+            }
+        ),
+    )
+    first, second = _breaker(tmp_path).probes
+    assert first.command == "echo[31m hi"
+    assert len(first.detail) == 600
+    assert second.detail == ""
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"probes": [{"command": "ls", "finding": "scary"}]}',
+        '{"probes": [{"command": "", "finding": "broke"}]}',
+        '{"probes": [{"command": "ls", "finding": "broke", "reproduced": true}]}',
+        '{"probes": "none"}',
+        "[]",
+    ],
+)
+def test_a_report_that_is_not_probes_is_a_crash_of_the_attempt(tmp_path: Path, text: str) -> None:
+    write(tmp_path, text)
+    with pytest.raises(WorkerCrashError, match="the agent's probes are invalid"):
+        _breaker(tmp_path)
