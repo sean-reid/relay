@@ -5,7 +5,7 @@ tick, times and info marks the runners print."""
 import pytest
 
 from relay_controller.check_result import Executed
-from relay_controller.held_out import matches
+from relay_controller.held_out import try_matches
 from relay_controller.prove_classify import Kind, classify
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 
@@ -249,7 +249,7 @@ def test_a_runner_that_fails_before_running_a_test_is_not_a_failing_check(
 
 
 def test_the_feedback_patterns_show_the_names_of_failing_tests_and_no_path_or_time() -> None:
-    assert matches(VITEST_PATTERN, VITEST_ASSERTION) == (
+    assert try_matches(VITEST_PATTERN, VITEST_ASSERTION) == (
         [
             "FAIL  test/held/holdout.test.ts > total of nothing is zero",
             "FAIL  test/held/holdout.test.ts > total counts negatives",
@@ -257,7 +257,7 @@ def test_the_feedback_patterns_show_the_names_of_failing_tests_and_no_path_or_ti
         ],
         0,
     )
-    assert matches(NODE_PATTERN, NODE_ASSERTION) == (
+    assert try_matches(NODE_PATTERN, NODE_ASSERTION) == (
         [
             f"{CROSS} total of nothing is zero",
             f"{CROSS} total counts negatives",
@@ -265,8 +265,8 @@ def test_the_feedback_patterns_show_the_names_of_failing_tests_and_no_path_or_ti
         ],
         0,
     )
-    assert matches(NODE_PATTERN, NODE_FILE_FAILED) == ([], 0)
-    assert matches(VITEST_PATTERN, VITEST_SYNTAX_ERROR) == ([], 0)
+    assert try_matches(NODE_PATTERN, NODE_FILE_FAILED) == ([], 0)
+    assert try_matches(VITEST_PATTERN, VITEST_SYNTAX_ERROR) == ([], 0)
 
 
 @pytest.mark.parametrize(
