@@ -1,0 +1,2 @@
+
+relay-lean-test: {"finished": true, "files": {"tests/Honest.lean": [{"name": "doubles", "passed": true}, {"name": "doubles again", "passed": true}]}}
