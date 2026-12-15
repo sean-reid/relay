@@ -159,6 +159,7 @@ def _wrong(found: WrongTask | None) -> dict[str, Any] | None:
         "reading": "unproven" if found.unproven else "weak" if found.weak else None,
         "stopped": found.stopped,
         "spent_usd": str(found.spent_usd),
+        "estimated": found.estimated,
         "flags": [shown(line) for line in wrong_flags(found)],
         "read": [
             {"label": item.label, "claim": shown(item.claim), "diff": shown(item.diff or "")}
@@ -358,7 +359,7 @@ def _vetting(record: VettingRecord | None, state: dict[str, Any]) -> dict[str, A
     return {
         **state,
         "requirements_listed": record.requirements_listed if record else None,
-        "flags": [shown(item) for item in vetting_flags(record)] if record else [],
+        "flags": [shown(item) for item in vetting_flags(record, wrong=False)] if record else [],
         "uncovered": [
             {"id": item.id, "text": shown(item.text)}
             for item in (record.uncovered if record else ())

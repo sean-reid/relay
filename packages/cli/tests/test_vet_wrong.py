@@ -2,6 +2,7 @@
 The model is a script that writes fixed files; the checks that run on them are real."""
 
 import json
+import shutil
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -19,8 +20,12 @@ from vet_wrong_support import (
     scripting,
 )
 
+from relay_controller import vet_main, vet_wrong_main
 from relay_controller.main import main as controller
-from relay_domain.vetting import VETTING_FILE, VettingRecord
+from relay_controller.prove_handoff import load_handoff
+from relay_controller.vet_attack import Tried
+from relay_controller.vet_wrong import wrong_key
+from relay_domain.vetting import VETTING_FILE, VettedStatement, VettingRecord
 from relay_domain.vetting_wrong import WrongTask
 from repo_fixture import Repo
 
@@ -114,17 +119,17 @@ def test_an_implementation_every_check_passes_is_for_the_owner_to_read_and_count
     assert found.checks == ()
     assert found.weak == ()
     assert found.unproven is None
-    diff = Path(found.read[0].diff or "")
+    diff = out.parent / (found.read[0].diff or "")
     assert diff.is_file()
     assert "-    raise NotImplementedError" in diff.read_text()
     assert "+    return max(low, min(value, high - 1))" in diff.read_text()
-    assert diff.parent.parent.name == "handoff-wrong"
+    assert diff.parent.parent.name == "handoff.vet-wrong"
     text = screen(out, repo)
     assert (
         "wrong-1 (an off-by-one error at a boundary the checks may not reach) passed every" in text
     )
     assert "check: read it, diff at" in text
-    assert str(diff) in text
+    assert (found.read[0].diff or "") in text
     assert "WEAK" not in text
 
 
@@ -155,18 +160,36 @@ def test_a_lower_cap_is_taken_from_its_own_flag(
     assert recorded(out).limit_usd == Decimal("0.09")
 
 
-def test_an_interrupted_run_writes_what_it_tried_and_spent(
+def test_an_interrupted_run_writes_what_it_tried_and_the_spend_of_the_attempt_in_flight(
     repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     out = build(repo, tmp_path, ("exact",))
-    with scripting(monkeypatch, THREE, interrupt=2), pytest.raises(KeyboardInterrupt):
+    cost = Tried(None, 2, Decimal("0.05"), "interrupted", True)
+    with scripting(monkeypatch, THREE, interrupt=2, cost=cost), pytest.raises(KeyboardInterrupt):
         vet(out)
     found = recorded(out)
     assert found.stopped == "interrupted"
+    assert [item.label for item in found.implementations] == ["wrong-1", "wrong-2"]
+    assert found.implementations[1].made is False
+    assert found.implementations[1].estimated is True
+    assert found.spent_usd == Decimal("0.07")
+    assert "spent $0.07 on the wrong implementations" in capsys.readouterr().out
+    text = screen(out, repo)
+    assert "was interrupted after 2 attempts and up to $0.07" in text
+    assert "(spent up to $0.07)" in text
+
+
+def test_an_interrupt_in_the_first_attempt_still_writes_its_spend(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = build(repo, tmp_path, ("exact",))
+    cost = Tried(None, 1, Decimal("0.04"), "interrupted")
+    with scripting(monkeypatch, THREE, interrupt=1, cost=cost), pytest.raises(KeyboardInterrupt):
+        vet(out)
+    found = recorded(out)
     assert [item.label for item in found.implementations] == ["wrong-1"]
-    assert found.spent_usd == Decimal("0.02")
-    assert "spent $0.02 on the wrong implementations" in capsys.readouterr().out
-    assert "was interrupted after 1 attempts" in screen(out, repo)
+    assert found.spent_usd == Decimal("0.04")
+    assert found.estimated is False
 
 
 def test_an_attempt_with_no_candidate_or_a_test_edit_is_listed_as_not_made(
@@ -198,12 +221,10 @@ def test_nothing_of_a_held_out_check_reaches_the_model_and_the_check_still_runs(
     out = build(repo, tmp_path, ("basic", "upper"), held="boundary-edge")
     with scripting(monkeypatch, [HARD_CODED, OFF_BY_ONE, MISSED_LOW]) as made:
         assert vet(out) == 0
-    for assignment in made[0].assignments:
-        seen = [
-            assignment.brief,
-            assignment.task.model_dump_json(),
-            *(p.read_text(errors="replace") for p in assignment.tree.rglob("*") if p.is_file()),
-        ]
+    assert len(made[0].trees) == 3
+    assert all("tests/basic.py" in files for files in made[0].trees)
+    for assignment, files in zip(made[0].assignments, made[0].trees, strict=True):
+        seen = [assignment.brief, assignment.task.model_dump_json(), *files.values(), *files]
         for text in seen:
             for secret in (HIDDEN, "boundary-edge", "checks/boundary-edge.py", "held-boundary"):
                 assert secret not in text
@@ -286,3 +307,208 @@ def test_without_a_provider_key_it_refuses_and_writes_nothing(
     assert vet(out) == 4
     assert "cannot write wrong implementations" in capsys.readouterr().err
     assert not (out / VETTING_FILE).exists()
+
+
+def test_a_candidate_with_many_long_paths_and_a_noisy_detail_is_recorded_with_its_spend(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = build(repo, tmp_path, ("exact",))
+    deep = "src/" + "/".join("d" * 100 for _ in range(4)) + "/module.py"
+    many = {f"src/part{i}.py": "VALUE = 1\n" for i in range(25)} | {deep: "VALUE = 2\n"}
+    written: list[str | dict[str, str] | None] = [many, None, OFF_BY_ONE]
+    with scripting(monkeypatch, written):
+        assert vet(out) == 0
+    found = recorded(out)
+    first = found.implementations[0]
+    assert first.made
+    assert len(first.files) == 10
+    assert first.more_files == 16
+    assert all(len(path) <= 120 for path in first.files)
+    assert found.spent_usd == Decimal("0.06")
+
+
+def test_a_detail_with_control_characters_is_cleaned_and_keeps_the_spend(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = build(repo, tmp_path, ("exact",))
+    with scripting(monkeypatch, [None, None, None]):
+
+        def noisy(self: Any, assignment: Any) -> Tried:
+            return Tried(None, 1, Decimal("0.03"), "bad \x1b[31m\x00 text\x7f\nmore")
+
+        monkeypatch.setattr("vet_wrong_support.Scripted.__call__", noisy)
+        assert vet(out) == 0
+    found = recorded(out)
+    assert {item.detail for item in found.implementations} == {"bad [31m text more"}
+    assert found.spent_usd == Decimal("0.09")
+
+
+def test_a_file_a_guard_runs_is_not_one_the_model_may_change(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = build(repo, tmp_path, ("exact",), sh_guard=True)
+    edits = {"src/clamp.py": OFF_BY_ONE, "scripts/guard.sh": "exit 0\n# edited\n"}
+    with scripting(monkeypatch, [edits, OFF_BY_ONE, MISSED_LOW]):
+        assert vet(out) == 0
+    first = recorded(out).implementations[0]
+    assert first.made is False
+    assert first.detail == "the candidate changes files it may not: scripts/guard.sh"
+
+
+def test_a_task_whose_checks_are_all_held_out_shows_the_model_no_check_id(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = build(repo, tmp_path, (), held="boundary-edge")
+    with scripting(monkeypatch, THREE) as made:
+        assert vet(out) == 0
+    for assignment in made[0].assignments:
+        assert assignment.task.acceptance_checks == ()
+        assert "boundary-edge" not in assignment.task.model_dump_json()
+        assert "boundary-edge" not in assignment.brief
+    assert recorded(out).implementations[0].rejected_by == ("boundary-edge",)
+
+
+def test_a_sibling_that_is_a_handoff_or_a_link_is_never_written_and_old_diffs_go(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = build(repo, tmp_path, ("basic",))
+    stale = tmp_path / "handoff.vet-wrong" / "clamp"
+    stale.mkdir(parents=True)
+    (stale / "wrong-9.diff").write_text("old\n")
+    (stale / "wrong-1.diff").write_text("older\n")
+    with scripting(monkeypatch, [OFF_BY_ONE, HARD_CODED, OFF_BY_ONE]):
+        assert vet(out) == 0
+    assert not (stale / "wrong-9.diff").exists()
+    assert "older" not in (stale / "wrong-1.diff").read_text()
+    shutil.rmtree(tmp_path / "handoff.vet-wrong")
+    (out / VETTING_FILE).unlink()
+
+    (tmp_path / "handoff.vet-wrong").mkdir()
+    (tmp_path / "handoff.vet-wrong" / "bundle.json").write_text("{}\n")
+    with scripting(monkeypatch, [OFF_BY_ONE, HARD_CODED, OFF_BY_ONE]):
+        assert vet(out) == 0
+    assert [item.diff for item in recorded(out).implementations] == [None] * 3
+    assert sorted(p.name for p in (tmp_path / "handoff.vet-wrong").iterdir()) == ["bundle.json"]
+    shutil.rmtree(tmp_path / "handoff.vet-wrong")
+    (out / VETTING_FILE).unlink()
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (tmp_path / "handoff.vet-wrong").symlink_to(elsewhere)
+    with scripting(monkeypatch, [OFF_BY_ONE, HARD_CODED, OFF_BY_ONE]):
+        assert vet(out) == 0
+    assert list(elsewhere.iterdir()) == []
+    assert "no diff was kept" in screen(out, repo)
+
+
+def test_the_diff_path_in_the_record_is_relative_to_the_handoffs_parent(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = build(repo, tmp_path, ("basic",))
+    with scripting(monkeypatch, [OFF_BY_ONE, HARD_CODED, OFF_BY_ONE]):
+        assert vet(out) == 0
+    assert recorded(out).implementations[0].diff == "handoff.vet-wrong/clamp/wrong-1.diff"
+    assert str(tmp_path) not in (out / VETTING_FILE).read_text()
+
+
+def test_a_record_with_no_room_for_a_task_spends_nothing_and_a_record_that_overflows_drops_it(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = build(repo, tmp_path, ("exact",))
+    assert controller(["vet", str(out)]) == 0
+    base = len((out / VETTING_FILE).read_bytes())
+    monkeypatch.setattr(vet_main, "VETTING_MAX_BYTES", base + 100)
+    with scripting(monkeypatch, THREE) as made:
+        assert vet(out) == 0
+    assert made[0].assignments == []
+    assert (
+        "not trying clamp: the vetting record has room for 0 more tasks" in capsys.readouterr().err
+    )
+
+    monkeypatch.setattr(vet_wrong_main, "TASK_BYTES", 1)
+    with scripting(monkeypatch, THREE) as made:
+        assert vet(out) == 0
+    assert len(made[0].assignments) == 3
+    err = capsys.readouterr().err
+    assert "leaving out the wrong implementations of task clamp" in err
+    assert VettingRecord.model_validate_json((out / VETTING_FILE).read_text()).wrong == ()
+
+
+def test_the_review_screen_says_each_finding_about_wrong_code_once(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = build(repo, tmp_path, ("basic", "upper", "exact"))
+    with scripting(monkeypatch, THREE):
+        assert vet(out) == 0
+    text = screen(out, repo)
+    assert text.count("so it reads WEAK") == 2
+    assert text.count("check basic passes wrong-1") == 1
+
+
+def test_two_checks_that_fail_now_with_only_one_passing_leave_the_task_proven(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = build(repo, tmp_path, ("basic", "exact", "guard"), guards=("guard",))
+    with scripting(monkeypatch, [NO_DESCRIBE, MISSED_LOW, HARD_CODED]):
+        assert vet(out) == 0
+    found = recorded(out)
+    assert found.implementations[0].rejected_by == ("exact", "guard")
+    assert [item.id for item in found.weak] == ["basic"]
+    assert found.unproven is None
+    assert "reads UNPROVEN" not in screen(out, repo)
+
+
+def keys(out: Path) -> str:
+    return wrong_key(load_handoff(out, (VETTING_FILE,)), "clamp")
+
+
+def test_the_kept_result_is_discarded_when_the_brief_a_held_out_file_or_the_commit_changes(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = build(repo, tmp_path, ("exact",), held="boundary-edge")
+    before = keys(out)
+    held = next(out.rglob("boundary-edge.py"))
+    held.write_text(held.read_text() + "# changed\n")
+    prepare(out, repo)
+    after_held = keys(out)
+    assert after_held != before
+    (out / "brief.md").write_text("# Goal\n\nClamp a value into a range.\n")
+    prepare(out, repo)
+    after_brief = keys(out)
+    assert after_brief not in (before, after_held)
+
+    with scripting(monkeypatch, THREE) as made:
+        assert vet(out) == 0
+        assert vet(out) == 0
+    assert [len(item.assignments) for item in made] == [3, 0]
+    repo.write("src/other.py", "VALUE = 1\n")
+    repo.commit("add a file")
+    again = tmp_path / "again"
+    code, output = agentctl(
+        "init", str(tmp_path / "spec" / "spec.yaml"), "--out", str(again), "--repo", str(repo.root)
+    )
+    assert code == 0, output
+    prepare(again, repo)
+    assert keys(again) != after_brief
+
+
+def test_a_proof_run_that_stopped_early_says_the_wrong_implementations_were_skipped(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = build(repo, tmp_path, ("exact",))
+
+    def stopped(*_: object, **__: object) -> None:
+        raise OSError("the disk is full")
+
+    with scripting(monkeypatch, THREE) as made:
+        monkeypatch.setattr(
+            vet_main,
+            "statements",
+            lambda handoff, run: (VettedStatement(task="clamp", evaluated=False),),
+        )
+        monkeypatch.setattr(vet_main, "_tried", stopped)
+        assert controller(["vet", str(out), "--try-proofs", "--wrong-implementations"]) == 3
+    assert made == []
+    assert "--wrong-implementations was skipped: the proof attempts stopped early" in (
+        capsys.readouterr().err
+    )

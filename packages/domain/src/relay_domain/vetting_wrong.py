@@ -14,6 +14,8 @@ from relay_domain.proof import Rejects
 
 MAX_WRONG = 8
 MAX_CHECKS = 50
+MAX_FILES = 10
+MAX_PATH_CHARS = 120
 Line = Annotated[str, StringConstraints(max_length=300, pattern=r"^[^\x00-\x1f\x7f]*$")]
 Label = Annotated[str, StringConstraints(min_length=1, max_length=80, pattern=r"^[a-z0-9-]+$")]
 Verdict = Literal["rejected", "read_it", "inconclusive", "not_made"]
@@ -31,10 +33,14 @@ class WrongImplementation(Contract):
     claim: Line
     made: bool
     detail: Line = ""
-    files: Annotated[tuple[Annotated[str, Field(max_length=300)], ...], Field(max_length=20)] = ()
+    files: Annotated[
+        tuple[Annotated[str, Field(max_length=MAX_PATH_CHARS)], ...], Field(max_length=MAX_FILES)
+    ] = ()
+    more_files: int = Field(default=0, ge=0)
     diff: Annotated[str, Field(max_length=500)] | None = None
     turns: int = Field(default=0, ge=0)
     spent_usd: Usd = Decimal("0")
+    estimated: bool = False
     rejected_by: CheckIds = ()
     passed_by: CheckIds = ()
     errored_by: CheckIds = ()
@@ -44,7 +50,7 @@ class WrongImplementation(Contract):
         listed = [*self.rejected_by, *self.passed_by, *self.errored_by]
         if len(set(listed)) != len(listed):
             raise ValueError(f"{self.label} lists a check twice")
-        if not self.made and (listed or self.files or self.diff):
+        if not self.made and (listed or self.files or self.diff or self.more_files):
             raise ValueError(f"{self.label} was not made, so no check ran on it")
         if self.made and not listed:
             raise ValueError(f"{self.label} was made but no check ran on it")
@@ -129,6 +135,11 @@ class WrongTask(Contract):
         return sum((item.spent_usd for item in self.implementations), Decimal("0"))
 
     @property
+    def estimated(self) -> bool:
+        """Whether some attempt's spend is its limit, counted because it was not settled."""
+        return any(item.estimated for item in self.implementations)
+
+    @property
     def weak(self) -> tuple[WrongCheck, ...]:
         """The checks that fail now that passed an implementation another check rejected."""
         return tuple(item for item in self.checks if not item.guard and item.rejects.accepted)
@@ -163,7 +174,8 @@ def wrong_flags(found: WrongTask) -> list[str]:
     if found.stopped != "none":
         lines.append(
             f"{who}: the search for wrong implementations {stopped[found.stopped]} after "
-            f"{len(found.implementations)} attempts and ${found.spent_usd}"
+            f"{len(found.implementations)} attempts and {'up to ' if found.estimated else ''}"
+            f"${found.spent_usd}"
         )
     by_label = {item.label: item for item in found.implementations}
     for check in found.weak:
@@ -180,7 +192,7 @@ def wrong_flags(found: WrongTask) -> list[str]:
         )
     lines += [
         f"{who}: {item.label} ({item.claim}) passed every check: read it"
-        + (f", diff at {item.diff}" if item.diff else "")
+        + (f", diff at {item.diff}" if item.diff else ", no diff was kept")
         for item in found.read
     ]
     return lines

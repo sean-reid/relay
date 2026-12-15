@@ -21,6 +21,7 @@ from relay_controller.vet_attack import CannotTryError, Tried
 from relay_controller.vet_wrong import (
     DEFAULT_SPEND_USD,
     DEFAULT_TURNS,
+    TASK_BYTES,
     WrongAttack,
     wrong_key,
 )
@@ -62,7 +63,7 @@ def add_wrong_options(
 def diffs_directory(handoff: Handoff) -> Path:
     """Where the diffs of wrong implementations are kept: beside the handoff, never in it, so
     the bundle does not carry them."""
-    return handoff.directory.with_name(f"{handoff.directory.name}-wrong")
+    return handoff.directory.with_name(f"{handoff.directory.name}.vet-wrong")
 
 
 @contextlib.contextmanager
@@ -126,12 +127,18 @@ def tried(
     kept: tuple[WrongTask, ...],
     args: argparse.Namespace,
     found: list[WrongTask],
+    room: int,
 ) -> None:
     """Append to `found` the wrong implementations of each code task not in `kept`, one task at a
     time so what was tried survives a failure, then print what each task showed. Raises
     CannotTryError when the attempts cannot start."""
     have = {item.task for item in kept}
     wanted = [item for item in handoff.manifest.tasks if item.id not in have]
+    fit = max(room // TASK_BYTES, 0)
+    if len(wanted) > fit:
+        left = ", ".join(item.id for item in wanted[fit:])
+        _say(f"not trying {left}: the vetting record has room for {fit} more tasks")
+        wanted = wanted[:fit]
     workspace = Workspace(scratch / "work", datetime.now(UTC))
     workspace.import_bundle(handoff.bundle, handoff.commit)
     runner = container_runner(sandboxes, handoff)
@@ -185,10 +192,12 @@ def run(
     sandboxes: Sandboxes | None,
     scratch: Path,
     args: argparse.Namespace,
+    kept: tuple[WrongTask, ...],
+    room: int,
 ) -> tuple[tuple[WrongTask, ...], BaseException | None] | None:
-    """Every task's wrong implementations, the earlier ones kept and, with the flag, the missing
-    ones written, and what stopped the run early if anything. None when the run cannot start."""
-    kept = carried(handoff, args)
+    """Every task's wrong implementations, the earlier ones `kept` and, with the flag, the missing
+    ones written while `room` bytes of the record remain, and what stopped the run early if
+    anything. None when the run cannot start."""
     if not args.wrong_implementations:
         return kept, None
     if sandboxes is None:
@@ -197,7 +206,7 @@ def run(
     found: list[WrongTask] = []
     failure: BaseException | None = None
     try:
-        tried(handoff, sandboxes, scratch, kept, args, found)
+        tried(handoff, sandboxes, scratch, kept, args, found, room)
     except (ImportError, CannotTryError) as error:
         print(f"cannot write wrong implementations: {error}", file=sys.stderr)
         return None

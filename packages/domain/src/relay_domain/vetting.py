@@ -248,8 +248,9 @@ def _statement_flags(statement: VettedStatement) -> list[str]:
     return found
 
 
-def flags(record: VettingRecord) -> list[str]:
-    """The sentences that say what a trace found wanting, none when it is complete."""
+def flags(record: VettingRecord, wrong: bool = True) -> list[str]:
+    """The sentences that say what a trace found wanting, none when it is complete. The ones
+    about wrong implementations are left out when `wrong` is false."""
     found: list[str] = []
     if record.requirements_listed:
         found += [f"requirement {item.id} has no check that covers it" for item in record.uncovered]
@@ -259,6 +260,8 @@ def flags(record: VettingRecord) -> list[str]:
             for check in task.untraced
         ]
     found += [line for item in record.statements for line in _statement_flags(item)]
+    if not wrong:
+        return found
     return found + [line for item in record.wrong for line in wrong_flags(item)]
 
 

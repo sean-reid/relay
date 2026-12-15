@@ -115,7 +115,8 @@ def _wrong(found: dict[str, Any] | None) -> list[str]:
     row = f"{found['made']} written, {found['rejected']} rejected by a check"
     if found["reading"]:
         row += f", reads {found['reading'].upper()}"
-    lines = _field("wrong code", f"{row} (spent ${found['spent_usd']})")
+    spent = ("up to " if found["estimated"] else "") + f"${found['spent_usd']}"
+    lines = _field("wrong code", f"{row} (spent {spent})")
     lines += [line for flag in found["flags"] for line in _wrap(flag, INDENT * 2, INDENT * 3)]
     return lines
 

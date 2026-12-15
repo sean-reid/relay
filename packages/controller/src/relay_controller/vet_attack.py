@@ -63,6 +63,17 @@ class Tried(NamedTuple):
 
 
 Attempter = Callable[[Assignment], Tried]
+ATTACHED = "relay_tried"
+
+
+def attach(error: BaseException, tried: Tried) -> None:
+    """Carry what an attempt had cost to the caller of an attempt that ended in `error`."""
+    setattr(error, ATTACHED, tried)
+
+
+def attached(error: BaseException) -> Tried | None:
+    found = getattr(error, ATTACHED, None)
+    return found if isinstance(found, Tried) else None
 
 
 def statement_key(handoff: Handoff, task_id: str) -> str:

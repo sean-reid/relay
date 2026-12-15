@@ -12,7 +12,7 @@ import yaml
 from typer.testing import CliRunner
 
 from relay_cli.main import app
-from relay_controller.vet_attack import Tried
+from relay_controller.vet_attack import Tried, attach
 from relay_controller.worker import Assignment
 from repo_fixture import Repo
 
@@ -67,11 +67,14 @@ def build(
     python: str = sys.executable,
     held: str | None = None,
     guards: tuple[str, ...] = (),
+    sh_guard: bool = False,
 ) -> Path:
     """The handoff of one task, `clamp`, held to the checks `names` and, when `held` is a name,
     to a held-out check of that name too."""
     repo.git("remote", "set-url", "origin", "git@github.com:example-org/example.git")
     repo.write("src/clamp.py", SOURCE)
+    if sh_guard:
+        repo.write("scripts/guard.sh", "exit 0\n")
     for name in names:
         repo.write(f"tests/{name}.py", HEADER + SCRIPTS[name])
     repo.commit("add the code and its checks")
@@ -79,6 +82,15 @@ def build(
     (spec.parent / "held-boundary" / "checks").mkdir(parents=True)
     (spec.parent / "brief.md").write_text("# Goal\n\nClamp a value between two bounds.\n")
     checks = [check(name, python, guard=name in guards) for name in names]
+    if sh_guard:
+        checks.append(
+            {
+                "id": "shell-guard",
+                "argv": ["sh", "scripts/guard.sh"],
+                "timeout_seconds": 60,
+                "regression_guard": True,
+            }
+        )
     if held is not None:
         (spec.parent / "held-boundary" / "checks" / f"{held}.py").write_text(HELD)
         checks.append(check(held, python, held_out=True))
@@ -89,7 +101,7 @@ def build(
                 "id": "clamp",
                 "kind": "code",
                 "goal": "Implement clamp.",
-                "writable_paths": ["src/**"],
+                "writable_paths": ["src/**", "scripts/**"] if sh_guard else ["src/**"],
                 "checks": [item["id"] for item in checks],
             }
         ],
@@ -119,23 +131,37 @@ class Scripted:
         written: Sequence[str | dict[str, str] | None],
         spend: str = "0.02",
         interrupt: int | None = None,
+        cost: Tried | None = None,
     ) -> None:
         self._commit = commit
         self._written = written
         self._spend = Decimal(spend)
         self._interrupt = interrupt
+        self._cost = cost
         self.assignments: list[Assignment] = []
+        self.trees: list[dict[str, str]] = []
 
     def __call__(self, assignment: Assignment) -> Tried:
         self.assignments.append(assignment)
         number = len(self.assignments)
+        self.trees.append(
+            {
+                str(path.relative_to(assignment.tree)): path.read_text(errors="replace")
+                for path in assignment.tree.rglob("*")
+                if path.is_file() and ".git" not in path.relative_to(assignment.tree).parts
+            }
+        )
         if number == self._interrupt:
-            raise KeyboardInterrupt
+            error = KeyboardInterrupt()
+            if self._cost is not None:
+                attach(error, self._cost)
+            raise error
         text = self._written[number - 1]
         if text is None:
             return Tried(None, 3, self._spend, "the model wrote nothing")
         files = {"src/clamp.py": text} if isinstance(text, str) else text
         for path, content in files.items():
+            (assignment.tree / path).parent.mkdir(parents=True, exist_ok=True)
             (assignment.tree / path).write_text(content, encoding="utf-8")
         return Tried(self._commit(assignment.tree, "write it"), 4, self._spend)
 
@@ -146,6 +172,7 @@ def scripting(
     written: Sequence[str | dict[str, str] | None],
     spend: str = "0.02",
     interrupt: int | None = None,
+    cost: Tried | None = None,
 ) -> Iterator[list[Scripted]]:
     """Run the real vet with the model replaced by a script and the checks run on this machine."""
     from relay_controller import vet_main, vet_wrong_main
@@ -157,7 +184,7 @@ def scripting(
     def attempting(
         handoff: Any, sandboxes: Any, commit: Any, args: Any, tasks: int
     ) -> Iterator[Any]:
-        made.append(Scripted(commit, written, spend, interrupt))
+        made.append(Scripted(commit, written, spend, interrupt, cost))
         yield made[-1]
 
     monkeypatch.setattr(vet_main, "available", lambda: True)

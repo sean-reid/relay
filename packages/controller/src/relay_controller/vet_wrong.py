@@ -8,28 +8,40 @@ It is kept for the owner to read, with its diff.
 import difflib
 import hashlib
 import json
+import os
 from collections.abc import Callable, Iterable, Sequence
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
+
+from pydantic import ValidationError
 
 from relay_controller.checks import CheckRunner
 from relay_controller.prove_classify import Kind
 from relay_controller.prove_fakes import Overlay, Skipped, tally_overlay, targets
 from relay_controller.prove_handoff import Handoff
-from relay_controller.vet_attack import Tried
+from relay_controller.vet_attack import Tried, attached
 from relay_controller.worker import Assignment
 from relay_controller.workspace import Workspace, WorkspaceError
 from relay_domain.acceptance import CheckAdapter, CheckDefinition
+from relay_domain.bundle import INDEX_FILE
 from relay_domain.manifest import Task, TaskKind
 from relay_domain.routes import SMALL_CODE
 from relay_domain.vetting import MAX_DETAIL_CHARS
-from relay_domain.vetting_wrong import Stopped, WrongImplementation, WrongTask, tally
+from relay_domain.vetting_wrong import (
+    MAX_FILES,
+    MAX_PATH_CHARS,
+    Stopped,
+    WrongImplementation,
+    WrongTask,
+    tally,
+)
 from relay_store.gitio import GitError
 
 DEFAULT_SPEND_USD = Decimal("0.40")
 DEFAULT_TURNS = 20
 LEAST_ATTEMPT_USD = Decimal("0.01")
 MAX_BRIEF_CHARS = 20000
+TASK_BYTES = 16 << 10
 MAX_FILE_BYTES = 1 << 20
 MAX_DIFF_BYTES = 200 << 10
 KINDS = (
@@ -70,8 +82,10 @@ def wrong_key(handoff: Handoff, task_id: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _flat(text: str) -> str:
-    return " ".join(text.split())[:MAX_DETAIL_CHARS]
+def _flat(text: str, limit: int = MAX_DETAIL_CHARS) -> str:
+    """`text` on one line with no control characters, cut to `limit`."""
+    clean = "".join(char if char.isprintable() or char.isspace() else " " for char in text)
+    return " ".join(clean.split())[:limit]
 
 
 def _lay(files: dict[str, tuple[bytes | None, str]]) -> Overlay:
@@ -136,6 +150,7 @@ class WrongAttack:
         writable = self._writable(task, commands, [])
         if not writable:
             return Skipped("no file the task may write, other than tests, exists at the commit")
+        self._clear(task.id)
         self._partial, self._partial_task = [], task.id
         stopped: Stopped = "none"
         for number, claim in enumerate(KINDS, start=1):
@@ -172,8 +187,9 @@ class WrongAttack:
     ) -> list[str]:
         """The paths among the commit's files and `extra` that wrong code may change."""
         definitions = [self._handoff.acceptance.check(name) for name in task.acceptance_checks]
-        running = [item for item in commands if not item.regression_guard]
-        return targets(task, definitions, running, [*self._tracked, *extra], self._handoff.held_out)
+        return targets(
+            task, definitions, commands, [*self._tracked, *extra], self._handoff.held_out
+        )
 
     def _brief(self, task: Task, commands: Sequence[CheckDefinition], claim: str) -> str:
         brief = (self._handoff.directory / self._handoff.manifest.brief).read_text(
@@ -213,7 +229,7 @@ class WrongAttack:
                 "model_budget_usd": limit,
                 "route_policy": SMALL_CODE,
                 "depends_on": (),
-                "acceptance_checks": visible or task.acceptance_checks,
+                "acceptance_checks": visible,
             }
         )
         tree = self._workspace.checkout(self._handoff.commit, f"wrong-{self._serial}")
@@ -231,6 +247,11 @@ class WrongAttack:
                     brief=self._brief(task, commands, claim),
                 )
             )
+        except BaseException as error:
+            cost = attached(error) or Tried(None, 0, Decimal("0"))
+            why = f"ended early: {type(error).__name__}"
+            self._partial.append(self._unmade(label, claim, why, cost))
+            raise
         finally:
             self._workspace.remove(tree)
         if tried.commit is None:
@@ -249,6 +270,7 @@ class WrongAttack:
             detail=_flat(why),
             turns=tried.turns,
             spent_usd=tried.spent,
+            estimated=tried.estimated,
         )
 
     def _checked(
@@ -300,25 +322,59 @@ class WrongAttack:
             Kind.PASSES: [item.id for item in commands if kinds.get(item.id) is Kind.PASSES],
         }
         errored = [item.id for item in commands if kinds.get(item.id) not in found]
-        return WrongImplementation(
-            label=label,
-            claim=claim,
-            made=True,
-            files=tuple(paths),
-            diff=self._keep(task.id, label, "".join(diff)),
-            rejected_by=tuple(found[Kind.FAILS]),
-            passed_by=tuple(found[Kind.PASSES]),
-            errored_by=tuple(errored),
-            turns=tried.turns,
-            spent_usd=tried.spent,
-        )
-
-    def _keep(self, task_id: str, label: str, text: str) -> str | None:
-        """Write the diff where the owner can read it, outside the handoff, and name the file."""
-        path = self._diffs / task_id / f"{label}.diff"
+        shown = [_flat(path, MAX_PATH_CHARS) for path in paths]
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text[:MAX_DIFF_BYTES], encoding="utf-8")
+            return WrongImplementation(
+                label=label,
+                claim=claim,
+                made=True,
+                files=tuple(shown[:MAX_FILES]),
+                more_files=max(len(shown) - MAX_FILES, 0),
+                diff=self._keep(task.id, label, "".join(diff)),
+                rejected_by=tuple(found[Kind.FAILS]),
+                passed_by=tuple(found[Kind.PASSES]),
+                errored_by=tuple(errored),
+                turns=tried.turns,
+                spent_usd=tried.spent,
+                estimated=tried.estimated,
+            )
+        except ValidationError as error:
+            return self._unmade(label, claim, f"its result could not be recorded: {error}", tried)
+
+    def _directory(self, task_id: str) -> Path | None:
+        """The directory the task's diffs go in, made when it is safe to write there: none of it
+        is a link, and it is not a handoff."""
+        for path in (self._diffs, self._diffs / task_id):
+            if path.is_symlink() or (path.exists() and not path.is_dir()):
+                return None
+        if (self._diffs / INDEX_FILE).exists():
+            return None
+        try:
+            (self._diffs / task_id).mkdir(parents=True, exist_ok=True)
         except OSError:
             return None
-        return str(path)
+        return self._diffs / task_id
+
+    def _clear(self, task_id: str) -> None:
+        """Remove the diffs an earlier run left for the task."""
+        found = self._diffs / task_id
+        if not found.is_dir() or found.is_symlink() or self._diffs.is_symlink():
+            return
+        for path in found.glob("*.diff"):
+            if path.is_file() and not path.is_symlink():
+                path.unlink(missing_ok=True)
+
+    def _keep(self, task_id: str, label: str, text: str) -> str | None:
+        """Write the diff beside the handoff, never through a link, and name it relative to the
+        handoff's parent."""
+        found = self._directory(task_id)
+        if found is None:
+            return None
+        path = found / f"{label}.diff"
+        try:
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(text[:MAX_DIFF_BYTES])
+        except OSError:
+            return None
+        return f"{self._diffs.name}/{task_id}/{label}.diff"

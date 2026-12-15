@@ -214,15 +214,35 @@ def vet_command(args: argparse.Namespace) -> int:
             kept = (*tried, *kept[len(tried) :])
         elif args.try_proofs:
             print("no Lean statements to try")
+        kept_wrong = carried(handoff, args)
         if failure is None:
-            wrote = wrong_run(handoff, sandboxes, Path(scratch), args)
+            base = vet(
+                handoff.manifest, handoff.acceptance, handoff.acceptance_sha256, kept, kept_wrong
+            )
+            room = VETTING_MAX_BYTES - len(base.model_dump_json(indent=2))
+            wrote = wrong_run(handoff, sandboxes, Path(scratch), args, kept_wrong, room)
             if wrote is None:
                 return REFUSED
             wrong, failure = wrote
         else:
-            wrong = carried(handoff, args)
+            wrong = kept_wrong
+            if args.wrong_implementations:
+                print(
+                    "--wrong-implementations was skipped: the proof attempts stopped early",
+                    file=sys.stderr,
+                )
     record = vet(handoff.manifest, handoff.acceptance, handoff.acceptance_sha256, kept, wrong)
     data = (record.model_dump_json(indent=2) + "\n").encode()
+    while len(data) > VETTING_MAX_BYTES and record.wrong:
+        dropped = record.wrong[-1].task
+        print(
+            f"the trace is {len(data)} bytes, over the {VETTING_MAX_BYTES} byte limit: "
+            f"leaving out the wrong implementations of task {dropped}",
+            file=sys.stderr,
+        )
+        wrong = wrong[:-1]
+        record = vet(handoff.manifest, handoff.acceptance, handoff.acceptance_sha256, kept, wrong)
+        data = (record.model_dump_json(indent=2) + "\n").encode()
     if len(data) > VETTING_MAX_BYTES:
         print(
             f"the trace is {len(data)} bytes, over the {VETTING_MAX_BYTES} byte limit",
