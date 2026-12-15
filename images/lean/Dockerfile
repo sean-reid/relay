@@ -89,7 +89,7 @@ RUN ln -s /opt/relay-lean/bin/lean /usr/local/bin/lean \
 RUN mkdir /opt/relay-lean-lib \
     && (cd /opt/relay-lean && lean -DautoImplicit=false -R /opt/relay-lean \
       -o /opt/relay-lean-lib/RelayTest.olean RelayTest.lean) \
-    && chmod -R go-w /opt/relay-lean-lib
+    && chmod go-w /opt/relay-lean-lib /opt/relay-lean-lib/RelayTest.olean
 
 USER sandbox
 WORKDIR /work
