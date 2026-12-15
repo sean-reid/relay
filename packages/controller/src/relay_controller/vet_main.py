@@ -1,6 +1,7 @@
 """`relay-controller vet DIR`: trace each requirement of a handoff to the checks that cover it,
 evaluate each proof statement on the instances its task lists, and with `--try-proofs` let a cheap
-model try to prove each statement and its negation."""
+model try to prove each statement and its negation. With `--wrong-implementations`, a cheap model
+writes wrong implementations of each code task for its checks to reject."""
 
 import argparse
 import importlib
@@ -27,6 +28,8 @@ from relay_controller.vet_attack import (
     statement_key,
 )
 from relay_controller.vet_lean import Run, statements
+from relay_controller.vet_wrong_main import add_wrong_options, carried, reading
+from relay_controller.vet_wrong_main import run as wrong_run
 from relay_controller.workspace import Workspace
 from relay_domain.money import format_usd
 from relay_domain.vetting import (
@@ -89,6 +92,7 @@ def add_vet_options(parser: argparse.ArgumentParser) -> None:
         help="send the attempts' requests here instead of the provider's API, and the provider "
         "key with them, so only https or http to this machine is accepted; for tests",
     )
+    add_wrong_options(parser, _usd, _count)
 
 
 def _evaluator(sandboxes: Sandboxes) -> Run:
@@ -187,7 +191,7 @@ def vet_command(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="relay-vet-") as scratch:
         listed = any(check.instances for check in handoff.acceptance.checks)
         sandboxes = None
-        if (listed or args.try_proofs) and available():
+        if (listed or args.try_proofs or args.wrong_implementations) and available():
             sandboxes = container_sandboxes(sandbox_labels(Path(scratch)))
         run = _evaluator(sandboxes) if sandboxes is not None and listed else None
         kept = _carried(handoff, statements(handoff, run))
@@ -210,7 +214,14 @@ def vet_command(args: argparse.Namespace) -> int:
             kept = (*tried, *kept[len(tried) :])
         elif args.try_proofs:
             print("no Lean statements to try")
-    record = vet(handoff.manifest, handoff.acceptance, handoff.acceptance_sha256, kept)
+        if failure is None:
+            wrote = wrong_run(handoff, sandboxes, Path(scratch), args)
+            if wrote is None:
+                return REFUSED
+            wrong, failure = wrote
+        else:
+            wrong = carried(handoff, args)
+    record = vet(handoff.manifest, handoff.acceptance, handoff.acceptance_sha256, kept, wrong)
     data = (record.model_dump_json(indent=2) + "\n").encode()
     if len(data) > VETTING_MAX_BYTES:
         print(
@@ -235,6 +246,8 @@ def vet_command(args: argparse.Namespace) -> int:
     for item in record.statements:
         if item.attack is not None:
             print(f"task {item.task}: {_reading(item)}")
+    for found in record.wrong:
+        print(f"task {found.task}: {reading(found)}")
     for line in flags(record):
         print(line)
     print(
@@ -244,7 +257,7 @@ def vet_command(args: argparse.Namespace) -> int:
         raise failure
     if failure is not None:
         print(
-            f"the proof attempts stopped early: {type(failure).__name__}: {failure}",
+            f"the model attempts stopped early: {type(failure).__name__}: {failure}",
             file=sys.stderr,
         )
         return BROKE
