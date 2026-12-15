@@ -14,7 +14,7 @@ from relay_domain.money import ceil_nanos, format_usd, from_nanos, to_nanos
 from relay_domain.splitting import SplitPlan
 from relay_domain.states import RunState
 from relay_domain.tasks import AttemptRecord, TaskRecord, attempt_route_policy
-from relay_store import report_advice
+from relay_store import report_advice, report_breaker
 from relay_store.errors import StoreError, StoreUnavailableError
 from relay_store.evidence import (
     FAILED,
@@ -56,8 +56,9 @@ def build(
 ) -> dict[str, Any]:
     """The run record, its tasks and attempts, its candidate, inputs, and history, as data.
 
-    With `digested`, the run's evidence is read through its digests. With `brief`, the routing
-    advice and the input index, which a caller that does not show them need not read, are left out.
+    With `digested`, the run's evidence is read through its digests. With `brief`, the breaker
+    record, the routing advice and the input index, which a caller that does not show them need
+    not read, are left out.
     """
     run = records.run(run_id)
     manifest = inputs.manifest(run.input_revision)
@@ -102,7 +103,14 @@ def build(
             for task in every
         ],
         "candidate": _dump(candidate),
-        **({} if brief else {"advice": report_advice.view(records, run.run_id)}),
+        **(
+            {}
+            if brief
+            else {
+                "breaker": report_breaker.view(records, run.run_id),
+                "advice": report_advice.view(records, run.run_id),
+            }
+        ),
         "pull_request": pull_request(events),
         **({} if brief else {"inputs": inputs.index(run.input_revision).model_dump(mode="json")}),
         "events": [event.model_dump(mode="json") for event in events],
@@ -363,6 +371,7 @@ def render(report: dict[str, Any]) -> str:
         "",
         *_attempt_lines(report["tasks"]),
         *_candidate_lines(report["candidate"]),
+        *report_breaker.lines(report.get("breaker")),
         *(report_advice.lines(report["advice"], _local) if "advice" in report else []),
         "## Inputs",
         "",

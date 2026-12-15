@@ -151,6 +151,10 @@ class DamagedAdviceError(StoreError):
     pass
 
 
+class DamagedBreakerError(StoreError):
+    pass
+
+
 class DamagedRecordError(StoreError):
     """A stored record or file that does not load. `newer` is true when it names a field or a
     value this release does not know, as a record written by a newer release does."""

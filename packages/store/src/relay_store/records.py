@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from relay_domain.advice import AdviceRecord
+from relay_domain.breaker import BreakerRecord
 from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, Event
 from relay_domain.hints import Hint
@@ -204,6 +205,21 @@ class Records(Protocol):
         """The run's routing advice, or None if it has none.
 
         Raises DamagedAdviceError if the stored record does not load.
+        """
+        ...
+
+    def save_breaker(self, record: BreakerRecord) -> bool:
+        """Store what the breaker found for a run that exists, once.
+
+        Returns False and changes nothing if the run has a record already. Raises
+        UnknownRunError if the run does not exist.
+        """
+        ...
+
+    def breaker(self, run_id: str) -> BreakerRecord | None:
+        """The run's breaker record, or None if it has none.
+
+        Raises DamagedBreakerError if the stored record does not load.
         """
         ...
 
