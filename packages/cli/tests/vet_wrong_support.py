@@ -2,6 +2,7 @@
 implementation each attempt is scripted to write."""
 
 import contextlib
+import copy
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from decimal import Decimal
@@ -68,6 +69,7 @@ def build(
     held: str | None = None,
     guards: tuple[str, ...] = (),
     sh_guard: bool = False,
+    twice: bool = False,
 ) -> Path:
     """The handoff of one task, `clamp`, held to the checks `names` and, when `held` is a name,
     to a held-out check of that name too."""
@@ -94,17 +96,18 @@ def build(
     if held is not None:
         (spec.parent / "held-boundary" / "checks" / f"{held}.py").write_text(HELD)
         checks.append(check(held, python, held_out=True))
+    task = {
+        "id": "clamp",
+        "kind": "code",
+        "goal": "Implement clamp.",
+        "writable_paths": ["src/**", "scripts/**"] if sh_guard else ["src/**"],
+        "checks": [item["id"] for item in checks],
+    }
     plan = {
         "brief": "brief.md",
-        "tasks": [
-            {
-                "id": "clamp",
-                "kind": "code",
-                "goal": "Implement clamp.",
-                "writable_paths": ["src/**", "scripts/**"] if sh_guard else ["src/**"],
-                "checks": [item["id"] for item in checks],
-            }
-        ],
+        "tasks": [task, {**copy.deepcopy(task), "id": "clamp-two", "depends_on": ["clamp"]}]
+        if twice
+        else [task],
         "checks": checks,
     }
     spec.write_text(yaml.safe_dump(plan, sort_keys=False))

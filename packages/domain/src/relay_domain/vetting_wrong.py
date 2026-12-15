@@ -166,8 +166,9 @@ class WrongTask(Contract):
         return tuple(item for item in self.implementations if item.verdict == "read_it")
 
 
-def wrong_flags(found: WrongTask) -> list[str]:
-    """The sentences that say what the wrong implementations found wanting."""
+def wrong_flags(found: WrongTask, base: str = "") -> list[str]:
+    """The sentences that say what the wrong implementations found wanting. A diff is named
+    under `base` when one is given."""
     who = f"task {found.task}"
     lines = []
     stopped = {"cap": "stopped at the spend cap", "interrupted": "was interrupted"}
@@ -192,7 +193,11 @@ def wrong_flags(found: WrongTask) -> list[str]:
         )
     lines += [
         f"{who}: {item.label} ({item.claim}) passed every check: read it"
-        + (f", diff at {item.diff}" if item.diff else ", no diff was kept")
+        + (
+            f", diff at {base + '/' if base else ''}{item.diff}"
+            if item.diff
+            else ", no diff was kept"
+        )
         for item in found.read
     ]
     return lines

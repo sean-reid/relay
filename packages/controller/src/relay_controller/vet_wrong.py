@@ -9,11 +9,10 @@ import difflib
 import hashlib
 import json
 import os
+import shutil
 from collections.abc import Callable, Iterable, Sequence
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
-
-from pydantic import ValidationError
 
 from relay_controller.checks import CheckRunner
 from relay_controller.prove_classify import Kind
@@ -28,6 +27,7 @@ from relay_domain.manifest import Task, TaskKind
 from relay_domain.routes import SMALL_CODE
 from relay_domain.vetting import MAX_DETAIL_CHARS
 from relay_domain.vetting_wrong import (
+    MAX_CHECKS,
     MAX_FILES,
     MAX_PATH_CHARS,
     Stopped,
@@ -41,9 +41,11 @@ DEFAULT_SPEND_USD = Decimal("0.40")
 DEFAULT_TURNS = 20
 LEAST_ATTEMPT_USD = Decimal("0.01")
 MAX_BRIEF_CHARS = 20000
-TASK_BYTES = 16 << 10
+KIND_BASE_BYTES = 3072
+KIND_CHECK_BYTES = 256
 MAX_FILE_BYTES = 1 << 20
 MAX_DIFF_BYTES = 200 << 10
+MAX_DIFF_NAME = 500
 KINDS = (
     "an off-by-one error at a boundary the checks may not reach",
     "a case the brief names that it does not handle",
@@ -80,6 +82,35 @@ def wrong_key(handoff: Handoff, task_id: str) -> str:
         sort_keys=True,
     )
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def task_bytes(checks: int) -> int:
+    """The most the record of one task's wrong implementations may take: each kind's entry and
+    its lists and counts grow with the number of checks."""
+    return len(KINDS) * (KIND_BASE_BYTES + KIND_CHECK_BYTES * checks)
+
+
+def commands_of(handoff: Handoff, task: Task) -> list[CheckDefinition]:
+    """The checks of a code task that run as commands, none for any other task."""
+    if task.kind is not TaskKind.CODE:
+        return []
+    definitions = [handoff.acceptance.check(name) for name in task.acceptance_checks]
+    return [item for item in definitions if item.adapter is CheckAdapter.COMMAND]
+
+
+def usable(root: Path, task_id: str) -> bool:
+    """Whether the task's diffs may be written or removed under `root`: no part of the path is a
+    link, each is a directory when it exists, and `root` is not a handoff."""
+    for path in (root, root / task_id):
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            return False
+    return not (root / INDEX_FILE).exists()
+
+
+def discard(root: Path, task_id: str) -> None:
+    """Remove the diffs kept for the task."""
+    if usable(root, task_id):
+        shutil.rmtree(root / task_id, ignore_errors=True)
 
 
 def _flat(text: str, limit: int = MAX_DETAIL_CHARS) -> str:
@@ -143,10 +174,11 @@ class WrongAttack:
         task = next(item for item in self._handoff.manifest.tasks if item.id == task_id)
         if task.kind is not TaskKind.CODE:
             return Skipped("wrong implementations are written for code tasks only")
-        definitions = [self._handoff.acceptance.check(name) for name in task.acceptance_checks]
-        commands = [item for item in definitions if item.adapter is CheckAdapter.COMMAND]
+        commands = commands_of(self._handoff, task)
         if not commands:
             return Skipped("no check of the task runs as a command")
+        if len(commands) > MAX_CHECKS:
+            return Skipped(f"the task has more than {MAX_CHECKS} checks")
         writable = self._writable(task, commands, [])
         if not writable:
             return Skipped("no file the task may write, other than tests, exists at the commit")
@@ -323,31 +355,24 @@ class WrongAttack:
         }
         errored = [item.id for item in commands if kinds.get(item.id) not in found]
         shown = [_flat(path, MAX_PATH_CHARS) for path in paths]
-        try:
-            return WrongImplementation(
-                label=label,
-                claim=claim,
-                made=True,
-                files=tuple(shown[:MAX_FILES]),
-                more_files=max(len(shown) - MAX_FILES, 0),
-                diff=self._keep(task.id, label, "".join(diff)),
-                rejected_by=tuple(found[Kind.FAILS]),
-                passed_by=tuple(found[Kind.PASSES]),
-                errored_by=tuple(errored),
-                turns=tried.turns,
-                spent_usd=tried.spent,
-                estimated=tried.estimated,
-            )
-        except ValidationError as error:
-            return self._unmade(label, claim, f"its result could not be recorded: {error}", tried)
+        return WrongImplementation(
+            label=label,
+            claim=claim,
+            made=True,
+            files=tuple(shown[:MAX_FILES]),
+            more_files=max(len(shown) - MAX_FILES, 0),
+            diff=self._keep(task.id, label, "".join(diff)),
+            rejected_by=tuple(found[Kind.FAILS]),
+            passed_by=tuple(found[Kind.PASSES]),
+            errored_by=tuple(errored),
+            turns=tried.turns,
+            spent_usd=tried.spent,
+            estimated=tried.estimated,
+        )
 
     def _directory(self, task_id: str) -> Path | None:
-        """The directory the task's diffs go in, made when it is safe to write there: none of it
-        is a link, and it is not a handoff."""
-        for path in (self._diffs, self._diffs / task_id):
-            if path.is_symlink() or (path.exists() and not path.is_dir()):
-                return None
-        if (self._diffs / INDEX_FILE).exists():
+        """The directory the task's diffs go in, made when it is safe to write there."""
+        if not usable(self._diffs, task_id):
             return None
         try:
             (self._diffs / task_id).mkdir(parents=True, exist_ok=True)
@@ -358,11 +383,10 @@ class WrongAttack:
     def _clear(self, task_id: str) -> None:
         """Remove the diffs an earlier run left for the task."""
         found = self._diffs / task_id
-        if not found.is_dir() or found.is_symlink() or self._diffs.is_symlink():
-            return
-        for path in found.glob("*.diff"):
-            if path.is_file() and not path.is_symlink():
-                path.unlink(missing_ok=True)
+        if usable(self._diffs, task_id) and found.is_dir():
+            for path in found.glob("*.diff"):
+                if path.is_file() and not path.is_symlink():
+                    path.unlink(missing_ok=True)
 
     def _keep(self, task_id: str, label: str, text: str) -> str | None:
         """Write the diff beside the handoff, never through a link, and name it relative to the
@@ -377,4 +401,5 @@ class WrongAttack:
                 handle.write(text[:MAX_DIFF_BYTES])
         except OSError:
             return None
-        return f"{self._diffs.name}/{task_id}/{label}.diff"
+        named = f"{self._diffs.name}/{task_id}/{label}.diff"
+        return named if len(named) <= MAX_DIFF_NAME else None

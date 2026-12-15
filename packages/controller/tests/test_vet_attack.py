@@ -10,13 +10,14 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import pytest
 from vet_attack_support import NEGATED_OFF_BY_ONE, Scripted, build
 
 from relay_controller.check_result import Executed
 from relay_controller.lean_eval import Evaluation
 from relay_controller.lean_steps import Ended, Plan, Step
 from relay_controller.prove_handoff import load_handoff
-from relay_controller.vet_attack import Attack, Tried, statement_key
+from relay_controller.vet_attack import Attack, Tried, attach, statement_key
 from relay_controller.worker import Assignment
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import LEAN_ADAPTERS, CheckDefinition, CheckOutcome
@@ -148,3 +149,30 @@ def test_the_key_changes_with_the_environment_the_commit_or_any_check_of_the_tas
         update={"source": handoff.manifest.source.model_copy(update={"commit": "f" * 40})}
     )
     assert statement_key(dataclasses.replace(handoff, manifest=other), "off-by-one") != key
+
+
+def test_an_interrupted_attempt_leaves_a_partial_result_with_the_spend_it_carried(
+    repo: Repo, tmp_path: Path
+) -> None:
+    def interrupting(workspace: Workspace, scripted: Scripted) -> Any:
+        def attempt(assignment: Assignment) -> Tried:
+            if assignment.task.id.endswith("-negation"):
+                error = KeyboardInterrupt()
+                attach(error, Tried(None, 2, Decimal("0.05"), "interrupted", True))
+                raise error
+            return scripted(assignment)
+
+        return attempt
+
+    attack, _, _ = attack_of(repo, tmp_path, interrupting)
+    with pytest.raises(KeyboardInterrupt):
+        attack.statement("off-by-one")
+    partial = attack.partial
+    assert partial is not None
+    assert partial.proof.outcome == "proved"
+    assert partial.negation.outcome == "not_proved"
+    assert partial.negation.spent_usd == Decimal("0.05")
+    assert "interrupted" in partial.negation.detail
+    assert "not settled" in partial.negation.detail
+    assert partial.spent_usd == Decimal("0.07")
+    assert partial.statement_key == ""

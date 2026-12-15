@@ -21,8 +21,10 @@ from relay_controller.vet_attack import CannotTryError, Tried
 from relay_controller.vet_wrong import (
     DEFAULT_SPEND_USD,
     DEFAULT_TURNS,
-    TASK_BYTES,
     WrongAttack,
+    commands_of,
+    discard,
+    task_bytes,
     wrong_key,
 )
 from relay_controller.worker import Assignment
@@ -133,12 +135,17 @@ def tried(
     time so what was tried survives a failure, then print what each task showed. Raises
     CannotTryError when the attempts cannot start."""
     have = {item.task for item in kept}
-    wanted = [item for item in handoff.manifest.tasks if item.id not in have]
-    fit = max(room // TASK_BYTES, 0)
-    if len(wanted) > fit:
-        left = ", ".join(item.id for item in wanted[fit:])
-        _say(f"not trying {left}: the vetting record has room for {fit} more tasks")
-        wanted = wanted[:fit]
+    wanted = []
+    for item in handoff.manifest.tasks:
+        commands = commands_of(handoff, item)
+        if item.id in have or not commands:
+            continue
+        need = task_bytes(len(commands))
+        if need > room:
+            _say(f"not trying task {item.id}: the vetting record has no room for it")
+            continue
+        room -= need
+        wanted.append(item)
     workspace = Workspace(scratch / "work", datetime.now(UTC))
     workspace.import_bundle(handoff.bundle, handoff.commit)
     runner = container_runner(sandboxes, handoff)
@@ -176,6 +183,11 @@ def tried(
             partial = attack.interrupted()
             if partial is not None:
                 found.append(partial)
+
+
+def drop(handoff: Handoff, task_id: str) -> None:
+    """Remove the diffs of a task whose wrong implementations are left out of the record."""
+    discard(diffs_directory(handoff), task_id)
 
 
 def reading(item: WrongTask) -> str:

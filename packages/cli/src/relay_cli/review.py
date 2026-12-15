@@ -147,7 +147,7 @@ def _wrong_check(found: WrongCheck | None) -> dict[str, Any] | None:
     }
 
 
-def _wrong(found: WrongTask | None) -> dict[str, Any] | None:
+def _wrong(found: WrongTask | None, base: str) -> dict[str, Any] | None:
     """What the wrong implementations a cheap model wrote showed about a task, None when none
     were tried."""
     if found is None:
@@ -160,9 +160,13 @@ def _wrong(found: WrongTask | None) -> dict[str, Any] | None:
         "stopped": found.stopped,
         "spent_usd": str(found.spent_usd),
         "estimated": found.estimated,
-        "flags": [shown(line) for line in wrong_flags(found)],
+        "flags": [shown(line) for line in wrong_flags(found, base)],
         "read": [
-            {"label": item.label, "claim": shown(item.claim), "diff": shown(item.diff or "")}
+            {
+                "label": item.label,
+                "claim": shown(item.claim),
+                "diff": shown(f"{base}/{item.diff}" if item.diff else ""),
+            }
             for item in found.read
         ],
     }
@@ -201,6 +205,7 @@ def _task(
     unproven: str | None,
     escalation: Escalation | None = None,
     wrong: WrongTask | None = None,
+    base: str = "",
 ) -> dict[str, Any]:
     proved = {check.id: check for check in found.checks} if found else {}
     tried = {check.id: check for check in wrong.checks} if wrong else {}
@@ -231,7 +236,7 @@ def _task(
         else None,
         "strength_reason": unproven or (found.strength_reason if found else None),
         "fakes": shown(found.fakes) if found and found.fakes else None,
-        "wrong": _wrong(wrong),
+        "wrong": _wrong(wrong, base),
         "unproven": unproven is not None,
         "refactor": task.refactor,
         "guards": sum(1 for item in checks if item["strength"] == Strength.GUARD.value),
@@ -575,6 +580,7 @@ def _screen(
             unproven.get(task.id),
             manifest.execution.escalation,
             tried.get(task.id),
+            str(directory.resolve().parent),
         )
         for task in manifest.tasks
     ]

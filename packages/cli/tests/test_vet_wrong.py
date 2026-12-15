@@ -20,11 +20,11 @@ from vet_wrong_support import (
     scripting,
 )
 
-from relay_controller import vet_main, vet_wrong_main
+from relay_controller import vet_main, vet_wrong, vet_wrong_main
 from relay_controller.main import main as controller
 from relay_controller.prove_handoff import load_handoff
 from relay_controller.vet_attack import Tried
-from relay_controller.vet_wrong import wrong_key
+from relay_controller.vet_wrong import task_bytes, wrong_key
 from relay_domain.vetting import VETTING_FILE, VettedStatement, VettingRecord
 from relay_domain.vetting_wrong import WrongTask
 from repo_fixture import Repo
@@ -421,17 +421,16 @@ def test_a_record_with_no_room_for_a_task_spends_nothing_and_a_record_that_overf
     with scripting(monkeypatch, THREE) as made:
         assert vet(out) == 0
     assert made[0].assignments == []
-    assert (
-        "not trying clamp: the vetting record has room for 0 more tasks" in capsys.readouterr().err
-    )
+    assert "not trying task clamp: the vetting record has no room for it" in capsys.readouterr().err
 
-    monkeypatch.setattr(vet_wrong_main, "TASK_BYTES", 1)
+    monkeypatch.setattr(vet_wrong_main, "task_bytes", lambda checks: 1)
     with scripting(monkeypatch, THREE) as made:
         assert vet(out) == 0
     assert len(made[0].assignments) == 3
     err = capsys.readouterr().err
     assert "leaving out the wrong implementations of task clamp" in err
     assert VettingRecord.model_validate_json((out / VETTING_FILE).read_text()).wrong == ()
+    assert not (tmp_path / "handoff.vet-wrong" / "clamp").exists()
 
 
 def test_the_review_screen_says_each_finding_about_wrong_code_once(
@@ -512,3 +511,101 @@ def test_a_proof_run_that_stopped_early_says_the_wrong_implementations_were_skip
     assert "--wrong-implementations was skipped: the proof attempts stopped early" in (
         capsys.readouterr().err
     )
+
+
+def test_a_link_at_the_diff_or_its_task_directory_is_never_written_through(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = build(repo, tmp_path, ("basic",))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    victim = elsewhere / "victim.txt"
+    victim.write_text("keep\n")
+    root = tmp_path / "handoff.vet-wrong"
+    (root / "clamp").mkdir(parents=True)
+    (root / "clamp" / "wrong-1.diff").symlink_to(victim)
+    with scripting(monkeypatch, [OFF_BY_ONE, HARD_CODED, OFF_BY_ONE]):
+        assert vet(out) == 0
+    assert victim.read_text() == "keep\n"
+    diffs = [item.diff for item in recorded(out).implementations]
+    assert diffs[0] is None
+    assert diffs[1:] == [
+        "handoff.vet-wrong/clamp/wrong-2.diff",
+        "handoff.vet-wrong/clamp/wrong-3.diff",
+    ]
+    shutil.rmtree(root)
+    (out / VETTING_FILE).unlink()
+
+    root.mkdir()
+    (root / "clamp").symlink_to(elsewhere)
+    (elsewhere / "wrong-9.diff").write_text("keep\n")
+    with scripting(monkeypatch, [OFF_BY_ONE, HARD_CODED, OFF_BY_ONE]):
+        assert vet(out) == 0
+    assert sorted(p.name for p in elsewhere.iterdir()) == ["victim.txt", "wrong-9.diff"]
+    assert [item.diff for item in recorded(out).implementations] == [None] * 3
+
+
+def test_a_sibling_that_is_another_handoff_keeps_every_diff_it_holds(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = build(repo, tmp_path, ("basic",))
+    other = tmp_path / "handoff.vet-wrong"
+    (other / "clamp").mkdir(parents=True)
+    (other / "bundle.json").write_text("{}\n")
+    (other / "clamp" / "wrong-9.diff").write_text("theirs\n")
+    with scripting(monkeypatch, [OFF_BY_ONE, HARD_CODED, OFF_BY_ONE]):
+        assert vet(out) == 0
+    assert (other / "clamp" / "wrong-9.diff").read_text() == "theirs\n"
+
+
+def test_room_for_one_of_two_tasks_attempts_exactly_one(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = build(repo, tmp_path, ("exact",), twice=True)
+    assert controller(["vet", str(out)]) == 0
+    base = len((out / VETTING_FILE).read_bytes())
+    one = task_bytes(1)
+    monkeypatch.setattr(vet_main, "VETTING_MAX_BYTES", base + one + one // 2)
+    with scripting(monkeypatch, [*THREE, *THREE]) as made:
+        assert vet(out) == 0
+    assert len(made[0].assignments) == 3
+    assert {a.task.id for a in made[0].assignments} == {
+        "clamp-wrong-1",
+        "clamp-wrong-2",
+        "clamp-wrong-3",
+    }
+    assert "not trying task clamp-two: the vetting record has no room for it" in (
+        capsys.readouterr().err
+    )
+    assert [
+        item.task
+        for item in VettingRecord.model_validate_json((out / VETTING_FILE).read_text()).wrong
+    ] == ["clamp"]
+
+
+def test_a_task_with_more_checks_than_a_record_lists_is_skipped_before_any_spend(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = build(repo, tmp_path, ("basic", "upper", "exact"))
+    monkeypatch.setattr(vet_wrong, "MAX_CHECKS", 2)
+    with scripting(monkeypatch, THREE) as made:
+        assert vet(out) == 0
+    assert made[0].assignments == []
+    assert (
+        "wrong implementations skipped: the task has more than 2 checks" in capsys.readouterr().err
+    )
+
+
+def test_the_review_names_the_diff_by_its_full_path(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = build(repo, tmp_path, ("basic",))
+    with scripting(monkeypatch, [OFF_BY_ONE, HARD_CODED, OFF_BY_ONE]):
+        assert vet(out) == 0
+    prepare(out, repo)
+    data = json.loads(agentctl("review", str(out), "--repo", str(repo.root), "--json")[1])
+    (task,) = [item for item in data["tasks"] if item["id"] == "clamp"]
+    where = str((tmp_path / "handoff.vet-wrong" / "clamp" / "wrong-1.diff").resolve())
+    assert task["wrong"]["read"][0]["diff"] == where
+    assert any(where in line for line in task["wrong"]["flags"])
+    assert recorded(out).read[0].diff == "handoff.vet-wrong/clamp/wrong-1.diff"

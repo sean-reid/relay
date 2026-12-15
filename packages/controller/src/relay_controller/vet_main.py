@@ -28,7 +28,7 @@ from relay_controller.vet_attack import (
     statement_key,
 )
 from relay_controller.vet_lean import Run, statements
-from relay_controller.vet_wrong_main import add_wrong_options, carried, reading
+from relay_controller.vet_wrong_main import add_wrong_options, carried, drop, reading
 from relay_controller.vet_wrong_main import run as wrong_run
 from relay_controller.workspace import Workspace
 from relay_domain.money import format_usd
@@ -148,7 +148,12 @@ def _tried(
         )
         for item in kept:
             print(f"relay-controller: trying task {item.task}", file=sys.stderr, flush=True)
-            found.append(item.model_copy(update={"attack": attack.statement(item.task)}))
+            try:
+                found.append(item.model_copy(update={"attack": attack.statement(item.task)}))
+            except BaseException:
+                if attack.partial is not None:
+                    found.append(item.model_copy(update={"attack": attack.partial}))
+                raise
 
 
 def _carried(handoff: Handoff, kept: tuple[VettedStatement, ...]) -> tuple[VettedStatement, ...]:
@@ -240,6 +245,7 @@ def vet_command(args: argparse.Namespace) -> int:
             f"leaving out the wrong implementations of task {dropped}",
             file=sys.stderr,
         )
+        drop(handoff, dropped)
         wrong = wrong[:-1]
         record = vet(handoff.manifest, handoff.acceptance, handoff.acceptance_sha256, kept, wrong)
         data = (record.model_dump_json(indent=2) + "\n").encode()
