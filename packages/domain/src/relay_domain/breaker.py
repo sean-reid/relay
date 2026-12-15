@@ -1,19 +1,24 @@
 """What a model that tried to break an accepted result found, kept as `breaker.json` per run."""
 
 from collections.abc import Callable
+from decimal import Decimal
 from enum import StrEnum
 from typing import Literal
 
 from pydantic import Field
 
 from relay_domain.base import Contract
-from relay_domain.conventional import cleaned, prose
+from relay_domain.conventional import cleaned, plain, prose, usable
 from relay_domain.events import UtcDatetime
 from relay_domain.identifiers import CommitId, RunId
+from relay_domain.money import Usd
 
 MAX_PROBES = 20
 MAX_COMMAND = 500
 MAX_DETAIL = 600
+SHOWN_COMMAND = 200
+SHOWN_DETAIL = 300
+NOT_SHOWN = "not shown"
 
 
 class Finding(StrEnum):
@@ -70,6 +75,7 @@ class BreakerRecord(Contract):
     candidate: CommitId
     ended: Literal["finished", "capped", "unfinished"]
     probes: tuple[Probe, ...] = Field(default=(), max_length=MAX_PROBES)
+    spent_usd: Usd = Decimal(0)
     saved_at: UtcDatetime
 
     @property
@@ -87,14 +93,31 @@ class BreakerRecord(Contract):
         )
 
 
+def _clipped(text: str, limit: int) -> str:
+    line = " ".join(text.split())
+    if len(line) <= limit:
+        return line
+    return line[:limit].rsplit(" ", 1)[0].rstrip(" ,;:") + "..."
+
+
 def probe_text(
     probe: Probe, screen: Callable[[str], str] = lambda text: " ".join(text.split())
 ) -> str:
     """One probe as a line of markdown: its class, whether it held up, the command in a code
-    span and what it said in quotes. The text is a model's, written from code it was handed to
-    attack, so `screen` runs on each part before it is quoted and nothing is ever run."""
-    command = screen(cleaned(probe.command)).replace("`", "'")
-    said = prose(screen(probe.detail)) if probe.detail else ""
+    span and what it said in quotes. The text is a model's, written from code it was asked to
+    attack, so each part is screened, held to the gate every model line passes (words, and no
+    vendor name or trailer), cut short and stripped of references and mentions before it is
+    quoted. Nothing is ever run."""
+    command = screen(cleaned(probe.command))
+    command = (
+        plain(_clipped(command, SHOWN_COMMAND)).replace("`", "'") if usable(command) else NOT_SHOWN
+    )
+    said = screen(probe.detail) if probe.detail else ""
+    said = (
+        prose(_clipped(said, SHOWN_DETAIL))
+        if said and usable(said)
+        else (NOT_SHOWN if said else "")
+    )
     held = "claimed, not confirmed"
     if probe.finding is Finding.BROKE and probe.reproduced is not None:
         held = (

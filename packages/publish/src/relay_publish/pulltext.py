@@ -23,6 +23,7 @@ from relay_domain.conventional import (
 )
 from relay_domain.credentials import credential_start
 from relay_domain.manifest import RunManifest, Task
+from relay_domain.money import format_usd
 from relay_domain.tasks import REUSED_FROM
 from relay_domain.worksource import source_line
 from relay_publish import flagging
@@ -268,7 +269,8 @@ def _probes(data: dict[str, Any]) -> list[str]:
     if found is None or found.get("damaged"):
         return []
     record = BreakerRecord.model_validate(found)
-    pointer = f"Each probe is in `agentctl report {data['run']['run_id']}`."
+    cost = f" It cost ${format_usd(record.spent_usd)}." if record.spent_usd else ""
+    pointer = f"{cost.strip()} Each probe is in `agentctl report {data['run']['run_id']}`.".strip()
     ends = {"capped": "its budget ran out first", "unfinished": "it did not finish"}
     if not record.probes:
         why = ends.get(record.ended, "it reported nothing")

@@ -6,9 +6,12 @@ container itself is the Docker test's.
 """
 
 from collections.abc import Callable
+from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fake_github import FakeGitHub
 from held_out_support import HIDDEN, SCRIPT, SECRET, submit_held_out
 from pull_support import Sandboxed, deliver, publish
@@ -17,14 +20,31 @@ from slice_support import GOOD, Clock, show
 from typer.testing import CliRunner
 
 from bundle_fixture import seam
+from relay_controller import breaking as breaking_module
+from relay_controller.breaking import Breaking
 from relay_controller.local import carry
-from relay_controller.scripted import Script, ScriptedWorker
-from relay_controller.worker import Assignment, BreakerCappedError, Worker
+from relay_controller.scripted import OutageError, Script, ScriptedWorker
+from relay_controller.session import RetryError
+from relay_controller.worker import (
+    Assignment,
+    AttemptHeldError,
+    Breaker,
+    BreakerCappedError,
+    Worker,
+)
 from relay_controller.workspace import Workspace
-from relay_domain.breaker import BreakerReport, Finding, ReportedProbe
+from relay_domain.acceptance import CheckAdapter, CheckDefinition
+from relay_domain.breaker import BreakerRecord, BreakerReport, Finding, ReportedProbe
+from relay_domain.evidence import Evidence
 from relay_domain.states import RunState
+from relay_store import report as reports
+from relay_store.evidence import FileEvidence
 from relay_store.local import LocalStore
+from relay_store.summary import summarise
+from relay_worker.run import _MonthWatch
 from repo_fixture import Repo
+
+T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 
 BREAKER = {"budget_usd": "0.40"}
 FAILS = "grep -q nothing-of-the-kind src/api.txt"
@@ -261,3 +281,232 @@ def test_held_out_check_text_stays_out_of_the_breakers_input(
     assert SECRET not in given.showing
     assert HIDDEN.removeprefix("heldout/iso-tests/") not in kept[0].trees[0]
     assert all(SECRET.encode() not in data for data in kept[0].trees[0].values())
+
+
+def breaking(run: dict[str, Any]) -> None:
+    run["schema_version"] = "1.4"
+    run["budget"]["breaker_model_usd"] = "0.40"
+
+
+class Spending(Recording):
+    """Leaves evidence for each breaker attempt, as the real worker does, before it reports."""
+
+    NANOS = 12_500_000
+
+    def __init__(self, script: Script, workspace: Workspace, store: LocalStore) -> None:
+        super().__init__(script, workspace)
+        self.store = store
+
+    def break_result(self, assignment: Assignment) -> BreakerReport:
+        found = super().break_result(assignment)
+        item = Evidence(
+            run_id=assignment.run_id,
+            task_id=assignment.task.id,
+            attempt_id=assignment.attempt_id,
+            number=assignment.number,
+            model="haiku",
+            effort="medium",
+            max_output_tokens=1000,
+            max_turns=5,
+            outcome="probed",
+            ledger_nanos=self.NANOS,
+            ledger_usd="0.0125",
+        )
+        FileEvidence(self.store.scratch).write(
+            assignment.run_id,
+            assignment.task.id,
+            assignment.attempt_id,
+            item.model_dump_json().encode(),
+        )
+        return found
+
+
+def run_with(
+    store: LocalStore,
+    run_id: str,
+    make: Callable[[Workspace], Worker],
+    clock: Clock,
+    **options: Any,
+) -> Any:
+    return carry(*seam(store), run_id, make, clock, **options)
+
+
+@pytest.mark.parametrize(
+    ("command", "claimed"),
+    [
+        ("no-such-program-anywhere", 127),
+        ("kill -9 $$", 137),
+        ("exit 126", 126),
+        (FAILS, 2),
+        (FAILS, None),
+    ],
+)
+def test_a_break_is_reproduced_only_by_the_status_it_claimed_and_never_by_a_command_that_did_not_start(
+    tmp_path: Path, command: str, claimed: int | None
+) -> None:
+    item = ReportedProbe(command=command, exit_status=claimed, finding=Finding.BROKE)
+    done = deliver(
+        tmp_path,
+        GOOD.model_copy(update={"breaker": BreakerReport(probes=(item,))}),
+        runner=Sandboxed(),
+        breaker=BREAKER,
+    )
+    assert [p.reproduced for p in probes_of(done)] == [False]
+
+
+def test_at_most_five_breaks_are_run_again_and_the_rest_stay_claims(tmp_path: Path) -> None:
+    script = report(*[probe(Finding.BROKE) for _ in range(7)])
+    done = deliver(tmp_path, script, runner=Sandboxed(), breaker=BREAKER)
+    assert [p.reproduced for p in probes_of(done)] == [True] * 5 + [None] * 2
+
+
+def test_no_break_is_run_again_once_the_total_time_is_spent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(breaking_module, "TOTAL_SECONDS", 0)
+    done = deliver(tmp_path, report(probe(Finding.BROKE)), runner=Sandboxed(), breaker=BREAKER)
+    assert [p.reproduced for p in probes_of(done)] == [None]
+
+
+def test_a_restart_after_the_spend_keeps_one_record_and_spends_once(
+    store: LocalStore,
+    submit_slice: Callable[..., str],
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id = submit_slice(breaking)
+    kept: list[Recording] = []
+
+    def make(workspace: Workspace) -> Worker:
+        made = Spending(report(probe(Finding.NOTHING_FOUND)), workspace, store)
+        kept.append(made)
+        return made
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            Breaking, "_reproduced", lambda *args: (_ for _ in ()).throw(KeyboardInterrupt)
+        )
+        with pytest.raises(KeyboardInterrupt):
+            run_with(store, run_id, make, clock)
+    assert store.breaker(run_id) is None
+
+    run = run_with(store, run_id, make, clock)
+
+    assert run.state is RunState.PUBLISHING
+    assert [len(made.given) for made in kept] == [1, 0]
+    found = store.breaker(run_id)
+    assert found is not None
+    assert (found.ended, found.probes, found.spent_usd) == ("unfinished", (), Decimal("0.0125"))
+    assert summarise(store, FileEvidence(store.scratch), run_id).settled_usd == Decimal("0.0125")
+
+
+def test_a_record_another_controller_saved_first_stands(
+    store: LocalStore, submit_slice: Callable[..., str], clock: Clock
+) -> None:
+    run_id = submit_slice(breaking)
+
+    class Racing(Recording):
+        def break_result(self, assignment: Assignment) -> BreakerReport:
+            first = BreakerRecord(
+                run_id=assignment.run_id,
+                candidate=assignment.base_commit,
+                ended="finished",
+                probes=(),
+                saved_at=T0,
+            )
+            store.save_breaker(first)
+            return super().break_result(assignment)
+
+    run = run_with(store, run_id, lambda ws: Racing(report(probe(Finding.BROKE)), ws), clock)
+    assert run.state is RunState.PUBLISHING
+    found = store.breaker(run_id)
+    assert found is not None
+    assert found.probes == ()
+
+
+@pytest.mark.parametrize(
+    "error", [AttemptHeldError("the limit for 2026-12 is reached"), OutageError("away")]
+)
+def test_a_breaker_held_or_cut_off_by_an_outage_is_tried_again_not_given_up_on(
+    store: LocalStore,
+    submit_slice: Callable[..., str],
+    clock: Clock,
+    error: Exception,
+) -> None:
+    run_id = submit_slice(breaking)
+
+    class Away(Recording):
+        def break_result(self, assignment: Assignment) -> BreakerReport:
+            raise error
+
+    with pytest.raises(RetryError):
+        run_with(store, run_id, lambda ws: Away(report(), ws), clock)
+    assert store.breaker(run_id) is None
+    assert store.run(run_id).state is RunState.VERIFYING
+
+    run = run_with(
+        store, run_id, lambda ws: Recording(report(probe(Finding.NOTHING_FOUND)), ws), clock
+    )
+    assert run.state is RunState.PUBLISHING
+    found = store.breaker(run_id)
+    assert found is not None
+    assert found.ended == "finished"
+
+
+def test_a_month_watch_over_a_worker_that_cannot_break_has_no_breaker_to_call(
+    store: LocalStore, submit_slice: Callable[..., str], clock: Clock
+) -> None:
+    class Plain:
+        isolated = False
+
+        def work(self, assignment: Assignment) -> Any:
+            raise AssertionError
+
+    assert not isinstance(_MonthWatch(Plain(), []), Breaker)
+    assert isinstance(
+        _MonthWatch(Recording(report(), Workspace(store.root / "w", T0)), []), Breaker
+    )
+
+
+def test_the_environment_is_the_checks_when_they_agree_and_the_named_program_when_not() -> None:
+    def check(name: str, environment: str, program: str) -> CheckDefinition:
+        return CheckDefinition(
+            id=name,
+            adapter=CheckAdapter.COMMAND,
+            version=1,
+            environment=environment,
+            argv=(program, "x"),
+            timeout_seconds=30,
+        )
+
+    session = object.__new__(Breaking)
+    one = [check("a", "shell@project", "grep"), check("b", "shell@project", "test")]
+    assert session._environment(one) == "shell@project"
+    many = [
+        check("a", "go@1.27", "go"),
+        check("b", "shell@project", "grep"),
+        check("c", "shell@project", "test"),
+    ]
+    assert session._environment(many) == "shell@project"
+    assert session._environment(many, "cd x && go test ./...") == "go@1.27"
+
+
+def test_what_the_breaker_cost_is_in_the_body_the_report_and_the_run_summary(
+    tmp_path: Path, github: FakeGitHub
+) -> None:
+    script = report(probe(Finding.BROKE, FAILS))
+    store = LocalStore(tmp_path / "store")
+    done = deliver(
+        tmp_path,
+        worker=lambda ws: Spending(script, ws, store),
+        runner=Sandboxed(),
+        breaker=BREAKER,
+    )
+    assert done.store.breaker(done.run_id).spent_usd == Decimal("0.0125")  # type: ignore[union-attr]
+    first = paragraph(publish(tmp_path, github, done)["body"])[0]
+    assert " It cost $0.0125. Each probe is in " in first
+    data = reports.build(done.store, done.store, FileEvidence(done.store.scratch), done.run_id)
+    assert "reported 1 probe. It finished. It cost $0.0125." in reports.render(data)
+    assert summarise(done.store, FileEvidence(done.store.scratch), done.run_id).settled_usd == (
+        Decimal("0.0125")
+    )

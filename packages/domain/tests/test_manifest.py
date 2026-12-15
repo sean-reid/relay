@@ -411,3 +411,20 @@ def test_a_task_may_not_take_the_name_the_breaker_runs_under(run_data: dict[str,
     data["tasks"] = [{**data["tasks"][0], "id": "breaker"}]
     with pytest.raises(ValidationError, match="no task named breaker"):
         RunManifest.model_validate(data)
+
+
+def test_manifests_of_the_earlier_versions_keep_the_hash_the_release_before_the_breaker_gave_them(
+    run_data: dict[str, Any],
+) -> None:
+    waiting = with_default_wait(run_data, "1.3")
+    sourced = {**run_data, "schema_version": "1.2", "work_source": "octo-org/example#7"}
+    sourced["closes"] = [7]
+    splitting = {**run_data, "schema_version": "1.1"}
+    splitting["tasks"] = [{**run_data["tasks"][0], "may_split": True}, *run_data["tasks"][1:]]
+    assert [
+        manifest_hash(RunManifest.model_validate(data)) for data in (waiting, sourced, splitting)
+    ] == [
+        "e4fee4c819e313748dc6d390f1bd70d2cb32385e24b87abe029fc167ce972c5a",
+        "13f739dc8ca0e56d60a95ac2ee2515268f15b72525bffbec271f689616ddb46f",
+        "8f5231b4fe578a0178452e82e3ef646ae74d39174e9c6b58e4f7f34e6dbc0bd7",
+    ]

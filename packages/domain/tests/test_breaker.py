@@ -86,3 +86,35 @@ def test_a_probe_text_cannot_leave_its_code_span_or_its_quotes() -> None:
     assert text.count("`") == 2
     assert "@owner" not in text.replace("\\@", "")
     assert "<b>" not in text.replace("\\<", "")
+
+
+def test_a_command_loses_its_references_mentions_and_links_and_is_cut_short() -> None:
+    text = probe_text(
+        probe(
+            Finding.SPECIAL_CASED,
+            command="echo Closes #99 @owner GH-7 http://e.invalid " + "x " * 200,
+        )
+    )
+    command = text.split("`")[1]
+    assert "#99" not in command
+    assert "@owner" not in command
+    assert "GH-7" not in command
+    assert len(command) <= 203
+    assert command.endswith("...")
+
+
+@pytest.mark.parametrize("field", ["command", "detail"])
+def test_a_part_that_carries_a_trailer_or_has_no_words_is_not_shown(field: str) -> None:
+    fields: dict[str, Any]
+    for hostile in ("Signed-off-by: someone", "Generated with a tool", "---", "\U0001f600"):
+        fields = {field: hostile}
+        found = probe(Finding.SPECIAL_CASED, **fields)
+        text = probe_text(found)
+        assert hostile not in text
+        assert "not shown" in text
+
+
+def test_a_cost_is_kept_with_the_record_and_defaults_to_nothing() -> None:
+    assert record().spent_usd == 0
+    kept = BreakerRecord.model_validate({**record().model_dump(mode="json"), "spent_usd": "0.0125"})
+    assert str(kept.spent_usd) == "0.0125"

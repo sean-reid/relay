@@ -6,6 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from relay_domain.events import EntityKind
+from relay_domain.manifest import BREAKER_TASK
 from relay_domain.money import ceil_nanos, from_nanos
 from relay_domain.questions import Question
 from relay_domain.quoted import without_quote
@@ -52,15 +53,24 @@ def summarise(records: Records, evidence: EvidenceStore, run_id: str) -> RunSumm
     )
 
 
+def breaker_key(attempt_id: str) -> str:
+    """Where a breaker attempt's cost sits among the attempts', which no attempt id can take."""
+    return f"{BREAKER_TASK}/{attempt_id}"
+
+
 def settled_nanos(
     evidence: EvidenceStore, run_id: str, attempts: Iterable[AttemptRecord]
 ) -> dict[str, int]:
-    """Each attempt's settled cost in nanodollars, read from the run's evidence in one listing."""
+    """Each attempt's settled cost in nanodollars, read from the run's evidence in one listing,
+    and each breaker attempt's, which has no attempt record."""
     held = attempt_evidence(evidence, run_id)
     found: dict[str, int] = {}
     for attempt in attempts:
         cost = held.get((attempt.task_id, attempt.attempt_id), {}).get("ledger_usd")
         found[attempt.attempt_id] = ceil_nanos(Decimal(cost)) if cost else 0
+    for (task_id, attempt_id), fields in held.items():
+        if task_id == BREAKER_TASK:
+            found[breaker_key(attempt_id)] = nanos_of(fields)
     return found
 
 

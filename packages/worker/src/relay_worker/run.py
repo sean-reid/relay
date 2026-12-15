@@ -239,6 +239,8 @@ class _MonthWatch:
         self._inner = inner
         self._closed = closed
         self.isolated = getattr(inner, "isolated", False)
+        if isinstance(inner, Breaker):
+            self.break_result = self._break_result
 
     def work(self, assignment: Assignment) -> TaskResult:
         try:
@@ -256,7 +258,7 @@ class _MonthWatch:
             self._closed.append(str(error))
             raise AttemptHeldError(str(error)) from error
 
-    def break_result(self, assignment: Assignment) -> BreakerReport:
+    def _break_result(self, assignment: Assignment) -> BreakerReport:
         breaker = self._inner
         assert isinstance(breaker, Breaker)
         try:

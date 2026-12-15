@@ -17,14 +17,16 @@ from typing import Any
 import pytest
 from local_sandbox import LocalSandbox
 from question_support import Ticking
-from scripted import agent_answers
+from scripted import ScriptedSandbox, agent_answers
 from slice_support import init_repo, show, submit_slice_to
 
 from bundle_fixture import seam
 from relay_controller.local import carry
 from relay_controller.scripted import WorkerCrashError
+from relay_controller.worker import Assignment
 from relay_controller.workspace import Workspace
 from relay_domain.breaker import Finding
+from relay_domain.manifest import Task, TaskKind
 from relay_domain.money import to_nanos
 from relay_domain.states import RunState
 from relay_gateway.admission import run_scope, task_scope
@@ -250,3 +252,95 @@ def test_a_report_that_is_not_probes_is_a_crash_of_the_attempt(tmp_path: Path, t
     write(tmp_path, text)
     with pytest.raises(WorkerCrashError, match="the agent's probes are invalid"):
         _breaker(tmp_path)
+
+
+def breaker_assignment(run_id: str, number: int, tree: Path) -> Assignment:
+    task = Task(
+        id="breaker",
+        kind=TaskKind.CODE,
+        environment="shell@project",
+        goal="Try to break the accepted result.",
+        writable_paths=("**",),
+        model_budget_usd=Decimal("0.40"),
+        route_policy="small-code@1",
+        acceptance_checks=("api-has-reach",),
+    )
+    (tree / "src").mkdir(parents=True, exist_ok=True)
+    (tree / "src/api.txt").write_text("reach\n")
+    return Assignment(
+        run_id=run_id,
+        task=task,
+        route_policy="small-code@1",
+        rung=0,
+        attempt_id=f"breaker-{number}",
+        number=number,
+        base_commit="b" * 40,
+        tree=tree,
+        brief="Describe reach.",
+        showing="Files changed: src/api.txt",
+    )
+
+
+def test_an_ordinary_attempt_keeps_the_run_limit_after_the_breaker_and_a_second_breaker_shares_the_cap(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path
+) -> None:
+    store, run_id, model_usd, evidence = run_to_the_end(tmp_path, gateway, "0.40")
+    manifest = store.manifest(store.run(run_id).input_revision)
+    cap = to_nanos(Decimal("0.40"))
+    scope = task_scope(run_id, "breaker")
+    first = gateway.ledger.allowance(scope).settled
+
+    seen: dict[str, int] = {}
+
+    def behave(tree: Path, out: Path) -> int | None:
+        seen["run"] = gateway.ledger.allowance(run_scope(run_id)).limit
+        return 1
+
+    ordinary = SdkWorker(
+        ScriptedSandbox(behave),
+        gateway,
+        lambda tree, message: "c" * 40,
+        budget=manifest.budget,
+        execution=manifest.execution,
+        month_limit_usd=Decimal("50.00"),
+        evidence_dir=tmp_path / "evidence",
+        clock=lambda: T0,
+    )
+    task = manifest.tasks[0]
+    given = Assignment(
+        run_id=run_id,
+        task=task,
+        route_policy=task.route_policy,
+        rung=0,
+        attempt_id="api-9",
+        number=9,
+        base_commit="b" * 40,
+        tree=tmp_path / "ordinary",
+        brief="Describe reach.",
+    )
+    given.tree.mkdir()
+    with pytest.raises(WorkerCrashError):
+        ordinary.work(given)
+    assert seen["run"] == to_nanos(model_usd)
+
+    breaker = SdkWorker(
+        LocalSandbox(),
+        gateway,
+        lambda tree, message: "c" * 40,
+        budget=manifest.budget,
+        execution=manifest.execution,
+        month_limit_usd=Decimal("50.00"),
+        evidence_dir=tmp_path / "evidence",
+        evidence=evidence,
+        clock=lambda: T0,
+    )
+    breaker.break_result(breaker_assignment(run_id, 2, tmp_path / "second"))
+    item = evidence.read_one(run_id, "breaker", "breaker-2")
+    assert item is not None
+    assert item.body is not None
+    second = json.loads(item.body)
+    after = gateway.ledger.allowance(scope)
+    assert second["ledger_nanos"] > 0
+    assert after.settled == first + second["ledger_nanos"]
+    assert after.limit == cap
+    assert gateway.ledger.allowance(run_scope(run_id)).limit == to_nanos(model_usd) + cap

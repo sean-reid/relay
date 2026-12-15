@@ -3,6 +3,7 @@
 from datetime import datetime
 from typing import Any
 
+from relay_domain.manifest import BREAKER_TASK
 from relay_domain.money import to_nanos
 from relay_domain.questions import Question
 from relay_domain.runs import RunRecord
@@ -63,6 +64,11 @@ class Tally:
         try:
             found = settled_nanos(self.evidence, run_id, attempts)
             settled = {a.attempt_id: found[a.attempt_id] for a in attempts if a.state not in OPEN}
+            settled |= {
+                name: nanos
+                for name, nanos in found.items()
+                if name not in settled and name.startswith(f"{BREAKER_TASK}/")
+            }
             carried = 0
         except Exception as error:
             last = self.records.summaries([run_id]).get(run_id)

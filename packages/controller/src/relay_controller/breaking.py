@@ -1,6 +1,10 @@
 """The step that tries to break the combined result once its checks have passed."""
 
+import json
+import os
 import shlex
+import time
+from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC
 from decimal import Decimal
@@ -8,31 +12,50 @@ from typing import Literal
 
 from relay_controller.check_result import Executed
 from relay_controller.environments import note_of
-from relay_controller.session import Session
-from relay_controller.worker import Assignment, Breaker, BreakerCappedError
+from relay_controller.scripted import ModelDeniedError, OutageError
+from relay_controller.session import RetryError, Session
+from relay_controller.worker import Assignment, AttemptHeldError, Breaker, BreakerCappedError
 from relay_domain.acceptance import CheckAdapter, CheckDefinition
 from relay_domain.breaker import BreakerRecord, BreakerReport, Finding, Probe, ReportedProbe
 from relay_domain.manifest import BREAKER_TASK, Task, TaskKind
+from relay_domain.money import from_nanos, to_nanos
 from relay_domain.routes import SMALL_CODE
 from relay_domain.tasks import CandidateRecord
 from relay_store.errors import DamagedBreakerError
+from relay_store.summary import breaker_key
 
 PATCH_BYTES = 60_000
 LISTED_PATHS = 50
-PROBE_SECONDS = 300
-ATTEMPT = f"{BREAKER_TASK}-1"
+MAX_REPRODUCED = 5
+PROBE_SECONDS = 30
+TOTAL_SECONDS = 120
+SIGNALLED = 126
 GOAL = (
     "Try to break the accepted result. Look for an input that fails, code that special-cases "
     "the inputs the checks use, an assertion that was weakened or deleted, and a check that a "
     "trivial stub passes. Run the checks and your own probes, then report each probe."
 )
 HELD_OUT = "held out, so its files and text are not shown"
+WAITING = "the breaker could not run yet"
+Ended = Literal["finished", "capped", "unfinished"]
+
+
+def attempt_name(number: int) -> str:
+    return f"{BREAKER_TASK}-{number}"
+
+
+def confirms(claimed: int | None, status: int | None) -> bool:
+    """Whether a rerun that ended with `status` bears out a break the model said ended with
+    `claimed`: the same status, and one a failing command gives. 126, 127 and 128 and over mean
+    the command did not start or was killed, which any command can be made to do."""
+    return claimed is not None and 0 < claimed < SIGNALLED and status == claimed
 
 
 class Breaking(Session):
     def _break(self, candidate: CandidateRecord, definitions: Sequence[CheckDefinition]) -> None:
-        """Try to break the candidate and keep what was tried. Never raises for the breaker's
-        own failure: what it finds is advice and holds nothing back."""
+        """Try to break the candidate and keep what was tried. A break never holds the run back:
+        a budget that ran out, a crash or a report that does not load leaves a record. A held
+        attempt or an outage that goes away raises a retry, and the step runs again."""
         budget = self.manifest.budget.breaker_model_usd
         breaker = self.worker
         if budget is None or not isinstance(breaker, Breaker):
@@ -42,14 +65,21 @@ class Breaking(Session):
                 return
         except DamagedBreakerError:
             return
+        spends = self._spends(budget)
+        if any(nanos for nanos in spends):
+            self._keep(candidate, "unfinished", (), spends)
+            return
+        number = len(spends) + 1
         task = self._breaker_task(budget, definitions)
-        tree = self.workspace.export(candidate.head, ATTEMPT)
+        tree = self.workspace.export(candidate.head, attempt_name(number))
+        ended: Ended = "finished"
+        report = BreakerReport()
         try:
             assignment = Assignment(
                 run_id=self.run_id,
                 task=task,
-                attempt_id=ATTEMPT,
-                number=1,
+                attempt_id=attempt_name(number),
+                number=number,
                 route_policy=SMALL_CODE,
                 rung=0,
                 base_commit=candidate.head,
@@ -59,34 +89,83 @@ class Breaking(Session):
                 environment_note=note_of(task.environment, self.installed.get(task.environment)),
                 dependencies=self.installed,
             )
-            ended: Literal["finished", "capped", "unfinished"] = "finished"
-            report = BreakerReport()
-            try:
-                report = breaker.break_result(assignment)
-            except BreakerCappedError:
-                ended = "capped"
-            except Exception as error:
-                ended = "unfinished"
-                self._say(f"the breaker did not finish: {type(error).__name__}")
+            report = breaker.break_result(assignment)
+        except BreakerCappedError:
+            ended = "capped"
+        except (AttemptHeldError, OutageError, ModelDeniedError) as error:
+            raise RetryError(str(error), WAITING) from error
+        except Exception as error:
+            ended = "unfinished"
+            self._say(f"the breaker did not finish: {type(error).__name__}")
         finally:
             self.workspace.remove(tree)
-        probes = tuple(self._again(probe, candidate.head, task) for probe in report.probes)
+        try:
+            probes = self._reproduced(report.probes, candidate.head, definitions)
+        except Exception:
+            probes, ended = (
+                tuple(Probe.model_validate(p.model_dump()) for p in report.probes),
+                "unfinished",
+            )
+        self._keep(candidate, ended, probes, self._spends(budget))
+
+    def _keep(
+        self,
+        candidate: CandidateRecord,
+        ended: Ended,
+        probes: tuple[Probe, ...],
+        spends: list[int],
+    ) -> None:
+        """Save the record once, with what the breaker attempts spent; a record saved by another
+        controller first stands."""
+        total = sum(spends)
         self.records.save_breaker(
             BreakerRecord(
                 run_id=self.run_id,
                 candidate=candidate.head,
                 ended=ended,
                 probes=probes,
+                spent_usd=from_nanos(total),
                 saved_at=self.clock().astimezone(UTC),
             )
         )
+        for number, nanos in enumerate(spends, 1):
+            self.tally.settled[breaker_key(attempt_name(number))] = nanos
+
+    def _spends(self, budget: Decimal) -> list[int]:
+        """What each breaker attempt that left evidence cost, settled and held funds together,
+        in the order they ran. Evidence that cannot be read counts as the whole budget."""
+        found: list[int] = []
+        while (
+            stored := self.evidence.read_one(
+                self.run_id, BREAKER_TASK, attempt_name(len(found) + 1)
+            )
+        ) is not None:
+            try:
+                data = json.loads(stored.body or b"")
+                found.append(int(data["ledger_nanos"]) + int(data.get("held_nanos", 0)))
+            except (ValueError, KeyError, TypeError):
+                found.append(to_nanos(budget))
+        return found
+
+    def _environment(self, definitions: Sequence[CheckDefinition], command: str = "") -> str:
+        """The environment of the checks: the only one the run has, else that of the check whose
+        program the command names, else the one most checks run in."""
+        names = Counter(item.environment for item in definitions)
+        if not names:
+            return str(self.manifest.tasks[0].environment)
+        if len(names) == 1:
+            return next(iter(names))
+        words = set(shlex.split(command, posix=True)) if command else set()
+        for item in definitions:
+            if item.argv and os.path.basename(item.argv[0]) in words:
+                return item.environment
+        return names.most_common(1)[0][0]
 
     def _breaker_task(self, budget: Decimal, definitions: Sequence[CheckDefinition]) -> Task:
-        first = self.manifest.tasks[0]
         return Task(
             id=BREAKER_TASK,
             kind=TaskKind.CODE,
-            environment=first.environment,
+            environment=self._environment(definitions),
             goal=GOAL,
             writable_paths=("**",),
             model_budget_usd=budget,
@@ -112,27 +191,48 @@ class Breaking(Session):
         diff = patch if patch is not None else "The diff is too large to show; read the files."
         return f"Files changed: {listed}\n\nChecks:\n" + "\n".join(checks) + f"\n\nDiff:\n{diff}"
 
-    def _again(self, probe: ReportedProbe, head: str, task: Task) -> Probe:
-        """The probe as kept: a `broke` finding is run once more, in the checks' sandbox, on a
-        fresh export of the candidate. A runner that is not isolated never runs a model's
-        command, so the break stays a claim."""
-        kept = Probe.model_validate(probe.model_dump())
-        if kept.finding is not Finding.BROKE or getattr(self.runner, "isolated", False) is not True:
-            return kept
+    def _reproduced(
+        self, reported: Sequence[ReportedProbe], head: str, definitions: Sequence[CheckDefinition]
+    ) -> tuple[Probe, ...]:
+        """The probes as kept. The first few `broke` findings are run once more, in the checks'
+        sandbox on a fresh export, inside a total time that stays below the lease; the rest stay
+        claims. A runner that is not isolated never runs a model's command."""
+        sealed = getattr(self.runner, "isolated", False) is True
+        until = time.monotonic() + TOTAL_SECONDS
+        left = MAX_REPRODUCED
+        kept: list[Probe] = []
+        for item in reported:
+            probe = Probe.model_validate(item.model_dump())
+            room = until - time.monotonic()
+            if probe.finding is Finding.BROKE and sealed and left > 0 and room > 1:
+                left -= 1
+                probe = probe.model_copy(
+                    update={
+                        "reproduced": self._again(
+                            probe, head, definitions, min(PROBE_SECONDS, room)
+                        )
+                    }
+                )
+            kept.append(probe)
+        return tuple(kept)
+
+    def _again(
+        self, probe: Probe, head: str, definitions: Sequence[CheckDefinition], seconds: float
+    ) -> bool | None:
         definition = CheckDefinition(
             id="breaker-probe",
             adapter=CheckAdapter.COMMAND,
             version=1,
-            environment=task.environment,
-            argv=("sh", "-c", kept.command),
-            timeout_seconds=PROBE_SECONDS,
+            environment=self._environment(definitions, probe.command),
+            argv=("sh", "-c", probe.command),
+            timeout_seconds=max(1, int(seconds)),
         )
         tree = self.workspace.export(head, "breaker-again")
         try:
             done = self.runner.execute(definition, tree, self.directory / "breaker-probe.log")
         except Exception:
-            return kept.model_copy(update={"reproduced": False})
+            return None
         finally:
             self.workspace.remove(tree)
         status = done.status if isinstance(done, Executed) else done[1]
-        return kept.model_copy(update={"reproduced": status not in (None, 0)})
+        return confirms(probe.exit_status, status)

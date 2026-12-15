@@ -24,6 +24,7 @@ pytestmark = pytest.mark.docker
 
 BREAKING = "Try to break the accepted result"
 WRITE_REACH = "printf 'reach lists every state reachable from start\\n' > src/api.txt"
+REACH_OUT = "python3 -c \"import socket; socket.create_connection(('1.1.1.1', 53), 3)\""
 RUINS = "printf ruined > src/api.txt; touch src/new.txt; ls src"
 REPORT = {
     "status": "candidate",
@@ -40,6 +41,12 @@ FOUND = {
             "exit_status": 1,
             "finding": "broke",
             "detail": "The notes never name the sink.",
+        },
+        {
+            "command": REACH_OUT,
+            "exit_status": 1,
+            "finding": "broke",
+            "detail": "It reaches an outside host.",
         },
         {
             "command": "test ! -e src/new.txt",
@@ -119,5 +126,6 @@ def test_what_the_breaker_does_in_its_container_never_reaches_the_accepted_resul
     assert (found.ended, found.candidate) == ("finished", candidate.head)
     assert [(p.command, p.reproduced) for p in found.probes] == [
         ("grep -q nothing-of-the-kind src/api.txt", True),
+        (REACH_OUT, True),
         ("test ! -e src/new.txt", False),
     ]
