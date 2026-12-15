@@ -2,10 +2,11 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from check_support import sh
-from held_out_support import HIDDEN, SECRET, Watching, submit_held_out
+from held_out_support import HELD_OUT, HIDDEN, SECRET, Watching, submit_held_out
 from slice_support import states
 
 from bundle_fixture import seam
@@ -22,7 +23,7 @@ from relay_store.local import LocalStore
 from repo_fixture import Repo
 
 COMMIT = "c" * 40
-LIMITED = "held-out check api-held-out failed"
+LIMITED = "held-out check api-held-out failed\nno test name could be read"
 
 
 def watching(workspace: Workspace) -> Watching:
@@ -60,6 +61,55 @@ def test_a_candidate_failing_only_the_held_out_check_is_retried_with_the_limited
     sent = "".join(line for entry in spy[0].assignments[1].feedback for line in entry.lines)
     assert SECRET not in sent
     assert "src/api.txt names" not in sent
+
+
+def _feedback_of_second_attempt(
+    store: LocalStore,
+    repo: Repo,
+    clock: Callable[[], datetime],
+    change: Callable[[dict[str, dict[str, object]]], None],
+) -> tuple[Feedback, ...]:
+    def acceptance(checks: Any) -> None:
+        change({check["id"]: check for check in checks["checks"]})
+
+    run_id = submit_held_out(repo, store, acceptance)
+    spy: list[Watching] = []
+
+    def make(workspace: Workspace) -> Watching:
+        spy.append(watching(workspace))
+        return spy[0]
+
+    carry(*seam(store), run_id, make, clock, scripted=True)
+    return spy[0].assignments[1].feedback
+
+
+def test_a_candidate_printing_the_held_out_file_shows_the_next_attempt_none_of_it(
+    store: LocalStore, repo: Repo, clock: Callable[[], datetime]
+) -> None:
+    def prints(checks: dict[str, dict[str, object]]) -> None:
+        held = checks["api-held-out"]
+        held["argv"] = ["sh", "-c", "cat checks/hidden.sh; sh checks/hidden.sh"]
+        held["feedback_shows_output"] = True
+
+    feedback = _feedback_of_second_attempt(store, repo, clock, prints)
+    held_entry = next(entry for entry in feedback if entry.check_id == "api-held-out")
+    assert held_entry.lines == tuple(LIMITED.splitlines())
+    sent = "\n".join(line for entry in feedback for line in entry.lines)
+    for line in (HELD_OUT / HIDDEN).read_text().splitlines():
+        assert len(line.strip()) < 6 or line.strip() not in sent
+    assert "hidden answer" not in sent
+    assert "case-" not in sent
+
+
+def test_a_visible_check_gives_its_feedback_line_as_before(
+    store: LocalStore, repo: Repo, clock: Callable[[], datetime]
+) -> None:
+    def prints(checks: dict[str, dict[str, object]]) -> None:
+        checks["api-has-reach"]["argv"] = ["sh", "-c", "echo case-1: expected 1 got 0; exit 1"]
+
+    feedback = _feedback_of_second_attempt(store, repo, clock, prints)
+    visible = next(entry for entry in feedback if entry.check_id == "api-has-reach")
+    assert visible.lines == ("exited with status 1",)
 
 
 def test_the_owner_keeps_the_full_output_of_a_held_out_check(
@@ -181,7 +231,7 @@ def test_the_overlay_is_laid_over_a_copy_and_the_export_stays_clean(
         1,
         True,
     )
-    assert record.detail == "held-out check unit failed"
+    assert record.detail == "held-out check unit failed\nno test name could be read"
     assert not (tree / "checks").exists()
     assert (run / "evidence" / "unit.log").read_text() == SECRET + "\nrelay: exited with status 1\n"
 
@@ -252,29 +302,14 @@ def test_a_passing_held_out_check_gives_no_feedback_text(tree: Path, tmp_path: P
     assert (record.outcome, record.detail, record.held_out) == (CheckOutcome.PASSED, "", True)
 
 
-def test_feedback_shows_at_most_twenty_distinct_matches_and_counts_the_rest() -> None:
-    output = "".join(f"bad-{n}\n" for n in range(25)).encode() + b"bad-3\n"
-    text = held_out.limited_feedback("unit", r"bad-\d+", output, shows_output=True)
-    lines = text.split("\n")
-    assert lines[0] == "held-out check unit failed"
-    assert lines[1:21] == [f"bad-{n}" for n in range(20)]
-    assert lines[21] == "and 5 more not shown"
-    assert len(lines) == 22
-
-
-def test_a_match_is_cut_to_two_hundred_characters() -> None:
-    text = held_out.limited_feedback("unit", "x+", b"x" * 500 + b"\n", shows_output=True)
-    assert text == "held-out check unit failed\n" + "x" * 200
-
-
 def test_feedback_without_a_pattern_is_one_line() -> None:
     assert held_out.limited_feedback("unit", None, b"secret\n") == "held-out check unit failed"
 
 
 def test_feedback_scans_only_the_first_mebibyte() -> None:
     padding = b"." * (held_out.MAX_SCANNED_BYTES - 1) + b"\n"
-    text = held_out.limited_feedback("unit", "late", padding + b"late\n", shows_output=True)
-    assert text == "held-out check unit failed"
+    text = held_out.limited_feedback("unit", "late", padding + b"late\n")
+    assert text == "held-out check unit failed\nno test name could be read"
 
 
 def test_a_pattern_that_backtracks_without_end_cannot_hang_verification(
@@ -282,6 +317,6 @@ def test_a_pattern_that_backtracks_without_end_cannot_hang_verification(
 ) -> None:
     monkeypatch.setattr(held_out, "MATCH_TIMEOUT_SECONDS", 1)
     started = time.monotonic()
-    text = held_out.limited_feedback("unit", r"(a+)+$", b"a" * 40 + b"!\nfine\n", shows_output=True)
-    assert text == "held-out check unit failed"
+    text = held_out.limited_feedback("unit", r"(a+)+$", b"a" * 40 + b"!\nfine\n")
+    assert text == "held-out check unit failed\nno test name could be read"
     assert time.monotonic() - started < 10

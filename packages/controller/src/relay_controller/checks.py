@@ -32,6 +32,7 @@ from relay_controller.held_out import (
     OverlayError,
     ShortOfRoomError,
     copied,
+    held_lines,
     laid_over,
     limited_feedback,
     read_scanned,
@@ -314,13 +315,13 @@ def run_check(
     )
     if definition.held_out is not None and outcome is not CheckOutcome.PASSED:
         if outcome is CheckOutcome.FAILED and fault is None:
-            declared = declared_names(definition, (held_out or {}).get(definition.id, {}))
+            files = (held_out or {}).get(definition.id, {})
             shown = limited_feedback(
                 definition.id,
                 definition.feedback_pattern,
                 read_scanned(log),
-                declared,
-                definition.feedback_shows_output,
+                declared_names(definition, files),
+                held_lines(files),
             )
         else:
             shown = unavailable(definition.id, outcome, fault)
