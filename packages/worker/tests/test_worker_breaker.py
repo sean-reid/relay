@@ -21,8 +21,9 @@ from scripted import ScriptedSandbox, agent_answers
 from slice_support import init_repo, show, submit_slice_to
 
 from bundle_fixture import seam
+from relay_controller.breaking import Breaking
 from relay_controller.local import carry
-from relay_controller.scripted import WorkerCrashError
+from relay_controller.scripted import OutageError, WorkerCrashError
 from relay_controller.worker import Assignment
 from relay_controller.workspace import Workspace
 from relay_domain.breaker import Finding
@@ -32,8 +33,10 @@ from relay_domain.states import RunState
 from relay_gateway.admission import run_scope, task_scope
 from relay_gateway.fake_provider import FakeUpstream
 from relay_gateway.serve import Serving
+from relay_store.errors import StoreUnavailableError
 from relay_store.evidence import FileEvidence
 from relay_store.local import LocalStore
+from relay_store.summary import summarise
 from relay_worker import SdkWorker
 from relay_worker.agent_files import _breaker
 from relay_worker.run import _MonthWatch
@@ -107,8 +110,25 @@ def with_breaker(usd: str) -> Callable[[dict[str, Any]], None]:
     return edit
 
 
+class LosesFinal(FileEvidence):
+    """Takes the provisional record and drops every final write, as a store that goes away after
+    the model call does."""
+
+    def write(self, *args: Any, **kwargs: Any) -> None:
+        raise StoreUnavailableError("the evidence store is unreachable")
+
+
+class RefusesMarker(FileEvidence):
+    def replace(self, *args: Any, **kwargs: Any) -> bool:
+        raise StoreUnavailableError("the evidence store is unreachable")
+
+
 def run_to_the_end(
-    tmp_path: Path, gateway: Serving, usd: str
+    tmp_path: Path,
+    gateway: Serving,
+    usd: str,
+    kind: type[FileEvidence] = FileEvidence,
+    interrupt: bool = False,
 ) -> tuple[LocalStore, str, Decimal, Any]:
     store = LocalStore(tmp_path / "store")
     run_id = submit_slice_to(
@@ -126,12 +146,20 @@ def run_to_the_end(
                 execution=manifest.execution,
                 month_limit_usd=Decimal("50.00"),
                 evidence_dir=tmp_path / "evidence",
-                evidence=FileEvidence(store.scratch),
+                evidence=kind(store.scratch),
                 clock=lambda: T0,
             ),
             [],
         )
 
+    if interrupt:
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(
+                Breaking, "_reproduced", lambda *args: (_ for _ in ()).throw(KeyboardInterrupt)
+            )
+            with pytest.raises(KeyboardInterrupt):
+                carry(*seam(store), run_id, make, Ticking())
+        assert store.breaker(run_id) is None
     record = carry(*seam(store), run_id, make, Ticking())
     assert record.state is RunState.PUBLISHING
     return store, run_id, manifest.budget.model_usd, FileEvidence(store.scratch)
@@ -344,3 +372,47 @@ def test_an_ordinary_attempt_keeps_the_run_limit_after_the_breaker_and_a_second_
     assert after.settled == first + second["ledger_nanos"]
     assert after.limit == cap
     assert gateway.ledger.allowance(run_scope(run_id)).limit == to_nanos(model_usd) + cap
+
+
+def asked_of(scripted: FakeUpstream) -> int:
+    return len([e for e in scripted.sent() if BREAKING in first_message(e["body"])])
+
+
+def test_a_final_evidence_write_that_fails_after_the_call_still_counts_the_budget_on_restart(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path
+) -> None:
+    store, run_id, _, evidence = run_to_the_end(
+        tmp_path, gateway, "0.40", LosesFinal, interrupt=True
+    )
+
+    assert asked_of(scripted) == 2
+    found = store.breaker(run_id)
+    assert found is not None
+    assert (found.ended, found.spent_usd, found.spent_up_to) == ("unfinished", Decimal("0.4"), True)
+    held = evidence.read_one(run_id, "breaker", "breaker-1")
+    assert held is not None
+    assert held.body is not None
+    assert json.loads(held.body)["held_nanos"] == to_nanos(Decimal("0.40"))
+    assert summarise(store, evidence, run_id).settled_usd == Decimal("0.4")
+
+
+def test_a_store_that_refuses_the_marker_stops_the_attempt_before_any_model_call(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path
+) -> None:
+    store, run_id, _, _ = run_to_the_end(tmp_path, gateway, "0.40")
+    before = asked_of(scripted)
+    manifest = store.manifest(store.run(run_id).input_revision)
+    breaker = SdkWorker(
+        LocalSandbox(),
+        gateway,
+        lambda tree, message: "c" * 40,
+        budget=manifest.budget,
+        execution=manifest.execution,
+        month_limit_usd=Decimal("50.00"),
+        evidence_dir=tmp_path / "evidence",
+        evidence=RefusesMarker(store.scratch),
+        clock=lambda: T0,
+    )
+    with pytest.raises(OutageError):
+        breaker.break_result(breaker_assignment(run_id, 3, tmp_path / "third"))
+    assert asked_of(scripted) == before

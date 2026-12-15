@@ -68,6 +68,7 @@ TIME_LIMIT_ADVICE = (
 CREDENTIAL_GRACE = timedelta(minutes=1)
 INTERRUPT_DRAIN_SECONDS = 3.0
 PROVISIONAL_SECONDS = 2.0
+MARKER_SECONDS = 15.0
 LOG = logging.getLogger("relay_worker")
 
 
@@ -262,9 +263,11 @@ class SdkWorker:
             "held_nanos": limits.attempt,
             "held_usd": format_usd(from_nanos(limits.attempt)),
         }
-        self._hand_off(
-            assignment, self._write(assignment, route, stem, facts), facts, PROVISIONAL_SECONDS
-        )
+        marker = self._write(assignment, route, stem, facts)
+        if breaking:
+            self._mark(assignment, marker)
+        else:
+            self._hand_off(assignment, marker, facts, PROVISIONAL_SECONDS)
         token = self._gateway.issue(binding, limits, self._timeout_ttl())
         report: Report | SplitPlan | BreakerReport | None = None
         failure: Exception | None = None
@@ -601,6 +604,19 @@ class SdkWorker:
             self._complain(facts, f"evidence was not written: {type(error).__name__}: {error}")
             return
         self._hand_off(assignment, data, facts)
+
+    def _mark(self, assignment: Assignment, data: bytes) -> None:
+        """Store the breaker attempt's provisional evidence before any model call, so a restart
+        counts the funds it held even if the final evidence never lands. Refuses when it cannot."""
+        if self._store is None:
+            return
+        ids = (assignment.run_id, assignment.task.id, assignment.attempt_id)
+        try:
+            self._store.replace(*ids, data, None, within=MARKER_SECONDS)
+        except Exception as error:
+            raise OutageError(
+                f"the breaker's budget was not recorded: {type(error).__name__}: {error}"
+            ) from error
 
     def _hand_off(
         self,
