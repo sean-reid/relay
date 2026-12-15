@@ -18,7 +18,7 @@ from relay_cli.init import initialize
 from relay_cli.main import app
 from relay_cli.prepare import prepare
 from relay_cli.submit import submit
-from relay_controller.checks import LOCAL, CheckRunner
+from relay_controller.checks import LOCAL, CheckRunner, LocalRunner
 from relay_controller.local import carry
 from relay_controller.scripted import Script
 from relay_controller.worker import Worker
@@ -28,6 +28,15 @@ from relay_store.local import LocalStore
 
 START = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 cli = CliRunner()
+
+
+class Sandboxed(LocalRunner):
+    """Runs each command for real on this machine, as the local runner does, and says it is
+    isolated, for the tests of what a controller does with a runner it trusts with a command."""
+
+    isolated = True
+
+
 CHECKS = [
     {"id": "api-has-reach", "argv": ["grep", "-q", "reach", "src/api.txt"], "timeout_seconds": 30},
     {"id": "cli-present", "argv": ["test", "-s", "cli/main.txt"], "timeout_seconds": 30},

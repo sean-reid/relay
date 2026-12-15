@@ -1,8 +1,8 @@
 """The step that tries to break a run's result, through the real controller, store, publisher and
 the fake GitHub, with the scripted worker standing in for the model.
 
-The runner that stands in for a container here runs each command for real on this machine, as the
-local runner does, and says it is isolated; the container itself is the Docker test's.
+The runner that stands in for a container runs each command for real and says it is isolated; the
+container itself is the Docker test's.
 """
 
 from collections.abc import Callable
@@ -11,13 +11,12 @@ from typing import Any
 
 from fake_github import FakeGitHub
 from held_out_support import HIDDEN, SCRIPT, SECRET, submit_held_out
-from pull_support import deliver, publish
+from pull_support import Sandboxed, deliver, publish
 from pull_support import github as github
 from slice_support import GOOD, Clock, show
 from typer.testing import CliRunner
 
 from bundle_fixture import seam
-from relay_controller.checks import LocalRunner
 from relay_controller.local import carry
 from relay_controller.scripted import Script, ScriptedWorker
 from relay_controller.worker import Assignment, BreakerCappedError, Worker
@@ -31,10 +30,6 @@ BREAKER = {"budget_usd": "0.40"}
 FAILS = "grep -q nothing-of-the-kind src/api.txt"
 PASSES = "grep -q reach src/api.txt"
 runner = CliRunner()
-
-
-class Sandboxed(LocalRunner):
-    isolated = True
 
 
 def probe(
