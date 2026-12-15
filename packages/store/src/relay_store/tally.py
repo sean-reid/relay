@@ -12,7 +12,14 @@ from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, names, parse
 from relay_store.records import Records
-from relay_store.summary import breaking, build, last_rationale, nanos_of, settled_nanos
+from relay_store.summary import (
+    breaking,
+    build,
+    kept_nanos,
+    last_rationale,
+    nanos_of,
+    settled_nanos,
+)
 
 OPEN = (AttemptState.CLAIMED, AttemptState.RUNNING)
 
@@ -62,7 +69,13 @@ class Tally:
         settled: dict[str, int]
         problem = None
         try:
-            found = settled_nanos(self.evidence, run_id, attempts, breaking(tasks.values()))
+            found = settled_nanos(
+                self.evidence,
+                run_id,
+                attempts,
+                breaking(tasks.values()),
+                kept_nanos(self.records, run_id),
+            )
             settled = {a.attempt_id: found[a.attempt_id] for a in attempts if a.state not in OPEN}
             settled |= {
                 name: nanos

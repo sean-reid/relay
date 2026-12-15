@@ -8,12 +8,13 @@ from typing import Any
 
 from relay_domain.events import EntityKind
 from relay_domain.manifest import BREAKER_TASK
-from relay_domain.money import ceil_nanos, from_nanos
+from relay_domain.money import ceil_nanos, from_nanos, to_nanos
 from relay_domain.questions import Question
 from relay_domain.quoted import without_quote
 from relay_domain.states import RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, TaskRecord
+from relay_store.errors import DamagedBreakerError
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore
 from relay_store.metering import USD, fields_of
 from relay_store.records import Records
@@ -36,13 +37,15 @@ def summarise(records: Records, evidence: EvidenceStore, run_id: str) -> RunSumm
 
     Evidence that cannot be read right now raises, so a total never goes out with spend missing.
     Only evidence of an attempt the run has a record of counts, as in the run's report, and
-    the evidence of the breaker's attempts, which have none, counts unless a task of the run
-    has the breaker's name.
+    the breaker's cost counts unless a task of the run has the breaker's name: what its saved
+    record says, else what its attempts' evidence says.
     """
     run = records.run(run_id)
     tasks = records.tasks(run_id)
     attempts = [attempt for task in tasks for attempt in records.attempts(run_id, task.task_id)]
-    settled = settled_nanos(evidence, run_id, attempts, breaking(tasks))
+    settled = settled_nanos(
+        evidence, run_id, attempts, breaking(tasks), kept_nanos(records, run_id)
+    )
     stamps = [run.updated_at, *(task.updated_at for task in tasks)]
     stamps.extend(attempt.updated_at for attempt in attempts)
     return build(
@@ -66,6 +69,17 @@ def breaking(tasks: Iterable[TaskRecord]) -> bool:
     return all(task.task_id != BREAKER_TASK for task in tasks)
 
 
+def kept_nanos(records: Records, run_id: str) -> int | None:
+    """What the run's saved breaker record says the step cost, None when there is no usable one.
+    The record is where the breaker's attempts were added up under one rule, so the report and
+    the summary read the same number."""
+    try:
+        held = records.breaker(run_id)
+    except DamagedBreakerError:
+        return None
+    return None if held is None else to_nanos(held.spent_usd)
+
+
 def breaker_spend(data: dict[str, Any] | None, budget: int = 0) -> tuple[int, bool]:
     """What a breaker attempt's evidence says it cost, and whether that is only the most it could
     have cost. Final evidence gives its settled ledger. Evidence of an attempt that did not finish
@@ -87,16 +101,20 @@ def settled_nanos(
     run_id: str,
     attempts: Iterable[AttemptRecord],
     breaker: bool = False,
+    kept: int | None = None,
 ) -> dict[str, int]:
     """Each attempt's settled cost in nanodollars, read from the run's evidence in one listing.
-    With `breaker`, each breaker attempt's too, which has no attempt record."""
+    With `breaker`, the breaker's too, which has no attempt record: `kept` when the run's breaker
+    record gave one, else each breaker attempt's evidence."""
     data = evidence_data(evidence, run_id)
     held = {key: fields_of(each) for key, each in data.items()}
     found: dict[str, int] = {}
     for attempt in attempts:
         cost = held.get((attempt.task_id, attempt.attempt_id), {}).get("ledger_usd")
         found[attempt.attempt_id] = ceil_nanos(Decimal(cost)) if cost else 0
-    for (task_id, attempt_id), each in data.items() if breaker else ():
+    if breaker and kept is not None:
+        found[breaker_key("record")] = kept
+    for (task_id, attempt_id), each in data.items() if breaker and kept is None else ():
         if task_id == BREAKER_TASK:
             found[breaker_key(attempt_id)] = breaker_spend(each)[0]
     return found
