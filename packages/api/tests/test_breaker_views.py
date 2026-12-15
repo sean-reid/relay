@@ -38,10 +38,10 @@ def test_the_report_in_both_forms_lists_the_probes_and_the_detail_has_none(
     assert "breaker" not in call(api, idp, "GET", f"/runs/{run_id}").json()
 
 
-def test_a_run_whose_breaker_did_not_run_has_a_null_section_and_no_heading(
+def test_a_run_whose_breaker_did_not_run_has_a_no_section_and_no_heading(
     api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
 ) -> None:
     run_id = queued(api, idp, bundle, "plain")
-    assert call(api, idp, "GET", f"/runs/{run_id}/report").json()["breaker"] is None
+    assert "breaker" not in call(api, idp, "GET", f"/runs/{run_id}/report").json()
     text = call(api, idp, "GET", f"/runs/{run_id}/report", headers={"Accept": "text/markdown"}).text
     assert "## Breaker" not in text

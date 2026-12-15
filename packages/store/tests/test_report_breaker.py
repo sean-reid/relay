@@ -29,7 +29,7 @@ def record(run_id: str, *probes: Probe, ended: str = "finished") -> BreakerRecor
 
 def test_a_run_whose_breaker_did_not_run_has_no_section(store: LocalStore, bundle: Bundle) -> None:
     report = built(store, queued(store, bundle))
-    assert report["breaker"] is None
+    assert "breaker" not in report
     assert "## Breaker" not in render(report)
 
 
