@@ -83,7 +83,8 @@ def kept_nanos(records: Records, run_id: str) -> int | None:
 def breaker_spend(data: dict[str, Any] | None, budget: int = 0) -> tuple[int, bool]:
     """What a breaker attempt's evidence says it cost, and whether that is only the most it could
     have cost. Final evidence gives its settled ledger. Evidence of an attempt that did not finish
-    gives the funds it held. Evidence that is absent or whose figures are wrong gives `budget`."""
+    gives the funds it held. Evidence that is absent or whose figures are wrong gives `budget`,
+    which is 0 when the caller has none to give."""
     if data is None:
         return budget, True
     ledger, held = data.get("ledger_nanos"), data.get("held_nanos", 0)

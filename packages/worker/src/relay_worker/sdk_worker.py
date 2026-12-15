@@ -22,7 +22,7 @@ from relay_controller.scripted import (
     SpendLimitError,
     WorkerCrashError,
 )
-from relay_controller.worker import Assignment, BreakerCappedError
+from relay_controller.worker import Assignment, AttemptHeldError, BreakerCappedError
 from relay_domain.breaker import BreakerReport
 from relay_domain.conventional import choose
 from relay_domain.escalation import NO_ESCALATION
@@ -36,7 +36,7 @@ from relay_domain.splitting import SplitPlan
 from relay_gateway.admission import AttemptBinding, month_scope
 from relay_gateway.runtime import ANSWERED, AWAY, BILLING, DENIED, LIMITED, REFUSED
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
-from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, evidence_stem
+from relay_store.evidence import NOT_STARTED, PROVISIONAL_DETAIL, EvidenceStore, evidence_stem
 from relay_worker.agent_files import _breaker, _plan, _report, _session
 from relay_worker.attempt_time import attempt_seconds
 from relay_worker.models import (
@@ -610,27 +610,51 @@ class SdkWorker:
         self, assignment: Assignment, route: Route, stem: Path, facts: dict[str, Any], data: bytes
     ) -> None:
         """Store the breaker attempt's provisional evidence before any model call, so a restart
-        counts the funds it held even if the final evidence never lands. Refuses when it cannot.
-        A marker that may have landed on a failed call is overwritten with one that held nothing,
-        so an attempt that never reached the model does not use up the budget."""
+        counts the funds it held even if the final evidence never lands. Refuses when it cannot,
+        or when another writer holds the attempt. A marker that may have landed on a failed call
+        is replaced by one that held nothing, only if it is still the one this call sent."""
         if self._store is None:
             raise WorkerCrashError("the breaker needs an evidence store to record its budget")
         ids = (assignment.run_id, assignment.task.id, assignment.attempt_id)
         try:
-            self._store.replace(*ids, data, None, within=MARKER_SECONDS)
+            placed = self._store.replace(*ids, data, None, within=MARKER_SECONDS)
         except Exception as error:
             message = f"{type(error).__name__}: {error}"
+            self._unmark(ids, assignment, route, stem, facts, data, message)
+            raise OutageError(f"the breaker's budget was not recorded: {message}") from error
+        if not placed:
+            raise AttemptHeldError(f"{assignment.attempt_id} is held by another writer")
+
+    def _unmark(
+        self,
+        ids: tuple[str, str, str],
+        assignment: Assignment,
+        route: Route,
+        stem: Path,
+        facts: dict[str, Any],
+        data: bytes,
+        message: str,
+    ) -> None:
+        """Overwrite the marker with one that held nothing, if the object is byte for byte the
+        marker sent. Never raises; a marker left standing counts the full budget."""
+        assert self._store is not None
+        with suppress(Exception):
+            stored = self._store.read_one(*ids, within=UNMARK_SECONDS)
+            if stored is None or stored.body != data:
+                return
             idle = {
                 **facts,
+                "outcome": NOT_STARTED,
                 "detail": f"the attempt did not start: {message}"[:500],
                 "held_nanos": 0,
                 "held_usd": format_usd(from_nanos(0)),
             }
-            with suppress(Exception):
-                self._store.write(
-                    *ids, self._write(assignment, route, stem, idle), within=UNMARK_SECONDS
-                )
-            raise OutageError(f"the breaker's budget was not recorded: {message}") from error
+            self._store.replace(
+                *ids,
+                self._write(assignment, route, stem, idle),
+                stored.version,
+                within=UNMARK_SECONDS,
+            )
 
     def _hand_off(
         self,

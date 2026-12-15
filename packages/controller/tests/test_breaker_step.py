@@ -355,7 +355,9 @@ def run_with(
 def test_a_break_is_reproduced_only_by_the_status_it_claimed_and_never_by_a_command_that_did_not_start(
     tmp_path: Path, command: str, claimed: int | None
 ) -> None:
-    item = ReportedProbe(command=command, exit_status=claimed, finding=Finding.BROKE)
+    item = ReportedProbe(
+        command=command, exit_status=claimed, expected_line=EXPECTED, finding=Finding.BROKE
+    )
     done = deliver(
         tmp_path,
         GOOD.model_copy(update={"breaker": BreakerReport(probes=(item,))}),
@@ -376,10 +378,14 @@ def test_a_break_is_reproduced_only_by_the_status_it_claimed_and_never_by_a_comm
         ("true", 1, EXPECTED, False),
         (FAILS, 1, EXPECTED, True),
         (FAILS, 1, "another line", False),
-        ("exit 2", 2, None, True),
+        ("exit 2", 2, None, None),
+        ("false", 1, "short", None),
+        (f"echo '{EXPECTED}'; exit 2", 2, EXPECTED, True),
+        ("ls /nonexistent-path", 2, EXPECTED, False),
+        (f"printf '\\033[31m{EXPECTED}\\033[0m\\n'; exit 1", 1, EXPECTED, True),
     ],
 )
-def test_a_claimed_exit_1_is_reproduced_only_when_the_rerun_prints_the_line_the_model_gave(
+def test_a_claimed_status_is_reproduced_only_when_the_rerun_prints_the_line_the_model_gave(
     tmp_path: Path, command: str, claimed: int, line: str | None, expected: bool | None
 ) -> None:
     item = ReportedProbe(

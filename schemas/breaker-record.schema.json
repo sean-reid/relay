@@ -53,7 +53,7 @@
             }
           ],
           "default": null,
-          "description": "One line of output the command prints when the finding holds, copied from a run you saw. Required for the break to count as reproduced when the status is 1, since any failing command exits 1.",
+          "description": "One line of output, at least 8 characters, that the command prints when the finding holds, copied from a run you saw. A break counts as reproduced only if the rerun exits with the status you give and prints this line, since any failing command exits non-zero.",
           "title": "Expected Line"
         },
         "finding": {

@@ -23,9 +23,9 @@ from slice_support import init_repo, show, submit_slice_to
 from bundle_fixture import seam
 from relay_controller.breaking import Breaking
 from relay_controller.local import carry
-from relay_controller.scripted import WorkerCrashError
+from relay_controller.scripted import OutageError, WorkerCrashError
 from relay_controller.session import RetryError
-from relay_controller.worker import Assignment
+from relay_controller.worker import Assignment, AttemptHeldError
 from relay_controller.workspace import Workspace
 from relay_domain.breaker import Finding
 from relay_domain.manifest import Task, TaskKind
@@ -130,11 +130,35 @@ class Down(FileEvidence):
 
 
 class LandsThenFails(FileEvidence):
-    """Keeps the provisional record and then reports an error, as a timed-out upload that landed."""
+    """Keeps the provisional record and then reports an error, as a timed-out upload that landed.
+    A write that names a version goes through."""
 
     def replace(self, *args: Any, **kwargs: Any) -> bool:
-        super().replace(*args, **kwargs)
-        raise StoreUnavailableError("the evidence store timed out")
+        landed = super().replace(*args, **kwargs)
+        if args[4] is None:
+            raise StoreUnavailableError("the evidence store timed out")
+        return landed
+
+
+FOREIGN = b'{"held_nanos": 400000000, "from": "another controller"}'
+
+
+class OtherLandsFirst(FileEvidence):
+    """Holds another controller's marker, and fails the call that was racing it."""
+
+    def replace(self, *args: Any, **kwargs: Any) -> bool:
+        if args[4] is None:
+            super().write(args[0], args[1], args[2], FOREIGN)
+            raise StoreUnavailableError("the evidence store timed out")
+        return super().replace(*args, **kwargs)
+
+
+class Taken(FileEvidence):
+    """Has the attempt's object already, so a write that expects none is refused."""
+
+    def replace(self, *args: Any, **kwargs: Any) -> bool:
+        super().write(args[0], args[1], args[2], FOREIGN)
+        return False
 
 
 class Carrier:
@@ -270,6 +294,8 @@ def test_a_probe_with_control_characters_and_a_long_detail_is_cleaned_and_cut(
                         "command": "echo\x1b[31m hi\x00",
                         "finding": "stub_passes",
                         "detail": "x" * 5000,
+                        "expected_line": "sink state missing",
+                        "exit_status": 1,
                     },
                     {"command": "ls", "finding": "nothing_found"},
                 ]
@@ -280,6 +306,7 @@ def test_a_probe_with_control_characters_and_a_long_detail_is_cleaned_and_cut(
     assert first.command == "echo[31m hi"
     assert len(first.detail) == 600
     assert second.detail == ""
+    assert (first.expected_line, second.expected_line) == ("sink state missing", None)
 
 
 @pytest.mark.parametrize(
@@ -439,7 +466,10 @@ def test_a_marker_that_landed_on_a_failed_upload_does_not_use_up_the_budget(
     idle = run.evidence.read_one(run.run_id, "breaker", "breaker-1")
     assert idle is not None
     assert idle.body is not None
-    assert json.loads(idle.body)["held_nanos"] == 0
+    assert (json.loads(idle.body)["held_nanos"], json.loads(idle.body)["outcome"]) == (
+        0,
+        "not_started",
+    )
 
     assert run.carry().state is RunState.PUBLISHING
     assert asked_of(scripted) == 2
@@ -457,4 +487,44 @@ def test_a_breaker_with_no_evidence_store_is_refused_before_any_model_call(
     worker._store = None
     with pytest.raises(WorkerCrashError):
         worker.break_result(breaker_assignment(run.run_id, 1, tmp_path / "first"))
+    assert asked_of(scripted) == 0
+
+
+def test_markers_undone_before_any_call_do_not_count_as_failed_attempts(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path
+) -> None:
+    run = Carrier(tmp_path, gateway, "0.40")
+    for _ in range(run.manifest.execution.max_infrastructure_retries + 2):
+        with pytest.raises(RetryError):
+            run.carry(LandsThenFails)
+    assert asked_of(scripted) == 0
+    assert run.carry().state is RunState.PUBLISHING
+    found = run.store.breaker(run.run_id)
+    assert found is not None
+    assert (found.ended, asked_of(scripted)) == ("finished", 2)
+
+
+def test_another_controllers_marker_is_not_undone_when_this_call_fails(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path
+) -> None:
+    run = Carrier(tmp_path, gateway, "0.40")
+    worker = run.worker(OtherLandsFirst, lambda tree, message: "c" * 40)
+    with pytest.raises(OutageError):
+        worker.break_result(breaker_assignment(run.run_id, 1, tmp_path / "first"))
+    held = run.evidence.read_one(run.run_id, "breaker", "breaker-1")
+    assert held is not None
+    assert held.body == FOREIGN
+    assert asked_of(scripted) == 0
+
+
+def test_an_attempt_another_writer_already_holds_is_refused_and_left_as_it_was(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path
+) -> None:
+    run = Carrier(tmp_path, gateway, "0.40")
+    worker = run.worker(Taken, lambda tree, message: "c" * 40)
+    with pytest.raises(AttemptHeldError):
+        worker.break_result(breaker_assignment(run.run_id, 1, tmp_path / "first"))
+    held = run.evidence.read_one(run.run_id, "breaker", "breaker-1")
+    assert held is not None
+    assert held.body == FOREIGN
     assert asked_of(scripted) == 0
