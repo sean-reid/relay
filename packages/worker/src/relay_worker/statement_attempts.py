@@ -13,7 +13,7 @@ from pathlib import Path
 from relay_controller.container import SandboxError, bind_address
 from relay_controller.environments import Sandboxes
 from relay_controller.scripted import WorkerCrashError
-from relay_controller.vet_attack import CannotTryError, Tried
+from relay_controller.vet_attack import CannotTryError, Tried, attach
 from relay_controller.worker import Assignment
 from relay_domain.manifest import Budget, Execution
 from relay_domain.money import from_nanos
@@ -109,6 +109,10 @@ def attempter(
                 result = worker.work(assignment)
             except (WorkerCrashError, RouteError, SandboxError) as error:
                 detail = f"{type(error).__name__}: {error}"
+            except BaseException as error:
+                spent, estimated = _spent(_evidence(stem))
+                attach(error, Tried(None, _turns(_evidence(stem)), spent, "interrupted", estimated))
+                raise
             else:
                 if result.status is ResultStatus.CANDIDATE and result.candidate_commit:
                     handed = result.candidate_commit

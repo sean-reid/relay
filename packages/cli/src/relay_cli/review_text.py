@@ -66,6 +66,7 @@ def _task(task: dict[str, Any]) -> list[str]:
         lines += _field("strength", f"{task['strength']}, {task['strength_reason']}")
     if task["fakes"]:
         lines += _field("fakes", task["fakes"])
+    lines += _wrong(task["wrong"])
     lines += _wrap(f"goal: {task['goal']}", INDENT, INDENT * 2)
     lines += _field("depends on", ", ".join(task["depends_on"]) or "none")
     lines += _field("writable", ", ".join(task["writable_paths"]))
@@ -86,6 +87,9 @@ def _task(task: dict[str, Any]) -> list[str]:
         line = f"check {check['id']}  {check['kind']}  {state}"
         if check["rejects"]:
             line += f"  {check['rejects']}"
+        if check["wrong"]:
+            line += f"  written wrong: {check['wrong']['summary']}"
+            line += ", WEAK" if check["wrong"]["weak"] else ""
         if check["caution"]:
             line += f"; caution: {check['caution']}"
         lines += _wrap(line, INDENT, INDENT * 2)
@@ -101,6 +105,19 @@ def _task(task: dict[str, Any]) -> list[str]:
         if check["feedback_shows_output"]:
             note = "feedback shows the worker matched output when no test name can be read"
             lines += _wrap(note, INDENT * 2, INDENT * 3)
+    return lines
+
+
+def _wrong(found: dict[str, Any] | None) -> list[str]:
+    """What the wrong implementations a cheap model wrote showed about the task."""
+    if found is None:
+        return []
+    row = f"{found['made']} written, {found['rejected']} rejected by a check"
+    if found["reading"]:
+        row += f", reads {found['reading'].upper()}"
+    spent = ("up to " if found["estimated"] else "") + f"${found['spent_usd']}"
+    lines = _field("wrong code", f"{row} (spent {spent})")
+    lines += [line for flag in found["flags"] for line in _wrap(flag, INDENT * 2, INDENT * 3)]
     return lines
 
 
