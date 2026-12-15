@@ -221,7 +221,7 @@ def test_a_held_out_check_runs_its_files_in_the_container_and_leaves_the_export_
         {"unit": {"checks/hidden.sh": stored}},
     )
     assert (record.outcome, record.exit_status) == (CheckOutcome.FAILED, 1)
-    assert record.detail == "held-out check unit failed\ncase-7: expected 1"
+    assert record.detail == "held-out check unit failed\nno test name could be read"
     assert "got 0" in (run_dir / "evidence" / "unit.log").read_text()
     assert not (tree / "checks").exists()
 

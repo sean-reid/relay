@@ -75,32 +75,39 @@ def test_a_recognised_runner_gives_declared_names_and_no_text_the_process_printe
 
 def test_an_unknown_runner_gives_only_that_the_check_failed(tmp_path: Path) -> None:
     detail = failed(tmp_path, "sh", "-c", "go test ./p", environment=SHELL)
-    assert detail == "held-out check unit failed"
+    assert detail.splitlines() == ["held-out check unit failed", "no test name could be read"]
 
 
-def test_an_unknown_runner_with_the_opt_in_keeps_the_text_the_pattern_matched(
+def test_an_unknown_runner_with_the_opt_in_is_told_no_name_could_be_read(
     tmp_path: Path,
 ) -> None:
     detail = failed(tmp_path, "sh", "-c", "go test ./p", environment=SHELL, shows_output=True)
-    assert detail.splitlines() == [
-        "held-out check unit failed",
-        "--- FAIL: TestBeta",
-        "--- FAIL: Testpackage_p_test",
-        "--- FAIL: TestAlpha",
-    ]
+    assert detail.splitlines() == ["held-out check unit failed", "no test name could be read"]
 
 
-def test_a_recognised_runner_whose_files_declare_no_name_gives_only_that_the_check_failed(
+def test_a_recognised_runner_whose_files_declare_no_name_says_none_could_be_read(
     tmp_path: Path,
 ) -> None:
     detail = failed(tmp_path, "go", "test", "./p", environment=GO, source="package p\n")
-    assert detail == "held-out check unit failed"
-
-
-def test_the_opt_in_keeps_the_text_when_a_recognised_runner_declares_no_name(
-    tmp_path: Path,
-) -> None:
-    detail = failed(
-        tmp_path, "go", "test", "./p", environment=GO, source="package p\n", shows_output=True
+    assert detail.splitlines() == ["held-out check unit failed", "no test name could be read"]
+    (tmp_path / "opted").mkdir()
+    opted = failed(
+        tmp_path / "opted",
+        "go",
+        "test",
+        "./p",
+        environment=GO,
+        source="package p\n",
+        shows_output=True,
     )
-    assert "--- FAIL: Testpackage_p_test" in detail
+    assert opted == detail
+
+
+def test_a_shown_name_that_is_a_line_of_a_held_out_file_is_dropped(tmp_path: Path) -> None:
+    source = GO_SOURCE + "var note = `\nTestBeta\n`\n"
+    detail = failed(tmp_path, "go", "test", "./p", environment=GO, source=source)
+    assert detail.splitlines() == [
+        "held-out check unit failed",
+        "failed: TestAlpha",
+        "and 1 other match not tied to a test name",
+    ]

@@ -1,9 +1,9 @@
 import shutil
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
+from protected_support import protecting, refused
 from slice_support import Clock, Submit, planting, scripted, states
 
 import relay_controller.verify
@@ -16,13 +16,6 @@ from relay_store.gitio import GitError
 from relay_store.local import LocalStore
 from relay_store.report import render
 from repo_fixture import Repo
-
-
-def protecting(check: int, *globs: str) -> Callable[[dict[str, Any]], None]:
-    def alter(checks: dict[str, Any]) -> None:
-        checks["checks"][check]["protected_paths"] = list(globs)
-
-    return alter
 
 
 def edit_api(tree: Path) -> None:
@@ -74,16 +67,6 @@ def test_a_candidate_that_leaves_the_protected_paths_alone_passes(
     run = carry(*seam(store), run_id, scripted(), clock)
     assert run.state is RunState.PUBLISHING
     assert set(states(store, run_id).values()) == {TaskState.ACCEPTED}
-
-
-def refused(store: LocalStore, run_id: str, task: str = "api") -> str:
-    first, *_ = store.attempts(run_id, task)
-    assert (first.state, first.failure_category) == (
-        AttemptState.REJECTED,
-        FailureCategory.SEMANTIC,
-    )
-    assert first.checks == ()
-    return first.detail
 
 
 def rename_out_and_in(tree: Path) -> None:

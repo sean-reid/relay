@@ -441,6 +441,7 @@ class SdkWorker:
                 answers=assignment.answers,
                 hints=assignment.hints,
                 environment_note=assignment.environment_note,
+                protected_paths=assignment.protected,
                 planning=planning,
                 breaking=breaking,
                 showing=assignment.showing,

@@ -100,6 +100,7 @@ class AssignmentFile(Contract):
     answers: tuple[Answered, ...] = ()
     hints: tuple[str, ...] = ()
     environment_note: str = ""
+    protected_paths: tuple[str, ...] = ()
     planning: bool = False
     breaking: bool = False
     showing: str = ""

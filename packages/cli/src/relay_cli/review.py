@@ -191,7 +191,6 @@ def _check(
         "command": shlex.join(argv) if argv else None,
         "held_out": bool(found and found.held_out),
         "guard": bool(found and found.regression_guard),
-        "feedback_shows_output": bool(found and found.feedback_shows_output),
         "reported_failure": _reported_failure(found, item),
         "timeout_seconds": found.timeout_seconds if found else None,
     }

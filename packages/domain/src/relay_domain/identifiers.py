@@ -114,6 +114,72 @@ def glob_covers(pattern: str, path: str) -> bool:
     )
 
 
+def _segments_overlap(left: str, right: str) -> bool:
+    """Whether one path segment can match both `left` and `right`, where `*` and `?` are wildcards."""
+    n, m = len(left), len(right)
+    reach = [[False] * (m + 1) for _ in range(n + 1)]
+    reach[0][0] = True
+    for i in range(n + 1):
+        for j in range(m + 1):
+            if not reach[i][j]:
+                continue
+            if i < n and left[i] == "*":
+                reach[i + 1][j] = True
+                if j < m:
+                    reach[i][j + 1] = True
+            elif j < m and right[j] == "*":
+                reach[i][j + 1] = True
+                if i < n:
+                    reach[i + 1][j] = True
+            elif i < n and j < m and (left[i] == right[j] or "?" in (left[i], right[j])):
+                reach[i + 1][j + 1] = True
+    return reach[n][m]
+
+
+def _globs_meet(left: list[str], right: list[str]) -> bool:
+    """Whether some path matches both segment lists, where `**` spans one segment or more at the
+    end and none or more elsewhere."""
+    n, m = len(left), len(right)
+    reach = [[False] * (m + 1) for _ in range(n + 1)]
+    reach[0][0] = True
+    for i in range(n + 1):
+        for j in range(m + 1):
+            if not reach[i][j]:
+                continue
+            if i == n and j == m:
+                return True
+            if i < n and left[i] == "**":
+                if i == n - 1:
+                    if j < m:
+                        return True
+                    continue
+                reach[i + 1][j] = True
+                if j < m:
+                    reach[i][j + 1] = True
+            elif j < m and right[j] == "**":
+                if j == m - 1:
+                    if i < n:
+                        return True
+                    continue
+                reach[i][j + 1] = True
+                if i < n:
+                    reach[i + 1][j] = True
+            elif i < n and j < m and _segments_overlap(left[i], right[j]):
+                reach[i + 1][j + 1] = True
+    return False
+
+
+def _reaching(glob: str) -> list[list[str]]:
+    segments = fold(glob).split("/")
+    return [segments] if "." in segments[-1][1:] else [segments, [*segments, "**"]]
+
+
+def globs_overlap(pin: str, pattern: str) -> bool:
+    """Whether some path can match both globs, each reaching what is under a directory it names.
+    A last segment with a dot inside it is taken for a file, which has nothing under it."""
+    return any(_globs_meet(a, b) for a in _reaching(pin) for b in _reaching(pattern))
+
+
 RESERVED_PATHS = (
     ".github",
     ".github/**",

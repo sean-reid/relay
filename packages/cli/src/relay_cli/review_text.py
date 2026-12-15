@@ -102,9 +102,6 @@ def _task(task: dict[str, Any]) -> list[str]:
         elif check["reported_failure"]:
             note = "must fail with the reported failure; the proof has not shown that it does"
             lines += _wrap(note, INDENT * 2, INDENT * 3)
-        if check["feedback_shows_output"]:
-            note = "feedback shows the worker matched output when no test name can be read"
-            lines += _wrap(note, INDENT * 2, INDENT * 3)
     return lines
 
 

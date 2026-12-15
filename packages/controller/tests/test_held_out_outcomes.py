@@ -182,27 +182,6 @@ def test_feedback_reads_at_most_the_scanned_size_of_a_log(tmp_path: Path) -> Non
     assert len(held_out.read_scanned(big)) == held_out.MAX_SCANNED_BYTES
 
 
-def test_matches_past_the_scanned_size_of_a_real_log_are_not_reported(
-    tree: Path, run_dir: Path, tmp_path: Path
-) -> None:
-    script = "echo early; head -c 3000000 /dev/zero | tr '\\0' x; echo; echo late\n"
-    failing = sh(
-        f"sh {HIDDEN}",
-        held_out="heldout",
-        feedback_pattern="early|late",
-        feedback_shows_output=True,
-    )
-    record = check(tree, run_dir, held(tmp_path, script + "exit 1\n"), failing)
-    assert record.detail == "held-out check unit failed\nearly"
-
-
-def test_a_long_match_is_cut_before_distinct_matches_are_counted() -> None:
-    first, second = "a" * 200 + "b", "a" * 200 + "c"
-    output = f"{first}\n{second}\n".encode()
-    text = held_out.limited_feedback("unit", "a+[bc]", output, shows_output=True)
-    assert text == "held-out check unit failed\n" + "a" * 200
-
-
 @pytest.mark.parametrize(
     "writes",
     [
@@ -306,12 +285,12 @@ def test_candidate_code_printing_the_hidden_file_shows_the_worker_nothing_of_it(
     failing = sh(PRINTS_HIDDEN, held_out="heldout", feedback_pattern=r"case-\d+: expected \d+")
     record = check(tree, run_dir, files, failing)
     assert record.outcome is CheckOutcome.FAILED
-    assert record.detail == "held-out check unit failed"
+    assert record.detail == "held-out check unit failed\nno test name could be read"
     assert record.output is not None
     assert LEAK in (run_dir / record.output).read_text()
 
 
-def test_the_opt_in_shows_the_matched_text_of_an_unknown_runner(
+def test_the_opt_in_shows_nothing_of_the_matched_text_of_an_unknown_runner(
     tree: Path, run_dir: Path, tmp_path: Path
 ) -> None:
     files = held(tmp_path, f"echo '{LEAK}'\n")
@@ -322,7 +301,7 @@ def test_the_opt_in_shows_the_matched_text_of_an_unknown_runner(
         feedback_shows_output=True,
     )
     record = check(tree, run_dir, files, failing)
-    assert record.detail == f"held-out check unit failed\n{LEAK}"
+    assert record.detail == "held-out check unit failed\nno test name could be read"
 
 
 def test_the_opt_in_does_not_replace_declared_names(
@@ -347,6 +326,4 @@ def test_the_opt_in_does_not_replace_declared_names(
 
 
 def test_a_failure_with_no_pattern_is_one_line_with_or_without_the_opt_in() -> None:
-    assert held_out.limited_feedback("unit", None, b"x\n", shows_output=True) == (
-        "held-out check unit failed"
-    )
+    assert held_out.limited_feedback("unit", None, b"x\n") == ("held-out check unit failed")

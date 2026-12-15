@@ -114,10 +114,9 @@ class CheckSpec(Contract):
     feedback_shows_output: bool = Field(
         default=False,
         description=(
-            "Show the text the feedback pattern matches to the worker when no declared test "
-            "name can be read from the held-out files; declared names win when they can be "
-            "read. The worker's code can print the held-out files in the pattern's shape, "
-            "so this leaks them."
+            "Accepted so earlier specs still load; it changes nothing. The worker is shown "
+            "the declared test names a feedback pattern matches, and never text a held-out "
+            "check printed."
         ),
     )
     regression_guard: bool = False
