@@ -8,6 +8,7 @@ from pydantic import Field, ValidationError
 
 from relay_controller.worker import Assignment
 from relay_domain.base import Contract
+from relay_domain.breaker import BreakerReport
 from relay_domain.identifiers import RelativePath, Slug
 from relay_domain.loading import explain, load_json
 from relay_domain.questions import AskedQuestion
@@ -31,6 +32,8 @@ class Step(Contract):
 class Script(Contract):
     tasks: dict[Slug, tuple[Step, ...]]
     plans: dict[Slug, SplitPlan] = Field(default_factory=dict)
+    breaker: BreakerReport | None = None
+    breaker_writes: dict[RelativePath, str] = Field(default_factory=dict)
 
 
 class ScriptError(Exception):
@@ -141,6 +144,12 @@ class ScriptedWorker:
         if plan is None:
             raise ScriptError(f"the script has no plan for {assignment.task.id}")
         return plan
+
+    def break_result(self, assignment: Assignment) -> BreakerReport:
+        if self._script.breaker is None:
+            raise ScriptError("the script has no breaker report")
+        _apply(assignment.tree, Step(write=self._script.breaker_writes))
+        return self._script.breaker
 
     @staticmethod
     def _result(

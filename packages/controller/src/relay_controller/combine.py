@@ -1,7 +1,8 @@
 """The step that checks the run's combined candidate once every task is accepted."""
 
+from relay_controller.breaking import Breaking
 from relay_controller.lean_reuse import Reuse, earlier_passes, stamped
-from relay_controller.session import ControllerError, Session
+from relay_controller.session import ControllerError
 from relay_controller.verify import (
     Verdict,
     all_passed,
@@ -22,7 +23,7 @@ from relay_store.gitio import GitError
 UNJUDGED = "the combined check could not be run to a verdict, so the controller will try again"
 
 
-class Combining(Session):
+class Combining(Breaking):
     def _run_definitions(self) -> list[CheckDefinition]:
         definitions: dict[str, CheckDefinition] = {}
         for task in self.manifest.tasks:
@@ -101,6 +102,7 @@ class Combining(Session):
         )
         self.records.save_candidate(candidate.model_copy(update={"checks": checks}))
         if all_passed(checks):
+            self._break(candidate, definitions)
             return self._move_run(
                 RunState.PUBLISHING,
                 f"the combined candidate {candidate.head} passed every check",

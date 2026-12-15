@@ -9,6 +9,7 @@ from pydantic import Field
 
 from relay_controller.deps_types import Installed
 from relay_domain.base import Contract
+from relay_domain.breaker import BreakerReport
 from relay_domain.manifest import Task
 from relay_domain.results import TaskResult
 from relay_domain.splitting import SplitPlan
@@ -46,12 +47,17 @@ class Assignment:
     answers: tuple[Answered, ...] = ()
     hints: tuple[str, ...] = ()
     environment_note: str = ""
+    showing: str = ""
     dependencies: Mapping[str, Installed] = field(default_factory=dict)
 
 
 class AttemptHeldError(Exception):
     """A worker ended its attempt for a reason that is neither the task's nor a fault: the
     attempt is set aside and the task goes back to ready, with no count against it."""
+
+
+class BreakerCappedError(Exception):
+    """The breaker's budget ran out before it reported."""
 
 
 class Worker(Protocol):
@@ -64,3 +70,12 @@ class Planner(Protocol):
     the task, a read-only tree, and the check output of its attempts; the plan is all it returns."""
 
     def plan(self, assignment: Assignment) -> SplitPlan: ...
+
+
+@runtime_checkable
+class Breaker(Protocol):
+    """A worker that can try to break an accepted result. The assignment holds a disposable copy
+    of the result, the checks and the brief; the probes it tried are all it returns. It raises
+    BreakerCappedError when its budget ran out first."""
+
+    def break_result(self, assignment: Assignment) -> BreakerReport: ...
