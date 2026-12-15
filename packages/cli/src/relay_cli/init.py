@@ -183,6 +183,8 @@ def _context(repo: Path, spec: HandoffSpec) -> tuple[dict[str, list[dict[str, st
 
 
 def _version(spec: HandoffSpec, closed: tuple[int, ...]) -> str:
+    if spec.breaker is not None:
+        return "1.4"
     if spec.answer_default_hours is not None:
         return "1.3"
     if spec.source or closed:
@@ -233,6 +235,8 @@ def _manifest(
             "max_attempts": spec.escalation_max_attempts or ESCALATION_MAX_ATTEMPTS,
         }
         budget["escalation_model_usd"] = format_usd(spec.escalation_pool)
+    if (breaker := spec.breaker_budget) is not None:
+        budget["breaker_model_usd"] = format_usd(breaker)
     pull_text = {
         name: value
         for name, value in (

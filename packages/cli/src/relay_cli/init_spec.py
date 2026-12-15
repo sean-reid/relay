@@ -24,7 +24,14 @@ from relay_domain.environments import GENERIC, GO, LEAN, NODE, OPS, RUST, SHELL,
 from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug, may_write
 from relay_domain.lean_checks import PROOF_SUFFIXES
 from relay_domain.loading import explain, load_yaml
-from relay_domain.manifest import MAX_CARRY, Publication, PullDescription, PullTitle, TaskKind
+from relay_domain.manifest import (
+    BREAKER_TASK,
+    MAX_CARRY,
+    Publication,
+    PullDescription,
+    PullTitle,
+    TaskKind,
+)
 from relay_domain.money import Usd
 from relay_domain.routes import (
     GROUNDED_WRITING,
@@ -340,6 +347,15 @@ class TaskSpec(Contract):
         return TIER_BUDGETS[self.tier] if self.budget_usd is None else self.budget_usd
 
 
+BREAKER_PER_TASK_USD = Decimal("0.40")
+
+
+class BreakerSpec(Contract):
+    """Ask for a cheap model to try to break the result once its checks pass."""
+
+    budget_usd: Usd | None = None
+
+
 class HandoffSpec(Contract):
     schema_version: Literal["1.0"] = "1.0"
     project_id: Slug | None = None
@@ -351,6 +367,7 @@ class HandoffSpec(Contract):
     publication: Publication = Publication.ON_REQUEST
     deadline_hours: int | None = Field(default=None, ge=1, le=720)
     answer_default_hours: int | None = Field(default=None, ge=1, le=720)
+    breaker: BreakerSpec | None = None
     brief: RelativePath
     tasks: tuple[TaskSpec, ...] = Field(min_length=1)
     checks: tuple[CheckSpec, ...] = ()
@@ -378,6 +395,16 @@ class HandoffSpec(Contract):
         return tuple(
             task for task in self.tasks if can_escalate(route_policy(task.kind, task.tier), target)
         )
+
+    @property
+    def breaker_budget(self) -> Decimal | None:
+        """What the step that tries to break the result may spend, or None when it is off: the
+        stated budget, else a fixed amount for each task."""
+        if self.breaker is None:
+            return None
+        if self.breaker.budget_usd is not None:
+            return self.breaker.budget_usd
+        return BREAKER_PER_TASK_USD * len(self.tasks)
 
     @property
     def escalation_budget(self) -> Decimal:
@@ -429,6 +456,11 @@ def _spec_problems(spec: HandoffSpec) -> list[str]:
         f"duplicate check id {name}" for name in _duplicates([c.id for c in spec.checks] + derived)
     ]
     problems += _escalation_problems(spec)
+    if spec.breaker is not None:
+        if spec.breaker.budget_usd is not None and spec.breaker.budget_usd <= 0:
+            problems.append("breaker.budget_usd is not positive")
+        if any(task.id == BREAKER_TASK for task in spec.tasks):
+            problems.append(f"a run with a breaker has no task named {BREAKER_TASK}")
     problems += _carry_problems(spec)
     problems += [
         f"duplicate requirement id {name}"
