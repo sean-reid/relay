@@ -143,7 +143,10 @@ def test_the_breaker_step_keeps_its_record_and_the_report_shows_it_on_each_backe
         run["budget"]["breaker_model_usd"] = "0.40"
 
     claim = ReportedProbe(
-        command="grep -q nothing-of-the-kind src/api.txt", exit_status=1, finding=Finding.BROKE
+        command="grep -q nothing-of-the-kind src/api.txt || { echo 'sink state missing'; exit 1; }",
+        exit_status=1,
+        expected_line="sink state missing",
+        finding=Finding.BROKE,
     )
     script = GOOD.model_copy(update={"breaker": BreakerReport(probes=(claim,))})
     run_id = submit_slice_to(repo, backend.records, backend.inputs, breaking)

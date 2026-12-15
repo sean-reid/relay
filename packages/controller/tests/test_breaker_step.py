@@ -47,15 +47,27 @@ from repo_fixture import Repo
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 
 BREAKER = {"budget_usd": "0.40"}
-FAILS = "grep -q nothing-of-the-kind src/api.txt"
+SILENT = "grep -q nothing-of-the-kind src/api.txt"
+EXPECTED = "sink state missing"
+FAILS = f"{SILENT} || {{ echo '{EXPECTED}'; exit 1; }}"
 PASSES = "grep -q reach src/api.txt"
 runner = CliRunner()
 
 
 def probe(
-    finding: Finding, command: str = FAILS, detail: str = "", status: int = 1
+    finding: Finding,
+    command: str = FAILS,
+    detail: str = "",
+    status: int = 1,
+    expected: str | None = EXPECTED,
 ) -> ReportedProbe:
-    return ReportedProbe(command=command, exit_status=status, finding=finding, detail=detail)
+    return ReportedProbe(
+        command=command,
+        exit_status=status,
+        expected_line=expected,
+        finding=finding,
+        detail=detail,
+    )
 
 
 def report(*probes: ReportedProbe, **more: Any) -> Script:
@@ -166,7 +178,7 @@ def test_a_break_that_does_not_fail_again_is_recorded_as_not_reproduced(
 
 def test_a_command_the_model_wrote_runs_only_where_a_sandbox_runs_it(tmp_path: Path) -> None:
     marker = tmp_path / "ran"
-    script = report(probe(Finding.BROKE, f"touch {marker} && false"))
+    script = report(probe(Finding.BROKE, f"touch {marker} && echo {EXPECTED} >&2 && false"))
     unsealed = deliver(tmp_path / "a", script, breaker=BREAKER)
     assert not marker.exists()
     assert [p.reproduced for p in probes_of(unsealed)] == [None]
@@ -343,7 +355,9 @@ def run_with(
 def test_a_break_is_reproduced_only_by_the_status_it_claimed_and_never_by_a_command_that_did_not_start(
     tmp_path: Path, command: str, claimed: int | None
 ) -> None:
-    item = ReportedProbe(command=command, exit_status=claimed, finding=Finding.BROKE)
+    item = ReportedProbe(
+        command=command, exit_status=claimed, expected_line=EXPECTED, finding=Finding.BROKE
+    )
     done = deliver(
         tmp_path,
         GOOD.model_copy(update={"breaker": BreakerReport(probes=(item,))}),
@@ -351,6 +365,43 @@ def test_a_break_is_reproduced_only_by_the_status_it_claimed_and_never_by_a_comm
         breaker=BREAKER,
     )
     assert [p.reproduced for p in probes_of(done)] == [False]
+
+
+@pytest.mark.parametrize(
+    ("command", "claimed", "line", "expected"),
+    [
+        ("false", 1, None, None),
+        (SILENT, 1, None, None),
+        (SILENT, 1, EXPECTED, False),
+        ("false", 1, EXPECTED, False),
+        ("grep -c nothing-of-the-kind src/api.txt", 1, EXPECTED, False),
+        ("true", 1, EXPECTED, False),
+        (FAILS, 1, EXPECTED, True),
+        (FAILS, 1, "another line", False),
+        ("exit 2", 2, None, None),
+        ("false", 1, "short", None),
+        ("test ! -e src/new.txt", 0, None, False),
+        (f"echo '{EXPECTED}'; exit 2", 2, EXPECTED, True),
+        ("ls /nonexistent-path", 2, EXPECTED, False),
+        (f"printf '\\033[31m{EXPECTED}\\033[0m\\n'; exit 1", 1, EXPECTED, True),
+    ],
+)
+def test_a_claimed_status_is_reproduced_only_when_the_rerun_prints_the_line_the_model_gave(
+    tmp_path: Path, command: str, claimed: int, line: str | None, expected: bool | None
+) -> None:
+    item = ReportedProbe(
+        command=command, exit_status=claimed, expected_line=line, finding=Finding.BROKE
+    )
+    done = deliver(
+        tmp_path,
+        GOOD.model_copy(update={"breaker": BreakerReport(probes=(item,))}),
+        runner=Sandboxed(),
+        breaker=BREAKER,
+    )
+    found = done.store.breaker(done.run_id)
+    assert found is not None
+    assert [p.reproduced for p in found.probes] == [expected]
+    assert (len(found.reproduced), len(found.claims)) == ((1, 0) if expected else (0, 1))
 
 
 def test_at_most_five_breaks_are_run_again_and_the_rest_stay_claims(tmp_path: Path) -> None:
@@ -660,6 +711,10 @@ def test_evidence_that_cannot_be_read_counts_as_the_whole_budget(
     found = store.breaker(run_id)
     assert found is not None
     assert (found.spent_usd, found.spent_up_to) == (Decimal("0.4"), True)
+    evidence = FileEvidence(store.scratch)
+    data = reports.build(store, store, evidence, run_id)
+    assert "It cost up to $0.40." in reports.render(data)
+    assert summarise(store, evidence, run_id).settled_usd == found.spent_usd
 
 
 def test_a_probe_the_rerun_cannot_set_up_stays_a_claim_and_the_rest_are_kept(

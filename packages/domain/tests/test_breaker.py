@@ -11,6 +11,8 @@ from relay_domain.breaker import (
     Finding,
     Probe,
     ReportedProbe,
+    expected_text,
+    printed_line,
     probe_text,
 )
 
@@ -46,6 +48,13 @@ def test_a_break_that_failed_again_is_reproduced_and_every_other_finding_is_a_cl
     found = record(cased, unlike, again, unrun, none)
     assert found.reproduced == (again,)
     assert found.claims == (cased, unlike, unrun)
+
+
+def test_a_break_claiming_exit_1_that_was_not_confirmed_stays_a_claim_in_the_text() -> None:
+    silent = probe(Finding.BROKE, None)
+    found = record(silent)
+    assert (found.reproduced, found.claims) == ((), (silent,))
+    assert probe_text(silent).startswith("broke (claimed, not confirmed, exit 1): ")
 
 
 def test_the_agent_cannot_say_a_break_reproduced() -> None:
@@ -118,3 +127,14 @@ def test_a_cost_is_kept_with_the_record_and_defaults_to_nothing() -> None:
     assert record().spent_usd == 0
     kept = BreakerRecord.model_validate({**record().model_dump(mode="json"), "spent_usd": "0.0125"})
     assert str(kept.spent_usd) == "0.0125"
+
+
+def test_an_expected_line_is_matched_per_line_after_control_characters_are_taken_out() -> None:
+    assert printed_line("sink state missing", "ok\n\x1b[31msink state missing\x1b[0m\n")
+    assert printed_line("sink\x1b state missing", "sink state missing")
+    assert not printed_line("sink state\nmissing", "sink state\nmissing")
+    assert not printed_line("sink state missing", "sink state\nmissing")
+    assert not printed_line("   short   ", "short")
+    assert not printed_line(None, "anything at all")
+    assert expected_text("  abcdefgh \n") == "abcdefgh"
+    assert expected_text("abcdefg") == ""

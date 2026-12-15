@@ -9,7 +9,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from relay_controller.scripted import WorkerCrashError
-from relay_domain.breaker import MAX_COMMAND, MAX_DETAIL, BreakerReport
+from relay_domain.breaker import MAX_COMMAND, MAX_DETAIL, MAX_EXPECTED, BreakerReport
 from relay_domain.loading import load_json
 from relay_domain.options import lifted
 from relay_domain.splitting import SplitPlan
@@ -152,8 +152,10 @@ def _probe(item: object) -> object:
         return item
     command = clean_text(item.get("command"), MAX_COMMAND)
     detail = clean_text(item.get("detail"), MAX_DETAIL)
+    expected = clean_text(item.get("expected_line"), MAX_EXPECTED)
     return {
         **item,
         **({} if command is None else {"command": command}),
         **({} if detail is None else {"detail": detail}),
+        **({} if expected is None else {"expected_line": expected}),
     }

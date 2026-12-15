@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC
 from decimal import Decimal
+from pathlib import Path
 from typing import Literal, NamedTuple
 
 from relay_controller.check_result import Executed
@@ -16,24 +17,35 @@ from relay_controller.scripted import ModelDeniedError, OutageError
 from relay_controller.session import RetryError, Session
 from relay_controller.worker import Assignment, AttemptHeldError, Breaker, BreakerCappedError
 from relay_domain.acceptance import CheckAdapter, CheckDefinition
-from relay_domain.breaker import BreakerRecord, BreakerReport, Finding, Probe, ReportedProbe
+from relay_domain.breaker import (
+    BreakerRecord,
+    BreakerReport,
+    Finding,
+    Probe,
+    ReportedProbe,
+    expected_text,
+    printed_line,
+)
 from relay_domain.manifest import BREAKER_TASK, Task, TaskKind
 from relay_domain.money import from_nanos, to_nanos
 from relay_domain.routes import SMALL_CODE
 from relay_domain.tasks import CandidateRecord
 from relay_store.errors import DamagedBreakerError
+from relay_store.evidence import NOT_STARTED
 from relay_store.summary import breaker_key, breaker_spend
 
 PATCH_BYTES = 60_000
 LISTED_PATHS = 50
 MAX_REPRODUCED = 5
 PROBE_SECONDS = 30
+LOG_BYTES = 1 << 20
 TOTAL_SECONDS = 120
 SIGNALLED = 126
 GOAL = (
     "Try to break the accepted result. Look for an input that fails, code that special-cases "
     "the inputs the checks use, an assertion that was weakened or deleted, and a check that a "
-    "trivial stub passes. Run the checks and your own probes, then report each probe."
+    "trivial stub passes. Run the checks and your own probes, then report each probe. A probe only counts as "
+    "a reproduced break if you give an expected_line the command prints."
 )
 MONTH_CLOSED = "month_closed"
 HELD_OUT = "held out, so its files and text are not shown"
@@ -50,15 +62,29 @@ class Spent(NamedTuple):
     outcome: str
 
 
+def _printed(log: Path) -> str:
+    try:
+        with log.open("rb") as file:
+            file.seek(0, os.SEEK_END)
+            file.seek(max(0, file.tell() - LOG_BYTES))
+            return file.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def attempt_name(number: int) -> str:
     return f"{BREAKER_TASK}-{number}"
 
 
-def confirms(claimed: int | None, status: int | None) -> bool:
-    """Whether a rerun that ended with `status` bears out a break the model said ended with
-    `claimed`: the same status, and one a failing command gives. 126, 127 and 128 and over mean
-    the command did not start or was killed, which any command can be made to do."""
-    return claimed is not None and 0 < claimed < SIGNALLED and status == claimed
+def confirms(claimed: int | None, status: int | None, expected: str | None, output: str) -> bool:
+    """Whether a rerun that ended with `status` and printed `output` bears out a break the model
+    said ended with `claimed`: the same status, and one a failing command gives, and the line
+    the model expected. Any command can exit 1 or 2, so the status alone proves nothing; 126, 127
+    and 128 and over mean the command did not start or was killed, which any command can be made
+    to do."""
+    if claimed is None or not 0 < claimed < SIGNALLED or status != claimed:
+        return False
+    return printed_line(expected, output)
 
 
 class Breaking(Session):
@@ -164,8 +190,8 @@ class Breaking(Session):
     def _given_up(self, spends: list[Spent]) -> bool:
         """Whether attempts that spent nothing, because the provider was away or denied the model,
         have used up the run's infrastructure retries. A month that was closed does not count: it
-        ends by itself."""
-        failed = sum(1 for each in spends if each.outcome != MONTH_CLOSED)
+        ends by itself. Nor does an attempt whose marker was undone before any model call."""
+        failed = sum(1 for each in spends if each.outcome not in (MONTH_CLOSED, NOT_STARTED))
         return failed > self.manifest.execution.max_infrastructure_retries
 
     def _environment(self, definitions: Sequence[CheckDefinition], command: str = "") -> str:
@@ -240,11 +266,15 @@ class Breaking(Session):
     def _again(
         self, probe: Probe, head: str, definitions: Sequence[CheckDefinition], seconds: float
     ) -> bool | None:
-        """Whether the rerun bears the break out, or None when it cannot be run: the model gave no
-        status to bear out, or something in the rerun failed, and the finding stays a claim."""
+        """Whether the rerun bears the break out, or None when it cannot say: the model gave no
+        status or no line to bear out, or something in the rerun failed, and the finding stays a
+        claim."""
         if probe.exit_status is None:
             return None
+        if 0 < probe.exit_status < SIGNALLED and not expected_text(probe.expected_line):
+            return None
         tree = None
+        log = self.directory / "breaker-probe.log"
         try:
             definition = CheckDefinition(
                 id="breaker-probe",
@@ -255,11 +285,12 @@ class Breaking(Session):
                 timeout_seconds=max(1, int(seconds)),
             )
             tree = self.workspace.export(head, "breaker-again")
-            done = self.runner.execute(definition, tree, self.directory / "breaker-probe.log")
+            log.unlink(missing_ok=True)
+            done = self.runner.execute(definition, tree, log)
         except Exception:
             return None
         finally:
             if tree is not None:
                 self.workspace.remove(tree)
         status = done.status if isinstance(done, Executed) else done[1]
-        return confirms(probe.exit_status, status)
+        return confirms(probe.exit_status, status, probe.expected_line, _printed(log))

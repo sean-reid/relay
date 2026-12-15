@@ -1,5 +1,6 @@
 """What a model that tried to break an accepted result found, kept as `breaker.json` per run."""
 
+import unicodedata
 from collections.abc import Callable
 from decimal import Decimal
 from enum import StrEnum
@@ -16,6 +17,8 @@ from relay_domain.money import Usd, format_usd
 MAX_PROBES = 20
 MAX_COMMAND = 500
 MAX_DETAIL = 600
+MAX_EXPECTED = 200
+MIN_EXPECTED = 8
 SHOWN_COMMAND = 200
 SHOWN_DETAIL = 300
 NOT_SHOWN = "not shown"
@@ -40,6 +43,16 @@ class ReportedProbe(Contract):
     exit_status: int | None = Field(
         default=None, description="The status the command ended with, or null if it did not end."
     )
+    expected_line: str | None = Field(
+        default=None,
+        max_length=MAX_EXPECTED,
+        description=(
+            "One line of output, at least 8 characters, that the command prints when the finding "
+            "holds, copied from a run you saw. A break counts as reproduced only if the rerun "
+            "exits with the status you give and prints this line, since any failing command "
+            "exits non-zero."
+        ),
+    )
     finding: Finding = Field(
         description=(
             "broke: the command fails on the accepted tree for a reason the checks missed. "
@@ -53,6 +66,23 @@ class ReportedProbe(Contract):
         max_length=MAX_DETAIL,
         description="One or two plain sentences on what it shows.",
     )
+
+
+def expected_text(expected: str | None) -> str:
+    """The line a model expects, without control and format characters or the space around it,
+    as they are taken out of what a model reports; empty if under MIN_EXPECTED characters."""
+    wanted = _plain(expected or "").strip()
+    return wanted if len(wanted) >= MIN_EXPECTED else ""
+
+
+def printed_line(expected: str | None, output: str) -> bool:
+    """Whether a line of `output`, cleaned the same way, holds the expected line."""
+    wanted = expected_text(expected)
+    return bool(wanted) and any(wanted in _plain(line) for line in output.splitlines())
+
+
+def _plain(text: str) -> str:
+    return "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cf"))
 
 
 class BreakerReport(Contract):
