@@ -3,6 +3,9 @@ with RelayTest and run by relay-lean-test, a metaprogram tested in the elaborato
 ends the run with status 0 before its tests do."""
 
 import json
+import subprocess
+import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -48,10 +51,74 @@ SORRY_IN_A_TEST = DOUBLES + 'test "sorry" := sorry\n'
 SORRY_ELSEWHERE = DOUBLES + "theorem unproved : 1 = 2 := sorry\n"
 
 
+CAPTURE: list[Any] = []
+
+
+def diag(text: str) -> None:
+    """Print past pytest's capture, which also takes sys.__stdout__, so CI's log shows it."""
+    line = f"relay-diag: {text}\n"
+    if CAPTURE:
+        with CAPTURE[0].global_and_fixture_disabled():
+            sys.stdout.write(line)
+            sys.stdout.flush()
+    else:
+        sys.__stdout__.write(line)  # type: ignore[union-attr]
+        sys.__stdout__.flush()  # type: ignore[union-attr]
+
+
+def host_facts() -> None:
+    for argv in (
+        ["nproc"],
+        ["free", "-m"],
+        ["docker", "info", "--format", "{{.Driver}} {{.MemTotal}} {{.NCPU}}"],
+    ):
+        try:
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
+            diag(f"{' '.join(argv)}: {done.stdout.strip() or done.stderr.strip()}")
+        except (OSError, subprocess.TimeoutExpired) as error:
+            diag(f"{' '.join(argv)}: {type(error).__name__}")
+
+
 @pytest.fixture(scope="module")
-def box(lean_sandboxes: Sandboxes) -> DockerSandbox:
+def box(lean_sandboxes: Sandboxes, request: pytest.FixtureRequest) -> DockerSandbox:
+    CAPTURE[:] = [request.config.pluginmanager.getplugin("capturemanager")]
+    started = time.monotonic()
+    host_facts()
     lean_sandboxes.ready([LEAN])
+    diag(f"image ready {time.monotonic() - started:.2f}s")
     return lean_sandboxes.get(LEAN)
+
+
+@pytest.fixture
+def traced(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Print the wall time of every docker call a test makes."""
+    real_run: Any = subprocess.run
+    real_popen: Any = subprocess.Popen
+
+    def run(argv: Any, *args: object, **kwargs: object) -> object:
+        began = time.monotonic()
+        try:
+            return real_run(argv, *args, **kwargs)
+        finally:
+            diag(f"run {' '.join(map(str, argv))[:100]} {time.monotonic() - began:.2f}s")
+
+    class Popen(real_popen):  # type: ignore[misc]
+        def __init__(self, argv: Any, *args: object, **kwargs: object) -> None:
+            self.began = time.monotonic()
+            self.said = False
+            self.label = " ".join(map(str, argv))[:100]
+            super().__init__(argv, *args, **kwargs)
+            diag(f"popen {self.label} spawned {time.monotonic() - self.began:.2f}s")
+
+        def wait(self, timeout: float | None = None) -> int:
+            code = super().wait(timeout)
+            if not self.said:
+                self.said = True
+                diag(f"popen {self.label} exited after {time.monotonic() - self.began:.2f}s")
+            return int(code)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", Popen)
 
 
 def judged(
@@ -87,12 +154,17 @@ def report(log: str) -> dict[str, Any]:
 
 
 def test_tests_in_io_and_in_the_elaborator_pass_and_the_report_lists_each(
-    box: DockerSandbox, tmp_path: Path
+    box: DockerSandbox, tmp_path: Path, traced: None
 ) -> None:
     file = HEAD + DOUBLES + "\n" + TYPE_OF_DOUBLE + "\n" + CHECKS_A_TERM
+    began = time.monotonic()
     outcome, status, detail, log = judged(
         box, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean"
     )
+    diag(f"judged {time.monotonic() - began:.2f}s")
+    for line in log.splitlines():
+        if line.startswith(evidence_lean.PREFIX + "timing"):
+            diag(line)
     assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
     found = report(log)
     assert found["finished"] is True
