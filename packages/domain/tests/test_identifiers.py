@@ -161,29 +161,57 @@ def test_two_globs_overlap_when_one_path_can_match_both(pin: str, pattern: str, 
 
 
 def _word(rng: random.Random) -> str:
-    return "".join(rng.choice("ab*?") for _ in range(rng.randint(1, 2)))
+    word = "".join(rng.choice("ab*?") for _ in range(rng.randint(1, 3)))
+    if len(word) > 1 and rng.random() < 0.3:
+        at = rng.randint(1, len(word) - 1)
+        word = word[:at] + "." + word[at:]
+    return word
 
 
 def _random_glob(rng: random.Random) -> str:
     return "/".join(rng.choice(["**", _word(rng)]) for _ in range(rng.randint(1, 3)))
 
 
-def _paths() -> list[str]:
-    names = ["".join(chars) for size in (1, 2) for chars in itertools.product("ab", repeat=size)]
+def _paths(*globs: str) -> list[str]:
+    """Paths made of names the globs can match: each word with its wildcards filled in."""
+    names = ["a", "b", "ab"]
+    for word in (part for glob in globs for part in glob.split("/") if part != "**"):
+        for fill in ("", "a", "b"):
+            name = word.replace("*", fill).replace("?", "a")
+            if name and name not in names:
+                names.append(name)
     return [
         "/".join(parts)
-        for depth in (1, 2, 3, 4, 5)
-        for parts in itertools.product(names, repeat=depth)
+        for depth in (1, 2, 3, 4)
+        for parts in itertools.product(names[:9], repeat=depth)
     ]
+
+
+def _reaches(glob: str, path: str) -> bool:
+    """A glob reaches what it matches, and what is under that unless its last segment is a file."""
+    if "." in glob.split("/")[-1][1:]:
+        return glob_matches(glob, path)
+    return glob_covers(glob, path)
 
 
 def test_globs_overlap_agrees_with_the_paths_both_globs_reach() -> None:
     rng = random.Random(228)
-    paths = _paths()
-    for _ in range(120):
+    seen: set[bool] = set()
+    places: set[str] = set()
+    dotted = False
+    for _ in range(150):
         one, other = _random_glob(rng), _random_glob(rng)
-        witness = any(glob_covers(one, path) and glob_covers(other, path) for path in paths)
+        witness = any(_reaches(one, path) and _reaches(other, path) for path in _paths(one, other))
         assert globs_overlap(one, other) is witness, (one, other)
+        seen.add(witness)
+        dotted = dotted or "." in one + other
+        for glob in (one, other):
+            parts = glob.split("/")
+            places.update(place for place, at in (("start", 0), ("end", -1)) if parts[at] == "**")
+            places.update(["middle"] if "**" in parts[1:-1] else [])
+    assert seen == {True, False}
+    assert dotted
+    assert places == {"start", "middle", "end"}
 
 
 def test_a_very_long_segment_or_glob_does_not_exhaust_the_stack() -> None:

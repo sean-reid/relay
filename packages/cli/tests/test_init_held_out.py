@@ -467,6 +467,42 @@ def test_a_task_is_warned_about_the_defaults_of_a_check_that_belongs_to_another_
     assert len([w for w in result.warnings if w.startswith("task web may write ")]) == 1
 
 
+def test_one_warning_per_task_names_the_referenced_checks_and_not_an_unused_one(
+    origin: Repo, tmp_path: Path
+) -> None:
+    python_repo(origin, "pyproject.toml", "tests/test_a.py")
+    argv = ["grep", "-q", "reach", "src/lib.rs"]
+    checks = [
+        CHECK | {"argv": list(argv)},
+        CHECK | {"id": "second", "argv": list(argv)},
+        CHECK | {"id": "idle", "argv": list(argv)},
+    ]
+    tasks = [task(), task("web", checks=["second"])]
+    tasks[1]["writable_paths"] = ["web/**"]
+    _, result = run_init(tmp_path, origin, checks=checks, tasks=tasks)
+    assert result.problems == []
+    said = [w for w in result.warnings if w.startswith("task ") and " may write " in w]
+    assert len(said) == 2
+    assert all(" of checks has-reach, second cover" in w for w in said)
+    assert not any("idle" in w and "may write" in w for w in result.warnings)
+
+
+def test_a_task_that_runs_two_checks_gets_one_warning_naming_both(
+    origin: Repo, tmp_path: Path
+) -> None:
+    python_repo(origin, "pyproject.toml", "tests/test_a.py")
+    checks = [
+        CHECK | {"argv": ["grep", "-q", "reach", "src/lib.rs"]},
+        CHECK | {"id": "second", "argv": ["grep", "-q", "reach", "src/lib.rs"]},
+    ]
+    tasks = [task(checks=["has-reach", "second"])]
+    _, result = run_init(tmp_path, origin, checks=checks, tasks=tasks)
+    said = [w for w in result.warnings if w.startswith("task api may write ")]
+    assert len(said) == 1
+    assert " of checks has-reach, second cover" in said[0]
+    assert "give checks has-reach, second protected_paths in the spec" in said[0]
+
+
 def test_a_task_with_no_way_to_create_a_protected_path_is_not_warned(
     origin: Repo, tmp_path: Path
 ) -> None:

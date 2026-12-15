@@ -473,6 +473,13 @@ def _change(check_id: str) -> str:
     )
 
 
+def _change_all(check_ids: str) -> str:
+    return (
+        f"give checks {check_ids} protected_paths in the spec, without the paths the task must "
+        "write, to let it write them; that list replaces every default"
+    )
+
+
 def _blocked(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> list[str]:
     """A warning for each writable path of a task that a default protected path covers, unless
     `_unwritable` refuses the task."""
@@ -489,24 +496,35 @@ def _blocked(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> li
 
 def _could_add(spec: HandoffSpec, defaults: dict[str, tuple[str, ...]]) -> list[str]:
     """A warning for each task whose writable paths could create a path that a default protected
-    path of any check in the run covers, and that no default covers whole: the scope check refuses
-    such an attempt after it was paid for. `defaults` maps a check to its Python default paths."""
+    path of a check some task runs covers, and that no default covers whole: the scope check
+    refuses such an attempt after it was paid for. `defaults` maps a check to its Python default
+    paths."""
+    used = {check_id for task in spec.tasks for check_id in task.check_ids}
     found: list[str] = []
     for task in spec.tasks:
+        reaching: dict[str, list[str]] = {}
+        pins: list[str] = []
+        owners: list[str] = []
         for check_id, protected in defaults.items():
-            reaching = {
-                pattern: [pin for pin in protected if globs_overlap(pin, pattern)]
-                for pattern in task.writable
-                if not any(_covered(pin, pattern) for pin in protected)
-            }
-            reaching = {pattern: pins for pattern, pins in reaching.items() if pins}
-            if reaching:
-                pins = list(dict.fromkeys(pin for each in reaching.values() for pin in each))
-                found.append(
-                    f"task {task.id} may write {', '.join(reaching)}, which can create a path the "
-                    f"default protected paths {', '.join(pins)} of check {check_id} cover, and an "
-                    f"attempt that does is refused; {_change(check_id)}"
-                )
+            if check_id not in used:
+                continue
+            for pattern in task.writable:
+                if any(_covered(pin, pattern) for pin in protected):
+                    continue
+                hit = [pin for pin in protected if globs_overlap(pin, pattern)]
+                if hit:
+                    reaching.setdefault(pattern, [])
+                    pins += [pin for pin in hit if pin not in pins]
+                    if check_id not in owners:
+                        owners.append(check_id)
+        if reaching:
+            names = ", ".join(owners)
+            found.append(
+                f"task {task.id} may write {', '.join(reaching)}, which can create a path the "
+                f"default protected paths {', '.join(pins)} of {'check' if len(owners) == 1 else 'checks'} "
+                f"{names} cover, and an attempt that does is refused; "
+                f"{_change(owners[0]) if len(owners) == 1 else _change_all(names)}"
+            )
     return found
 
 

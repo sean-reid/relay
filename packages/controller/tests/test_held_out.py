@@ -18,6 +18,7 @@ from relay_controller.verify import held_out_problems
 from relay_controller.worker import Feedback
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckOutcome
+from relay_domain.identifiers import globs_overlap
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_store.local import LocalStore
 from repo_fixture import Repo
@@ -117,7 +118,7 @@ def test_the_worker_is_not_told_a_protected_path_that_could_name_a_held_out_land
 ) -> None:
     def protect(checks: Any) -> None:
         by_id = {check["id"]: check for check in checks["checks"]}
-        by_id["api-has-reach"]["protected_paths"] = ["**/conftest.py", "**/*.sh"]
+        by_id["api-has-reach"]["protected_paths"] = ["**/conftest.py", "**/*.sh", "checks/h*"]
         by_id["api-held-out"]["protected_paths"] = ["src/pinned/**"]
 
     run_id = submit_held_out(repo, store, protect)
@@ -128,6 +129,9 @@ def test_the_worker_is_not_told_a_protected_path_that_could_name_a_held_out_land
         return spy[0]
 
     carry(*seam(store), run_id, make, clock, scripted=True)
+    task = spy[0].assignments[0].task
+    assert globs_overlap("src/pinned/**", task.writable_paths[0])
+    assert globs_overlap("checks/h*", "checks/hidden.sh")
     assert spy[0].assignments[0].protected == ("**/conftest.py",)
 
 

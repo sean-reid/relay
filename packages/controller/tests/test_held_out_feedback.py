@@ -636,7 +636,7 @@ def test_the_bound_on_a_held_line_is_over_five_characters(tmp_path: Path) -> Non
 
 def test_only_the_failed_name_lines_are_dropped_not_the_canned_ones(go: Declared) -> None:
     log = "--- FAIL: TestTotalEmpty\n--- FAIL: TestShoutEmpty\n--- FAIL: Other\n"
-    held = frozenset({"TestShoutEmpty", "no test name", "other matches not tied"})
+    held = frozenset({"TestShoutEmpty", "no test name", "other match not tied"})
     shown = told(r"--- FAIL: \w+", log, go, held)
     assert shown == [HEADER, "failed: TestTotalEmpty", "and 1 other match not tied to a test name"]
     assert told(r"^--- FAIL: \w+", log, None, held) == [HEADER, "no test name could be read"]
