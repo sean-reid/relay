@@ -1,6 +1,5 @@
 """A run as its owner reads it, built only from what the store holds."""
 
-import re
 from collections.abc import Iterable
 from datetime import datetime
 from decimal import Decimal
@@ -8,6 +7,7 @@ from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
 from relay_domain.base import Contract
+from relay_domain.conventional import prose
 from relay_domain.escalation import FINISHED, EscalatedTask, pool_standing
 from relay_domain.events import EntityKind, Event
 from relay_domain.manifest import Escalation, RunManifest, Task
@@ -302,11 +302,6 @@ def _cell(text: str) -> str:
     return _line(text).replace("|", "\\|")
 
 
-def _plain(text: str) -> str:
-    """Text for a markdown line with nothing in it left to render."""
-    return re.sub(r"([\\`*_{}\[\]()<>#+!|~&-])", r"\\\1", _line(text))
-
-
 def _local(timestamp: str) -> str:
     return datetime.fromisoformat(timestamp).astimezone(OWNER_ZONE).strftime("%Y-%m-%d %H:%M %Z")
 
@@ -460,7 +455,7 @@ def _task_lines(tasks: list[dict[str, Any]], pool: dict[str, Any] | None) -> lis
         f"|{' --- |' * len(heads)}",
         *rows,
         *(
-            f"- Task `{task['id']}` was reopened at start: {_plain(task['record']['reopened'])}"
+            f"- Task `{task['id']}` was reopened at start: {prose(task['record']['reopened'])}"
             for task in tasks
             if task["record"] and task["record"].get("reopened")
         ),

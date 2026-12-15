@@ -24,6 +24,7 @@ from relay_controller.worker import Assignment
 from relay_domain.carry import CARRY_FILE
 from relay_domain.events import EntityKind
 from relay_domain.results import TaskResult
+from relay_domain.states import RunState, TaskState
 from relay_store.backend import Backend
 from relay_store.calls import counting
 from relay_store.errors import StoreUnavailableError
@@ -347,49 +348,58 @@ def test_a_reason_over_five_hundred_characters_is_cut_to_exactly_five_hundred(
     assert len(cut) == 500
 
 
-def test_a_reason_from_git_is_scrubbed_before_every_place_it_is_written(
-    backend: Backend, repo: Repo, clock: Clock, monkeypatch: pytest.MonkeyPatch
+def dear(run: dict[str, Any]) -> None:
+    for task in run["tasks"]:
+        task["model_budget_usd"] = "14.00"
+    run["budget"].update(total_usd="45.00", model_usd="43.00")
+
+
+def test_a_reason_from_git_is_scrubbed_before_it_is_logged_stored_asked_or_printed(
+    backend: Backend, repo: Repo, clock: Clock, monkeypatch: pytest.MonkeyPatch, capsys: Any
 ) -> None:
-    earlier = first(backend, repo, clock)
-    run_id = again(backend, repo, earlier)
-    raw = "bad \x1b[31mpath\x07 `rm -rf` [click](http://example.org)"
+    earlier = submit_slice_to(repo, backend.records, backend.inputs, dear)
+    work(backend, earlier, clock, metered(backend.evidence, GOOD))
+    run_id = again(backend, repo, earlier, manifest=dear)
+    raw = "bad \x1b[31mpath\x07 `rm -rf` [click](http://example.org) @someone owner/repo#1 :tada:"
     refusing(monkeypatch, "cli", GitError(raw))
 
-    work(backend, run_id, clock, metered(backend.evidence, GOOD))
+    held = work(backend, run_id, clock, metered(backend.evidence, GOOD))
 
-    clean = "git could not process its commit: bad [31mpath `rm -rf` [click](http://example.org)"
-    assert reasons(backend, run_id)["cli"] == clean
+    clean = "git could not process its commit: bad [31mpath `rm -rf` [click](http://example.org) @someone owner/repo#1 :tada:"
+    assert held.state is RunState.NEEDS_INPUT
+    cli = next(task for task in backend.records.tasks(run_id) if task.task_id == "cli")
+    assert cli.reopened == clean
+    assert clean in cli.blocker
+    (asked,) = backend.records.questions(run_id)
+    assert clean in asked.text
     (event,) = [
         e
         for e in backend.records.events(run_id)
         if e.task_id == "cli" and e.prior_state == e.new_state == "pending"
     ]
-    assert event.rationale.endswith(clean)
+    assert event.rationale == f"not carried from run {earlier}"
     data = build(backend.records, backend.inputs, backend.evidence, run_id)
     plain = status(data)
-    marked = render(data)
     assert f"reopened: {clean}" in plain
-    line = next(row for row in marked.splitlines() if "was reopened at start" in row)
-    assert "`rm -rf`" not in line
-    assert "\\`rm \\-rf\\`" in line
-    assert "[click](" not in line
-    assert "\\[click\\]\\(" in line
-    for text in (plain, marked, event.rationale):
+    assert clean in capsys.readouterr().err
+    line = next(row for row in render(data).splitlines() if "was reopened at start" in row)
+    for text in (plain, line, asked.text, cli.blocker, event.rationale):
         assert "\x1b" not in text
         assert "\x07" not in text
+    assert "`rm -rf`" not in line
+    assert "[click](" not in line
+    assert "@someone" not in line
+    assert "#1" not in line
+    assert ":tada:" not in line
+    assert "http://" not in line
 
 
-def test_a_restart_keeps_the_first_reason_and_writes_one_event_a_task(
-    backend: Backend, repo: Repo, clock: Clock
-) -> None:
-    earlier = first(backend, repo, clock)
-    run_id = again(backend, repo, earlier)
-    down = installing({SHELL: "b" * 64})
+class Stopping(Metered):
+    def work(self, assignment: Assignment) -> TaskResult:
+        raise KeyboardInterrupt
 
-    class Stopping(Metered):
-        def work(self, assignment: Assignment) -> TaskResult:
-            raise KeyboardInterrupt
 
+def stopped(backend: Backend, run_id: str, clock: Clock, digests: Any) -> None:
     with pytest.raises(KeyboardInterrupt):
         work(
             backend,
@@ -397,15 +407,46 @@ def test_a_restart_keeps_the_first_reason_and_writes_one_event_a_task(
             clock,
             lambda space: Stopping(backend.evidence, GOOD, space),
             None,
-            down,
+            digests,
         )
+
+
+def test_a_restart_keeps_the_first_reason_even_when_the_cause_has_changed(
+    backend: Backend, repo: Repo, clock: Clock, capsys: Any
+) -> None:
+    earlier = first(backend, repo, clock)
+    run_id = again(backend, repo, earlier)
+    down = installing({SHELL: "b" * 64})
+    stopped(backend, run_id, clock, down)
     before = reasons(backend, run_id)
     assert before == {"api": CHANGED, "cli": CHANGED, "guide": STAYS}
+    capsys.readouterr()
 
     work(backend, run_id, clock, metered(backend.evidence, GOOD), dependencies=down)
 
+    assert f"task guide is not carried from run {earlier}: {CHANGED}" in capsys.readouterr().err
     assert reasons(backend, run_id) == before
     assert sorted(reopened_events(backend, run_id)) == ["api", "cli", "guide"]
+
+
+def test_a_task_that_carries_on_a_restart_no_longer_says_it_was_reopened(
+    backend: Backend, repo: Repo, clock: Clock
+) -> None:
+    earlier = first(backend, repo, clock)
+    run_id = again(backend, repo, earlier)
+    stopped(backend, run_id, clock, installing({SHELL: "b" * 64}))
+    assert reasons(backend, run_id)["guide"] == STAYS
+
+    work(backend, run_id, clock, metered(backend.evidence, GOOD))
+
+    guide = next(task for task in backend.records.tasks(run_id) if task.task_id == "guide")
+    assert guide.state is TaskState.ACCEPTED
+    assert guide.carried is not None
+    assert guide.reopened is None
+    data = build(backend.records, backend.inputs, backend.evidence, run_id)
+    assert "reopened: its dependency api stays open" not in status(data)
+    assert "Task `guide` was reopened" not in render(data)
+    assert [item["id"] for item in detail(backend, run_id)["carry"]["reopened"]] == ["api", "cli"]
 
 
 def test_a_task_the_prepared_record_already_lists_is_not_listed_twice(

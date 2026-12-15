@@ -108,4 +108,19 @@ describe("copyOpenButton", () => {
     await vi.advanceTimersByTimeAsync(1500);
     expect(two.textContent).toBe("Copy command");
   });
+
+  it("restarts the two seconds when the same button is clicked again", async () => {
+    vi.stubGlobal("navigator", { clipboard: { writeText: () => Promise.resolve() } });
+    const item = copyOpenButton(RUN, "api", attempt(1, BUNDLE)) as unknown as FakeNode;
+    const button = item.children[0] as FakeNode;
+
+    button.click();
+    await vi.advanceTimersByTimeAsync(1500);
+    button.click();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(button.textContent).toBe("Copied");
+
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(button.textContent).toBe("Copy command");
+  });
 });
