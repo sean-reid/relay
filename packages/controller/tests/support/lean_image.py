@@ -29,15 +29,17 @@ def derive(base: str, tag: str, replacements: Mapping[str, str] | None = None) -
     spec = environment(LEAN)
     with tempfile.TemporaryDirectory(prefix="relay-derive-") as scratch:
         context = Path(scratch)
-        for path in (spec.image_dir / "relay-lean").glob("*.py"):
+        scripts = spec.image_dir / "relay-lean"
+        for path in [*scripts.glob("*.py"), scripts / "RelayTest.lean"]:
             text = path.read_text(encoding="utf-8")
             for old, new in (replacements or {}).items():
                 text = text.replace(old, new)
             (context / path.name).write_text(text, encoding="utf-8")
         (context / "Dockerfile").write_text(
-            f"FROM {base}\nUSER root\nCOPY *.py /opt/relay-lean/\n"
-            "RUN chmod 755 /opt/relay-lean/compile_project.py \\\n"
-            " && ln -sf /opt/relay-lean/compile_project.py /usr/local/bin/relay-lean-compile\n"
+            f"FROM {base}\nUSER root\nCOPY *.py *.lean /opt/relay-lean/\n"
+            "RUN chmod 755 /opt/relay-lean/compile_project.py /opt/relay-lean/run_tests.py \\\n"
+            " && ln -sf /opt/relay-lean/compile_project.py /usr/local/bin/relay-lean-compile \\\n"
+            " && ln -sf /opt/relay-lean/run_tests.py /usr/local/bin/relay-lean-test\n"
             "USER sandbox\n"
         )
         docker("build", "--quiet", "--tag", tag, str(context), timeout=600)
