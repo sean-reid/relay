@@ -89,6 +89,44 @@ test("a task the carry record reopened gives its reason, and an untried carry sa
   await page.emulateMedia({ colorScheme: "light" });
 });
 
+test("a task reopened when the run started gives its reason, and a failed attempt copies its open command @layout", async ({
+  page,
+  context,
+}, info) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await signIn(page, `/runs/${ids.started}`);
+  const why = "dependencies changed in environment shell@project";
+  const api = task(page, "api");
+  await expect(api).toContainText(`Reopened: ${why}`);
+  await expect(task(page, "cli")).toContainText(`Reopened: ${why}`);
+  await expect(task(page, "guide")).toContainText("Reopened: its dependency api stays open");
+  await expect(api).not.toContainText("Carried from run");
+
+  const copy = api.getByRole("button", { name: "Copy the command that opens attempt 1 of api" });
+  await expect(copy).toHaveText("Copy command");
+  await expect(api.getByRole("button")).toHaveCount(1);
+  await expect(task(page, "cli").getByRole("button")).toHaveCount(0);
+  const box = await copy.boundingBox();
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+  await expectNoSidewaysScroll(page);
+
+  await copy.focus();
+  await page.keyboard.press("Enter");
+  await expect(copy).toHaveText("Copied");
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toBe(`agentctl attempt open ${ids.started} api 1`);
+  await shot(page, info, "reopened-at-start", true);
+  await expectAccessible(page);
+
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(copy).toBeVisible();
+  await shot(page, info, "reopened-at-start-dark", true);
+  await expectAccessible(page);
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(copy).toHaveText("Copy command");
+});
+
 test("a run whose carry record cannot be read says so and still shows its tasks @layout", async ({
   page,
 }, info) => {

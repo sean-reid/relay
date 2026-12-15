@@ -6,7 +6,8 @@ from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from seed import Seeder
+from carry_support import installing
+from seed import RETRIED, Seeder
 from slice_support import GOOD, PLANNED, SLICE, SPLIT, Metered, metered
 
 from relay_controller.scripted import Script
@@ -54,8 +55,9 @@ def _damage_carry_record(seeder: Seeder, run_id: str) -> None:
 
 
 def seed(seeder: Seeder) -> dict[str, str]:
-    """Three runs: two tasks carried and the third run on its own; one whose changed check
-    reopened two tasks, carried without a merge test; one whose carry record is damaged; and a task that split, joined, beside one
+    """Runs: two tasks carried and the third run on its own; one whose changed check
+    reopened two tasks, carried without a merge test; one whose changed install reopened all three
+    when it started, with a rejected attempt whose commit was kept; one whose carry record is damaged; and a task that split, joined, beside one
     left splitting with its first sub-task accepted."""
     now = datetime.now(UTC)
     evidence = seeder.backend.evidence
@@ -80,6 +82,14 @@ def seed(seeder: Seeder) -> dict[str, str]:
         carry_from=whole.run_id,
         merge_untried=True,
         worker=metered(evidence, GOOD),
+    )
+    started = seeder.carried(
+        "reopen-start",
+        now - 29 * MINUTE,
+        RETRIED,
+        carry_from=whole.run_id,
+        dependencies=installing({"shell@project": "b" * 64}),
+        worker=metered(evidence, RETRIED),
     )
     damaged = seeder.carried(
         "carry-damaged",
@@ -106,23 +116,25 @@ def seed(seeder: Seeder) -> dict[str, str]:
             worker=interrupted(evidence, midway),
         )
     (splitting,) = midway
-    for run in (earlier, carrying, whole, reopening, damaged, split):
+    for run in (earlier, carrying, whole, reopening, started, damaged, split):
         seeder.summarise(run.run_id)
     seeder.summarise(splitting)
 
     states = {
         run: {task.task_id: task for task in records.tasks(run)}
-        for run in (carrying.run_id, reopening.run_id, split.run_id, splitting)
+        for run in (carrying.run_id, reopening.run_id, started.run_id, split.run_id, splitting)
     }
     assert carrying.state is RunState.PUBLISHING, carrying.state
     assert {n for n, t in states[carrying.run_id].items() if t.carried} == {"api", "cli"}
     assert {n for n, t in states[reopening.run_id].items() if t.carried} == {"cli"}, states
+    assert all(t.carried is None and t.reopened for t in states[started.run_id].values()), states
     assert states[split.run_id]["api"].joined_by == "api-join"
     assert states[splitting]["api"].state is TaskState.SPLITTING, states[splitting]
     assert states[splitting]["api-reach"].state is TaskState.ACCEPTED, states[splitting]
     return {
         "carrying": carrying.run_id,
         "reopening": reopening.run_id,
+        "started": started.run_id,
         "damaged": damaged.run_id,
         "split": split.run_id,
         "splitting": splitting,

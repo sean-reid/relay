@@ -45,6 +45,7 @@ from relay_cli.carry import CarryFrom
 from relay_cli.gates import gross_ceiling
 from relay_cli.prepare import prepare
 from relay_cli.submit import submit
+from relay_controller.deps_types import Prepare
 from relay_controller.local import carry
 from relay_controller.scripted import Script, Step
 from relay_controller.worker import Worker
@@ -234,6 +235,7 @@ class Seeder:
         fixture: Path = SLICE,
         carry_from: str | None = None,
         merge_untried: bool = False,
+        dependencies: Prepare | None = None,
     ) -> RunRecord:
         """Submit, then carry with the scripted worker, as `relay-controller run --script` does.
 
@@ -269,6 +271,7 @@ class Seeder:
                 evidence=self.backend.evidence,
                 enduring=enduring,
                 bundles=self.backend.bundles,
+                dependencies=dependencies,
             )
 
     @staticmethod

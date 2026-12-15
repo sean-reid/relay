@@ -7,6 +7,7 @@ from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
 from relay_domain.base import Contract
+from relay_domain.conventional import prose
 from relay_domain.escalation import FINISHED, EscalatedTask, pool_standing
 from relay_domain.events import EntityKind, Event
 from relay_domain.manifest import Escalation, RunManifest, Task
@@ -329,6 +330,8 @@ def status(report: dict[str, Any]) -> str:
                 f"    split into {', '.join(task['plan']['tasks'])}{ended}: "
                 f"{_line(task['plan']['summary'])}"
             )
+        if task["record"] and task["record"].get("reopened"):
+            lines.append(f"    reopened: {_line(task['record']['reopened'])}")
         if task["record"] and task["record"]["blocker"]:
             lines.append(f"    {_line(task['record']['blocker'])}")
     candidate = report["candidate"]
@@ -451,6 +454,11 @@ def _task_lines(tasks: list[dict[str, Any]], pool: dict[str, Any] | None) -> lis
         f"| {' | '.join(heads)} |",
         f"|{' --- |' * len(heads)}",
         *rows,
+        *(
+            f"- Task `{task['id']}` was reopened at start: {prose(task['record']['reopened'])}"
+            for task in tasks
+            if task["record"] and task["record"].get("reopened")
+        ),
     ]
 
 

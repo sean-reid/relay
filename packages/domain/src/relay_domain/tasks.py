@@ -99,15 +99,17 @@ class TaskRecord(Contract):
     carried: CarriedFrom | None = None
     joined_by: Slug | None = None
     allowed_plan: str | None = None
+    reopened: str | None = Field(default=None, min_length=1, max_length=500)
     blocker: str = ""
     rung: int = Field(default=0, ge=0)
     updated_at: UtcDatetime
 
     @model_serializer(mode="wrap")
     def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A record with no kept bundle, origin or join serializes as before those fields existed."""
+        """A record with no kept bundle, origin, join or reopen reason serializes as before those
+        fields existed."""
         data: dict[str, Any] = handler(self)
-        for name in ("bundle", "carried", "joined_by", "allowed_plan"):
+        for name in ("bundle", "carried", "joined_by", "allowed_plan", "reopened"):
             if data.get(name) is None:
                 data.pop(name, None)
         return data
@@ -177,6 +179,7 @@ def advance[R: (RunRecord, TaskRecord, AttemptRecord)](
     target: RunState | TaskState | AttemptState,
     *,
     stored_version: int,
+    stored: R | None = None,
     actor: Actor,
     at: datetime,
     event_id: UUID,
@@ -186,7 +189,8 @@ def advance[R: (RunRecord, TaskRecord, AttemptRecord)](
     """Move a record to `target`, keeping the other changes the caller made to it.
 
     `record.version` is the version the caller read; `stored_version` is what the store
-    holds now. They differ when someone else moved the record in between.
+    holds now. They differ when someone else moved the record in between. A pending task may
+    move to pending only to set a `reopened` that differs from the one in `stored`.
     """
     if record.version != stored_version:
         raise StaleVersionError(record.version, stored_version)
@@ -211,6 +215,14 @@ def advance[R: (RunRecord, TaskRecord, AttemptRecord)](
         )
     ):
         raise IllegalTransitionError(EntityKind.TASK, record.state.value, target.value)
+    records_reopen = (
+        isinstance(record, TaskRecord)
+        and record.state is TaskState.PENDING
+        and target is TaskState.PENDING
+        and record.reopened is not None
+        and isinstance(stored, TaskRecord)
+        and stored.reopened != record.reopened
+    )
     task_id = None if isinstance(record, RunRecord) else record.task_id
     attempt_id = record.attempt_id if isinstance(record, AttemptRecord) else None
     event = _event(
@@ -226,6 +238,7 @@ def advance[R: (RunRecord, TaskRecord, AttemptRecord)](
         input_revision=record.input_revision,
         rationale=rationale,
         evidence=evidence,
+        same_state=records_reopen,
     )
     changes = {"state": target, "version": event.new_version, "updated_at": at}
     return record.model_copy(update=changes), event
@@ -245,9 +258,26 @@ def _event(
     input_revision: str,
     rationale: str,
     evidence: tuple[str, ...],
+    same_state: bool = False,
 ) -> Event:
     if type(current) is not type(target):
         raise TypeError(f"{type(target).__name__} is not a state of this record")
+    if same_state:
+        return Event(
+            event_id=event_id,
+            at=at,
+            actor=actor,
+            entity=EntityKind.TASK,
+            run_id=run_id,
+            task_id=task_id,
+            input_revision=input_revision,
+            prior_state=current.value,
+            new_state=target.value,
+            prior_version=version,
+            new_version=version + 1,
+            rationale=rationale,
+            evidence=evidence,
+        )
     _, _, event = transition(
         current=current,  # type: ignore[type-var]
         target=target,

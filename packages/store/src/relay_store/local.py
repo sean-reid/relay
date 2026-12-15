@@ -274,6 +274,7 @@ class LocalStore:
                 record,
                 target,
                 stored_version=stored.version,
+                stored=stored,
                 actor=actor,
                 at=at,
                 event_id=uuid4(),

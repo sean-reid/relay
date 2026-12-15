@@ -9,8 +9,17 @@ from relay_domain.carry import CARRY_FILE, CarriedTask, CarryRecord, open_ceilin
 from relay_domain.loading import load_json
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, TaskState
+from relay_domain.text import shown
 from relay_store.carry import in_order, problems
 from relay_store.gitio import GitError
+
+REASON_MAX = 500
+
+
+def _reason(text: str) -> str:
+    """Why a task stays open, without control characters, cut to what a record holds."""
+    clean = shown(text).strip() or "it could not be carried"
+    return clean if len(clean) <= REASON_MAX else f"{clean[: REASON_MAX - 3]}..."
 
 
 class TakingOver(Combining, Questioning):
@@ -55,10 +64,23 @@ class TakingOver(Combining, Questioning):
                 else self._admit(record.from_run, item)
             )
             if why is not None:
+                why = _reason(why)
                 left_open.add(task.id)
                 why_open[task.id] = why
                 self._say(f"task {task.id} is not carried from run {record.from_run}: {why}")
+                self._record_reopened(task.id, record.from_run, why)
         return self._approved(record, [item.id for item in record.carried], why_open)
+
+    def _record_reopened(self, task_id: str, from_run: str, why: str) -> None:
+        """Keep the first reason on the task record."""
+        record = self._tasks()[task_id]
+        if record.reopened is None:
+            self._move(
+                record,
+                TaskState.PENDING,
+                f"not carried from run {from_run}",
+                reopened=why,
+            )
 
     def _admit(self, from_run: str, item: CarriedTask) -> str | None:
         """Merge the carried commit into the run branch and accept the task, or say why not."""
@@ -100,6 +122,7 @@ class TakingOver(Combining, Questioning):
             accepted_commit=commit,
             bundle=kept,
             carried=item.source,
+            reopened=None,
         )
         return None
 

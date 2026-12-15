@@ -87,8 +87,18 @@ def carry_view(stores: Services, data: dict[str, Any]) -> tuple[dict[str, Any] |
         ],
         "reopened": [
             {"id": item.id, "reason": shown(item.reason)} for item in record.open if item.changed
-        ],
+        ]
+        + _reopened_at_start(data, {item.id for item in record.open if item.changed}),
     }, False
+
+
+def _reopened_at_start(data: dict[str, Any], listed: set[str]) -> list[dict[str, str]]:
+    """The tasks the run could not take over when it started, with the reason its record keeps."""
+    return [
+        {"id": task["id"], "reason": shown(task["record"]["reopened"])}
+        for task in data["tasks"]
+        if task["record"] and task["record"].get("reopened") and task["id"] not in listed
+    ]
 
 
 def detail(
