@@ -1,0 +1,107 @@
+"""What a model that tried to break an accepted result found, kept as `breaker.json` per run."""
+
+from collections.abc import Callable
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import Field
+
+from relay_domain.base import Contract
+from relay_domain.conventional import cleaned, prose
+from relay_domain.events import UtcDatetime
+from relay_domain.identifiers import CommitId, RunId
+
+MAX_PROBES = 20
+MAX_COMMAND = 500
+MAX_DETAIL = 600
+
+
+class Finding(StrEnum):
+    BROKE = "broke"
+    SPECIAL_CASED = "special_cased"
+    WEAKENED_ASSERTION = "weakened_assertion"
+    STUB_PASSES = "stub_passes"
+    NOTHING_FOUND = "nothing_found"
+
+
+class ReportedProbe(Contract):
+    """One thing the breaker tried, as it reports it."""
+
+    command: str = Field(
+        min_length=1,
+        max_length=MAX_COMMAND,
+        description="The shell command that ran the probe, from the root of the accepted tree.",
+    )
+    exit_status: int | None = Field(
+        default=None, description="The status the command ended with, or null if it did not end."
+    )
+    finding: Finding = Field(
+        description=(
+            "broke: the command fails on the accepted tree for a reason the checks missed. "
+            "special_cased: the code branches on inputs the checks use. weakened_assertion: a "
+            "test asserts less than it should. stub_passes: a trivial stub passes a check. "
+            "nothing_found: the probe turned up nothing."
+        )
+    )
+    detail: str = Field(
+        default="",
+        max_length=MAX_DETAIL,
+        description="One or two plain sentences on what it shows.",
+    )
+
+
+class BreakerReport(Contract):
+    """What the breaker answers with."""
+
+    probes: tuple[ReportedProbe, ...] = Field(default=(), max_length=MAX_PROBES)
+
+
+class Probe(ReportedProbe):
+    """A probe as the store keeps it. Only a `broke` probe is run again, by the controller."""
+
+    reproduced: bool | None = None
+
+
+class BreakerRecord(Contract):
+    """`breaker.json`: the probes tried against one candidate, and how the step ended."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    run_id: RunId
+    candidate: CommitId
+    ended: Literal["finished", "capped", "unfinished"]
+    probes: tuple[Probe, ...] = Field(default=(), max_length=MAX_PROBES)
+    saved_at: UtcDatetime
+
+    @property
+    def reproduced(self) -> tuple[Probe, ...]:
+        return tuple(p for p in self.probes if p.finding is Finding.BROKE and p.reproduced)
+
+    @property
+    def claims(self) -> tuple[Probe, ...]:
+        """The findings no one has confirmed: every finding but a break that ran again."""
+        return tuple(
+            p
+            for p in self.probes
+            if p.finding is not Finding.NOTHING_FOUND
+            and not (p.finding is Finding.BROKE and p.reproduced)
+        )
+
+
+def probe_text(
+    probe: Probe, screen: Callable[[str], str] = lambda text: " ".join(text.split())
+) -> str:
+    """One probe as a line of markdown: its class, whether it held up, the command in a code
+    span and what it said in quotes. The text is a model's, written from code it was handed to
+    attack, so `screen` runs on each part before it is quoted and nothing is ever run."""
+    command = screen(cleaned(probe.command)).replace("`", "'")
+    said = prose(screen(probe.detail)) if probe.detail else ""
+    held = "claimed, not confirmed"
+    if probe.finding is Finding.BROKE and probe.reproduced is not None:
+        held = (
+            "failed again when run a second time"
+            if probe.reproduced
+            else "did not fail when run a second time"
+        )
+    exit_status = "" if probe.exit_status is None else f", exit {probe.exit_status}"
+    quoted = f': "{said}"' if said else ""
+    return f"{probe.finding.value} ({held}{exit_status}): `{command}`{quoted}"

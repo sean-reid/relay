@@ -33,6 +33,7 @@ from relay_domain.worksource import Closes, WorkSource
 PLATFORM_WORKER_CEILING = 6
 PROJECT_PROFILE = "personal-standard@1"
 MAX_CARRY = 200
+BREAKER_TASK = "breaker"
 
 
 def _pull_title(value: str) -> str:
@@ -100,21 +101,29 @@ class Budget(Contract):
     other_usd: Usd
     verification_model_reserve_usd: Usd
     escalation_model_usd: Usd | None = None
+    breaker_model_usd: Usd | None = Field(
+        default=None,
+        description=(
+            "What the step that tries to break the accepted result may spend. Unset, no such "
+            "step runs. It is held beside the model budget and counted in the gross ceiling."
+        ),
+    )
 
     @model_serializer(mode="wrap")
     def _omit_no_pool(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A budget without an escalation pool serializes as before the field existed."""
+        """A budget without an escalation pool or a breaker serializes as before those fields
+        existed."""
         data: dict[str, Any] = handler(self)
-        if data.get("escalation_model_usd") is None:
-            data.pop("escalation_model_usd", None)
+        for name in ("escalation_model_usd", "breaker_model_usd"):
+            if data.get(name) is None:
+                data.pop(name, None)
         return data
 
     @property
     def gross_ceiling_usd(self) -> Decimal:
-        """The most the run can cost: its total plus the escalation pool, which the total does not hold."""
-        if self.escalation_model_usd is None:
-            return self.total_usd
-        return self.total_usd + self.escalation_model_usd
+        """The most the run can cost: its total plus the escalation pool and the breaker's
+        budget, which the total does not hold."""
+        return self.total_usd + (self.escalation_model_usd or 0) + (self.breaker_model_usd or 0)
 
     @model_validator(mode="after")
     def _parts_fit(self) -> Self:
@@ -237,7 +246,7 @@ class Acceptance(Contract):
 
 
 class RunManifest(Contract):
-    schema_version: Literal["1.0", "1.1", "1.2", "1.3"]
+    schema_version: Literal["1.0", "1.1", "1.2", "1.3", "1.4"]
     project_id: Slug
     source: Source
     brief: RelativePath
@@ -257,7 +266,7 @@ class RunManifest(Contract):
     @field_validator("schema_version", mode="before")
     @classmethod
     def _readable(cls, value: object) -> object:
-        return known_version(value, ("1.0", "1.1", "1.2", "1.3"))
+        return known_version(value, ("1.0", "1.1", "1.2", "1.3", "1.4"))
 
     @model_serializer(mode="wrap")
     def _omit_what_is_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -276,10 +285,17 @@ class RunManifest(Contract):
     def _consistent(self) -> Self:
         names_source = self.work_source is not None or bool(self.closes)
         waits = self.execution.answer_default_hours is not None
-        if waits != (self.schema_version == "1.3"):
-            raise ValueError("an answer default is schema_version 1.3, and only that version")
-        if names_source and self.schema_version not in ("1.2", "1.3"):
+        breaks = self.budget.breaker_model_usd is not None
+        if breaks != (self.schema_version == "1.4"):
+            raise ValueError("a breaker budget is schema_version 1.4, and only that version")
+        if waits and self.schema_version not in ("1.3", "1.4"):
+            raise ValueError("an answer default is schema_version 1.3 or 1.4")
+        if self.schema_version == "1.3" and not waits:
+            raise ValueError("an answer default is schema_version 1.3, and 1.3 is for it only")
+        if names_source and self.schema_version not in ("1.2", "1.3", "1.4"):
             raise ValueError("a source or closed issues need schema_version 1.2")
+        if breaks and any(task.id == BREAKER_TASK for task in self.tasks):
+            raise ValueError(f"a run with a breaker budget has no task named {BREAKER_TASK}")
         if self.schema_version == "1.2" and not names_source:
             raise ValueError("schema_version 1.2 is for a manifest with a source or closed issues")
         if self.schema_version == "1.0" and any(task.refactor for task in self.tasks):
