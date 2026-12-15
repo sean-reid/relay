@@ -63,6 +63,17 @@ class Tried(NamedTuple):
 
 
 Attempter = Callable[[Assignment], Tried]
+ATTACHED = "relay_tried"
+
+
+def attach(error: BaseException, tried: Tried) -> None:
+    """Carry what an attempt had cost to the caller of an attempt that ended in `error`."""
+    setattr(error, ATTACHED, tried)
+
+
+def attached(error: BaseException) -> Tried | None:
+    found = getattr(error, ATTACHED, None)
+    return found if isinstance(found, Tried) else None
 
 
 def statement_key(handoff: Handoff, task_id: str) -> str:
@@ -116,6 +127,8 @@ class Attack:
         self._scratch = scratch
         self._spend = spend_usd
         self._serial = 0
+        self._cut: ProofAttempt | None = None
+        self.partial: StatementAttack | None = None
 
     def statement(self, task_id: str) -> StatementAttack | None:
         """Both attempts at the task's statement, None for a task with no proof."""
@@ -133,8 +146,18 @@ class Attack:
         plan = dataclasses.replace(steps, trusted_upstream=upstream)
         text = path.read_text(encoding="utf-8")
         task = next(item for item in self._handoff.manifest.tasks if item.id == task_id)
-        proof = self._try("proof", task, definitions, held, text, steps.challenge, False)
-        negation = self._negation(task, definitions, plan, text)
+        self._cut = self.partial = None
+        none = _not_run("not_tried", "")
+        try:
+            proof = self._try("proof", task, definitions, held, text, steps.challenge, False)
+        except BaseException:
+            self.partial = StatementAttack(proof=self._cut or none, negation=none)
+            raise
+        try:
+            negation = self._negation(task, definitions, plan, text)
+        except BaseException:
+            self.partial = StatementAttack(proof=proof, negation=self._cut or none)
+            raise
         return StatementAttack(proof=proof, negation=negation, statement_key=key)
 
     def _negation(
@@ -215,19 +238,24 @@ class Attack:
                     "depends_on": (),
                 }
             )
-            tried = self._attempter(
-                Assignment(
-                    run_id=f"vet-{self._serial}",
-                    task=assigned,
-                    attempt_id=f"{assigned.id}-1",
-                    number=1,
-                    route_policy=SMALL_CODE,
-                    rung=0,
-                    base_commit=base,
-                    tree=tree,
-                    brief=BRIEF,
+            try:
+                tried = self._attempter(
+                    Assignment(
+                        run_id=f"vet-{self._serial}",
+                        task=assigned,
+                        attempt_id=f"{assigned.id}-1",
+                        number=1,
+                        route_policy=SMALL_CODE,
+                        rung=0,
+                        base_commit=base,
+                        tree=tree,
+                        brief=BRIEF,
+                    )
                 )
-            )
+            except BaseException as error:
+                cost = attached(error) or Tried(None, 0, Decimal("0"))
+                self._cut = self._ended(cost, "not_proved", "interrupted")
+                raise
             if tried.commit is None:
                 return self._ended(tried, "not_proved", tried.detail)
             problem, lines = self._checked(
