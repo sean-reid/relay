@@ -121,6 +121,7 @@ def transition[S: (RunState, TaskState, AttemptState)](
     policy_version: str | None = None,
     model_version: str | None = None,
     evidence: tuple[str, ...] = (),
+    same_state: bool = False,
 ) -> tuple[S, int, Event]:
     """Move an entity to a new state, returning the state, the next version, and the event.
 
@@ -131,7 +132,7 @@ def transition[S: (RunState, TaskState, AttemptState)](
     if version != expected_version:
         raise StaleVersionError(expected_version, version)
     entity, allowed = _allowed(current)
-    if target not in allowed:
+    if target not in allowed and not (same_state and target == current):
         raise IllegalTransitionError(entity, current.value, target.value)
     event = Event(
         event_id=event_id,

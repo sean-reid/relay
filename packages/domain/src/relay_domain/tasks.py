@@ -213,6 +213,12 @@ def advance[R: (RunRecord, TaskRecord, AttemptRecord)](
         )
     ):
         raise IllegalTransitionError(EntityKind.TASK, record.state.value, target.value)
+    records_reopen = (
+        isinstance(record, TaskRecord)
+        and record.state is TaskState.PENDING
+        and target is TaskState.PENDING
+        and record.reopened is not None
+    )
     task_id = None if isinstance(record, RunRecord) else record.task_id
     attempt_id = record.attempt_id if isinstance(record, AttemptRecord) else None
     event = _event(
@@ -228,6 +234,7 @@ def advance[R: (RunRecord, TaskRecord, AttemptRecord)](
         input_revision=record.input_revision,
         rationale=rationale,
         evidence=evidence,
+        same_state=records_reopen,
     )
     changes = {"state": target, "version": event.new_version, "updated_at": at}
     return record.model_copy(update=changes), event
@@ -247,6 +254,7 @@ def _event(
     input_revision: str,
     rationale: str,
     evidence: tuple[str, ...],
+    same_state: bool = False,
 ) -> Event:
     if type(current) is not type(target):
         raise TypeError(f"{type(target).__name__} is not a state of this record")
@@ -264,5 +272,6 @@ def _event(
         input_revision=input_revision,
         rationale=rationale,
         evidence=evidence,
+        same_state=same_state,
     )
     return event

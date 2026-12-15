@@ -249,3 +249,49 @@ def test_a_task_is_accepted_only_after_verifying_or_as_a_carried_pending_one() -
         if state not in (TaskState.PENDING, TaskState.VERIFYING):
             with pytest.raises(IllegalTransitionError):
                 accept(carried.model_copy(update={"state": state}))
+
+
+def _task(state: TaskState, reopened: str | None = None) -> TaskRecord:
+    return TaskRecord(
+        schema_version="1.0",
+        run_id="run-0001",
+        task_id="api",
+        input_revision=REVISION,
+        state=state,
+        version=0,
+        reopened=reopened,
+        updated_at=NOW,
+    )
+
+
+def _move(record: TaskRecord, target: TaskState) -> TaskRecord:
+    return advance(
+        record,
+        target,
+        stored_version=0,
+        actor=CONTROLLER,
+        at=NOW,
+        event_id=EVENT_ID,
+        rationale="because",
+    )[0]
+
+
+def test_a_pending_task_moves_to_pending_only_to_record_why_it_reopened() -> None:
+    moved = _move(_task(TaskState.PENDING, "its commit conflicts"), TaskState.PENDING)
+    assert (moved.state, moved.version, moved.reopened) == (
+        TaskState.PENDING,
+        1,
+        "its commit conflicts",
+    )
+    with pytest.raises(IllegalTransitionError):
+        _move(_task(TaskState.PENDING), TaskState.PENDING)
+
+
+@pytest.mark.parametrize("state", [state for state in TaskState if state is not TaskState.PENDING])
+def test_no_other_task_state_moves_to_itself_even_with_a_reason(state: TaskState) -> None:
+    with pytest.raises(IllegalTransitionError):
+        _move(_task(state, "its commit conflicts"), state)
+
+
+def test_the_table_allows_no_move_of_a_task_to_its_own_state() -> None:
+    assert all(state not in TASK_TRANSITIONS[state] for state in TaskState)

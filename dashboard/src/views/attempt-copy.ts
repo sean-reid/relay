@@ -4,8 +4,8 @@ import { h } from "../dom.ts";
 const SHOWN_MS = 2000;
 const SAFE = /^[\w.@%+=:,/-]+$/;
 
-let copied: string | null = null;
-let timer: ReturnType<typeof setTimeout> | undefined;
+const copied = new Set<string>();
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function quote(word: string): string {
   return SAFE.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
@@ -35,25 +35,33 @@ export function copyOpenButton(
       "data-key": `copy:${taskId}:${attempt.number}`,
       "aria-label": `Copy the command that opens attempt ${attempt.number} of ${taskId}`,
     },
-    copied === key ? "Copied" : "Copy command",
+    copied.has(key) ? "Copied" : "Copy command",
   );
-  const status = h("span", { class: "sr-only", role: "status" }, copied === key ? "Copied" : "");
+  const status = h("span", { class: "sr-only", role: "status" }, copied.has(key) ? "Copied" : "");
+  const settle = (): void => {
+    clearTimeout(timers.get(key));
+    timers.set(
+      key,
+      setTimeout(() => {
+        copied.delete(key);
+        timers.delete(key);
+        button.textContent = "Copy command";
+        status.textContent = "";
+      }, SHOWN_MS),
+    );
+  };
   button.addEventListener("click", () => {
     void copy().then(
       () => {
-        copied = key;
+        copied.add(key);
         button.textContent = "Copied";
         status.textContent = "Copied";
-        clearTimeout(timer);
-        timer = setTimeout(() => {
-          copied = null;
-          button.textContent = "Copy command";
-          status.textContent = "";
-        }, SHOWN_MS);
+        settle();
       },
       () => {
         button.textContent = "Could not copy";
         status.textContent = "Could not copy the command";
+        settle();
       },
     );
   });

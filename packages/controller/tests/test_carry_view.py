@@ -12,19 +12,24 @@ from carry_support import WITHOUT_GUIDE, Clock, again, first, installing, record
 from carry_support import backend as backend
 from idp_fixture import FakeIdp
 from local_api import local_app
-from slice_support import GOOD, PLANNED, SPLIT, metered, submit_slice_to
+from slice_support import GOOD, PLANNED, SPLIT, Metered, metered, submit_slice_to
 
 from api_server import access_token, call, make_app, serve, unreachable_inputs
 from relay_api.deps import Services
 from relay_api.reports import carry_view
 from relay_cli.carry import CarryFrom
 from relay_cli.remote import ApiClient
+from relay_controller.session import Session
+from relay_controller.worker import Assignment
 from relay_domain.carry import CARRY_FILE
+from relay_domain.events import EntityKind
+from relay_domain.results import TaskResult
 from relay_store.backend import Backend
 from relay_store.calls import counting
 from relay_store.errors import StoreUnavailableError
+from relay_store.gitio import GitError
 from relay_store.local import FILES_DIR, LocalStore
-from relay_store.report import build, status
+from relay_store.report import build, render, status
 from relay_store.s3 import S3Inputs
 from relay_store.s3_uploads import cache_path, inputs_prefix
 from repo_fixture import Repo
@@ -245,6 +250,39 @@ def test_a_run_without_carry_costs_one_index_read_and_the_next_costs_none(
     assert warm.count["s3"] == 0
 
 
+SHELL = "shell@project"
+CHANGED = "dependencies changed in environment shell@project"
+STAYS = "its dependency api stays open"
+
+
+def reasons(backend: Backend, run_id: str) -> dict[str, str | None]:
+    return {task.task_id: task.reopened for task in backend.records.tasks(run_id)}
+
+
+def reopened_events(backend: Backend, run_id: str) -> list[str]:
+    return [
+        event.task_id or ""
+        for event in backend.records.events(run_id)
+        if event.entity is EntityKind.TASK and event.prior_state == event.new_state == "pending"
+    ]
+
+
+def refusing(monkeypatch: pytest.MonkeyPatch, task: str, error: Exception | None = None) -> None:
+    """The first merge of `task`'s commit, which is the carried one: a conflict, or `error`."""
+    merged = Session._merged
+    asked: list[str] = []
+
+    def merge(self: Session, task_id: str, candidate: str) -> Any:
+        if task_id != task or asked:
+            return merged(self, task_id, candidate)
+        asked.append(task_id)
+        if error is not None:
+            raise error
+        return None
+
+    monkeypatch.setattr(Session, "_merged", merge)
+
+
 def test_a_task_reopened_when_the_run_starts_says_why_in_the_detail_and_the_report(
     backend: Backend, repo: Repo, clock: Clock
 ) -> None:
@@ -256,19 +294,139 @@ def test_a_task_reopened_when_the_run_starts_says_why_in_the_detail_and_the_repo
         run_id,
         clock,
         metered(backend.evidence, GOOD),
-        dependencies=installing({"shell@project": "b" * 64}),
+        dependencies=installing({SHELL: "b" * 64}),
     )
 
-    why = "dependencies changed in environment shell@project"
     assert record_of(backend, run_id).open == ()
-    body = detail(backend, run_id)
-    assert body["carry"]["reopened"] == [
-        {"id": "api", "reason": why},
-        {"id": "cli", "reason": why},
-        {"id": "guide", "reason": "its dependency api stays open"},
+    assert reasons(backend, run_id) == {"api": CHANGED, "cli": CHANGED, "guide": STAYS}
+    assert detail(backend, run_id)["carry"]["reopened"] == [
+        {"id": "api", "reason": CHANGED},
+        {"id": "cli", "reason": CHANGED},
+        {"id": "guide", "reason": STAYS},
     ]
-    held = {task.task_id: task for task in backend.records.tasks(run_id)}
-    assert held["api"].reopened == why
     text = status(build(backend.records, backend.inputs, backend.evidence, run_id))
-    assert f"reopened: {why}" in text
-    assert text.count("reopened:") == 3
+    lines = text.splitlines()
+    for name, why in (("api", CHANGED), ("cli", CHANGED), ("guide", STAYS)):
+        at = next(n for n, line in enumerate(lines) if line.startswith(f"  {name}  "))
+        assert lines[at + 1] == f"    reopened: {why}"
+    assert reopened_events(backend, run_id) == ["api", "cli", "guide"]
+
+
+def test_a_commit_that_conflicts_with_the_run_branch_is_the_reason_and_its_dependants_follow(
+    backend: Backend, repo: Repo, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    earlier = first(backend, repo, clock)
+    run_id = again(backend, repo, earlier)
+    refusing(monkeypatch, "cli")
+
+    work(backend, run_id, clock, metered(backend.evidence, GOOD))
+
+    held = reasons(backend, run_id)
+    head = backend.records.candidate(run_id)
+    assert head is not None
+    assert held["api"] is None
+    assert held["cli"] is not None
+    assert held["cli"].startswith("its commit conflicts with the run branch at ")
+    assert held["guide"] == "its dependency cli stays open"
+    assert [item["id"] for item in detail(backend, run_id)["carry"]["reopened"]] == ["cli", "guide"]
+
+
+def test_a_reason_over_five_hundred_characters_is_cut_to_exactly_five_hundred(
+    backend: Backend, repo: Repo, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    earlier = first(backend, repo, clock)
+    run_id = again(backend, repo, earlier)
+    refusing(monkeypatch, "cli", GitError("x" * 700))
+    why = f"git could not process its commit: {'x' * 700}"
+
+    work(backend, run_id, clock, metered(backend.evidence, GOOD))
+
+    cut = reasons(backend, run_id)["cli"]
+    assert cut == why[:497] + "..."
+    assert cut is not None
+    assert len(cut) == 500
+
+
+def test_a_reason_from_git_is_scrubbed_before_every_place_it_is_written(
+    backend: Backend, repo: Repo, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    earlier = first(backend, repo, clock)
+    run_id = again(backend, repo, earlier)
+    raw = "bad \x1b[31mpath\x07 `rm -rf` [click](http://example.org)"
+    refusing(monkeypatch, "cli", GitError(raw))
+
+    work(backend, run_id, clock, metered(backend.evidence, GOOD))
+
+    clean = "git could not process its commit: bad [31mpath `rm -rf` [click](http://example.org)"
+    assert reasons(backend, run_id)["cli"] == clean
+    (event,) = [
+        e
+        for e in backend.records.events(run_id)
+        if e.task_id == "cli" and e.prior_state == e.new_state == "pending"
+    ]
+    assert event.rationale.endswith(clean)
+    data = build(backend.records, backend.inputs, backend.evidence, run_id)
+    plain = status(data)
+    marked = render(data)
+    assert f"reopened: {clean}" in plain
+    line = next(row for row in marked.splitlines() if "was reopened at start" in row)
+    assert "`rm -rf`" not in line
+    assert "\\`rm \\-rf\\`" in line
+    assert "[click](" not in line
+    assert "\\[click\\]\\(" in line
+    for text in (plain, marked, event.rationale):
+        assert "\x1b" not in text
+        assert "\x07" not in text
+
+
+def test_a_restart_keeps_the_first_reason_and_writes_one_event_a_task(
+    backend: Backend, repo: Repo, clock: Clock
+) -> None:
+    earlier = first(backend, repo, clock)
+    run_id = again(backend, repo, earlier)
+    down = installing({SHELL: "b" * 64})
+
+    class Stopping(Metered):
+        def work(self, assignment: Assignment) -> TaskResult:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        work(
+            backend,
+            run_id,
+            clock,
+            lambda space: Stopping(backend.evidence, GOOD, space),
+            None,
+            down,
+        )
+    before = reasons(backend, run_id)
+    assert before == {"api": CHANGED, "cli": CHANGED, "guide": STAYS}
+
+    work(backend, run_id, clock, metered(backend.evidence, GOOD), dependencies=down)
+
+    assert reasons(backend, run_id) == before
+    assert sorted(reopened_events(backend, run_id)) == ["api", "cli", "guide"]
+
+
+def test_a_task_the_prepared_record_already_lists_is_not_listed_twice(
+    backend: Backend, repo: Repo, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as old:
+        old.setattr(Session, "install_digests", lambda self: {})
+        earlier = first(backend, repo, clock)
+    run_id = again(backend, repo, earlier)
+    run = backend.records.run(run_id).model_dump(mode="json")
+    started = {"id": "api", "record": {"reopened": "stored at start"}}
+    data = {"run": run, "tasks": [started, {"id": "x", "record": {"reopened": "stored too"}}]}
+    stores = cast(Services, SimpleNamespace(inputs=backend.inputs))
+
+    view, damaged = carry_view(stores, data)
+
+    assert not damaged
+    assert view is not None
+    assert view["reopened"] == [
+        {"id": "api", "reason": "its dependencies were not recorded"},
+        {"id": "cli", "reason": "its dependencies were not recorded"},
+        {"id": "guide", "reason": "its dependency api reopens"},
+        {"id": "x", "reason": "stored too"},
+    ]
