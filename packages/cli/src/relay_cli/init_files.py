@@ -253,6 +253,8 @@ LEAN_FILES = (
     "**/*Tests.lean",
     "**/test/**",
     "**/tests/**",
+    "**/RelayTest.lean",
+    "**/RelayTest/**",
     "**/lakefile.lean",
     "**/lakefile.toml",
     "**/lake-manifest.json",

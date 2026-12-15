@@ -220,9 +220,10 @@ def init_handoff(
     body, or test "name" in MetaM := body for a metaprogram; the check is relay-lean-test
     FILE..., which compiles the project modules a file imports, runs its tests, and fails on a
     test that throws. A check of such a task without protected_paths gets *Test.lean and
-    *Tests.lean files, test/** and tests/** directories, lakefile.lean, lakefile.toml,
+    *Tests.lean files, test/** and tests/** directories, RelayTest.lean and RelayTest/**, lakefile.lean, lakefile.toml,
     lake-manifest.json and lean-toolchain at any depth, whether or not the commit has them.
-    lean_proof tasks are unchanged.
+    Code in the test process can still write the report or redefine test; hold out a check to
+    rule that out. lean_proof tasks are unchanged.
 
     In every language a check runs the task's own code inside the test process, so code the
     task may write can end that process early or print what it likes; hold out a check whose

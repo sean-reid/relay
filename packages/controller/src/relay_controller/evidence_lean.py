@@ -1,12 +1,17 @@
 """The report `relay-lean-test` prints: its last line, written after every Lean process it
 started has ended, so code that ran inside one cannot print what follows it.
 
+Code that runs inside the test process can still write the report file or redefine the test
+syntax, so the report is only as trustworthy as the checks of the other runners; a held-out check
+is the defence.
+
 The line is `relay-lean-test: ` and a JSON object whose `finished` is true when every file
 compiled to the end, and whose `files` maps each file named on the command line to its tests.
 """
 
 import json
 import os
+import posixpath
 from collections.abc import Sequence
 
 from relay_domain.acceptance import CheckDefinition
@@ -31,7 +36,7 @@ def named(args: Sequence[str]) -> list[str] | None:
         rest = rest[2:]
     if not rest or any(word.startswith("-") for word in rest):
         return None
-    return rest
+    return list(dict.fromkeys(posixpath.normpath(word) for word in rest))
 
 
 def incomplete(text: str, files: Sequence[str]) -> str | None:

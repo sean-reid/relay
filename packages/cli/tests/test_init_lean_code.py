@@ -152,6 +152,8 @@ def test_the_default_patterns_cover_test_files_at_any_depth_and_no_project_modul
         "DefsTest.lean",
         "Lib/DefsTests.lean",
         "lakefile.lean",
+        "RelayTest.lean",
+        "pkg/RelayTest/Extra.lean",
         "pkg/lakefile.toml",
         "lake-manifest.json",
         "lean-toolchain",

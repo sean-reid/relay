@@ -23,14 +23,18 @@ FILES = ["tests/Honest.lean"]
 class Replaying:
     isolated = False
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, tail: str = "") -> None:
         self.name = name
+        self.tail = tail
         self.runs: list[tuple[str, ...]] = []
 
     def execute(self, check: CheckDefinition, tree: Path, log: Path) -> Executed:
         self.runs.append(check.argv)
-        log.write_bytes((LOGS / f"{self.name}.log").read_bytes())
+        log.write_bytes((LOGS / f"{self.name}.log").read_bytes() + self.tail.encode())
         return Executed(CheckOutcome.PASSED, 0, "")
+
+
+CUT = "\n[relay: log cut after 1048576 bytes]\n"
 
 
 def lean(*args: str) -> CheckDefinition:
@@ -99,10 +103,12 @@ def test_the_runner_is_only_the_one_started_directly_in_the_lean_environment() -
     assert definition("relay-lean-test", environment=SHELL).environment == SHELL
 
 
-def ran(check: CheckDefinition, name: str, tmp_path: Path) -> tuple[Replaying, CheckRecord, Path]:
+def ran(
+    check: CheckDefinition, name: str, tmp_path: Path, tail: str = ""
+) -> tuple[Replaying, CheckRecord, Path]:
     tree = tmp_path / "tree"
     tree.mkdir()
-    runner = Replaying(name)
+    runner = Replaying(name, tail)
     record = run_check(check, tree, "c" * 40, tmp_path / "run", "evidence", runner)
     assert record.output is not None
     return runner, record, tmp_path / "run" / record.output
@@ -150,3 +156,23 @@ def test_the_warn_mode_notes_the_report_and_keeps_the_pass(
 def test_a_check_that_is_not_the_runner_is_not_read(tmp_path: Path) -> None:
     _, record, _ = ran(definition("true", environment=LEAN), "lean_exits", tmp_path)
     assert record.outcome is CheckOutcome.PASSED
+
+
+def test_a_log_cut_at_the_cap_fails_the_check_even_with_a_finished_report_before_the_cut(
+    tmp_path: Path,
+) -> None:
+    _, record, log = ran(lean(*FILES), "lean_honest", tmp_path, CUT)
+    assert record.outcome is CheckOutcome.FAILED
+    assert noted(log) == "the log of relay-lean-test is missing or was cut"
+
+
+@pytest.mark.parametrize("args", [("--help", "a.lean"), ("-R", "src")])
+def test_arguments_the_reader_cannot_parse_fail_the_check(
+    tmp_path: Path, args: tuple[str, ...]
+) -> None:
+    _, record, _ = ran(lean(*args), "lean_honest", tmp_path)
+    assert record.outcome is CheckOutcome.FAILED
+
+
+def test_the_files_are_keyed_as_the_runner_keys_them() -> None:
+    assert evidence_lean.named(("./tests/../a.lean", "a.lean", "./b.lean")) == ["a.lean", "b.lean"]

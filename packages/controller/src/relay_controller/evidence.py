@@ -6,7 +6,8 @@ always run a second time to read its junit file. The judgment
 is made only where the report can be read with certainty: an unknown runner, an option that
 changes the output, or a log that was cut give none. `node --test` reports a file that exits 0 at
 load exactly as an empty one, so it is judged only against the tests its trusted files declare. `relay-lean-test` prints its report as its last line, so
-the first run's log is read as it is.
+the first run's log is read as it is, and a cut or missing log fails the check. Code inside the
+test process can still forge a Lean report, as in the other languages.
 
 A missing report fails the check where no honest run ends without one, and only warns where one
 can: a `TestMain` the task may write can skip its package, and `node --test` without named files
@@ -125,11 +126,11 @@ def incomplete(
         wanted_files = evidence_lean.named(lean)
         text = _text(read_log(log))
         if wanted_files is None:
-            _unjudged(why, "an option or a missing file name changes what relay-lean-test prints")
-            return None
+            return Finding(
+                "relay-lean-test was given arguments its report cannot be read for", True
+            )
         if text is None:
-            _unjudged(why, "the log is missing or was cut")
-            return None
+            return Finding("the log of relay-lean-test is missing or was cut", True)
         note = evidence_lean.incomplete(text, wanted_files)
         return None if note is None else Finding(note, True)
     found = invocation(definition)

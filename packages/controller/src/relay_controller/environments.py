@@ -136,12 +136,12 @@ NODE_SETUP = (
 )
 
 LEAN_NOTE = (
-    "You have Lean 4.36.0 with Mathlib. lean is on PATH and knows where Mathlib is: compile a "
+    "Lean 4.36.0 with Mathlib. lean knows where Mathlib is: compile a "
     "file with lean -DautoImplicit=false FILE, or with "
     "relay-lean-compile FILE when it imports modules of this project. lake is not on PATH; do "
     "not rebuild Mathlib. Test code with relay-lean-test FILE...: FILE has import RelayTest, "
     'open RelayTest and test "name" := body (IO), or test "name" in MetaM := body; expect and '
-    "expectEq throw. A file that exits early or has no test fails. Python 3.12 and pytest are "
+    "expectEq throw. A file that exits early or has no test fails; test-process code can forge a pass. Python 3.12 and pytest are "
     "on PATH; there is no C compiler, make, git, pandoc or network. The root "
     "filesystem is read-only. You can write in the tree, where your task allows, and in /tmp "
     "(3 GB) and /home/sandbox (256 MB), discarded when the attempt ends. Memory, counting /tmp "
