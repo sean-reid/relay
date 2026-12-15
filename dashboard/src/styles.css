@@ -533,6 +533,11 @@ a.card:hover {
   overflow-wrap: anywhere;
 }
 
+.kv .copy-open {
+  display: flex;
+  align-items: center;
+}
+
 .kv-row {
   display: flex;
   justify-content: space-between;
