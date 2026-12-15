@@ -264,10 +264,12 @@ class SdkWorker:
             "held_nanos": limits.attempt,
             "held_usd": format_usd(from_nanos(limits.attempt)),
         }
-        marker = self._write(assignment, route, stem, facts)
         if breaking:
-            self._mark(assignment, route, stem, facts, marker)
+            marker = self._encode(assignment, route, facts)
+            self._mark(assignment, route, facts, marker)
+            self._keep_file(stem, marker)
         else:
+            marker = self._write(assignment, route, stem, facts)
             self._hand_off(assignment, marker, facts, PROVISIONAL_SECONDS)
         token = self._gateway.issue(binding, limits, self._timeout_ttl())
         report: Report | SplitPlan | BreakerReport | None = None
@@ -567,6 +569,11 @@ class SdkWorker:
         self, assignment: Assignment, route: Route, stem: Path, facts: dict[str, Any]
     ) -> bytes:
         """Replace the attempt's evidence file whole, or leave the earlier one standing."""
+        data = self._encode(assignment, route, facts)
+        self._keep_file(stem, data)
+        return data
+
+    def _encode(self, assignment: Assignment, route: Route, facts: dict[str, Any]) -> bytes:
         evidence = Evidence(
             run_id=assignment.run_id,
             task_id=assignment.task.id,
@@ -579,7 +586,10 @@ class SdkWorker:
             max_turns=route.max_turns,
             **{**facts, "log": self._logged(facts)},
         )
-        data = encode_evidence(evidence)
+        return encode_evidence(evidence)
+
+    @staticmethod
+    def _keep_file(stem: Path, data: bytes) -> None:
         target = _beside(stem, ".json")
         scratch = _beside(stem, ".json.tmp")
         try:
@@ -593,7 +603,6 @@ class SdkWorker:
             with suppress(OSError):
                 scratch.unlink()
             raise
-        return data
 
     def _record(
         self, assignment: Assignment, route: Route, stem: Path, facts: dict[str, Any]
@@ -607,7 +616,7 @@ class SdkWorker:
         self._hand_off(assignment, data, facts)
 
     def _mark(
-        self, assignment: Assignment, route: Route, stem: Path, facts: dict[str, Any], data: bytes
+        self, assignment: Assignment, route: Route, facts: dict[str, Any], data: bytes
     ) -> None:
         """Store the breaker attempt's provisional evidence before any model call, so a restart
         counts the funds it held even if the final evidence never lands. Refuses when it cannot,
@@ -620,7 +629,7 @@ class SdkWorker:
             placed = self._store.replace(*ids, data, None, within=MARKER_SECONDS)
         except Exception as error:
             message = f"{type(error).__name__}: {error}"
-            self._unmark(ids, assignment, route, stem, facts, data, message)
+            self._unmark(ids, assignment, route, facts, data, message)
             raise OutageError(f"the breaker's budget was not recorded: {message}") from error
         if not placed:
             raise AttemptHeldError(f"{assignment.attempt_id} is held by another writer")
@@ -630,7 +639,6 @@ class SdkWorker:
         ids: tuple[str, str, str],
         assignment: Assignment,
         route: Route,
-        stem: Path,
         facts: dict[str, Any],
         data: bytes,
         message: str,
@@ -651,7 +659,7 @@ class SdkWorker:
             }
             self._store.replace(
                 *ids,
-                self._write(assignment, route, stem, idle),
+                self._encode(assignment, route, idle),
                 stored.version,
                 within=UNMARK_SECONDS,
             )

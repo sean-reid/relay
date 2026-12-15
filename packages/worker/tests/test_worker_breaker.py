@@ -35,7 +35,7 @@ from relay_gateway.admission import run_scope, task_scope
 from relay_gateway.fake_provider import FakeUpstream
 from relay_gateway.serve import Serving
 from relay_store.errors import StoreUnavailableError
-from relay_store.evidence import FileEvidence
+from relay_store.evidence import EVIDENCE_DIRECTORY, FileEvidence
 from relay_store.local import LocalStore
 from relay_store.summary import summarise
 from relay_worker import SdkWorker
@@ -164,8 +164,8 @@ class Taken(FileEvidence):
 class Carrier:
     """One run, carried to the end of its breaker step by workers over the evidence store given."""
 
-    def __init__(self, tmp_path: Path, gateway: Serving, usd: str) -> None:
-        self.tmp_path, self.gateway = tmp_path, gateway
+    def __init__(self, tmp_path: Path, gateway: Serving, usd: str, apart: bool = False) -> None:
+        self.tmp_path, self.gateway, self.apart = tmp_path, gateway, apart
         self.store = LocalStore(tmp_path / "store")
         self.run_id = submit_slice_to(
             init_repo(tmp_path / "project"),
@@ -191,7 +191,9 @@ class Carrier:
             budget=self.manifest.budget,
             execution=self.manifest.execution,
             month_limit_usd=Decimal("50.00"),
-            evidence_dir=self.tmp_path / "evidence",
+            evidence_dir=self.tmp_path / "evidence"
+            if self.apart
+            else self.store.scratch.run_directory(self.run_id) / EVIDENCE_DIRECTORY,
             evidence=kind(self.store.scratch),
             clock=lambda: T0,
         )
@@ -424,7 +426,7 @@ def asked_of(scripted: FakeUpstream) -> int:
 def test_a_final_evidence_write_that_fails_after_the_call_still_counts_the_budget_on_restart(
     scripted: FakeUpstream, gateway: Serving, tmp_path: Path
 ) -> None:
-    run = Carrier(tmp_path, gateway, "0.40")
+    run = Carrier(tmp_path, gateway, "0.40", apart=True)
     with pytest.MonkeyPatch.context() as patched:
         patched.setattr(
             Breaking, "_reproduced", lambda *args: (_ for _ in ()).throw(KeyboardInterrupt)

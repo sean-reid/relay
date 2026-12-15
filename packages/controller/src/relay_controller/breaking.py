@@ -269,7 +269,9 @@ class Breaking(Session):
         """Whether the rerun bears the break out, or None when it cannot say: the model gave no
         status or no line to bear out, or something in the rerun failed, and the finding stays a
         claim."""
-        if probe.exit_status is None or not expected_text(probe.expected_line):
+        if probe.exit_status is None:
+            return None
+        if 0 < probe.exit_status < SIGNALLED and not expected_text(probe.expected_line):
             return None
         tree = None
         log = self.directory / "breaker-probe.log"

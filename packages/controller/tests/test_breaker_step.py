@@ -380,6 +380,7 @@ def test_a_break_is_reproduced_only_by_the_status_it_claimed_and_never_by_a_comm
         (FAILS, 1, "another line", False),
         ("exit 2", 2, None, None),
         ("false", 1, "short", None),
+        ("test ! -e src/new.txt", 0, None, False),
         (f"echo '{EXPECTED}'; exit 2", 2, EXPECTED, True),
         ("ls /nonexistent-path", 2, EXPECTED, False),
         (f"printf '\\033[31m{EXPECTED}\\033[0m\\n'; exit 1", 1, EXPECTED, True),
