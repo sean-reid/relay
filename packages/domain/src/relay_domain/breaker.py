@@ -11,7 +11,7 @@ from relay_domain.base import Contract
 from relay_domain.conventional import cleaned, plain, prose, usable
 from relay_domain.events import UtcDatetime
 from relay_domain.identifiers import CommitId, RunId
-from relay_domain.money import Usd
+from relay_domain.money import Usd, format_usd
 
 MAX_PROBES = 20
 MAX_COMMAND = 500
@@ -76,7 +76,15 @@ class BreakerRecord(Contract):
     ended: Literal["finished", "capped", "unfinished"]
     probes: tuple[Probe, ...] = Field(default=(), max_length=MAX_PROBES)
     spent_usd: Usd = Decimal(0)
+    spent_up_to: bool = False
     saved_at: UtcDatetime
+
+    @property
+    def cost_text(self) -> str:
+        """What the step cost, in words; empty when it cost nothing."""
+        if not self.spent_usd:
+            return ""
+        return f"It cost {'up to ' if self.spent_up_to else ''}${format_usd(self.spent_usd)}."
 
     @property
     def reproduced(self) -> tuple[Probe, ...]:

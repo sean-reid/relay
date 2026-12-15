@@ -16,14 +16,14 @@ from fake_github import FakeGitHub
 from held_out_support import HIDDEN, SCRIPT, SECRET, submit_held_out
 from pull_support import Sandboxed, deliver, publish
 from pull_support import github as github
-from slice_support import GOOD, Clock, show
+from slice_support import GOOD, Clock, metered, show, submit_slice_to
 from typer.testing import CliRunner
 
 from bundle_fixture import seam
 from relay_controller import breaking as breaking_module
 from relay_controller.breaking import Breaking
 from relay_controller.local import carry
-from relay_controller.scripted import OutageError, Script, ScriptedWorker
+from relay_controller.scripted import ModelDeniedError, OutageError, Script, ScriptedWorker
 from relay_controller.session import RetryError
 from relay_controller.worker import (
     Assignment,
@@ -38,7 +38,7 @@ from relay_domain.breaker import BreakerRecord, BreakerReport, Finding, Reported
 from relay_domain.evidence import Evidence
 from relay_domain.states import RunState
 from relay_store import report as reports
-from relay_store.evidence import FileEvidence
+from relay_store.evidence import PROVISIONAL_DETAIL, FileEvidence
 from relay_store.local import LocalStore
 from relay_store.summary import summarise
 from relay_worker.run import _MonthWatch
@@ -338,7 +338,6 @@ def run_with(
         ("kill -9 $$", 137),
         ("exit 126", 126),
         (FAILS, 2),
-        (FAILS, None),
     ],
 )
 def test_a_break_is_reproduced_only_by_the_status_it_claimed_and_never_by_a_command_that_did_not_start(
@@ -510,3 +509,198 @@ def test_what_the_breaker_cost_is_in_the_body_the_report_and_the_run_summary(
     assert summarise(done.store, FileEvidence(done.store.scratch), done.run_id).settled_usd == (
         Decimal("0.0125")
     )
+
+
+def leave(
+    store: LocalStore,
+    run_id: str,
+    number: int,
+    *,
+    outcome: str = "crashed",
+    ledger: int = 0,
+    held: int = 0,
+    detail: str = "",
+) -> None:
+    item = Evidence(
+        run_id=run_id,
+        task_id="breaker",
+        attempt_id=f"breaker-{number}",
+        number=number,
+        model="haiku",
+        effort="medium",
+        max_output_tokens=1000,
+        max_turns=5,
+        outcome=outcome,
+        detail=detail,
+        ledger_nanos=ledger,
+        held_nanos=held,
+    )
+    FileEvidence(store.scratch).write(
+        run_id, "breaker", f"breaker-{number}", item.model_dump_json().encode()
+    )
+
+
+class Failing(Recording):
+    """Leaves zero-spend evidence of how its attempt ended and raises, as a worker does."""
+
+    def __init__(
+        self,
+        script: Script,
+        workspace: Workspace,
+        store: LocalStore,
+        outcome: str,
+        error: Exception,
+    ) -> None:
+        super().__init__(script, workspace)
+        self.store, self.outcome, self.error = store, outcome, error
+
+    def break_result(self, assignment: Assignment) -> BreakerReport:
+        super().break_result(assignment)
+        leave(self.store, assignment.run_id, assignment.number, outcome=self.outcome)
+        raise self.error
+
+
+def test_a_denied_model_is_tried_again_until_the_infrastructure_retries_are_used_up(
+    store: LocalStore, submit_slice: Callable[..., str], clock: Clock
+) -> None:
+    run_id = submit_slice(breaking)
+    kept: list[Failing] = []
+
+    def make(workspace: Workspace) -> Worker:
+        made = Failing(report(), workspace, store, "crashed", ModelDeniedError("denied"))
+        kept.append(made)
+        return made
+
+    for _ in range(2):
+        with pytest.raises(RetryError):
+            run_with(store, run_id, make, clock)
+        assert store.breaker(run_id) is None
+    run = run_with(store, run_id, make, clock)
+
+    assert run.state is RunState.PUBLISHING
+    assert [given.attempt_id for made in kept for given in made.given] == ["breaker-1", "breaker-2"]
+    found = store.breaker(run_id)
+    assert found is not None
+    assert (found.ended, found.probes, found.spent_usd) == ("unfinished", (), Decimal(0))
+
+
+def test_a_month_that_is_closed_waits_and_does_not_count_against_the_retries(
+    store: LocalStore, submit_slice: Callable[..., str], clock: Clock
+) -> None:
+    run_id = submit_slice(breaking)
+    held = AttemptHeldError("the limit for 2026-12 is reached")
+    for _ in range(4):
+        with pytest.raises(RetryError):
+            run_with(
+                store,
+                run_id,
+                lambda ws: Failing(report(), ws, store, "month_closed", held),
+                clock,
+            )
+    kept: list[Recording] = []
+
+    def make(workspace: Workspace) -> Worker:
+        made = Recording(report(probe(Finding.NOTHING_FOUND)), workspace)
+        kept.append(made)
+        return made
+
+    run = run_with(store, run_id, make, clock)
+    assert run.state is RunState.PUBLISHING
+    assert [given.attempt_id for made in kept for given in made.given] == ["breaker-5"]
+    found = store.breaker(run_id)
+    assert found is not None
+    assert found.ended == "finished"
+
+
+def never(workspace: Workspace) -> Worker:
+    class Never(Recording):
+        def break_result(self, assignment: Assignment) -> BreakerReport:
+            raise AssertionError("the model was called again")
+
+    return Never(report(), workspace)
+
+
+def test_a_restart_over_two_attempts_that_spent_keeps_their_sum(
+    store: LocalStore, submit_slice: Callable[..., str], clock: Clock
+) -> None:
+    run_id = submit_slice(breaking)
+    leave(store, run_id, 1, outcome="probed", ledger=5_000_000)
+    leave(store, run_id, 2, outcome="probed", ledger=7_500_000)
+    run = run_with(store, run_id, never, clock)
+    assert run.state is RunState.PUBLISHING
+    found = store.breaker(run_id)
+    assert found is not None
+    assert (found.spent_usd, found.spent_up_to) == (Decimal("0.0125"), False)
+
+
+def test_a_restart_over_an_attempt_that_only_held_funds_says_up_to_what_it_held(
+    store: LocalStore, submit_slice: Callable[..., str], clock: Clock
+) -> None:
+    run_id = submit_slice(breaking)
+    leave(store, run_id, 1, detail=PROVISIONAL_DETAIL, held=400_000_000)
+    run = run_with(store, run_id, never, clock)
+    assert run.state is RunState.PUBLISHING
+    found = store.breaker(run_id)
+    assert found is not None
+    assert (found.ended, found.spent_usd, found.spent_up_to) == ("unfinished", Decimal("0.4"), True)
+    assert found.cost_text == "It cost up to $0.40."
+    data = reports.build(store, store, FileEvidence(store.scratch), run_id)
+    assert "It cost up to $0.40." in reports.render(data)
+    assert summarise(store, FileEvidence(store.scratch), run_id).settled_usd == Decimal("0.4")
+
+
+def test_evidence_that_cannot_be_read_counts_as_the_whole_budget(
+    store: LocalStore, submit_slice: Callable[..., str], clock: Clock
+) -> None:
+    run_id = submit_slice(breaking)
+    leave(store, run_id, 1)
+    for path in (store.scratch.run_directory(run_id) / "evidence").rglob("breaker*.json"):
+        path.write_text("{not json")
+    run_with(store, run_id, never, clock)
+    found = store.breaker(run_id)
+    assert found is not None
+    assert (found.spent_usd, found.spent_up_to) == (Decimal("0.4"), True)
+
+
+def test_a_probe_the_rerun_cannot_set_up_stays_a_claim_and_the_rest_are_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = Breaking._environment
+
+    def choosing(self: Breaking, definitions: Any, command: str = "") -> str:
+        if "unbalanced" in command:
+            raise ValueError("No closing quotation")
+        return real(self, definitions, command)
+
+    monkeypatch.setattr(Breaking, "_environment", choosing)
+    script = report(probe(Finding.BROKE, 'echo "unbalanced'), probe(Finding.BROKE, FAILS))
+    done = deliver(tmp_path, script, runner=Sandboxed(), breaker=BREAKER)
+    found = done.store.breaker(done.run_id)
+    assert found is not None
+    assert found.ended == "finished"
+    assert [p.reproduced for p in found.probes] == [None, True]
+
+
+def test_a_break_with_no_status_is_a_claim_not_a_failure_to_reproduce(tmp_path: Path) -> None:
+    item = ReportedProbe(command=FAILS, exit_status=None, finding=Finding.BROKE)
+    script = GOOD.model_copy(update={"breaker": BreakerReport(probes=(item,))})
+    done = deliver(tmp_path, script, runner=Sandboxed(), breaker=BREAKER)
+    assert [p.reproduced for p in probes_of(done)] == [None]
+
+
+def test_a_plain_run_with_a_task_named_breaker_is_counted_once(
+    store: LocalStore, repo: Repo, clock: Clock
+) -> None:
+    def rename(run: dict[str, Any]) -> None:
+        run["tasks"][0]["id"] = "breaker"
+        run["tasks"][2]["depends_on"] = ["breaker", "cli"]
+
+    run_id = submit_slice_to(repo, store, store, rename)
+    tasks = {("breaker" if name == "api" else name): steps for name, steps in GOOD.tasks.items()}
+    script = GOOD.model_copy(update={"tasks": tasks})
+    run = carry(*seam(store), run_id, metered(FileEvidence(store.scratch), script), clock)
+    assert run.state is RunState.PUBLISHING
+    each = Decimal("0.0125")
+    assert summarise(store, FileEvidence(store.scratch), run_id).settled_usd == 3 * each
+    kept = store.summaries([run_id])[run_id]
+    assert kept.settled_usd == 3 * each

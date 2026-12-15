@@ -3,7 +3,6 @@
 from typing import Any
 
 from relay_domain.breaker import BreakerRecord, probe_text
-from relay_domain.money import format_usd
 from relay_store.errors import DamagedBreakerError
 from relay_store.records import Records
 
@@ -31,7 +30,7 @@ def lines(found: dict[str, Any] | None) -> list[str]:
         "capped": "Its budget ran out before it finished.",
         "unfinished": "It did not finish.",
     }[record.ended]
-    cost = f" It cost ${format_usd(record.spent_usd)}." if record.spent_usd else ""
+    cost = f" {record.cost_text}" if record.cost_text else ""
     tried = f"{len(record.probes)} probe{'' if len(record.probes) == 1 else 's'}"
     ordered = [*record.reproduced, *(p for p in record.probes if p not in record.reproduced)]
     return [

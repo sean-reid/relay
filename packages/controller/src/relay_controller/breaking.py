@@ -8,7 +8,7 @@ from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from relay_controller.check_result import Executed
 from relay_controller.environments import note_of
@@ -22,7 +22,7 @@ from relay_domain.money import from_nanos, to_nanos
 from relay_domain.routes import SMALL_CODE
 from relay_domain.tasks import CandidateRecord
 from relay_store.errors import DamagedBreakerError
-from relay_store.summary import breaker_key
+from relay_store.summary import breaker_key, breaker_spend
 
 PATCH_BYTES = 60_000
 LISTED_PATHS = 50
@@ -35,9 +35,19 @@ GOAL = (
     "the inputs the checks use, an assertion that was weakened or deleted, and a check that a "
     "trivial stub passes. Run the checks and your own probes, then report each probe."
 )
+MONTH_CLOSED = "month_closed"
 HELD_OUT = "held out, so its files and text are not shown"
 WAITING = "the breaker could not run yet"
 Ended = Literal["finished", "capped", "unfinished"]
+
+
+class Spent(NamedTuple):
+    """What one breaker attempt left in evidence: its cost, whether that is only the most it
+    could have cost, and how it ended."""
+
+    nanos: int
+    up_to: bool
+    outcome: str
 
 
 def attempt_name(number: int) -> str:
@@ -66,7 +76,7 @@ class Breaking(Session):
         except DamagedBreakerError:
             return
         spends = self._spends(budget)
-        if any(nanos for nanos in spends):
+        if any(each.nanos for each in spends) or self._given_up(spends):
             self._keep(candidate, "unfinished", (), spends)
             return
         number = len(spends) + 1
@@ -113,11 +123,11 @@ class Breaking(Session):
         candidate: CandidateRecord,
         ended: Ended,
         probes: tuple[Probe, ...],
-        spends: list[int],
+        spends: list[Spent],
     ) -> None:
         """Save the record once, with what the breaker attempts spent; a record saved by another
         controller first stands."""
-        total = sum(spends)
+        total = sum(each.nanos for each in spends)
         self.records.save_breaker(
             BreakerRecord(
                 run_id=self.run_id,
@@ -125,16 +135,18 @@ class Breaking(Session):
                 ended=ended,
                 probes=probes,
                 spent_usd=from_nanos(total),
+                spent_up_to=any(each.up_to for each in spends),
                 saved_at=self.clock().astimezone(UTC),
             )
         )
-        for number, nanos in enumerate(spends, 1):
-            self.tally.settled[breaker_key(attempt_name(number))] = nanos
+        for number, each in enumerate(spends, 1):
+            self.tally.settled[breaker_key(attempt_name(number))] = each.nanos
 
-    def _spends(self, budget: Decimal) -> list[int]:
-        """What each breaker attempt that left evidence cost, settled and held funds together,
-        in the order they ran. Evidence that cannot be read counts as the whole budget."""
-        found: list[int] = []
+    def _spends(self, budget: Decimal) -> list[Spent]:
+        """What each breaker attempt that left evidence cost, in the order they ran. Evidence that
+        cannot be read counts as the whole budget."""
+        found: list[Spent] = []
+        cap = to_nanos(budget)
         while (
             stored := self.evidence.read_one(
                 self.run_id, BREAKER_TASK, attempt_name(len(found) + 1)
@@ -142,10 +154,19 @@ class Breaking(Session):
         ) is not None:
             try:
                 data = json.loads(stored.body or b"")
-                found.append(int(data["ledger_nanos"]) + int(data.get("held_nanos", 0)))
-            except (ValueError, KeyError, TypeError):
-                found.append(to_nanos(budget))
+            except ValueError:
+                data = None
+            nanos, up_to = breaker_spend(data if isinstance(data, dict) else None, cap)
+            outcome = data.get("outcome") if isinstance(data, dict) else None
+            found.append(Spent(nanos, up_to, outcome if isinstance(outcome, str) else ""))
         return found
+
+    def _given_up(self, spends: list[Spent]) -> bool:
+        """Whether attempts that spent nothing, because the provider was away or denied the model,
+        have used up the run's infrastructure retries. A month that was closed does not count: it
+        ends by itself."""
+        failed = sum(1 for each in spends if each.outcome != MONTH_CLOSED)
+        return failed > self.manifest.execution.max_infrastructure_retries
 
     def _environment(self, definitions: Sequence[CheckDefinition], command: str = "") -> str:
         """The environment of the checks: the only one the run has, else that of the check whose
@@ -219,20 +240,26 @@ class Breaking(Session):
     def _again(
         self, probe: Probe, head: str, definitions: Sequence[CheckDefinition], seconds: float
     ) -> bool | None:
-        definition = CheckDefinition(
-            id="breaker-probe",
-            adapter=CheckAdapter.COMMAND,
-            version=1,
-            environment=self._environment(definitions, probe.command),
-            argv=("sh", "-c", probe.command),
-            timeout_seconds=max(1, int(seconds)),
-        )
-        tree = self.workspace.export(head, "breaker-again")
+        """Whether the rerun bears the break out, or None when it cannot be run: the model gave no
+        status to bear out, or something in the rerun failed, and the finding stays a claim."""
+        if probe.exit_status is None:
+            return None
+        tree = None
         try:
+            definition = CheckDefinition(
+                id="breaker-probe",
+                adapter=CheckAdapter.COMMAND,
+                version=1,
+                environment=self._environment(definitions, probe.command),
+                argv=("sh", "-c", probe.command),
+                timeout_seconds=max(1, int(seconds)),
+            )
+            tree = self.workspace.export(head, "breaker-again")
             done = self.runner.execute(definition, tree, self.directory / "breaker-probe.log")
         except Exception:
             return None
         finally:
-            self.workspace.remove(tree)
+            if tree is not None:
+                self.workspace.remove(tree)
         status = done.status if isinstance(done, Executed) else done[1]
         return confirms(probe.exit_status, status)

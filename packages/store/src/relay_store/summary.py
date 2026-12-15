@@ -4,6 +4,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 from relay_domain.events import EntityKind
 from relay_domain.manifest import BREAKER_TASK
@@ -13,10 +14,10 @@ from relay_domain.quoted import without_quote
 from relay_domain.states import RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, TaskRecord
-from relay_store.evidence import EvidenceStore
-from relay_store.metering import USD
+from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore
+from relay_store.metering import USD, fields_of
 from relay_store.records import Records
-from relay_store.report import attempt_evidence
+from relay_store.report import evidence_data
 
 SENTENCE_LIMIT = 239
 LISTED = 3
@@ -34,12 +35,14 @@ def summarise(records: Records, evidence: EvidenceStore, run_id: str) -> RunSumm
     """The run's task counts, attempts, settled spend, and what holds it up, as of now.
 
     Evidence that cannot be read right now raises, so a total never goes out with spend missing.
-    Only evidence of an attempt the run has a record of counts, as in the run's report.
+    Only evidence of an attempt the run has a record of counts, as in the run's report, and
+    the evidence of the breaker's attempts, which have none, counts unless a task of the run
+    has the breaker's name.
     """
     run = records.run(run_id)
     tasks = records.tasks(run_id)
     attempts = [attempt for task in tasks for attempt in records.attempts(run_id, task.task_id)]
-    settled = settled_nanos(evidence, run_id, attempts)
+    settled = settled_nanos(evidence, run_id, attempts, breaking(tasks))
     stamps = [run.updated_at, *(task.updated_at for task in tasks)]
     stamps.extend(attempt.updated_at for attempt in attempts)
     return build(
@@ -58,19 +61,44 @@ def breaker_key(attempt_id: str) -> str:
     return f"{BREAKER_TASK}/{attempt_id}"
 
 
+def breaking(tasks: Iterable[TaskRecord]) -> bool:
+    """Whether the breaker's evidence is the run's own: no task of the run has its name."""
+    return all(task.task_id != BREAKER_TASK for task in tasks)
+
+
+def breaker_spend(data: dict[str, Any] | None, budget: int = 0) -> tuple[int, bool]:
+    """What a breaker attempt's evidence says it cost, and whether that is only the most it could
+    have cost. Final evidence gives its settled ledger. Evidence of an attempt that did not finish
+    gives the funds it held. Evidence that is absent or whose figures are wrong gives `budget`."""
+    if data is None:
+        return budget, True
+    ledger, held = data.get("ledger_nanos"), data.get("held_nanos", 0)
+    if not (isinstance(ledger, int) and isinstance(held, int)) or min(ledger, held) < 0:
+        return budget, True
+    if isinstance(ledger, bool) or isinstance(held, bool):
+        return budget, True
+    if data.get("detail") == PROVISIONAL_DETAIL:
+        return held, True
+    return ledger, False
+
+
 def settled_nanos(
-    evidence: EvidenceStore, run_id: str, attempts: Iterable[AttemptRecord]
+    evidence: EvidenceStore,
+    run_id: str,
+    attempts: Iterable[AttemptRecord],
+    breaker: bool = False,
 ) -> dict[str, int]:
-    """Each attempt's settled cost in nanodollars, read from the run's evidence in one listing,
-    and each breaker attempt's, which has no attempt record."""
-    held = attempt_evidence(evidence, run_id)
+    """Each attempt's settled cost in nanodollars, read from the run's evidence in one listing.
+    With `breaker`, each breaker attempt's too, which has no attempt record."""
+    data = evidence_data(evidence, run_id)
+    held = {key: fields_of(each) for key, each in data.items()}
     found: dict[str, int] = {}
     for attempt in attempts:
         cost = held.get((attempt.task_id, attempt.attempt_id), {}).get("ledger_usd")
         found[attempt.attempt_id] = ceil_nanos(Decimal(cost)) if cost else 0
-    for (task_id, attempt_id), fields in held.items():
+    for (task_id, attempt_id), each in data.items() if breaker else ():
         if task_id == BREAKER_TASK:
-            found[breaker_key(attempt_id)] = nanos_of(fields)
+            found[breaker_key(attempt_id)] = breaker_spend(each)[0]
     return found
 
 

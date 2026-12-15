@@ -12,7 +12,7 @@ from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, names, parse
 from relay_store.records import Records
-from relay_store.summary import build, last_rationale, nanos_of, settled_nanos
+from relay_store.summary import breaking, build, last_rationale, nanos_of, settled_nanos
 
 OPEN = (AttemptState.CLAIMED, AttemptState.RUNNING)
 
@@ -62,7 +62,7 @@ class Tally:
         settled: dict[str, int]
         problem = None
         try:
-            found = settled_nanos(self.evidence, run_id, attempts)
+            found = settled_nanos(self.evidence, run_id, attempts, breaking(tasks.values()))
             settled = {a.attempt_id: found[a.attempt_id] for a in attempts if a.state not in OPEN}
             settled |= {
                 name: nanos
@@ -73,7 +73,15 @@ class Tally:
         except Exception as error:
             last = self.records.summaries([run_id]).get(run_id)
             settled = {a.attempt_id: 0 for a in attempts if a.state not in OPEN}
-            carried = 0 if last is None else to_nanos(last.settled_usd)
+            known = {
+                name: nanos
+                for name, nanos in self.settled.items()
+                if name.startswith(f"{BREAKER_TASK}/")
+            }
+            settled |= known
+            carried = (
+                0 if last is None else max(0, to_nanos(last.settled_usd) - sum(known.values()))
+            )
             problem = type(error).__name__
         self.run, self.tasks, self.stamp, self.questions = run, tasks, stamp, questions
         self.settled, self.carried = settled, carried
