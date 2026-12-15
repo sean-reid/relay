@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC
 from decimal import Decimal
+from pathlib import Path
 from typing import Literal, NamedTuple
 
 from relay_controller.check_result import Executed
@@ -50,15 +51,30 @@ class Spent(NamedTuple):
     outcome: str
 
 
+def _printed(log: Path) -> bool:
+    try:
+        return bool(log.read_bytes().strip())
+    except OSError:
+        return False
+
+
 def attempt_name(number: int) -> str:
     return f"{BREAKER_TASK}-{number}"
 
 
-def confirms(claimed: int | None, status: int | None) -> bool:
+def confirms(claimed: int | None, status: int | None, output: bool = True) -> bool | None:
     """Whether a rerun that ended with `status` bears out a break the model said ended with
     `claimed`: the same status, and one a failing command gives. 126, 127 and 128 and over mean
-    the command did not start or was killed, which any command can be made to do."""
-    return claimed is not None and 0 < claimed < SIGNALLED and status == claimed
+    the command did not start or was killed, which any command can be made to do. Status 1 is
+    what `false` and a mistyped `grep` give, so it is borne out only by a rerun that printed
+    something, and a silent exit 1 is None: no evidence either way."""
+    if claimed is None or not 0 < claimed < SIGNALLED:
+        return False
+    if status != claimed:
+        return False
+    if claimed == 1 and not output:
+        return None
+    return True
 
 
 class Breaking(Session):
@@ -240,11 +256,13 @@ class Breaking(Session):
     def _again(
         self, probe: Probe, head: str, definitions: Sequence[CheckDefinition], seconds: float
     ) -> bool | None:
-        """Whether the rerun bears the break out, or None when it cannot be run: the model gave no
-        status to bear out, or something in the rerun failed, and the finding stays a claim."""
+        """Whether the rerun bears the break out, or None when it cannot say: the model gave no
+        status to bear out, something in the rerun failed, or a claimed exit 1 printed nothing,
+        and the finding stays a claim."""
         if probe.exit_status is None:
             return None
         tree = None
+        log = self.directory / "breaker-probe.log"
         try:
             definition = CheckDefinition(
                 id="breaker-probe",
@@ -255,11 +273,12 @@ class Breaking(Session):
                 timeout_seconds=max(1, int(seconds)),
             )
             tree = self.workspace.export(head, "breaker-again")
-            done = self.runner.execute(definition, tree, self.directory / "breaker-probe.log")
+            log.unlink(missing_ok=True)
+            done = self.runner.execute(definition, tree, log)
         except Exception:
             return None
         finally:
             if tree is not None:
                 self.workspace.remove(tree)
         status = done.status if isinstance(done, Executed) else done[1]
-        return confirms(probe.exit_status, status)
+        return confirms(probe.exit_status, status, _printed(log))

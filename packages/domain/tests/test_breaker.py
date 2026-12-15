@@ -48,6 +48,13 @@ def test_a_break_that_failed_again_is_reproduced_and_every_other_finding_is_a_cl
     assert found.claims == (cased, unlike, unrun)
 
 
+def test_a_break_claiming_exit_1_that_was_not_confirmed_stays_a_claim_in_the_text() -> None:
+    silent = probe(Finding.BROKE, None)
+    found = record(silent)
+    assert (found.reproduced, found.claims) == ((), (silent,))
+    assert probe_text(silent).startswith("broke (claimed, not confirmed, exit 1): ")
+
+
 def test_the_agent_cannot_say_a_break_reproduced() -> None:
     with pytest.raises(ValidationError, match="reproduced"):
         ReportedProbe.model_validate(

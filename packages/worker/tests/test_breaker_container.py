@@ -37,7 +37,7 @@ REPORT = {
 FOUND = {
     "probes": [
         {
-            "command": "grep -q nothing-of-the-kind src/api.txt",
+            "command": "grep -c nothing-of-the-kind src/api.txt",
             "exit_status": 1,
             "finding": "broke",
             "detail": "The notes never name the sink.",
@@ -125,7 +125,7 @@ def test_what_the_breaker_does_in_its_container_never_reaches_the_accepted_resul
     assert found is not None
     assert (found.ended, found.candidate) == ("finished", candidate.head)
     assert [(p.command, p.reproduced) for p in found.probes] == [
-        ("grep -q nothing-of-the-kind src/api.txt", True),
+        ("grep -c nothing-of-the-kind src/api.txt", True),
         (REACH_OUT, True),
         ("test ! -e src/new.txt", False),
     ]
