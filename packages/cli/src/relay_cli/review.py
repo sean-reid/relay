@@ -47,6 +47,7 @@ from relay_domain.routes import CODE_TIERS
 from relay_domain.text import shown
 from relay_domain.vetting import VETTING_FILE, ProofAttempt, StatementAttack, VettingRecord
 from relay_domain.vetting import flags as vetting_flags
+from relay_domain.vetting_wrong import WrongCheck, WrongTask, wrong_flags
 from relay_publish.pulltext import rendered_description, rendered_title
 from relay_store.gitio import GitError, text
 from relay_store.verify import input_problems
@@ -137,7 +138,41 @@ def _reported_failure(found: CheckDefinition | None, item: Any) -> str | None:
     return "reproduced" if item and item.classification == "fails" else "not proven"
 
 
-def _check(check_id: str, kinds: dict[str, CheckDefinition], item: Any) -> dict[str, Any]:
+def _wrong_check(found: WrongCheck | None) -> dict[str, Any] | None:
+    if found is None:
+        return None
+    return {
+        "summary": found.rejects.summary,
+        "weak": not found.guard and bool(found.rejects.accepted),
+    }
+
+
+def _wrong(found: WrongTask | None) -> dict[str, Any] | None:
+    """What the wrong implementations a cheap model wrote showed about a task, None when none
+    were tried."""
+    if found is None:
+        return None
+    made = [item for item in found.implementations if item.made]
+    return {
+        "made": len(made),
+        "rejected": sum(item.verdict == "rejected" for item in made),
+        "reading": "unproven" if found.unproven else "weak" if found.weak else None,
+        "stopped": found.stopped,
+        "spent_usd": str(found.spent_usd),
+        "flags": [shown(line) for line in wrong_flags(found)],
+        "read": [
+            {"label": item.label, "claim": shown(item.claim), "diff": shown(item.diff or "")}
+            for item in found.read
+        ],
+    }
+
+
+def _check(
+    check_id: str,
+    kinds: dict[str, CheckDefinition],
+    item: Any,
+    wrong: WrongCheck | None = None,
+) -> dict[str, Any]:
     found = kinds.get(check_id)
     argv = [shown(part) for part in found.argv] if found else []
     return {
@@ -147,6 +182,7 @@ def _check(check_id: str, kinds: dict[str, CheckDefinition], item: Any) -> dict[
         "strength": item.strength.value if item else None,
         "caution": shown(item.caution) if item and item.caution else None,
         "rejects": item.rejects.summary if item and item.rejects else None,
+        "wrong": _wrong_check(wrong),
         "command": shlex.join(argv) if argv else None,
         "held_out": bool(found and found.held_out),
         "guard": bool(found and found.regression_guard),
@@ -163,9 +199,14 @@ def _task(
     kinds: dict[str, CheckDefinition],
     unproven: str | None,
     escalation: Escalation | None = None,
+    wrong: WrongTask | None = None,
 ) -> dict[str, Any]:
     proved = {check.id: check for check in found.checks} if found else {}
-    checks = [_check(check_id, kinds, proved.get(check_id)) for check_id in task.acceptance_checks]
+    tried = {check.id: check for check in wrong.checks} if wrong else {}
+    checks = [
+        _check(check_id, kinds, proved.get(check_id), tried.get(check_id))
+        for check_id in task.acceptance_checks
+    ]
     protected = {
         path for check_id in task.acceptance_checks for path in _protected(kinds, check_id)
     }
@@ -189,6 +230,7 @@ def _task(
         else None,
         "strength_reason": unproven or (found.strength_reason if found else None),
         "fakes": shown(found.fakes) if found and found.fakes else None,
+        "wrong": _wrong(wrong),
         "unproven": unproven is not None,
         "refactor": task.refactor,
         "guards": sum(1 for item in checks if item["strength"] == Strength.GUARD.value),
@@ -520,6 +562,9 @@ def _screen(
     scoped = {task.id: task for task in record.tasks} if record else {}
     kinds = {check.id: check for check in protect(acceptance, attached).checks}
     attempts = manifest.execution.max_semantic_attempts_per_task
+    vetted = any(entry.path == VETTING_FILE for entry in index.files)
+    trace, trace_state = read_vetting(kept, manifest, checks_sha, vetted)
+    tried = {item.task: item for item in trace.wrong} if trace else {}
     tasks = [
         _task(
             task,
@@ -528,11 +573,10 @@ def _screen(
             kinds,
             unproven.get(task.id),
             manifest.execution.escalation,
+            tried.get(task.id),
         )
         for task in manifest.tasks
     ]
-    vetted = any(entry.path == VETTING_FILE for entry in index.files)
-    trace, trace_state = read_vetting(kept, manifest, checks_sha, vetted)
     own = [*acceptance_warnings(manifest, acceptance), *manifest_warnings(manifest)]
     warnings = [*own, *(item for item in prepared_warnings if item not in own)]
     estimated = any(entry.path == ESTIMATE_FILE for entry in index.files)
