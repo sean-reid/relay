@@ -136,15 +136,16 @@ NODE_SETUP = (
 )
 
 LEAN_NOTE = (
-    "You have Lean 4.36.0 with Mathlib. lean is on PATH and already knows where Mathlib is: "
-    "compile one file with lean -DautoImplicit=false FILE from the repository root, or with "
+    "You have Lean 4.36.0 with Mathlib. lean is on PATH and knows where Mathlib is: compile a "
+    "file with lean -DautoImplicit=false FILE, or with "
     "relay-lean-compile FILE when it imports modules of this project. lake is not on PATH; do "
-    "not build the project or rebuild Mathlib. Python 3.12 and pytest are on PATH; "
-    "there is no C compiler, make, git or pandoc on PATH. There is no network, and nothing can "
-    "be installed or fetched. The root filesystem is read-only. You can write in the tree, "
-    "where your task allows, and in /tmp (3 GB) and /home/sandbox (256 MB), which start empty "
-    "and are discarded when the attempt ends. Memory, counting what you put in /tmp and home, "
-    "is limited to 10 GB. The tree has no .git."
+    "not rebuild Mathlib. Test code with relay-lean-test FILE...: FILE has import RelayTest, "
+    'open RelayTest and test "name" := body (IO), or test "name" in MetaM := body; expect and '
+    "expectEq throw. A file that exits early or has no test fails. Python 3.12 and pytest are "
+    "on PATH; there is no C compiler, make, git, pandoc or network. The root "
+    "filesystem is read-only. You can write in the tree, where your task allows, and in /tmp "
+    "(3 GB) and /home/sandbox (256 MB), discarded when the attempt ends. Memory, counting /tmp "
+    "and home, is limited to 10 GB. The tree has no .git."
 ) + tree_limits(LEAN_OUTPUT_BYTES)
 
 OPS_NOTE = (

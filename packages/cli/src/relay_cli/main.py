@@ -120,7 +120,7 @@ def init_handoff(
 ) -> None:
     """Write a handoff directory from a spec. Reads the checkout, writes only into --out.
 
-    A check outside a Go, Rust, TypeScript, shell or tofu task without protected_paths gets Python defaults
+    A check outside a Go, Rust, TypeScript, shell, tofu or Lean task without protected_paths gets Python defaults
     when it holds out files, or when the commit has a root pyproject.toml, setup.py, setup.cfg,
     pytest.ini, .pytest.ini, pytest.toml, .pytest.toml or tox.ini, or any .py file. The defaults
     are tests/** when the commit has a tests directory, and in a Python commit, whether or not
@@ -215,12 +215,21 @@ def init_handoff(
     hashes, and read from a filesystem mirror; a committed .tofu-mirror is used as it is
     instead. Run tofu init -backend=false -input=false first in the check.
 
+    A code task with language: lean runs in lean@4.36.0 the same way, with Lean and Mathlib but no
+    lake. Tests are Lean files that import RelayTest and declare each test as test "name" :=
+    body, or test "name" in MetaM := body for a metaprogram; the check is relay-lean-test
+    FILE..., which compiles the project modules a file imports, runs its tests, and fails on a
+    test that throws. A check of such a task without protected_paths gets *Test.lean and
+    *Tests.lean files, test/** and tests/** directories, lakefile.lean, lakefile.toml,
+    lake-manifest.json and lean-toolchain at any depth, whether or not the commit has them.
+    lean_proof tasks are unchanged.
+
     In every language a check runs the task's own code inside the test process, so code the
     task may write can end that process early or print what it likes; hold out a check whose
-    result must not depend only on that process. A passed go test, cargo test, pytest or
-    node --test check with no complete test report fails where no honest run ends without one:
-    in Go only when its protected_paths cover every _test.go file, and in node --test only when
-    it names its test files. A protected TestMain that may skip its package also hides an
+    result must not depend only on that process. A passed go test, cargo test, pytest,
+    node --test or relay-lean-test check with no complete test report fails where no honest run
+    ends without one: in Go only when its protected_paths cover every _test.go file, and in
+    node --test only when it names its test files. A protected TestMain that may skip its package also hides an
     init() in that package that exits 0, which the check cannot tell from the skip. Each task
     still lists its own checks; init derives none for it.
 

@@ -25,6 +25,7 @@ from relay_cli.init_files import (
     held_out_files,
     inside,
     install_scripts,
+    lean_protected,
     looks_python,
     opened_paths,
     ops_protected,
@@ -63,7 +64,7 @@ from relay_cli.repository import origin_url, repository_name
 from relay_cli.source import Capture, looks_secret
 from relay_domain.acceptance import CheckAdapter, certainly_covers
 from relay_domain.bundle import BRIEF_FILE, DECISIONS_FILE, RUN_FILE
-from relay_domain.environments import GO, NODE, OPS, RUST, TOFU
+from relay_domain.environments import GO, LEAN, NODE, OPS, RUST, TOFU
 from relay_domain.held_out import held_out_prefixes
 from relay_domain.identifiers import fold, glob_covers, glob_matches, globs_overlap, may_write
 from relay_domain.loading import load_yaml
@@ -305,6 +306,8 @@ def _protection(
             found[check.id] = ops_protected(paths)
         elif language == TOFU:
             found[check.id] = tofu_protected()
+        elif language == LEAN:
+            found[check.id] = lean_protected()
         elif check.held_out is not None or looks_python(paths):
             found[check.id] = default_protected(paths, left_out)
             python = True

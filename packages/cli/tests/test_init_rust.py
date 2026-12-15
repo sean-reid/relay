@@ -127,7 +127,7 @@ def test_without_language_the_same_spec_runs_in_the_shell_environment(
     [
         (
             lambda t: t.update(language="cobol"),
-            "Input should be 'go', 'rust', 'typescript', 'shell' or 'tofu'",
+            "Input should be 'go', 'rust', 'typescript', 'shell', 'tofu' or 'lean'",
         ),
         (lambda t: t.update(kind="lean_proof"), "belongs to a code task"),
         (lambda t: t.update(kind="documentation"), "belongs to a code task"),
@@ -271,7 +271,7 @@ def test_the_help_states_the_rust_defaults_and_the_limit_both_languages_share() 
     assert plain.count("inside the test process") == 1
     assert "In every language a check runs" in plain
     assert (
-        "A check outside a Go, Rust, TypeScript, shell or tofu task without protected_paths"
+        "A check outside a Go, Rust, TypeScript, shell, tofu or Lean task without protected_paths"
         in plain
     )
 

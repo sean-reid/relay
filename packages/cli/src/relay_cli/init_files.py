@@ -248,6 +248,24 @@ def tofu_protected() -> tuple[str, ...]:
     return TOFU_FILES
 
 
+LEAN_FILES = (
+    "**/*Test.lean",
+    "**/*Tests.lean",
+    "**/test/**",
+    "**/tests/**",
+    "**/lakefile.lean",
+    "**/lakefile.toml",
+    "**/lake-manifest.json",
+    "**/lean-toolchain",
+)
+
+
+def lean_protected() -> tuple[str, ...]:
+    """The Lean test files (names ending in Test or Tests, and test and tests directories) and the
+    lake configuration and toolchain pin, at any depth."""
+    return LEAN_FILES
+
+
 LOCK_PATTERNS = frozenset(
     {*PYTHON_LOCKS} | {f"**/{name}" for name in (*NODE_LOCKS, *GO_LOCKS, *RUST_LOCKS, TOFU_LOCK)}
 )

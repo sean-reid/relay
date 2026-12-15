@@ -86,7 +86,14 @@ def environment(kind: TaskKind) -> str:
     return LEAN if kind is TaskKind.LEAN_PROOF else SHELL
 
 
-LANGUAGE_ENVIRONMENTS = {"go": GO, "rust": RUST, "typescript": NODE, "shell": OPS, "tofu": TOFU}
+LANGUAGE_ENVIRONMENTS = {
+    "go": GO,
+    "rust": RUST,
+    "typescript": NODE,
+    "shell": OPS,
+    "tofu": TOFU,
+    "lean": LEAN,
+}
 
 
 def task_environment(task: "TaskSpec") -> str:
@@ -253,7 +260,7 @@ class TaskSpec(Contract):
     depends_on: tuple[Slug, ...] = ()
     context: tuple[RelativePath, ...] = ()
     document: DocumentSpec | None = None
-    language: Literal["go", "rust", "typescript", "shell", "tofu"] | None = None
+    language: Literal["go", "rust", "typescript", "shell", "tofu", "lean"] | None = None
     refactor: bool = False
     may_split: bool = False
     dependencies: Literal["change"] | None = None
