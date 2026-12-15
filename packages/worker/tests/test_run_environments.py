@@ -1,16 +1,14 @@
 """Which sandbox a task runs in, the proof task's prompt, and the refusal of unknown environments."""
 
 import contextlib
-import importlib.util
-import sys
 import types
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
 
 import pytest
+from agent_prompt_support import agent_prompt as agent_prompt
 from scripted import ScriptedSandbox, writes
 
 from bundle_fixture import file_evidence, seam
@@ -30,30 +28,6 @@ from relay_worker.run import RefusedError, work_run
 LEAN = ENVIRONMENTS["lean@4.36.0"]
 GENERIC = ENVIRONMENTS["generic@1"]
 SHELL = ENVIRONMENTS["shell@project"]
-AGENT_MAIN = Path(__file__).parents[1] / "src" / "relay_worker" / "agent_main.py"
-
-
-@pytest.fixture
-def agent_prompt(monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[str, Any]], str]:
-    """`prompt` from the real agent_main.py, with a stand-in for the SDK it imports."""
-    stub = types.ModuleType("claude_agent_sdk")
-    for name in (
-        "AssistantMessage",
-        "ClaudeAgentOptions",
-        "ResultMessage",
-        "StreamEvent",
-        "SystemMessage",
-        "TextBlock",
-        "query",
-    ):
-        setattr(stub, name, object)
-    monkeypatch.setitem(sys.modules, "claude_agent_sdk", stub)
-    spec = importlib.util.spec_from_file_location("agent_main_under_test", AGENT_MAIN)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.prompt  # type: ignore[no-any-return]
 
 
 def description(**changes: Any) -> dict[str, Any]:

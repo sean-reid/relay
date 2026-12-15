@@ -253,6 +253,16 @@ def plan_prompt(assignment: dict[str, Any]) -> str:
     return "\n\n".join(parts)
 
 
+def _protected(assignment: dict[str, Any]) -> list[str]:
+    paths = assignment.get("protected_paths")
+    if not paths:
+        return []
+    return [
+        "These paths are protected by the checks, so an attempt that adds or changes one is "
+        "refused: " + ", ".join(paths) + "."
+    ]
+
+
 def prompt(assignment: dict[str, Any]) -> str:
     if assignment.get("planning"):
         return plan_prompt(assignment)
@@ -265,6 +275,7 @@ def prompt(assignment: dict[str, Any]) -> str:
         f"Goal:\n{assignment['goal']}",
         f"Brief:\n{assignment['brief']}",
         "You may change only files matching: " + ", ".join(assignment["writable_paths"]) + ".",
+        *_protected(assignment),
         "Someone else runs the checks after you stop, so you will not see them pass. "
         "Run the project's own tests and builds yourself when you can.",
         *where,

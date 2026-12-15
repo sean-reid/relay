@@ -127,7 +127,8 @@ def init_handoff(
     it has them: conftest.py, pytest.ini, .pytest.ini, pytest.toml and .pytest.toml at any depth;
     pyproject.toml, tox.ini and setup.cfg at the root and in each directory that has one; and
     uv.lock and requirements.txt at the root. init
-    prints a warning for a task that may write one of them, and refuses a task whose every
+    prints a warning for a task that may write one of them or has a writable path that could create
+    one, and refuses a task whose every
     writable path is covered; give the check protected_paths to change that.
 
     dependencies: change on a code task is for one whose goal is to change the lock files: the

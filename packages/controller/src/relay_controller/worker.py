@@ -46,6 +46,7 @@ class Assignment:
     answers: tuple[Answered, ...] = ()
     hints: tuple[str, ...] = ()
     environment_note: str = ""
+    protected: tuple[str, ...] = ()
     dependencies: Mapping[str, Installed] = field(default_factory=dict)
 
 

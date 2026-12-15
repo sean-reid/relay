@@ -34,6 +34,8 @@ MAX_FEEDBACK_LINE_CHARS = 200
 MAX_MATCH_CHARS = MAX_FEEDBACK_LINE_CHARS
 FAILED_PREFIX = "failed: "
 PARTLY_READ = "the log was only partly read"
+NO_NAME = "no test name could be read"
+MIN_HELD_LINE = 5
 NAME_BUDGET_SECONDS = 3.0
 MATCH_TIMEOUT_SECONDS = 5
 
@@ -380,11 +382,6 @@ def clipped(line: str) -> str:
     return line[:MAX_FEEDBACK_LINE_CHARS]
 
 
-def matches(pattern: str, output: bytes) -> tuple[list[str], int]:
-    """`try_matches`, where no answer is no matches, so a runaway pattern cannot stop verification."""
-    return try_matches(pattern, output) or ([], 0)
-
-
 def unavailable(check_id: str, outcome: CheckOutcome, fault: Fault | None) -> str:
     """What the worker may be told of a held-out check that gave no pass or fail: a fixed line."""
     if fault is Fault.SANDBOX:
@@ -398,26 +395,43 @@ def unavailable(check_id: str, outcome: CheckOutcome, fault: Fault | None) -> st
     return f"held-out check {check_id} could not be run"
 
 
+def held_lines(files: Mapping[str, Path]) -> frozenset[str]:
+    """The stripped lines of the held-out files, longer than MIN_HELD_LINE, read up to a cap."""
+    found: set[str] = set()
+    for stored in files.values():
+        try:
+            with stored.open("rb") as handle:
+                text = handle.read(MAX_SCANNED_BYTES).decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        found.update(
+            line for line in map(str.strip, text.splitlines()) if len(line) > MIN_HELD_LINE
+        )
+    return frozenset(found)
+
+
 def limited_feedback(
     check_id: str,
     pattern: str | None,
     output: bytes,
     declared: Declared | None = None,
-    shows_output: bool = False,
+    held: frozenset[str] = frozenset(),
 ) -> str:
     """What the worker may be told about a failed held-out check: that it failed, and the
-    declared names the pattern's matches contain. Without declared names that is nothing more,
-    unless `shows_output` lets the matched text through."""
+    declared names the pattern's matches contain. When no declared name can be read it is told
+    that, and nothing the process printed. A line that holds a line of a held-out file is dropped."""
     lines = [f"held-out check {check_id} failed"]
     if pattern is not None:
         if declared is not None:
             lines += named_lines(pattern, output, declared)
-        elif shows_output:
-            shown, left = matches(pattern, output)
-            lines += shown
-            if left:
-                lines.append(f"and {left} more not shown")
-    return "\n".join(lines)
+        else:
+            lines.append(NO_NAME)
+    kept = [
+        line
+        for line in lines[1:]
+        if not line.startswith(FAILED_PREFIX) or not any(text in line for text in held)
+    ]
+    return "\n".join(lines[:1] + kept)
 
 
 def source_conflicts(files: HeldOutFiles, paths: Sequence[str]) -> list[str]:

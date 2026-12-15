@@ -15,7 +15,7 @@ from relay_controller.lean_reuse import Reuse
 from relay_controller.sandbox_tree import discarded
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
-from relay_domain.identifiers import glob_covers, is_reserved, may_write
+from relay_domain.identifiers import glob_covers, globs_overlap, is_reserved, may_write
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
 from relay_store.gitio import GitError
@@ -81,6 +81,28 @@ def protected_problems(paths: Sequence[str], definitions: Sequence[CheckDefiniti
         for definition in definitions
         if any(glob_covers(pattern, path) for pattern in definition.protected_paths)
     ]
+
+
+def protected_reach(
+    task: Task, definitions: Sequence[CheckDefinition], held_out: HeldOutFiles
+) -> tuple[str, ...]:
+    """The protected paths of the run's checks that a path the task may write can match, which the
+    worker is told so that an attempt touching one is not wasted. A check that holds files out
+    tells nothing, and neither does a pattern that can match a path a held-out file lands at, so
+    an attempt that touches such a path can be refused without warning."""
+    landed = [landing for files in held_out.values() for landing in files]
+    return tuple(
+        sorted(
+            {
+                pattern
+                for item in definitions
+                if item.held_out is None
+                for pattern in item.protected_paths
+                if any(globs_overlap(pattern, path) for path in task.writable_paths)
+                and not any(globs_overlap(pattern, path) for path in landed)
+            }
+        )
+    )
 
 
 def held_out_problems(paths: Sequence[str], held_out: HeldOutFiles) -> list[str]:

@@ -216,12 +216,8 @@ def classify(
     if status != 1 and not pytest and not _cargo_failure(definition, status):
         caution = f"exit status {status} is not 1, so read the output"
     note = None
-    if (
-        definition.feedback_pattern is not None
-        and not definition.feedback_shows_output
-        and invocation(definition).runner is Runner.UNKNOWN
-    ):
-        note = "the worker is never shown what the pattern matches; feedback_shows_output allows it"
+    if definition.feedback_pattern is not None and invocation(definition).runner is Runner.UNKNOWN:
+        note = "the worker is never shown what the pattern matches, only declared test names"
     return _verdict(
         Kind.FAILS, definition, status, executed.detail, found, caution, note, reproduced
     )

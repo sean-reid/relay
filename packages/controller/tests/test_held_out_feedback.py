@@ -77,9 +77,12 @@ def rust(tmp_path: Path) -> Declared:
 
 
 def told(
-    pattern: str | None, log: str, declared: Declared | None, shows_output: bool = False
+    pattern: str | None,
+    log: str,
+    declared: Declared | None,
+    held: frozenset[str] = frozenset(),
 ) -> list[str]:
-    text = held_out.limited_feedback("held", pattern, log.encode(), declared, shows_output)
+    text = held_out.limited_feedback("held", pattern, log.encode(), declared, held)
     return text.split("\n")
 
 
@@ -417,12 +420,16 @@ def test_a_pattern_that_backtracks_without_end_shows_no_name(
     assert told(r"(a+)+$", log, go) == [HEADER]
 
 
-def test_without_names_the_pattern_matches_are_shown_only_on_opt_in() -> None:
+def test_without_names_the_worker_is_told_none_could_be_read_and_sees_no_output() -> None:
     log = "--- FAIL: Whatever 6162\nbad-1\n"
-    assert told(r"^--- FAIL: \w+ \w+", log, None) == [HEADER]
-    shown = told(r"^--- FAIL: \w+ \w+", log, None, shows_output=True)
-    assert shown == [HEADER, "--- FAIL: Whatever 6162"]
-    assert told(None, log, None, shows_output=True) == [HEADER]
+    assert told(r"^--- FAIL: \w+ \w+", log, None) == [HEADER, "no test name could be read"]
+    assert told(None, log, None) == [HEADER]
+
+
+def test_a_shown_line_holding_a_line_of_a_held_out_file_is_dropped(go: Declared) -> None:
+    log = "--- FAIL: TestTotalEmpty\n--- FAIL: TestShoutEmpty\n"
+    held = frozenset({"TestShoutEmpty"})
+    assert told(GO_PATTERN, log, go, held) == [HEADER, "failed: TestTotalEmpty"]
 
 
 def test_hostile_code_can_still_choose_which_declared_names_to_list(go: Declared) -> None:
@@ -619,3 +626,17 @@ def test_the_worst_case_search_ends_near_its_budget_with_one_fixed_line(
     assert lines[0] == HEADER
     assert lines[-1] == held_out.PARTLY_READ
     assert len(lines) <= feedback.FEEDBACK_ENTRY_LINES
+
+
+def test_the_bound_on_a_held_line_is_over_five_characters(tmp_path: Path) -> None:
+    stored = tmp_path / "held.txt"
+    stored.write_text("}\n  " + "x" * 5 + "  \n" + "y" * 6 + "\n\n")
+    assert held_out.held_lines({"a": stored}) == frozenset({"y" * 6})
+
+
+def test_only_the_failed_name_lines_are_dropped_not_the_canned_ones(go: Declared) -> None:
+    log = "--- FAIL: TestTotalEmpty\n--- FAIL: TestShoutEmpty\n--- FAIL: Other\n"
+    held = frozenset({"TestShoutEmpty", "no test name", "other match not tied"})
+    shown = told(r"--- FAIL: \w+", log, go, held)
+    assert shown == [HEADER, "failed: TestTotalEmpty", "and 1 other match not tied to a test name"]
+    assert told(r"^--- FAIL: \w+", log, None, held) == [HEADER, "no test name could be read"]

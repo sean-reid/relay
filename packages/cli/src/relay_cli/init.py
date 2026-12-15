@@ -65,7 +65,7 @@ from relay_domain.acceptance import CheckAdapter, certainly_covers
 from relay_domain.bundle import BRIEF_FILE, DECISIONS_FILE, RUN_FILE
 from relay_domain.environments import GO, NODE, OPS, RUST, TOFU
 from relay_domain.held_out import held_out_prefixes
-from relay_domain.identifiers import fold, glob_covers, glob_matches, may_write
+from relay_domain.identifiers import fold, glob_covers, glob_matches, globs_overlap, may_write
 from relay_domain.loading import load_yaml
 from relay_domain.manifest import PROJECT_PROFILE, Execution, TaskKind
 from relay_domain.money import format_usd
@@ -278,6 +278,7 @@ def _protection(
     refused."""
     paths = head_paths(repo)
     found: dict[str, tuple[str, ...]] = {}
+    creating: dict[str, tuple[str, ...]] = {}
     for check in spec.checks:
         if check.protected_paths is not None:
             found[check.id] = check.protected_paths
@@ -287,6 +288,7 @@ def _protection(
         left_out: list[str] = []
         notes: list[str] = []
         derived: tuple[str, ...] = ()
+        python = False
         if language == GO:
             found[check.id] = go_protected(paths)
         elif language == RUST:
@@ -301,6 +303,7 @@ def _protection(
             found[check.id] = tofu_protected()
         elif check.held_out is not None or looks_python(paths):
             found[check.id] = default_protected(paths, left_out)
+            python = True
         warnings += _opened_locks(spec, check.id, found, problems)
         if found.get(check.id):
             warnings += _left_unprotected(spec, check.id, found, derived)
@@ -313,7 +316,10 @@ def _protection(
             ]
             warnings += [f"check {check.id}: {note}" for note in notes]
             warnings += _blocked(spec, check.id, found[check.id])
+            if python:
+                creating[check.id] = found[check.id]
             problems += _unwritable(spec, check.id, found[check.id])
+    warnings += _could_add(spec, creating)
     return found
 
 
@@ -467,6 +473,13 @@ def _change(check_id: str) -> str:
     )
 
 
+def _change_all(check_ids: str) -> str:
+    return (
+        f"give checks {check_ids} protected_paths in the spec, without the paths the task must "
+        "write, to let it write them; that list replaces every default"
+    )
+
+
 def _blocked(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> list[str]:
     """A warning for each writable path of a task that a default protected path covers, unless
     `_unwritable` refuses the task."""
@@ -479,6 +492,40 @@ def _blocked(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> li
         for pin in protected
         if _covered(pin, pattern)
     ]
+
+
+def _could_add(spec: HandoffSpec, defaults: dict[str, tuple[str, ...]]) -> list[str]:
+    """A warning for each task whose writable paths could create a path that a default protected
+    path of a check some task runs covers, and that no default covers whole: the scope check
+    refuses such an attempt after it was paid for. `defaults` maps a check to its Python default
+    paths."""
+    used = {check_id for task in spec.tasks for check_id in task.check_ids}
+    found: list[str] = []
+    for task in spec.tasks:
+        reaching: dict[str, list[str]] = {}
+        pins: list[str] = []
+        owners: list[str] = []
+        for check_id, protected in defaults.items():
+            if check_id not in used:
+                continue
+            for pattern in task.writable:
+                if any(_covered(pin, pattern) for pin in protected):
+                    continue
+                hit = [pin for pin in protected if globs_overlap(pin, pattern)]
+                if hit:
+                    reaching.setdefault(pattern, [])
+                    pins += [pin for pin in hit if pin not in pins]
+                    if check_id not in owners:
+                        owners.append(check_id)
+        if reaching:
+            names = ", ".join(owners)
+            found.append(
+                f"task {task.id} may write {', '.join(reaching)}, which can create a path the "
+                f"default protected paths {', '.join(pins)} of {'check' if len(owners) == 1 else 'checks'} "
+                f"{names} cover, and an attempt that does is refused; "
+                f"{_change(owners[0]) if len(owners) == 1 else _change_all(names)}"
+            )
+    return found
 
 
 def _every_path_covered(writable: tuple[str, ...], protected: tuple[str, ...]) -> bool:
