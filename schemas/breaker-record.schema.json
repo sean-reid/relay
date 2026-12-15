@@ -42,6 +42,20 @@
           "description": "The status the command ended with, or null if it did not end.",
           "title": "Exit Status"
         },
+        "expected_line": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "One line of output the command prints when the finding holds, copied from a run you saw. Required for the break to count as reproduced when the status is 1, since any failing command exits 1.",
+          "title": "Expected Line"
+        },
         "finding": {
           "$ref": "#/$defs/Finding",
           "description": "broke: the command fails on the accepted tree for a reason the checks missed. special_cased: the code branches on inputs the checks use. weakened_assertion: a test asserts less than it should. stub_passes: a trivial stub passes a check. nothing_found: the probe turned up nothing."

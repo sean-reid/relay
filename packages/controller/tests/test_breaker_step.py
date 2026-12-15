@@ -47,16 +47,27 @@ from repo_fixture import Repo
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 
 BREAKER = {"budget_usd": "0.40"}
-FAILS = "grep -c nothing-of-the-kind src/api.txt"
 SILENT = "grep -q nothing-of-the-kind src/api.txt"
+EXPECTED = "sink state missing"
+FAILS = f"{SILENT} || {{ echo '{EXPECTED}'; exit 1; }}"
 PASSES = "grep -q reach src/api.txt"
 runner = CliRunner()
 
 
 def probe(
-    finding: Finding, command: str = FAILS, detail: str = "", status: int = 1
+    finding: Finding,
+    command: str = FAILS,
+    detail: str = "",
+    status: int = 1,
+    expected: str | None = EXPECTED,
 ) -> ReportedProbe:
-    return ReportedProbe(command=command, exit_status=status, finding=finding, detail=detail)
+    return ReportedProbe(
+        command=command,
+        exit_status=status,
+        expected_line=expected,
+        finding=finding,
+        detail=detail,
+    )
 
 
 def report(*probes: ReportedProbe, **more: Any) -> Script:
@@ -167,7 +178,7 @@ def test_a_break_that_does_not_fail_again_is_recorded_as_not_reproduced(
 
 def test_a_command_the_model_wrote_runs_only_where_a_sandbox_runs_it(tmp_path: Path) -> None:
     marker = tmp_path / "ran"
-    script = report(probe(Finding.BROKE, f"touch {marker} && echo no >&2 && false"))
+    script = report(probe(Finding.BROKE, f"touch {marker} && echo {EXPECTED} >&2 && false"))
     unsealed = deliver(tmp_path / "a", script, breaker=BREAKER)
     assert not marker.exists()
     assert [p.reproduced for p in probes_of(unsealed)] == [None]
@@ -355,19 +366,25 @@ def test_a_break_is_reproduced_only_by_the_status_it_claimed_and_never_by_a_comm
 
 
 @pytest.mark.parametrize(
-    ("command", "claimed", "expected"),
+    ("command", "claimed", "line", "expected"),
     [
-        ("false", 1, None),
-        (SILENT, 1, None),
-        ("true", 1, False),
-        ("exit 2", 2, True),
-        (FAILS, 1, True),
+        ("false", 1, None, None),
+        (SILENT, 1, None, None),
+        (SILENT, 1, EXPECTED, False),
+        ("false", 1, EXPECTED, False),
+        ("grep -c nothing-of-the-kind src/api.txt", 1, EXPECTED, False),
+        ("true", 1, EXPECTED, False),
+        (FAILS, 1, EXPECTED, True),
+        (FAILS, 1, "another line", False),
+        ("exit 2", 2, None, True),
     ],
 )
-def test_a_claimed_exit_1_is_reproduced_only_when_the_rerun_printed_something(
-    tmp_path: Path, command: str, claimed: int, expected: bool | None
+def test_a_claimed_exit_1_is_reproduced_only_when_the_rerun_prints_the_line_the_model_gave(
+    tmp_path: Path, command: str, claimed: int, line: str | None, expected: bool | None
 ) -> None:
-    item = ReportedProbe(command=command, exit_status=claimed, finding=Finding.BROKE)
+    item = ReportedProbe(
+        command=command, exit_status=claimed, expected_line=line, finding=Finding.BROKE
+    )
     done = deliver(
         tmp_path,
         GOOD.model_copy(update={"breaker": BreakerReport(probes=(item,))}),

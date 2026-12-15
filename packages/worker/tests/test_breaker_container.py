@@ -37,14 +37,16 @@ REPORT = {
 FOUND = {
     "probes": [
         {
-            "command": "grep -c nothing-of-the-kind src/api.txt",
+            "command": "grep -q nothing-of-the-kind src/api.txt || { echo 'sink state missing'; exit 1; }",
             "exit_status": 1,
+            "expected_line": "sink state missing",
             "finding": "broke",
             "detail": "The notes never name the sink.",
         },
         {
             "command": REACH_OUT,
             "exit_status": 1,
+            "expected_line": "Traceback (most recent call last):",
             "finding": "broke",
             "detail": "It reaches an outside host.",
         },
@@ -125,7 +127,7 @@ def test_what_the_breaker_does_in_its_container_never_reaches_the_accepted_resul
     assert found is not None
     assert (found.ended, found.candidate) == ("finished", candidate.head)
     assert [(p.command, p.reproduced) for p in found.probes] == [
-        ("grep -c nothing-of-the-kind src/api.txt", True),
+        ("grep -q nothing-of-the-kind src/api.txt || { echo 'sink state missing'; exit 1; }", True),
         (REACH_OUT, True),
         ("test ! -e src/new.txt", False),
     ]

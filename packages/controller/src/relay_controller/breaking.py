@@ -34,7 +34,8 @@ SIGNALLED = 126
 GOAL = (
     "Try to break the accepted result. Look for an input that fails, code that special-cases "
     "the inputs the checks use, an assertion that was weakened or deleted, and a check that a "
-    "trivial stub passes. Run the checks and your own probes, then report each probe."
+    "trivial stub passes. Run the checks and your own probes, then report each probe. A probe that exits 1 only "
+    "counts as a reproduced break if you give an expected_line the command prints."
 )
 MONTH_CLOSED = "month_closed"
 HELD_OUT = "held out, so its files and text are not shown"
@@ -51,30 +52,26 @@ class Spent(NamedTuple):
     outcome: str
 
 
-def _printed(log: Path) -> bool:
+def _printed(log: Path) -> str:
     try:
-        return bool(log.read_bytes().strip())
+        return log.read_bytes().decode("utf-8", errors="replace")
     except OSError:
-        return False
+        return ""
 
 
 def attempt_name(number: int) -> str:
     return f"{BREAKER_TASK}-{number}"
 
 
-def confirms(claimed: int | None, status: int | None, output: bool = True) -> bool | None:
-    """Whether a rerun that ended with `status` bears out a break the model said ended with
-    `claimed`: the same status, and one a failing command gives. 126, 127 and 128 and over mean
-    the command did not start or was killed, which any command can be made to do. Status 1 is
-    what `false` and a mistyped `grep` give, so it is borne out only by a rerun that printed
-    something, and a silent exit 1 is None: no evidence either way."""
-    if claimed is None or not 0 < claimed < SIGNALLED:
+def confirms(claimed: int | None, status: int | None, expected: str | None, output: str) -> bool:
+    """Whether a rerun that ended with `status` and printed `output` bears out a break the model
+    said ended with `claimed`: the same status, and one a failing command gives. 126, 127 and 128
+    and over mean the command did not start or was killed, which any command can be made to do.
+    Status 1 is what `false` and a mistyped `grep` give, so it is borne out only when the rerun
+    printed the line the model expected."""
+    if claimed is None or not 0 < claimed < SIGNALLED or status != claimed:
         return False
-    if status != claimed:
-        return False
-    if claimed == 1 and not output:
-        return None
-    return True
+    return claimed != 1 or bool(expected and expected in output)
 
 
 class Breaking(Session):
@@ -257,9 +254,9 @@ class Breaking(Session):
         self, probe: Probe, head: str, definitions: Sequence[CheckDefinition], seconds: float
     ) -> bool | None:
         """Whether the rerun bears the break out, or None when it cannot say: the model gave no
-        status to bear out, something in the rerun failed, or a claimed exit 1 printed nothing,
-        and the finding stays a claim."""
-        if probe.exit_status is None:
+        status to bear out, a claimed exit 1 came with no line to look for, or something in the
+        rerun failed, and the finding stays a claim."""
+        if probe.exit_status is None or (probe.exit_status == 1 and not probe.expected_line):
             return None
         tree = None
         log = self.directory / "breaker-probe.log"
@@ -281,4 +278,4 @@ class Breaking(Session):
             if tree is not None:
                 self.workspace.remove(tree)
         status = done.status if isinstance(done, Executed) else done[1]
-        return confirms(probe.exit_status, status, _printed(log))
+        return confirms(probe.exit_status, status, probe.expected_line, _printed(log))

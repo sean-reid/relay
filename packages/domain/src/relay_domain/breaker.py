@@ -16,6 +16,7 @@ from relay_domain.money import Usd, format_usd
 MAX_PROBES = 20
 MAX_COMMAND = 500
 MAX_DETAIL = 600
+MAX_EXPECTED = 200
 SHOWN_COMMAND = 200
 SHOWN_DETAIL = 300
 NOT_SHOWN = "not shown"
@@ -39,6 +40,15 @@ class ReportedProbe(Contract):
     )
     exit_status: int | None = Field(
         default=None, description="The status the command ended with, or null if it did not end."
+    )
+    expected_line: str | None = Field(
+        default=None,
+        max_length=MAX_EXPECTED,
+        description=(
+            "One line of output the command prints when the finding holds, copied from a run "
+            "you saw. Required for the break to count as reproduced when the status is 1, "
+            "since any failing command exits 1."
+        ),
     )
     finding: Finding = Field(
         description=(
