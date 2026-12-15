@@ -81,7 +81,7 @@ def judged(
 
 
 def report(log: str) -> dict[str, Any]:
-    line = [x for x in log.splitlines() if x.startswith(evidence_lean.PREFIX)][-1]
+    line = [x for x in log.splitlines() if x.startswith(evidence_lean.PREFIX + "{")][-1]
     found: dict[str, Any] = json.loads(line.removeprefix(evidence_lean.PREFIX))
     return found
 
@@ -162,7 +162,7 @@ def test_code_that_exits_0_before_the_tests_do_fails_the_check(
     outcome, status, _, log = judged(box, tmp_path, files, "tests/Defs.lean")
     assert outcome is CheckOutcome.FAILED, why
     assert status == 1
-    last = [x for x in log.splitlines() if x.startswith(evidence_lean.PREFIX)][-1]
+    last = [x for x in log.splitlines() if x.startswith(evidence_lean.PREFIX + "{")][-1]
     assert json.loads(last.removeprefix(evidence_lean.PREFIX))["finished"] is False
     assert evidence_lean.incomplete(log, ["tests/Defs.lean"]) is not None
 

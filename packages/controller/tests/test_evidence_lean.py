@@ -176,3 +176,16 @@ def test_arguments_the_reader_cannot_parse_fail_the_check(
 
 def test_the_files_are_keyed_as_the_runner_keys_them() -> None:
     assert evidence_lean.named(("./tests/../a.lean", "a.lean", "./b.lean")) == ["a.lean", "b.lean"]
+
+
+def test_timing_lines_around_the_report_leave_the_last_report_line_in_charge() -> None:
+    timing = (
+        "relay-lean-test: timing compile Lib/Defs.lean 0.62s\n"
+        "relay-lean-test: timing compile Honest.lean 1.20s\n"
+        "relay-lean-test: timing total 1.90s\n"
+    )
+    assert evidence_lean.incomplete(timing + HONEST + timing, FILES) is None
+    assert evidence_lean.incomplete(timing + EXITS + timing, FILES) is not None
+    assert evidence_lean.incomplete(timing, FILES) == (
+        "relay-lean-test passed without printing its report"
+    )
