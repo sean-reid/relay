@@ -35,8 +35,8 @@ WHY = {
 
 
 def gross_ceiling(manifest: RunManifest, carried: Collection[str] = ()) -> Decimal:
-    """The most the run can cost: its total plus the escalation pool, less the budgets of the
-    tasks it carries, which never run."""
+    """The most the run can cost: its total plus the escalation pool and the breaker's budget,
+    less the budgets of the tasks it carries, which never run."""
     return open_ceiling_usd(manifest, set(carried))
 
 

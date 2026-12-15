@@ -67,7 +67,7 @@ from relay_domain.environments import GO, NODE, OPS, RUST, TOFU
 from relay_domain.held_out import held_out_prefixes
 from relay_domain.identifiers import fold, glob_covers, glob_matches, may_write
 from relay_domain.loading import load_yaml
-from relay_domain.manifest import PROJECT_PROFILE, Execution, TaskKind
+from relay_domain.manifest import PROJECT_PROFILE, Budget, Execution, TaskKind
 from relay_domain.money import format_usd
 from relay_domain.worksource import paper_file
 from relay_store.gitio import GitError, git, text
@@ -761,13 +761,17 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
 
 
 def _ceiling_line(run: bytes) -> str | None:
-    budget = load_yaml(run.decode())["budget"]
-    if "escalation_model_usd" not in budget:
+    budget = Budget.model_validate(load_yaml(run.decode())["budget"])
+    parts = [
+        (budget.escalation_model_usd, "escalation pool"),
+        (budget.breaker_model_usd, "breaker"),
+    ]
+    extra = [f"plus ${format_usd(amount)} {name}" for amount, name in parts if amount is not None]
+    if not extra:
         return None
-    gross = Decimal(budget["total_usd"]) + Decimal(budget["escalation_model_usd"])
     return (
-        f"ceiling ${format_usd(gross)}: ${budget['total_usd']} total "
-        f"plus ${budget['escalation_model_usd']} escalation pool"
+        f"ceiling ${format_usd(budget.gross_ceiling_usd)}: ${format_usd(budget.total_usd)} total "
+        + " ".join(extra)
     )
 
 
