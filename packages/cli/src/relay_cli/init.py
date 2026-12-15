@@ -65,7 +65,7 @@ from relay_domain.acceptance import CheckAdapter, certainly_covers
 from relay_domain.bundle import BRIEF_FILE, DECISIONS_FILE, RUN_FILE
 from relay_domain.environments import GO, NODE, OPS, RUST, TOFU
 from relay_domain.held_out import held_out_prefixes
-from relay_domain.identifiers import fold, glob_covers, glob_matches, may_write
+from relay_domain.identifiers import fold, glob_covers, glob_matches, globs_overlap, may_write
 from relay_domain.loading import load_yaml
 from relay_domain.manifest import PROJECT_PROFILE, Execution, TaskKind
 from relay_domain.money import format_usd
@@ -287,6 +287,7 @@ def _protection(
         left_out: list[str] = []
         notes: list[str] = []
         derived: tuple[str, ...] = ()
+        python = False
         if language == GO:
             found[check.id] = go_protected(paths)
         elif language == RUST:
@@ -301,6 +302,7 @@ def _protection(
             found[check.id] = tofu_protected()
         elif check.held_out is not None or looks_python(paths):
             found[check.id] = default_protected(paths, left_out)
+            python = True
         warnings += _opened_locks(spec, check.id, found, problems)
         if found.get(check.id):
             warnings += _left_unprotected(spec, check.id, found, derived)
@@ -313,6 +315,8 @@ def _protection(
             ]
             warnings += [f"check {check.id}: {note}" for note in notes]
             warnings += _blocked(spec, check.id, found[check.id])
+            if python:
+                warnings += _could_add(spec, check.id, found[check.id])
             problems += _unwritable(spec, check.id, found[check.id])
     return found
 
@@ -479,6 +483,27 @@ def _blocked(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> li
         for pin in protected
         if _covered(pin, pattern)
     ]
+
+
+def _could_add(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> list[str]:
+    """A warning for each writable path of a task that could create a path a default protected
+    path covers, and that no default covers whole: the scope check refuses such an attempt after
+    it was paid for."""
+    found: list[str] = []
+    for task in spec.tasks:
+        if check_id not in task.check_ids:
+            continue
+        for pattern in task.writable:
+            if any(_covered(pin, pattern) for pin in protected):
+                continue
+            pins = [pin for pin in protected if globs_overlap(pin, pattern)]
+            if pins:
+                found.append(
+                    f"task {task.id} may write {pattern}, which can create a path the default "
+                    f"protected paths {', '.join(pins)} of check {check_id} cover, and an attempt "
+                    f"that does is refused; {_change(check_id)}"
+                )
+    return found
 
 
 def _every_path_covered(writable: tuple[str, ...], protected: tuple[str, ...]) -> bool:

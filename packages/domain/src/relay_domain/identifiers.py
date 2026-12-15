@@ -114,6 +114,73 @@ def glob_covers(pattern: str, path: str) -> bool:
     )
 
 
+def _segments_overlap(left: str, right: str) -> bool:
+    """Whether one path segment can match both `left` and `right`, where `*` and `?` are wildcards."""
+    seen: dict[tuple[int, int], bool] = {}
+
+    def meet(i: int, j: int) -> bool:
+        if (i, j) not in seen:
+            if i == len(left) and j == len(right):
+                found = True
+            elif i < len(left) and left[i] == "*":
+                found = meet(i + 1, j) or (j < len(right) and meet(i, j + 1))
+            elif j < len(right) and right[j] == "*":
+                found = meet(i, j + 1) or (i < len(left) and meet(i + 1, j))
+            else:
+                found = (
+                    i < len(left)
+                    and j < len(right)
+                    and (left[i] == right[j] or "?" in (left[i], right[j]))
+                    and meet(i + 1, j + 1)
+                )
+            seen[(i, j)] = found
+        return seen[(i, j)]
+
+    return meet(0, 0)
+
+
+def _globs_meet(left: list[str], right: list[str]) -> bool:
+    seen: dict[tuple[int, int], bool] = {}
+
+    def spans(side: list[str], at: int, other: list[str], beside: int, flip: bool) -> bool:
+        if at == len(side) - 1:
+            return beside < len(other)
+        if flip:
+            return meet(beside, at + 1) or (beside < len(other) and meet(beside + 1, at))
+        return meet(at + 1, beside) or (beside < len(other) and meet(at, beside + 1))
+
+    def meet(i: int, j: int) -> bool:
+        if (i, j) not in seen:
+            if i == len(left) and j == len(right):
+                found = True
+            elif i < len(left) and left[i] == "**":
+                found = spans(left, i, right, j, False)
+            elif j < len(right) and right[j] == "**":
+                found = spans(right, j, left, i, True)
+            else:
+                found = (
+                    i < len(left)
+                    and j < len(right)
+                    and _segments_overlap(left[i], right[j])
+                    and meet(i + 1, j + 1)
+                )
+            seen[(i, j)] = found
+        return seen[(i, j)]
+
+    return meet(0, 0)
+
+
+def _reaching(glob: str) -> list[list[str]]:
+    segments = fold(glob).split("/")
+    return [segments] if "." in segments[-1][1:] else [segments, [*segments, "**"]]
+
+
+def globs_overlap(pin: str, pattern: str) -> bool:
+    """Whether some path can match both globs, each reaching what is under a directory it names.
+    A last segment with a dot inside it is taken for a file, which has nothing under it."""
+    return any(_globs_meet(a, b) for a in _reaching(pin) for b in _reaching(pattern))
+
+
 RESERVED_PATHS = (
     ".github",
     ".github/**",

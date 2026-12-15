@@ -422,7 +422,33 @@ def test_a_default_that_blocks_a_task_s_own_writable_path_is_named(
         "the task must write, to let it write them; that list replaces every default" in w
         for w in result.warnings
     ), result.warnings
-    assert not any("src/**" in w for w in result.warnings)
+    assert not any("src/**" in w and "blocks" in w for w in result.warnings)
+
+
+def test_a_task_that_can_create_a_nested_conftest_is_warned_before_it_is_paid_for(
+    origin: Repo, tmp_path: Path
+) -> None:
+    python_repo(origin, "pyproject.toml", "tests/test_a.py")
+    tasks = [task(writable_paths=["src/**", "docs/*.md"])]
+    _, result = run_init(tmp_path, origin, tasks=tasks)
+    assert result.problems == []
+    said = [w for w in result.warnings if w.startswith("task api may write ")]
+    assert len(said) == 1
+    assert said[0].startswith(
+        "task api may write src/**, which can create a path the default protected paths "
+        "**/conftest.py, **/pytest.ini, **/.pytest.ini, **/pytest.toml, **/.pytest.toml of check "
+        "has-reach cover, and an attempt that does is refused; give check has-reach "
+        "protected_paths in the spec, without the paths the task must write, to let it write them"
+    )
+
+
+def test_a_task_with_no_way_to_create_a_protected_path_is_not_warned(
+    origin: Repo, tmp_path: Path
+) -> None:
+    python_repo(origin, "pyproject.toml", "tests/test_a.py")
+    tasks = [task(writable_paths=["src/app.py", "docs/*.md"])]
+    _, result = run_init(tmp_path, origin, tasks=tasks)
+    assert not any(w.startswith("task api may write ") for w in result.warnings)
 
 
 def test_an_invalid_feedback_pattern_is_refused_by_check(origin: Repo, tmp_path: Path) -> None:
@@ -482,9 +508,11 @@ def test_a_command_check_in_a_python_project_protects_the_test_and_config_files(
     assert result.problems == []
     protected = ["tests/**", *PYTEST_DEFAULTS]
     assert acceptance_of(out)["has-reach"]["protected_paths"] == protected
-    assert result.warnings == [
+    assert result.warnings[0] == (
         f"check has-reach gave no protected_paths, so init used {', '.join(protected)}"
-    ]
+    )
+    assert [w for w in result.warnings if w.startswith("task api may write api/**")]
+    assert len(result.warnings) == 2
     assert prepare(out, origin.root).ready
 
 
@@ -559,7 +587,8 @@ def test_a_new_subpackage_may_have_its_own_config_but_an_existing_one_is_protect
     assert "libs/old/pyproject.toml" in protected
     assert "libs/old/tox.ini" in protected
     assert "libs/old/setup.cfg" not in protected
-    assert not any("libs/new" in warning for warning in result.warnings)
+    assert not any("libs/new/pyproject.toml" in warning for warning in result.warnings)
+    assert not any("libs/new/tox.ini" in warning for warning in result.warnings)
 
 
 def test_a_python_file_alone_starts_the_defaults(origin: Repo, tmp_path: Path) -> None:
@@ -615,6 +644,7 @@ def test_the_help_text_names_when_the_defaults_apply_and_which_paths_they_are() 
         "tests/** when the commit has a tests directory",
         "conftest.py, pytest.ini, .pytest.ini, pytest.toml and .pytest.toml at any depth",
         "pyproject.toml, tox.ini and setup.cfg at the root and in each directory that has one",
+        "a writable path that could create one",
         "refuses a task whose every writable path is covered",
     ):
         assert wanted in text
@@ -702,9 +732,10 @@ def test_a_go_repo_with_one_script_and_a_task_without_a_language_gets_the_python
     out, result = run_init(tmp_path, origin)
     assert result.problems == []
     assert acceptance_of(out)["has-reach"]["protected_paths"] == PYTEST_DEFAULTS
-    assert result.warnings == [
+    assert result.warnings[0] == (
         f"check has-reach gave no protected_paths, so init used {', '.join(PYTEST_DEFAULTS)}"
-    ]
+    )
+    assert len(result.warnings) == 2
 
 
 def test_an_expected_failure_that_does_not_compile_is_refused(origin: Repo, tmp_path: Path) -> None:

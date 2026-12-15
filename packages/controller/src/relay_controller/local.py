@@ -39,6 +39,7 @@ from relay_controller.stopping import EXPIRING, Stopping
 from relay_controller.taking_over import TakingOver
 from relay_controller.verify import (
     Verdict,
+    protected_reach,
     verify,
 )
 from relay_controller.worker import Assignment, AttemptHeldError, Worker
@@ -415,6 +416,9 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             answers=self._answers(task.id),
             hints=tuple(h.text for h in told),
             environment_note=note_of(task.environment, self.installed.get(task.environment)),
+            protected=protected_reach(
+                task, [self._check(check_id) for check_id in task.acceptance_checks]
+            ),
             dependencies=self.installed,
         )
         try:

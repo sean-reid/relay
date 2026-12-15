@@ -8,6 +8,7 @@ from relay_domain.identifiers import (
     Repository,
     glob_covers,
     glob_matches,
+    globs_overlap,
     may_write,
 )
 
@@ -129,3 +130,28 @@ def test_a_decomposed_spelling_is_the_same_path() -> None:
     assert glob_covers(f"{composed}/**", f"{decomposed}/menu.txt")
     assert glob_covers(f"{decomposed}/**", f"{composed}/menu.txt")
     assert may_write((f"{composed}/**",), f"{decomposed}/menu.txt")
+
+
+@pytest.mark.parametrize(
+    ("pin", "pattern", "meet"),
+    [
+        ("**/conftest.py", "src/**", True),
+        ("**/conftest.py", "src/*.py", True),
+        ("**/conftest.py", "src/*/x/**", True),
+        ("**/conftest.py", "src", True),
+        ("**/conftest.py", "src/conftest.py", True),
+        ("**/conftest.py", "src/a.txt", False),
+        ("**/conftest.py", "src/conftest.py.bak", False),
+        ("**/conftest.py", "**/*.md", False),
+        ("pyproject.toml", "src/**", False),
+        ("pyproject.toml", "**", True),
+        ("tests/**", "src/**", False),
+        ("tests/**", "tests", True),
+        ("src/a", "src/*/b", True),
+        ("a/**/b", "a/b", True),
+        ("SRC/Conftest.py", "src/**", True),
+    ],
+)
+def test_two_globs_overlap_when_one_path_can_match_both(pin: str, pattern: str, meet: bool) -> None:
+    assert globs_overlap(pin, pattern) is meet
+    assert globs_overlap(pattern, pin) is meet

@@ -1,14 +1,11 @@
 """The note on a passed check reaches the stored log and never the prompt of the next attempt."""
 
-import importlib.util
-import sys
-import types
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import pytest
+from agent_prompt_support import agent_prompt as agent_prompt
 
 from relay_controller import feedback
 from relay_controller.check_result import Executed
@@ -18,32 +15,9 @@ from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.states import AttemptState, FailureCategory
 from relay_domain.tasks import AttemptRecord, CheckRecord
 
-AGENT_MAIN = Path(__file__).parents[1] / "src" / "relay_worker" / "agent_main.py"
 LOGS = Path(__file__).parents[2] / "controller" / "tests" / "evidence_logs"
 RUN = "0194f5a0-0000-7000-8000-000000000001"
 AT = datetime(2026, 11, 27, 9, 0, tzinfo=UTC)
-
-
-@pytest.fixture
-def agent_prompt(monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[str, Any]], str]:
-    stub = types.ModuleType("claude_agent_sdk")
-    for name in (
-        "AssistantMessage",
-        "ClaudeAgentOptions",
-        "ResultMessage",
-        "StreamEvent",
-        "SystemMessage",
-        "TextBlock",
-        "query",
-    ):
-        setattr(stub, name, object)
-    monkeypatch.setitem(sys.modules, "claude_agent_sdk", stub)
-    spec = importlib.util.spec_from_file_location("agent_main_for_evidence", AGENT_MAIN)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.prompt  # type: ignore[no-any-return]
 
 
 class Replaying:

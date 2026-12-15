@@ -15,7 +15,7 @@ from relay_controller.lean_reuse import Reuse
 from relay_controller.sandbox_tree import discarded
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
-from relay_domain.identifiers import glob_covers, is_reserved, may_write
+from relay_domain.identifiers import glob_covers, globs_overlap, is_reserved, may_write
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
 from relay_store.gitio import GitError
@@ -81,6 +81,21 @@ def protected_problems(paths: Sequence[str], definitions: Sequence[CheckDefiniti
         for definition in definitions
         if any(glob_covers(pattern, path) for pattern in definition.protected_paths)
     ]
+
+
+def protected_reach(task: Task, definitions: Sequence[CheckDefinition]) -> tuple[str, ...]:
+    """The protected paths of the task's checks that a path the task may write can match, which
+    the worker is told so that an attempt touching one is not wasted."""
+    return tuple(
+        sorted(
+            {
+                pattern
+                for item in definitions
+                for pattern in item.protected_paths
+                if any(globs_overlap(pattern, path) for path in task.writable_paths)
+            }
+        )
+    )
 
 
 def held_out_problems(paths: Sequence[str], held_out: HeldOutFiles) -> list[str]:

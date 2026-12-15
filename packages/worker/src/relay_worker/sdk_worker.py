@@ -406,6 +406,7 @@ class SdkWorker:
                 answers=assignment.answers,
                 hints=assignment.hints,
                 environment_note=assignment.environment_note,
+                protected_paths=assignment.protected,
                 planning=planning,
                 may_split=assignment.can_split,
                 acceptance_checks=task.acceptance_checks,
