@@ -88,6 +88,8 @@ export interface AttemptRecord {
   rung?: number;
   checks: CheckRecord[];
   evidence?: AttemptEvidence | null;
+  /** Set when the attempt's commit was kept, so `agentctl attempt open` can check it out. */
+  bundle?: { name: string; size: number; sha256: string };
 }
 
 /** The attempt of an earlier run a task was accepted from without running. */

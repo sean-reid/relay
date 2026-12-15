@@ -61,6 +61,7 @@ function taskRow(
       {
         carry,
         estimate,
+        runId: detail.run.run_id,
         hints: taskHints(
           each,
           detail.hints.filter((item) => item.task_id === each.id),

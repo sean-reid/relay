@@ -15,6 +15,7 @@ import { attemptEscalation, tierText } from "../runs/escalation.ts";
 import { taskEstimateText } from "../runs/estimate.ts";
 import type { Tone } from "../runs/group.ts";
 import { runPath } from "../router.ts";
+import { copyOpenButton } from "./attempt-copy.ts";
 import { pill } from "./chrome.ts";
 
 const TASK_TONES: Record<string, Tone> = {
@@ -72,7 +73,7 @@ export function attemptWho(attempt: AttemptRecord): string[] {
   );
 }
 
-function attemptLines(attempt: AttemptRecord, blocker: string): Child[] {
+function attemptLines(attempt: AttemptRecord, blocker: string, copy: Child = null): Child[] {
   const lines: Child[] = [];
   const evidence = attempt.evidence;
   const who = attemptWho(attempt);
@@ -104,6 +105,7 @@ function attemptLines(attempt: AttemptRecord, blocker: string): Child[] {
     const why = [attempt.failure_category, detail].filter((part) => part !== null && part !== "");
     lines.push(h("li", { class: "m" }, why.join(": ")));
   }
+  lines.push(copy);
   return lines;
 }
 
@@ -115,6 +117,8 @@ export interface TaskContext {
   subs?: HTMLElement[];
   /** The task whose plan this task is a sub-task of, when that task was joined by this one. */
   joins?: string | null;
+  /** The run the task belongs to, which a copied command names. */
+  runId?: string;
   /** The task's hints and the box that gives it another. */
   hints?: Child;
 }
@@ -200,7 +204,13 @@ export function taskCard(
       h(
         "ul",
         { class: "kv" },
-        ...task.attempts.flatMap((attempt) => attemptLines(attempt, task.record?.blocker ?? "")),
+        ...task.attempts.flatMap((attempt) =>
+          attemptLines(
+            attempt,
+            task.record?.blocker ?? "",
+            context.runId === undefined ? null : copyOpenButton(context.runId, task.id, attempt),
+          ),
+        ),
       ),
     latest !== undefined &&
       latest.checks.length > 0 &&

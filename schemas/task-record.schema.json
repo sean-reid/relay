@@ -384,6 +384,20 @@
       ],
       "default": null
     },
+    "reopened": {
+      "anyOf": [
+        {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reopened"
+    },
     "run_id": {
       "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{7,}$",
       "title": "Run Id",
