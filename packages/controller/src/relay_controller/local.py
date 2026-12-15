@@ -416,9 +416,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             answers=self._answers(task.id),
             hints=tuple(h.text for h in told),
             environment_note=note_of(task.environment, self.installed.get(task.environment)),
-            protected=protected_reach(
-                task, [self._check(check_id) for check_id in task.acceptance_checks]
-            ),
+            protected=protected_reach(task, self._run_definitions(), self.held_out),
             dependencies=self.installed,
         )
         try:

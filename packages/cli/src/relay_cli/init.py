@@ -278,6 +278,7 @@ def _protection(
     refused."""
     paths = head_paths(repo)
     found: dict[str, tuple[str, ...]] = {}
+    creating: dict[str, tuple[str, ...]] = {}
     for check in spec.checks:
         if check.protected_paths is not None:
             found[check.id] = check.protected_paths
@@ -316,8 +317,9 @@ def _protection(
             warnings += [f"check {check.id}: {note}" for note in notes]
             warnings += _blocked(spec, check.id, found[check.id])
             if python:
-                warnings += _could_add(spec, check.id, found[check.id])
+                creating[check.id] = found[check.id]
             problems += _unwritable(spec, check.id, found[check.id])
+    warnings += _could_add(spec, creating)
     return found
 
 
@@ -485,23 +487,25 @@ def _blocked(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> li
     ]
 
 
-def _could_add(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> list[str]:
-    """A warning for each writable path of a task that could create a path a default protected
-    path covers, and that no default covers whole: the scope check refuses such an attempt after
-    it was paid for."""
+def _could_add(spec: HandoffSpec, defaults: dict[str, tuple[str, ...]]) -> list[str]:
+    """A warning for each task whose writable paths could create a path that a default protected
+    path of any check in the run covers, and that no default covers whole: the scope check refuses
+    such an attempt after it was paid for. `defaults` maps a check to its Python default paths."""
     found: list[str] = []
     for task in spec.tasks:
-        if check_id not in task.check_ids:
-            continue
-        for pattern in task.writable:
-            if any(_covered(pin, pattern) for pin in protected):
-                continue
-            pins = [pin for pin in protected if globs_overlap(pin, pattern)]
-            if pins:
+        for check_id, protected in defaults.items():
+            reaching = {
+                pattern: [pin for pin in protected if globs_overlap(pin, pattern)]
+                for pattern in task.writable
+                if not any(_covered(pin, pattern) for pin in protected)
+            }
+            reaching = {pattern: pins for pattern, pins in reaching.items() if pins}
+            if reaching:
+                pins = list(dict.fromkeys(pin for each in reaching.values() for pin in each))
                 found.append(
-                    f"task {task.id} may write {pattern}, which can create a path the default "
-                    f"protected paths {', '.join(pins)} of check {check_id} cover, and an attempt "
-                    f"that does is refused; {_change(check_id)}"
+                    f"task {task.id} may write {', '.join(reaching)}, which can create a path the "
+                    f"default protected paths {', '.join(pins)} of check {check_id} cover, and an "
+                    f"attempt that does is refused; {_change(check_id)}"
                 )
     return found
 

@@ -426,7 +426,11 @@ def limited_feedback(
             lines += named_lines(pattern, output, declared)
         else:
             lines.append(NO_NAME)
-    kept = [line for line in lines[1:] if not any(text in line for text in held)]
+    kept = [
+        line
+        for line in lines[1:]
+        if not line.startswith(FAILED_PREFIX) or not any(text in line for text in held)
+    ]
     return "\n".join(lines[:1] + kept)
 
 

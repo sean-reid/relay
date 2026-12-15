@@ -422,7 +422,10 @@ def test_a_default_that_blocks_a_task_s_own_writable_path_is_named(
         "the task must write, to let it write them; that list replaces every default" in w
         for w in result.warnings
     ), result.warnings
-    assert not any("src/**" in w and "blocks" in w for w in result.warnings)
+    said = [w for w in result.warnings if w.startswith("task api may write src/**")]
+    assert len(said) == 1
+    assert "can create a path the default protected paths **/conftest.py" in said[0]
+    assert "blocks" not in said[0]
 
 
 def test_a_task_that_can_create_a_nested_conftest_is_warned_before_it_is_paid_for(
@@ -440,6 +443,28 @@ def test_a_task_that_can_create_a_nested_conftest_is_warned_before_it_is_paid_fo
         "has-reach cover, and an attempt that does is refused; give check has-reach "
         "protected_paths in the spec, without the paths the task must write, to let it write them"
     )
+
+
+def test_a_task_is_warned_about_the_defaults_of_a_check_that_belongs_to_another_task(
+    origin: Repo, tmp_path: Path
+) -> None:
+    python_repo(origin, "pyproject.toml", "tests/test_a.py")
+    checks = [
+        CHECK | {"protected_paths": ["pyproject.toml"]},
+        CHECK | {"id": "other", "argv": ["grep", "-q", "reach", "src/lib.rs"]},
+    ]
+    tasks = [task(), task("web", checks=["other"])]
+    tasks[1]["writable_paths"] = ["web/**"]
+    _, result = run_init(tmp_path, origin, checks=checks, tasks=tasks)
+    assert result.problems == []
+    said = [w for w in result.warnings if w.startswith("task api may write ")]
+    assert len(said) == 1
+    assert said[0].startswith(
+        "task api may write api/**, which can create a path the default protected paths "
+        "**/conftest.py, **/pytest.ini, **/.pytest.ini, **/pytest.toml, **/.pytest.toml of check "
+        "other cover, and an attempt that does is refused; give check other protected_paths"
+    )
+    assert len([w for w in result.warnings if w.startswith("task web may write ")]) == 1
 
 
 def test_a_task_with_no_way_to_create_a_protected_path_is_not_warned(

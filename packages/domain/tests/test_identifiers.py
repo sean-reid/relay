@@ -1,3 +1,6 @@
+import itertools
+import random
+
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
@@ -155,3 +158,35 @@ def test_a_decomposed_spelling_is_the_same_path() -> None:
 def test_two_globs_overlap_when_one_path_can_match_both(pin: str, pattern: str, meet: bool) -> None:
     assert globs_overlap(pin, pattern) is meet
     assert globs_overlap(pattern, pin) is meet
+
+
+def _word(rng: random.Random) -> str:
+    return "".join(rng.choice("ab*?") for _ in range(rng.randint(1, 2)))
+
+
+def _random_glob(rng: random.Random) -> str:
+    return "/".join(rng.choice(["**", _word(rng)]) for _ in range(rng.randint(1, 3)))
+
+
+def _paths() -> list[str]:
+    names = ["".join(chars) for size in (1, 2) for chars in itertools.product("ab", repeat=size)]
+    return [
+        "/".join(parts)
+        for depth in (1, 2, 3, 4, 5)
+        for parts in itertools.product(names, repeat=depth)
+    ]
+
+
+def test_globs_overlap_agrees_with_the_paths_both_globs_reach() -> None:
+    rng = random.Random(228)
+    paths = _paths()
+    for _ in range(120):
+        one, other = _random_glob(rng), _random_glob(rng)
+        witness = any(glob_covers(one, path) and glob_covers(other, path) for path in paths)
+        assert globs_overlap(one, other) is witness, (one, other)
+
+
+def test_a_very_long_segment_or_glob_does_not_exhaust_the_stack() -> None:
+    assert globs_overlap("a" * 2000 + "*", "*" + "b" * 2000)
+    assert not globs_overlap("a" * 2000, "a" * 1999 + "b")
+    assert globs_overlap("/".join(["x"] * 3000), "**/x")

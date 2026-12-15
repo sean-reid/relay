@@ -112,6 +112,25 @@ def test_a_visible_check_gives_its_feedback_line_as_before(
     assert visible.lines == ("exited with status 1",)
 
 
+def test_the_worker_is_not_told_a_protected_path_that_could_name_a_held_out_landing(
+    store: LocalStore, repo: Repo, clock: Callable[[], datetime]
+) -> None:
+    def protect(checks: Any) -> None:
+        by_id = {check["id"]: check for check in checks["checks"]}
+        by_id["api-has-reach"]["protected_paths"] = ["**/conftest.py", "**/*.sh"]
+        by_id["api-held-out"]["protected_paths"] = ["src/pinned/**"]
+
+    run_id = submit_held_out(repo, store, protect)
+    spy: list[Watching] = []
+
+    def make(workspace: Workspace) -> Watching:
+        spy.append(watching(workspace))
+        return spy[0]
+
+    carry(*seam(store), run_id, make, clock, scripted=True)
+    assert spy[0].assignments[0].protected == ("**/conftest.py",)
+
+
 def test_the_owner_keeps_the_full_output_of_a_held_out_check(
     store: LocalStore, repo: Repo, clock: Callable[[], datetime]
 ) -> None:

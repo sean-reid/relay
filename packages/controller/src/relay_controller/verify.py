@@ -83,16 +83,22 @@ def protected_problems(paths: Sequence[str], definitions: Sequence[CheckDefiniti
     ]
 
 
-def protected_reach(task: Task, definitions: Sequence[CheckDefinition]) -> tuple[str, ...]:
-    """The protected paths of the task's checks that a path the task may write can match, which
-    the worker is told so that an attempt touching one is not wasted."""
+def protected_reach(
+    task: Task, definitions: Sequence[CheckDefinition], held_out: HeldOutFiles
+) -> tuple[str, ...]:
+    """The protected paths of the run's checks that a path the task may write can match, which the
+    worker is told so that an attempt touching one is not wasted. A check that holds files out
+    tells nothing, and neither does a pattern that can match a path a held-out file lands at."""
+    landed = [landing for files in held_out.values() for landing in files]
     return tuple(
         sorted(
             {
                 pattern
                 for item in definitions
+                if item.held_out is None
                 for pattern in item.protected_paths
                 if any(globs_overlap(pattern, path) for path in task.writable_paths)
+                and not any(globs_overlap(pattern, path) for path in landed)
             }
         )
     )

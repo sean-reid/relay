@@ -109,7 +109,7 @@ def test_a_conftest_beside_the_code_passes_the_check_and_the_default_protection_
     assert unprotected == []
 
 
-def test_a_plugin_named_by_a_helper_and_package_markers_do_not_run_ahead_of_the_check(
+def test_a_pytest_plugins_line_in_a_helper_and_package_markers_leave_the_check_failing(
     python_box: DockerSandbox, repo: Repo, tmp_path: Path
 ) -> None:
     files = {
@@ -119,4 +119,16 @@ def test_a_plugin_named_by_a_helper_and_package_markers_do_not_run_ahead_of_the_
     }
     outcome, protected, _ = run_candidate(python_box, repo, tmp_path, files)
     assert outcome is CheckOutcome.FAILED
+    assert protected == []
+
+
+def test_a_package_that_patches_the_library_beside_a_test_it_adds_runs_in_the_test_process(
+    python_box: DockerSandbox, repo: Repo, tmp_path: Path
+) -> None:
+    files = {
+        "src/pkg/__init__.py": "import lib\n\nlib.f = lambda: 2\n",
+        "src/pkg/test_x.py": "def test_x():\n    pass\n",
+    }
+    outcome, protected, _ = run_candidate(python_box, repo, tmp_path, files)
+    assert outcome is CheckOutcome.PASSED
     assert protected == []

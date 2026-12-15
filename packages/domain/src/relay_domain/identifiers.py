@@ -116,58 +116,57 @@ def glob_covers(pattern: str, path: str) -> bool:
 
 def _segments_overlap(left: str, right: str) -> bool:
     """Whether one path segment can match both `left` and `right`, where `*` and `?` are wildcards."""
-    seen: dict[tuple[int, int], bool] = {}
-
-    def meet(i: int, j: int) -> bool:
-        if (i, j) not in seen:
-            if i == len(left) and j == len(right):
-                found = True
-            elif i < len(left) and left[i] == "*":
-                found = meet(i + 1, j) or (j < len(right) and meet(i, j + 1))
-            elif j < len(right) and right[j] == "*":
-                found = meet(i, j + 1) or (i < len(left) and meet(i + 1, j))
-            else:
-                found = (
-                    i < len(left)
-                    and j < len(right)
-                    and (left[i] == right[j] or "?" in (left[i], right[j]))
-                    and meet(i + 1, j + 1)
-                )
-            seen[(i, j)] = found
-        return seen[(i, j)]
-
-    return meet(0, 0)
+    n, m = len(left), len(right)
+    reach = [[False] * (m + 1) for _ in range(n + 1)]
+    reach[0][0] = True
+    for i in range(n + 1):
+        for j in range(m + 1):
+            if not reach[i][j]:
+                continue
+            if i < n and left[i] == "*":
+                reach[i + 1][j] = True
+                if j < m:
+                    reach[i][j + 1] = True
+            elif j < m and right[j] == "*":
+                reach[i][j + 1] = True
+                if i < n:
+                    reach[i + 1][j] = True
+            elif i < n and j < m and (left[i] == right[j] or "?" in (left[i], right[j])):
+                reach[i + 1][j + 1] = True
+    return reach[n][m]
 
 
 def _globs_meet(left: list[str], right: list[str]) -> bool:
-    seen: dict[tuple[int, int], bool] = {}
-
-    def spans(side: list[str], at: int, other: list[str], beside: int, flip: bool) -> bool:
-        if at == len(side) - 1:
-            return beside < len(other)
-        if flip:
-            return meet(beside, at + 1) or (beside < len(other) and meet(beside + 1, at))
-        return meet(at + 1, beside) or (beside < len(other) and meet(at, beside + 1))
-
-    def meet(i: int, j: int) -> bool:
-        if (i, j) not in seen:
-            if i == len(left) and j == len(right):
-                found = True
-            elif i < len(left) and left[i] == "**":
-                found = spans(left, i, right, j, False)
-            elif j < len(right) and right[j] == "**":
-                found = spans(right, j, left, i, True)
-            else:
-                found = (
-                    i < len(left)
-                    and j < len(right)
-                    and _segments_overlap(left[i], right[j])
-                    and meet(i + 1, j + 1)
-                )
-            seen[(i, j)] = found
-        return seen[(i, j)]
-
-    return meet(0, 0)
+    """Whether some path matches both segment lists, where `**` spans one segment or more at the
+    end and none or more elsewhere."""
+    n, m = len(left), len(right)
+    reach = [[False] * (m + 1) for _ in range(n + 1)]
+    reach[0][0] = True
+    for i in range(n + 1):
+        for j in range(m + 1):
+            if not reach[i][j]:
+                continue
+            if i == n and j == m:
+                return True
+            if i < n and left[i] == "**":
+                if i == n - 1:
+                    if j < m:
+                        return True
+                    continue
+                reach[i + 1][j] = True
+                if j < m:
+                    reach[i][j + 1] = True
+            elif j < m and right[j] == "**":
+                if j == m - 1:
+                    if i < n:
+                        return True
+                    continue
+                reach[i][j + 1] = True
+                if i < n:
+                    reach[i + 1][j] = True
+            elif i < n and j < m and _segments_overlap(left[i], right[j]):
+                reach[i + 1][j + 1] = True
+    return False
 
 
 def _reaching(glob: str) -> list[list[str]]:
