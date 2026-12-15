@@ -3,16 +3,19 @@
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
-from slice_support import SLICE, Clock, scripted, submit_slice_to
+from pull_support import Sandboxed
+from slice_support import GOOD, SLICE, Clock, scripted, submit_slice_to
 
 from relay_controller.local import carry
 from relay_controller.main import main
 from relay_domain.acceptance import CheckOutcome
+from relay_domain.breaker import BreakerReport, Finding, ReportedProbe
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.summary import RunSummary
-from relay_store import dynamo_summary
+from relay_store import dynamo_summary, report
 from relay_store.backend import Backend, file_backend
 from relay_store.dynamo import DynamoRecords
 from relay_store.errors import UnknownRunError
@@ -130,3 +133,39 @@ def test_a_failing_table_save_prints_no_table_name_and_does_not_fail_the_run(
     assert "no-such-table" not in printed
     monkeypatch.undo()
     assert cloud.records.summaries([run_id]) == {}
+
+
+def test_the_breaker_step_keeps_its_record_and_the_report_shows_it_on_each_backend(
+    backend: Backend, repo: Repo, clock: Clock
+) -> None:
+    def breaking(run: dict[str, Any]) -> None:
+        run["schema_version"] = "1.4"
+        run["budget"]["breaker_model_usd"] = "0.40"
+
+    claim = ReportedProbe(
+        command="grep -q nothing-of-the-kind src/api.txt", exit_status=1, finding=Finding.BROKE
+    )
+    script = GOOD.model_copy(update={"breaker": BreakerReport(probes=(claim,))})
+    run_id = submit_slice_to(repo, backend.records, backend.inputs, breaking)
+    assert backend.records.breaker(run_id) is None
+
+    run = carry(
+        backend.records,
+        backend.inputs,
+        backend.scratch,
+        run_id,
+        scripted(script),
+        clock,
+        runner=Sandboxed(),
+    )
+
+    assert run.state is RunState.PUBLISHING
+    found = backend.records.breaker(run_id)
+    candidate = backend.records.candidate(run_id)
+    assert found is not None
+    assert candidate is not None
+    assert (found.candidate, found.ended) == (candidate.head, "finished")
+    assert [(p.command, p.reproduced) for p in found.probes] == [(claim.command, True)]
+    data = report.build(backend.records, backend.inputs, backend.evidence, run_id)
+    assert data["breaker"] == found.model_dump(mode="json")
+    assert "broke (failed again when run a second time, exit 1)" in report.render(data)

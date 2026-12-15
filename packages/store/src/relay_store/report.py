@@ -15,7 +15,7 @@ from relay_domain.money import ceil_nanos, format_usd, from_nanos, to_nanos
 from relay_domain.splitting import SplitPlan
 from relay_domain.states import RunState
 from relay_domain.tasks import AttemptRecord, TaskRecord, attempt_route_policy
-from relay_store import report_advice
+from relay_store import report_advice, report_breaker
 from relay_store.errors import StoreError, StoreUnavailableError
 from relay_store.evidence import (
     FAILED,
@@ -58,7 +58,8 @@ def build(
     """The run record, its tasks and attempts, its candidate, inputs, and history, as data.
 
     With `digested`, the run's evidence is read through its digests. With `brief`, the routing
-    advice and the input index, which a caller that does not show them need not read, are left out.
+    advice, the breaker record and the input index, which a caller that does not show them need
+    not read, are left out. A run the breaker did not try has no `breaker` key.
     """
     run = records.run(run_id)
     manifest = inputs.manifest(run.input_revision)
@@ -66,6 +67,7 @@ def build(
     candidate = records.candidate(run.run_id)
     readings = evidence_readings(evidence, run.run_id, digested)
     metered = {key: reading.shown for key, reading in readings.items()}
+    tried = None if brief else report_breaker.view(records, run.run_id)
     plans = plans_of(manifest, records, run.run_id)
     every = every_task(manifest, plans)
     attempts = records.attempts_by_task(run.run_id, [task.id for task in every])
@@ -104,6 +106,7 @@ def build(
         ],
         "candidate": _dump(candidate),
         **({} if brief else {"advice": report_advice.view(records, run.run_id)}),
+        **({} if brief or tried is None else {"breaker": tried}),
         "pull_request": pull_request(events),
         **({} if brief else {"inputs": inputs.index(run.input_revision).model_dump(mode="json")}),
         "events": [event.model_dump(mode="json") for event in events],
@@ -366,6 +369,7 @@ def render(report: dict[str, Any]) -> str:
         "",
         *_attempt_lines(report["tasks"]),
         *_candidate_lines(report["candidate"]),
+        *report_breaker.lines(report.get("breaker")),
         *(report_advice.lines(report["advice"], _local) if "advice" in report else []),
         "## Inputs",
         "",

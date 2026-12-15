@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from relay_domain.advice import AdviceRecord
+from relay_domain.breaker import BreakerRecord
 from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, Event
 from relay_domain.hints import Hint
@@ -31,6 +32,7 @@ from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advan
 from relay_store import (
     dynamo_advice,
     dynamo_asks,
+    dynamo_breaker,
     dynamo_hints,
     dynamo_listing,
     dynamo_questions,
@@ -378,6 +380,12 @@ class DynamoRecords:
 
     def advice(self, run_id: str) -> AdviceRecord | None:
         return dynamo_advice.get(self, run_id)
+
+    def save_breaker(self, record: BreakerRecord) -> bool:
+        return dynamo_breaker.save(self, record)
+
+    def breaker(self, run_id: str) -> BreakerRecord | None:
+        return dynamo_breaker.get(self, run_id)
 
     def take_ask(self, owner: str, day: str, limit: int) -> int | None:
         return dynamo_asks.take(self, owner, day, limit)

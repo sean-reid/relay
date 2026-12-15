@@ -319,7 +319,7 @@ def test_a_source_or_closed_issues_need_schema_version_1_2_and_1_2_needs_one(
 
 def test_a_version_after_the_last_one_is_said_to_be_newer(run_data: dict[str, Any]) -> None:
     with pytest.raises(ValidationError, match="newer format than this version of relay reads"):
-        RunManifest.model_validate({**run_data, "schema_version": "1.4"})
+        RunManifest.model_validate({**run_data, "schema_version": "1.5"})
 
 
 def with_default_wait(run_data: dict[str, Any], version: str, **extra: Any) -> dict[str, Any]:
@@ -368,3 +368,63 @@ def test_closed_issues_that_cannot_be_used_are_refused(
 ) -> None:
     with pytest.raises(ValidationError, match=message):
         RunManifest.model_validate({**run_data, "schema_version": "1.2", "closes": closes})
+
+
+def with_breaker(run_data: dict[str, Any], version: str, usd: str = "0.40") -> dict[str, Any]:
+    return {
+        **run_data,
+        "schema_version": version,
+        "budget": {**run_data["budget"], "breaker_model_usd": usd},
+    }
+
+
+def test_a_breaker_budget_needs_schema_version_1_4_and_1_4_needs_one(
+    run_data: dict[str, Any],
+) -> None:
+    with pytest.raises(ValidationError, match=r"breaker budget is schema_version 1\.4"):
+        RunManifest.model_validate(with_breaker(run_data, "1.3"))
+    with pytest.raises(ValidationError, match=r"breaker budget is schema_version 1\.4"):
+        RunManifest.model_validate({**run_data, "schema_version": "1.4"})
+    manifest = RunManifest.model_validate(with_breaker(run_data, "1.4"))
+    assert manifest.model_dump(mode="json")["budget"]["breaker_model_usd"] == "0.40"
+
+
+def test_a_breaker_budget_is_counted_in_the_gross_ceiling_beside_the_total(
+    run_data: dict[str, Any],
+) -> None:
+    plain = RunManifest.model_validate(run_data).budget
+    broken = RunManifest.model_validate(with_breaker(run_data, "1.4", "1.25")).budget
+    assert broken.gross_ceiling_usd == plain.gross_ceiling_usd + Decimal("1.25")
+    assert broken.total_usd == plain.total_usd
+
+
+def test_a_breaker_may_sit_beside_an_answer_default_and_a_source(run_data: dict[str, Any]) -> None:
+    data = with_breaker(with_default_wait(run_data, "1.4"), "1.4")
+    data["work_source"], data["closes"] = "octo-org/example#7", [7]
+    manifest = RunManifest.model_validate(data)
+    assert manifest.execution.answer_default_hours == 8
+    assert manifest.closes == (7,)
+
+
+def test_a_task_may_not_take_the_name_the_breaker_runs_under(run_data: dict[str, Any]) -> None:
+    data = with_breaker(run_data, "1.4")
+    data["tasks"] = [{**data["tasks"][0], "id": "breaker"}]
+    with pytest.raises(ValidationError, match="no task named breaker"):
+        RunManifest.model_validate(data)
+
+
+def test_manifests_of_the_earlier_versions_keep_the_hash_the_release_before_the_breaker_gave_them(
+    run_data: dict[str, Any],
+) -> None:
+    waiting = with_default_wait(run_data, "1.3")
+    sourced = {**run_data, "schema_version": "1.2", "work_source": "octo-org/example#7"}
+    sourced["closes"] = [7]
+    splitting = {**run_data, "schema_version": "1.1"}
+    splitting["tasks"] = [{**run_data["tasks"][0], "may_split": True}, *run_data["tasks"][1:]]
+    assert [
+        manifest_hash(RunManifest.model_validate(data)) for data in (waiting, sourced, splitting)
+    ] == [
+        "e4fee4c819e313748dc6d390f1bd70d2cb32385e24b87abe029fc167ce972c5a",
+        "13f739dc8ca0e56d60a95ac2ee2515268f15b72525bffbec271f689616ddb46f",
+        "8f5231b4fe578a0178452e82e3ef646ae74d39174e9c6b58e4f7f34e6dbc0bd7",
+    ]

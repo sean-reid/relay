@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from relay_domain.acceptance import CheckOutcome
+from relay_domain.breaker import BreakerRecord, probe_text
 from relay_domain.conventional import (
     MAX_SUBJECT,
     choose,
@@ -260,6 +261,40 @@ def _not_run_again(data: dict[str, Any]) -> list[str]:
     ]
 
 
+def _probes(data: dict[str, Any]) -> list[str]:
+    """The paragraph on what the breaker tried: how many probes, the breaks that failed again
+    first, then the findings only the model claims. Empty when the step did not run."""
+    found = data.get("breaker")
+    if found is None or found.get("damaged"):
+        return []
+    record = BreakerRecord.model_validate(found)
+    pointer = (
+        f"{record.cost_text} Each probe is in `agentctl report {data['run']['run_id']}`.".strip()
+    )
+    ends = {"capped": "its budget ran out first", "unfinished": "it did not finish"}
+    if not record.probes:
+        why = ends.get(record.ended, "it reported nothing")
+        return [f"A model tried to break the combined result, but {why}. {pointer}"]
+    head = f"A model tried to break the combined result with {_count(len(record.probes), 'probe')}"
+    stopped = f", and {ends[record.ended]}" if record.ended in ends else ""
+    ordered = [*record.reproduced, *record.claims]
+    if not ordered:
+        return [f"{head} and found nothing{stopped}. {pointer}"]
+    head += f"{stopped}."
+    if record.reproduced:
+        head += f" {len(record.reproduced)} failed again when run a second time."
+    if record.claims:
+        many = len(record.claims) != 1
+        head += (
+            f" {_count(len(record.claims), 'finding')} {'are' if many else 'is'} the model's "
+            f"{'claims' if many else 'claim'}, which nothing has confirmed."
+        )
+    lines = flagging.capped(
+        ordered, lambda probe: "- " + probe_text(probe, flagging.screened), "probes"
+    )
+    return [f"{head} {pointer}", *lines]
+
+
 def _named(present: Sequence[_Standing], total: int) -> list[str]:
     """One line for each task in the pull request, up to `MAX_NAMED`, headed by how many there are."""
     if not present:
@@ -315,6 +350,7 @@ def body(data: dict[str, Any], manifest: RunManifest, moved: str, closing: bool 
     if not missing and not problems:
         each = "the task" if len(standing) == 1 else "each task"
         blocks.append([ALL_PASSED.format(each=each), *_not_run_again(data)])
+    blocks.append(_probes(data))
     run_id = data["run"]["run_id"]
     blocks.append([f"The full record is in `agentctl report {run_id}`."])
     return "\n\n".join("\n".join(block) for block in blocks if block) + "\n"

@@ -9,6 +9,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from relay_controller.scripted import WorkerCrashError
+from relay_domain.breaker import MAX_COMMAND, MAX_DETAIL, BreakerReport
 from relay_domain.loading import load_json
 from relay_domain.options import lifted
 from relay_domain.splitting import SplitPlan
@@ -130,3 +131,29 @@ def _plan(out: Path) -> SplitPlan:
     except (ValueError, RecursionError) as error:
         detail = str(error).splitlines()[0] if isinstance(error, ValidationError) else str(error)
         raise WorkerCrashError(f"the agent's plan is invalid: {detail}") from error
+
+
+def _breaker(out: Path) -> BreakerReport:
+    """The probes the agent reported, with control characters taken out and each text cut to the
+    length the record allows, so a long line never costs the probes before it."""
+    data = read_untrusted(out / "result.json", MAX_RESULT_BYTES)
+    try:
+        found = load_json(data.decode("utf-8"))
+        if isinstance(found, dict) and isinstance(found.get("probes"), list):
+            found["probes"] = [_probe(item) for item in found["probes"]]
+        return BreakerReport.model_validate(found)
+    except (ValueError, RecursionError) as error:
+        detail = str(error).splitlines()[0] if isinstance(error, ValidationError) else str(error)
+        raise WorkerCrashError(f"the agent's probes are invalid: {detail}") from error
+
+
+def _probe(item: object) -> object:
+    if not isinstance(item, dict):
+        return item
+    command = clean_text(item.get("command"), MAX_COMMAND)
+    detail = clean_text(item.get("detail"), MAX_DETAIL)
+    return {
+        **item,
+        **({} if command is None else {"command": command}),
+        **({} if detail is None else {"detail": detail}),
+    }

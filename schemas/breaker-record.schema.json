@@ -1,0 +1,132 @@
+{
+  "$defs": {
+    "Finding": {
+      "enum": [
+        "broke",
+        "special_cased",
+        "weakened_assertion",
+        "stub_passes",
+        "nothing_found"
+      ],
+      "title": "Finding",
+      "type": "string"
+    },
+    "Probe": {
+      "additionalProperties": false,
+      "description": "A probe as the store keeps it. Only a `broke` probe is run again, by the controller.",
+      "properties": {
+        "command": {
+          "description": "The shell command that ran the probe, from the root of the accepted tree.",
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Command",
+          "type": "string"
+        },
+        "detail": {
+          "default": "",
+          "description": "One or two plain sentences on what it shows.",
+          "maxLength": 600,
+          "title": "Detail",
+          "type": "string"
+        },
+        "exit_status": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The status the command ended with, or null if it did not end.",
+          "title": "Exit Status"
+        },
+        "finding": {
+          "$ref": "#/$defs/Finding",
+          "description": "broke: the command fails on the accepted tree for a reason the checks missed. special_cased: the code branches on inputs the checks use. weakened_assertion: a test asserts less than it should. stub_passes: a trivial stub passes a check. nothing_found: the probe turned up nothing."
+        },
+        "reproduced": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reproduced"
+        }
+      },
+      "required": [
+        "command",
+        "finding"
+      ],
+      "title": "Probe",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "`breaker.json`: the probes tried against one candidate, and how the step ended.",
+  "properties": {
+    "candidate": {
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "title": "Candidate",
+      "type": "string"
+    },
+    "ended": {
+      "enum": [
+        "finished",
+        "capped",
+        "unfinished"
+      ],
+      "title": "Ended",
+      "type": "string"
+    },
+    "probes": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Probe"
+      },
+      "maxItems": 20,
+      "title": "Probes",
+      "type": "array"
+    },
+    "run_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{7,}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "saved_at": {
+      "format": "date-time",
+      "title": "Saved At",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "spent_up_to": {
+      "default": false,
+      "title": "Spent Up To",
+      "type": "boolean"
+    },
+    "spent_usd": {
+      "default": "0",
+      "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
+      "title": "Spent Usd",
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id",
+    "candidate",
+    "ended",
+    "saved_at"
+  ],
+  "title": "BreakerRecord",
+  "type": "object"
+}

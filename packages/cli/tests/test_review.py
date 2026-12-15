@@ -3,6 +3,7 @@
 import hashlib
 import json
 import shutil
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -749,3 +750,26 @@ def test_the_review_screen_warns_of_a_task_that_will_not_escalate(
     assert code == 0, output
     assert "task guide already runs on grounded-writing@1 and will not escalate" in output
     assert "task api cannot escalate to grounded-writing@1, which is not a code tier" in output
+
+
+def test_the_breaker_budget_is_on_the_screen_only_when_set(repo: Repo, tmp_path: Path) -> None:
+    slice_repo(repo)
+    out = make(repo, tmp_path)
+    prepare(repo, out)
+    assert "break the result" not in agentctl("review", str(out))[1]
+    shown = json.loads(agentctl("review", str(out), "--json")[1])
+    assert shown["publication"]["breaker_budget_usd"] is None
+    plain_ceiling = shown["money"]["gross_ceiling_usd"]
+    edit_run(out, 'schema_version: "1.0"', 'schema_version: "1.4"')
+    edit_run(
+        out,
+        '  verification_model_reserve_usd: "1.00"',
+        '  verification_model_reserve_usd: "1.00"\n  breaker_model_usd: "1.20"',
+    )
+    prepare(repo, out)
+    code, output = agentctl("review", str(out))
+    assert code == 0, output
+    assert "tries to break the result, up to $1.20" in output
+    found = json.loads(agentctl("review", str(out), "--json")[1])
+    assert found["publication"]["breaker_budget_usd"] == "1.20"
+    assert Decimal(found["money"]["gross_ceiling_usd"]) == Decimal(plain_ceiling) + Decimal("1.20")

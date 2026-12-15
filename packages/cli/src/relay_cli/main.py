@@ -154,6 +154,12 @@ def init_handoff(
     hours after it was asked takes its default answer, where the worker or the controller named
     one, and the run goes on. Scope, budget and split-plan questions never take one.
 
+    breaker is off unless set: breaker: {budget_usd: 1.20}. Once every check has passed, a model
+    on the cheapest tier tries to break the result, and the pull request names what it tried and
+    which breaks failed again when the controller ran them a second time. It is advice and never
+    holds back a pull request. budget_usd is what it may spend, counted in the gross ceiling
+    beside the escalation pool; unset, it is $0.40 for each task.
+
     carry maps a task to the earlier task it replaces, new name first (carry: {console: cli}), for
     agentctl prepare --from-run: a task is paired with the earlier one of the same id unless this
     names another.

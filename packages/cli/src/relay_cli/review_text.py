@@ -465,6 +465,18 @@ def _default_wait(hours: int | None) -> list[str]:
     )
 
 
+def _breaker_line(budget: str | None) -> list[str]:
+    if budget is None:
+        return []
+    return _wrap(
+        f"once every check passes, a model on the cheapest tier tries to break the result, up to "
+        f"${budget}; the pull request lists what it tried, and what it finds never holds the "
+        "pull request back",
+        INDENT,
+        INDENT * 2,
+    )
+
+
 def _pull_request(found: dict[str, Any]) -> list[str]:
     extra = []
     if found.get("source"):
@@ -637,6 +649,7 @@ def render(data: dict[str, Any]) -> str:
             f"{INDENT}deadline {_count(pub['deadline_hours'], 'hour')}, one attempt at most "
             f"{_count(pub['max_attempt_hours'], 'hour')}",
             *_default_wait(pub["answer_default_hours"]),
+            *_breaker_line(pub["breaker_budget_usd"]),
         ],
     )
     lines += _questions(data["open"])

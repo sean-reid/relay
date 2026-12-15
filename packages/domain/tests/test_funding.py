@@ -112,3 +112,20 @@ def test_the_manifest_holds_the_pool_and_the_run_budget_to_the_task_budgets(
 def test_a_route_this_release_does_not_know_is_not_checked(run_data: dict[str, Any]) -> None:
     manifest = RunManifest.model_validate(run_data)
     assert funding_problems(manifest, CATALOG, {}) == []
+
+
+def _breaking(data: dict[str, Any], usd: str) -> dict[str, Any]:
+    data = deepcopy(data)
+    data["schema_version"] = "1.4"
+    data["budget"]["breaker_model_usd"] = usd
+    return data
+
+
+def test_a_breaker_budget_must_pay_for_one_request_on_the_cheapest_tier(
+    run_data: dict[str, Any],
+) -> None:
+    least = least_usd(SMALL_CODE)
+    assert _problems(_breaking(run_data, _money(least))) == []
+    (problem,) = _problems(_breaking(run_data, _money(least - NANO)))
+    assert problem.startswith("budget.breaker_model_usd is ")
+    assert f"under the {format_usd(least)} one {SMALL_CODE} request reserves" in problem

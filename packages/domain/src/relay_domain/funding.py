@@ -8,7 +8,7 @@ from relay_domain.cost import RequestTooLargeError, reservation_nanos
 from relay_domain.manifest import RunManifest
 from relay_domain.money import format_usd, from_nanos, to_nanos
 from relay_domain.pricing import PriceCatalog, UnknownModelError
-from relay_domain.routes import DEFAULT_ROUTES, Route, can_escalate
+from relay_domain.routes import DEFAULT_ROUTES, SMALL_CODE, Route, can_escalate
 
 # One live first request counted 4,524 prompt tokens: the bundled CLI's system prompt and tool
 # definitions with a one-line brief. The rest is room for a task's brief, context and feedback.
@@ -60,6 +60,10 @@ def funding_problems(
         if least is not None and to_nanos(task.model_budget_usd) < least:
             name = f"task {task.id} model_budget_usd"
             problems.append(_short(name, task.model_budget_usd, policy, least))
+    breaker = manifest.budget.breaker_model_usd
+    least = first_request_nanos(SMALL_CODE, catalog, routes)
+    if breaker is not None and least is not None and to_nanos(breaker) < least:
+        problems.append(_short("budget.breaker_model_usd", breaker, SMALL_CODE, least))
     escalation = manifest.execution.escalation
     if escalation is None:
         return problems

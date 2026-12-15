@@ -321,6 +321,14 @@ class Workspace:
             raise GitError(f"git {args[0]} failed with status {status}")
         return data
 
+    def patch(self, base: str, commit: str, limit: int) -> str | None:
+        """The unified diff from `base` to `commit` as text, or None when it is over `limit` bytes."""
+        args = ("diff", "--no-ext-diff", "--no-textconv", "--text", "--no-renames", base, commit)
+        try:
+            return self._stream(args, limit, 30).decode("utf-8", errors="replace")
+        except TooLargeError:
+            return None
+
     def added_lines(
         self,
         base: str,

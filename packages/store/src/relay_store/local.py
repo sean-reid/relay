@@ -28,6 +28,7 @@ from typing import BinaryIO
 from uuid import uuid4
 
 from relay_domain.advice import AdviceRecord
+from relay_domain.breaker import BreakerRecord
 from relay_domain.bundle import INDEX_FILE, BundleIndex
 from relay_domain.events import Actor, Event
 from relay_domain.hashing import canonical_json
@@ -39,7 +40,14 @@ from relay_domain.runs import RunRecord, queue
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, CandidateRecord, TaskRecord, advance
-from relay_store import journal, local_advice, local_asks, local_hints, local_questions
+from relay_store import (
+    journal,
+    local_advice,
+    local_asks,
+    local_breaker,
+    local_hints,
+    local_questions,
+)
 from relay_store.claims import RUN_ID, Claim, conflict_message
 from relay_store.errors import (
     DamagedManifestError,
@@ -400,6 +408,13 @@ class LocalStore:
 
     def advice(self, run_id: str) -> AdviceRecord | None:
         return local_advice.read(self._run_directory(run_id))
+
+    def save_breaker(self, record: BreakerRecord) -> bool:
+        with self._locked(record.run_id):
+            return local_breaker.write_once(self._run_directory(record.run_id), record)
+
+    def breaker(self, run_id: str) -> BreakerRecord | None:
+        return local_breaker.read(self._run_directory(run_id))
 
     def take_ask(self, owner: str, day: str, limit: int) -> int | None:
         return local_asks.take(self, owner, day, limit)

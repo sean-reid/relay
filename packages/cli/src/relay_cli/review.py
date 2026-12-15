@@ -638,6 +638,11 @@ def _screen(
             "deadline_hours": manifest.execution.deadline_hours,
             "max_attempt_hours": manifest.execution.max_attempt_hours,
             "answer_default_hours": manifest.execution.answer_default_hours,
+            "breaker_budget_usd": (
+                None
+                if manifest.budget.breaker_model_usd is None
+                else str(manifest.budget.breaker_model_usd)
+            ),
             "sandbox_deployment": sandbox,
             "milestones": [
                 {

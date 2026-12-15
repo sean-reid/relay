@@ -7,6 +7,7 @@ from pydantic import Field, model_validator
 
 from relay_controller.worker import Answered, Feedback
 from relay_domain.base import Contract
+from relay_domain.breaker import BreakerReport
 from relay_domain.evidence import Evidence as Evidence
 from relay_domain.questions import MAX_QUESTIONS, AskedQuestion, QuestionKind
 from relay_domain.results import ClaimedCheck, ProposedDecision, ResultStatus
@@ -80,6 +81,11 @@ def plan_schema() -> dict[str, Any]:
     return schema
 
 
+def breaker_schema() -> dict[str, Any]:
+    """The schema of a breaker's report as the agent is shown it."""
+    return BreakerReport.model_json_schema()
+
+
 class AssignmentFile(Contract):
     """What the host writes for the agent: `assignment.json`."""
 
@@ -96,6 +102,8 @@ class AssignmentFile(Contract):
     environment_note: str = ""
     protected_paths: tuple[str, ...] = ()
     planning: bool = False
+    breaking: bool = False
+    showing: str = ""
     may_split: bool = False
     acceptance_checks: tuple[str, ...] = ()
     environment: str = ""
