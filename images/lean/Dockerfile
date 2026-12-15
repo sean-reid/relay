@@ -86,6 +86,10 @@ RUN ln -s /opt/relay-lean/bin/lean /usr/local/bin/lean \
     && ln -s /opt/relay-lean/bin/lean /usr/local/bin/relay-export \
     && ln -s /opt/relay-lean/compile_project.py /usr/local/bin/relay-lean-compile \
     && ln -s /opt/relay-lean/run_tests.py /usr/local/bin/relay-lean-test
+RUN mkdir /opt/relay-lean-lib \
+    && (cd /opt/relay-lean && lean -DautoImplicit=false -R /opt/relay-lean \
+      -o /opt/relay-lean-lib/RelayTest.olean RelayTest.lean) \
+    && chmod -R go-w /opt/relay-lean-lib
 
 USER sandbox
 WORKDIR /work

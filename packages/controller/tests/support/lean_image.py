@@ -40,6 +40,10 @@ def derive(base: str, tag: str, replacements: Mapping[str, str] | None = None) -
             "RUN chmod 755 /opt/relay-lean/compile_project.py /opt/relay-lean/run_tests.py \\\n"
             " && ln -sf /opt/relay-lean/compile_project.py /usr/local/bin/relay-lean-compile \\\n"
             " && ln -sf /opt/relay-lean/run_tests.py /usr/local/bin/relay-lean-test\n"
+            "RUN mkdir -p /opt/relay-lean-lib \\\n"
+            " && (cd /opt/relay-lean && lean -DautoImplicit=false -R /opt/relay-lean \\\n"
+            "  -o /opt/relay-lean-lib/RelayTest.olean RelayTest.lean) \\\n"
+            " && chmod -R go-w /opt/relay-lean-lib\n"
             "USER sandbox\n"
         )
         docker("build", "--quiet", "--tag", tag, str(context), timeout=600)

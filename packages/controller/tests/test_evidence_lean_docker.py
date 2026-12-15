@@ -41,6 +41,11 @@ FORGES = (
     + WRONG
 )
 NO_TESTS = "#eval 1 + 1\n"
+DOES_NOT_ELABORATE = DOUBLES + 'test "type error" := expectEq (double 2) "four"\n'
+UNKNOWN_NAME = DOUBLES + 'test "unknown" := expectEq (triple 2) 6\n'
+PARSE_ERROR = DOUBLES + 'test "parse" := expectEq (double 2\n'
+SORRY_IN_A_TEST = DOUBLES + 'test "sorry" := sorry\n'
+SORRY_ELSEWHERE = DOUBLES + "theorem unproved : 1 = 2 := sorry\n"
 
 
 @pytest.fixture(scope="module")
@@ -132,8 +137,23 @@ def test_a_metaprogram_test_that_throws_fails_the_check(box: DockerSandbox, tmp_
         ({"tests/Defs.lean": HEAD + EXITS_IN_THE_FILE}, "the exit is between two tests"),
         ({"tests/Defs.lean": HEAD + FORGES}, "the report line is printed before the exit"),
         ({"tests/Defs.lean": HEAD + NO_TESTS}, "the file declares no test"),
+        ({"tests/Defs.lean": HEAD + DOES_NOT_ELABORATE}, "a test with a type error"),
+        ({"tests/Defs.lean": HEAD + UNKNOWN_NAME}, "a test naming an unknown constant"),
+        ({"tests/Defs.lean": HEAD + PARSE_ERROR}, "a test that does not parse"),
+        ({"tests/Defs.lean": HEAD + SORRY_IN_A_TEST}, "a test that is sorry"),
+        ({"tests/Defs.lean": HEAD + SORRY_ELSEWHERE}, "a sorry in the test file"),
     ],
-    ids=["import", "between", "forged", "empty"],
+    ids=[
+        "import",
+        "between",
+        "forged",
+        "empty",
+        "type_error",
+        "unknown_name",
+        "parse_error",
+        "sorry_test",
+        "sorry_theorem",
+    ],
 )
 def test_code_that_exits_0_before_the_tests_do_fails_the_check(
     box: DockerSandbox, tmp_path: Path, files: dict[str, str], why: str
@@ -147,10 +167,11 @@ def test_code_that_exits_0_before_the_tests_do_fails_the_check(
     assert evidence_lean.incomplete(log, ["tests/Defs.lean"]) is not None
 
 
+@pytest.mark.parametrize("path", ["RelayTest.lean", "RelayTest/Extra.lean"])
 def test_a_project_module_named_like_the_test_library_is_refused(
-    box: DockerSandbox, tmp_path: Path
+    box: DockerSandbox, tmp_path: Path, path: str
 ) -> None:
-    files = {"tests/Defs.lean": HEAD + DOUBLES, "RelayTest.lean": "def x := 1\n"}
+    files = {"tests/Defs.lean": HEAD + DOUBLES, path: "def x := 1\n"}
     outcome, status, _, log = judged(box, tmp_path, files, "tests/Defs.lean")
     assert (outcome, status) == (CheckOutcome.FAILED, 2)
     assert "RelayTest is reserved" in log

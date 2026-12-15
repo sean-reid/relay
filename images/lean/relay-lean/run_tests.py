@@ -7,8 +7,9 @@ Each FILE imports RelayTest and declares tests with `test "name" := body`, where
 action, or `test "name" in MetaM := body` for another monad. A test passes when its body returns
 and fails when it throws. The project modules a file imports are compiled first, as
 relay-lean-compile does. The last line printed is `relay-lean-test: ` and a JSON object whose
-`finished` is true only when every file compiled to the end and declared at least one test. The
-exit status is 0 only then and when every test passed.
+`finished` is true only when every file compiled to the end with status 0, without a sorry, and
+declared at least one test. The exit status is 0 only then and when every test passed.
+The RelayTest library is read from /opt/relay-lean-lib, built with the image.
 """
 
 import json
@@ -21,7 +22,8 @@ from pathlib import Path
 import compile_project
 
 PREFIX = "relay-lean-test: "
-LIBRARY = Path(__file__).resolve().parent
+LIBS = Path("/opt/relay-lean-lib")
+SORRY = "declaration uses `sorry`"
 MODULE = "RelayTest"
 REPORT_ENV = "RELAY_TEST_REPORT"
 
@@ -42,21 +44,25 @@ def parse(text: str) -> list[dict[str, object]]:
     return tests
 
 
-def run_file(root: Path, scratch: Path, source: Path, index: int) -> tuple[int, bool, list]:
-    """The compile status of one test file, whether it compiled to the end, and its tests."""
+def run_file(root: Path, scratch: Path, source: Path, index: int) -> tuple[bool, list]:
+    """Whether one test file compiled to the end with status 0 and without a `sorry`, and its
+    tests. A test that does not elaborate records nothing, so the status settles it."""
     for module in compile_project.order(root, compile_project.imports(source)):
         file = root / f"{module.replace('.', '/')}.lean"
-        status = compile_project.compile_file(root, scratch, file, module)
-        if status != 0:
-            return status, False, []
+        if compile_project.compile_file(root, scratch, file, module, LIBS) != 0:
+            return False, []
     report = scratch / f"report-{index}"
     report.touch()
     module = f"RelayTestFile{index}"
+    printed: list[str] = []
     os.environ[REPORT_ENV] = str(report)
-    status = compile_project.compile_file(root, scratch, source, module)
+    status = compile_project.compile_file(root, scratch, source, module, LIBS, printed)
     del os.environ[REPORT_ENV]
-    ended = status != 0 or (scratch / f"{module}.olean").is_file()
-    return status, ended, parse(report.read_text(encoding="utf-8", errors="replace"))
+    tests = parse(report.read_text(encoding="utf-8", errors="replace"))
+    if SORRY in "".join(printed):
+        print(f"{source.name}: a test file may not use sorry", file=sys.stderr)
+        return False, tests
+    return status == 0 and (scratch / f"{module}.olean").is_file(), tests
 
 
 def main(argv: list[str]) -> int:
@@ -67,17 +73,15 @@ def main(argv: list[str]) -> int:
         print("usage: relay-lean-test [-R ROOT] FILE...", file=sys.stderr)
         return 2
     root = root.resolve()
-    if (root / f"{MODULE}.lean").exists():
+    if (root / f"{MODULE}.lean").exists() or (root / MODULE).exists():
         print(f"{MODULE} is reserved for the test library", file=sys.stderr)
         return 2
     scratch = Path(tempfile.mkdtemp(prefix="relay-lean-"))
     files: dict[str, list] = {}
     finished = True
     try:
-        if compile_project.compile_file(LIBRARY, scratch, LIBRARY / f"{MODULE}.lean", MODULE):
-            return 2
-        for index, name in enumerate(argv):
-            _, ended, tests = run_file(root, scratch, Path(name).resolve(), index)
+        for index, name in enumerate(dict.fromkeys(os.path.normpath(a) for a in argv)):
+            ended, tests = run_file(root, scratch, Path(name).resolve(), index)
             files[name] = tests
             if not tests:
                 print(f"{name}: no test ran", file=sys.stderr)
