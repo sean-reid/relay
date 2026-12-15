@@ -10,6 +10,7 @@ import pytest
 
 from bundle_fixture import Bundle
 from records_fixture import T0, make_attempt, make_task, move, submit_run
+from relay_domain.breaker import BreakerRecord
 from relay_domain.evidence import Evidence
 from relay_domain.quoted import QUOTE_INTRO
 from relay_domain.states import AttemptState, RunState, TaskState
@@ -18,7 +19,7 @@ from relay_domain.tasks import TaskRecord
 from relay_store.errors import StoreUnavailableError
 from relay_store.evidence import PROVISIONAL_DETAIL, UNAVAILABLE, FileEvidence, Found
 from relay_store.local import LocalStore
-from relay_store.summary import blocker, refresh, summarise
+from relay_store.summary import blocker, breaking, kept_nanos, refresh, summarise
 from relay_store.tally import Tally
 
 
@@ -335,3 +336,41 @@ def test_a_summary_file_that_cannot_be_read_counts_as_missing(
     assert store.summaries([run_id]) == {}
     path.write_bytes(b"\xff\xfe")
     assert store.summaries([run_id]) == {}
+
+
+def saved_breaker(store: LocalStore, run_id: str, spent: str) -> None:
+    store.save_breaker(
+        BreakerRecord(
+            run_id=run_id,
+            candidate="d" * 40,
+            ended="finished",
+            spent_usd=Decimal(spent),
+            saved_at=T0,
+        )
+    )
+
+
+def test_the_breakers_saved_cost_is_what_the_summary_counts(store: LocalStore, run_id: str) -> None:
+    evidence = FileEvidence(store.scratch)
+    settle(evidence, run_id, "breaker", 1, "0.01")
+    assert kept_nanos(store, run_id) is None
+    assert summarise(store, evidence, run_id).settled_usd == Decimal("0.01")
+    saved_breaker(store, run_id, "0.4")
+    assert kept_nanos(store, run_id) == 400_000_000
+    assert summarise(store, evidence, run_id).settled_usd == Decimal("0.4")
+
+
+def test_a_damaged_breaker_record_gives_no_cost_and_the_summary_reads_the_evidence(
+    store: LocalStore, run_id: str
+) -> None:
+    evidence = FileEvidence(store.scratch)
+    settle(evidence, run_id, "breaker", 1, "0.01")
+    (store.root / "runs" / run_id / "breaker.json").write_text("{", "utf-8")
+    assert kept_nanos(store, run_id) is None
+    assert summarise(store, evidence, run_id).settled_usd == Decimal("0.01")
+
+
+def test_a_task_named_breaker_is_not_the_breaker_and_its_evidence_is_not_counted_twice() -> None:
+    assert breaking([task("breaker", TaskState.READY)]) is False
+    assert breaking([task("api", TaskState.READY)]) is True
+    assert breaking([]) is True

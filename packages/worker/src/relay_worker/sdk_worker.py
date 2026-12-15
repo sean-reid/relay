@@ -68,7 +68,8 @@ TIME_LIMIT_ADVICE = (
 CREDENTIAL_GRACE = timedelta(minutes=1)
 INTERRUPT_DRAIN_SECONDS = 3.0
 PROVISIONAL_SECONDS = 2.0
-MARKER_SECONDS = 15.0
+MARKER_SECONDS = 10.0
+UNMARK_SECONDS = 5.0
 LOG = logging.getLogger("relay_worker")
 
 
@@ -265,7 +266,7 @@ class SdkWorker:
         }
         marker = self._write(assignment, route, stem, facts)
         if breaking:
-            self._mark(assignment, marker)
+            self._mark(assignment, route, stem, facts, marker)
         else:
             self._hand_off(assignment, marker, facts, PROVISIONAL_SECONDS)
         token = self._gateway.issue(binding, limits, self._timeout_ttl())
@@ -605,18 +606,31 @@ class SdkWorker:
             return
         self._hand_off(assignment, data, facts)
 
-    def _mark(self, assignment: Assignment, data: bytes) -> None:
+    def _mark(
+        self, assignment: Assignment, route: Route, stem: Path, facts: dict[str, Any], data: bytes
+    ) -> None:
         """Store the breaker attempt's provisional evidence before any model call, so a restart
-        counts the funds it held even if the final evidence never lands. Refuses when it cannot."""
+        counts the funds it held even if the final evidence never lands. Refuses when it cannot.
+        A marker that may have landed on a failed call is overwritten with one that held nothing,
+        so an attempt that never reached the model does not use up the budget."""
         if self._store is None:
-            return
+            raise WorkerCrashError("the breaker needs an evidence store to record its budget")
         ids = (assignment.run_id, assignment.task.id, assignment.attempt_id)
         try:
             self._store.replace(*ids, data, None, within=MARKER_SECONDS)
         except Exception as error:
-            raise OutageError(
-                f"the breaker's budget was not recorded: {type(error).__name__}: {error}"
-            ) from error
+            message = f"{type(error).__name__}: {error}"
+            idle = {
+                **facts,
+                "detail": f"the attempt did not start: {message}"[:500],
+                "held_nanos": 0,
+                "held_usd": format_usd(from_nanos(0)),
+            }
+            with suppress(Exception):
+                self._store.write(
+                    *ids, self._write(assignment, route, stem, idle), within=UNMARK_SECONDS
+                )
+            raise OutageError(f"the breaker's budget was not recorded: {message}") from error
 
     def _hand_off(
         self,

@@ -23,7 +23,8 @@ from slice_support import init_repo, show, submit_slice_to
 from bundle_fixture import seam
 from relay_controller.breaking import Breaking
 from relay_controller.local import carry
-from relay_controller.scripted import OutageError, WorkerCrashError
+from relay_controller.scripted import WorkerCrashError
+from relay_controller.session import RetryError
 from relay_controller.worker import Assignment
 from relay_controller.workspace import Workspace
 from relay_domain.breaker import Finding
@@ -118,51 +119,66 @@ class LosesFinal(FileEvidence):
         raise StoreUnavailableError("the evidence store is unreachable")
 
 
-class RefusesMarker(FileEvidence):
+class Down(FileEvidence):
+    """Refuses every write, as a store that is unreachable does."""
+
+    def write(self, *args: Any, **kwargs: Any) -> None:
+        raise StoreUnavailableError("the evidence store is unreachable")
+
     def replace(self, *args: Any, **kwargs: Any) -> bool:
         raise StoreUnavailableError("the evidence store is unreachable")
 
 
-def run_to_the_end(
-    tmp_path: Path,
-    gateway: Serving,
-    usd: str,
-    kind: type[FileEvidence] = FileEvidence,
-    interrupt: bool = False,
-) -> tuple[LocalStore, str, Decimal, Any]:
-    store = LocalStore(tmp_path / "store")
-    run_id = submit_slice_to(
-        init_repo(tmp_path / "project"), store, store, with_breaker(usd), unfunded=True
-    )
-    manifest = store.manifest(store.run(run_id).input_revision)
+class LandsThenFails(FileEvidence):
+    """Keeps the provisional record and then reports an error, as a timed-out upload that landed."""
 
-    def make(workspace: Workspace) -> Any:
-        return _MonthWatch(
-            SdkWorker(
-                LocalSandbox(),
-                gateway,
-                workspace.commit_all,
-                budget=manifest.budget,
-                execution=manifest.execution,
-                month_limit_usd=Decimal("50.00"),
-                evidence_dir=tmp_path / "evidence",
-                evidence=kind(store.scratch),
-                clock=lambda: T0,
-            ),
-            [],
+    def replace(self, *args: Any, **kwargs: Any) -> bool:
+        super().replace(*args, **kwargs)
+        raise StoreUnavailableError("the evidence store timed out")
+
+
+class Carrier:
+    """One run, carried to the end of its breaker step by workers over the evidence store given."""
+
+    def __init__(self, tmp_path: Path, gateway: Serving, usd: str) -> None:
+        self.tmp_path, self.gateway = tmp_path, gateway
+        self.store = LocalStore(tmp_path / "store")
+        self.run_id = submit_slice_to(
+            init_repo(tmp_path / "project"),
+            self.store,
+            self.store,
+            with_breaker(usd),
+            unfunded=True,
+        )
+        self.manifest = self.store.manifest(self.store.run(self.run_id).input_revision)
+        self.evidence = FileEvidence(self.store.scratch)
+
+    def carry(self, kind: type[FileEvidence] = FileEvidence) -> Any:
+        def make(workspace: Workspace) -> Any:
+            return _MonthWatch(self.worker(kind, workspace.commit_all), [])
+
+        return carry(*seam(self.store), self.run_id, make, Ticking())
+
+    def worker(self, kind: type[FileEvidence], commit: Callable[[Path, str], str]) -> SdkWorker:
+        return SdkWorker(
+            LocalSandbox(),
+            self.gateway,
+            commit,
+            budget=self.manifest.budget,
+            execution=self.manifest.execution,
+            month_limit_usd=Decimal("50.00"),
+            evidence_dir=self.tmp_path / "evidence",
+            evidence=kind(self.store.scratch),
+            clock=lambda: T0,
         )
 
-    if interrupt:
-        with pytest.MonkeyPatch.context() as patched:
-            patched.setattr(
-                Breaking, "_reproduced", lambda *args: (_ for _ in ()).throw(KeyboardInterrupt)
-            )
-            with pytest.raises(KeyboardInterrupt):
-                carry(*seam(store), run_id, make, Ticking())
-        assert store.breaker(run_id) is None
-    record = carry(*seam(store), run_id, make, Ticking())
-    assert record.state is RunState.PUBLISHING
-    return store, run_id, manifest.budget.model_usd, FileEvidence(store.scratch)
+
+def run_to_the_end(
+    tmp_path: Path, gateway: Serving, usd: str
+) -> tuple[LocalStore, str, Decimal, Any]:
+    run = Carrier(tmp_path, gateway, usd)
+    assert run.carry().state is RunState.PUBLISHING
+    return run.store, run.run_id, run.manifest.budget.model_usd, run.evidence
 
 
 def tools_of(body: dict[str, Any]) -> set[str]:
@@ -381,38 +397,64 @@ def asked_of(scripted: FakeUpstream) -> int:
 def test_a_final_evidence_write_that_fails_after_the_call_still_counts_the_budget_on_restart(
     scripted: FakeUpstream, gateway: Serving, tmp_path: Path
 ) -> None:
-    store, run_id, _, evidence = run_to_the_end(
-        tmp_path, gateway, "0.40", LosesFinal, interrupt=True
-    )
+    run = Carrier(tmp_path, gateway, "0.40")
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(
+            Breaking, "_reproduced", lambda *args: (_ for _ in ()).throw(KeyboardInterrupt)
+        )
+        with pytest.raises(KeyboardInterrupt):
+            run.carry(LosesFinal)
+    assert run.store.breaker(run.run_id) is None
+    assert run.carry(LosesFinal).state is RunState.PUBLISHING
 
     assert asked_of(scripted) == 2
-    found = store.breaker(run_id)
+    found = run.store.breaker(run.run_id)
     assert found is not None
     assert (found.ended, found.spent_usd, found.spent_up_to) == ("unfinished", Decimal("0.4"), True)
-    held = evidence.read_one(run_id, "breaker", "breaker-1")
+    held = run.evidence.read_one(run.run_id, "breaker", "breaker-1")
     assert held is not None
     assert held.body is not None
     assert json.loads(held.body)["held_nanos"] == to_nanos(Decimal("0.40"))
-    assert summarise(store, evidence, run_id).settled_usd == Decimal("0.4")
+    assert summarise(run.store, run.evidence, run.run_id).settled_usd == Decimal("0.4")
 
 
-def test_a_store_that_refuses_the_marker_stops_the_attempt_before_any_model_call(
+def test_a_store_that_is_down_never_lets_the_model_be_called_and_the_step_waits(
     scripted: FakeUpstream, gateway: Serving, tmp_path: Path
 ) -> None:
-    store, run_id, _, _ = run_to_the_end(tmp_path, gateway, "0.40")
-    before = asked_of(scripted)
-    manifest = store.manifest(store.run(run_id).input_revision)
-    breaker = SdkWorker(
-        LocalSandbox(),
-        gateway,
-        lambda tree, message: "c" * 40,
-        budget=manifest.budget,
-        execution=manifest.execution,
-        month_limit_usd=Decimal("50.00"),
-        evidence_dir=tmp_path / "evidence",
-        evidence=RefusesMarker(store.scratch),
-        clock=lambda: T0,
-    )
-    with pytest.raises(OutageError):
-        breaker.break_result(breaker_assignment(run_id, 3, tmp_path / "third"))
-    assert asked_of(scripted) == before
+    run = Carrier(tmp_path, gateway, "0.40")
+    for _ in range(2):
+        with pytest.raises(RetryError):
+            run.carry(Down)
+    assert asked_of(scripted) == 0
+    assert run.store.breaker(run.run_id) is None
+
+
+def test_a_marker_that_landed_on_a_failed_upload_does_not_use_up_the_budget(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path
+) -> None:
+    run = Carrier(tmp_path, gateway, "0.40")
+    with pytest.raises(RetryError):
+        run.carry(LandsThenFails)
+    assert asked_of(scripted) == 0
+    idle = run.evidence.read_one(run.run_id, "breaker", "breaker-1")
+    assert idle is not None
+    assert idle.body is not None
+    assert json.loads(idle.body)["held_nanos"] == 0
+
+    assert run.carry().state is RunState.PUBLISHING
+    assert asked_of(scripted) == 2
+    found = run.store.breaker(run.run_id)
+    assert found is not None
+    assert (found.ended, found.spent_up_to) == ("finished", False)
+    assert 0 < found.spent_usd < Decimal("0.4")
+
+
+def test_a_breaker_with_no_evidence_store_is_refused_before_any_model_call(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path
+) -> None:
+    run = Carrier(tmp_path, gateway, "0.40")
+    worker = run.worker(FileEvidence, lambda tree, message: "c" * 40)
+    worker._store = None
+    with pytest.raises(WorkerCrashError):
+        worker.break_result(breaker_assignment(run.run_id, 1, tmp_path / "first"))
+    assert asked_of(scripted) == 0
