@@ -520,6 +520,7 @@
   "packages/controller/tests/test_summary_tally.py": 4.6,
   "packages/controller/tests/test_verification.py": 10.5,
   "packages/controller/tests/test_vet_attack.py": 0.8,
+  "packages/controller/tests/test_vet_lay_files.py": 1.0,
   "packages/controller/tests/test_vet_lean.py": 0.1,
   "packages/controller/tests/test_vet_lean_review.py": 701.0,
   "packages/controller/tests/test_vet_wrong_size.py": 0.0,

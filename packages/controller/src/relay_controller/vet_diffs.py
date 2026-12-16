@@ -23,17 +23,54 @@ def flat(text: str, limit: int = MAX_DETAIL_CHARS) -> str:
     return " ".join(clean.split())[:limit]
 
 
+def _parts(path: str) -> tuple[str, ...]:
+    parts = Path(path).parts
+    if not parts or ".." in parts or ".git" in parts or Path(path).is_absolute():
+        raise ValueError(f"{path} is not a path a tree may hold")
+    return parts
+
+
+def _directory(tree: Path, parts: tuple[str, ...], make: bool) -> Path | None:
+    """The directory holding the last part, made of real directories: a link or a file in the
+    way is replaced when `make` is set, and otherwise ends the search with None."""
+    found = tree
+    for part in parts[:-1]:
+        found = found / part
+        if found.is_symlink() or (found.exists() and not found.is_dir()):
+            if not make:
+                return None
+            found.unlink()
+        if make:
+            found.mkdir(exist_ok=True)
+        elif not found.is_dir():
+            return None
+    return found
+
+
 def lay_files(files: Files) -> Overlay:
-    """An overlay that writes each file, or removes it when its bytes are None."""
+    """An overlay that writes each file, or removes it when its bytes are None. It never follows a
+    link, and a path with a `..` or `.git` part is refused with ValueError."""
 
     def lay(tree: Path) -> None:
         for path, (data, mode) in files.items():
-            target = tree / path
-            if data is None:
-                target.unlink(missing_ok=True)
+            parts = _parts(path)
+            directory = _directory(tree, parts, data is not None)
+            if directory is None:
                 continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+            target = directory / parts[-1]
+            if data is None:
+                if not target.is_dir() or target.is_symlink():
+                    target.unlink(missing_ok=True)
+                continue
+            if target.is_symlink() or target.is_file():
+                target.unlink()
+            descriptor = os.open(
+                target,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o755 if mode == "100755" else 0o644,
+            )
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(data)
             target.chmod(0o755 if mode == "100755" else 0o644)
 
     return lay
