@@ -5,27 +5,23 @@ An implementation that every check passes is not evidence against any check: it 
 It is kept for the owner to read, with its diff.
 """
 
-import difflib
 import hashlib
 import json
-import os
-import shutil
 from collections.abc import Callable, Iterable, Sequence
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
 from relay_controller.checks import CheckRunner
 from relay_controller.prove_classify import Kind
-from relay_controller.prove_fakes import Overlay, Skipped, tally_overlay, targets
+from relay_controller.prove_fakes import Skipped, tally_overlay, targets
 from relay_controller.prove_handoff import Handoff
 from relay_controller.vet_attack import Tried, attached
+from relay_controller.vet_diffs import MAX_FILE_BYTES, DiffStore, flat, lay_files, unified
 from relay_controller.worker import Assignment
 from relay_controller.workspace import Workspace, WorkspaceError
 from relay_domain.acceptance import CheckAdapter, CheckDefinition
-from relay_domain.bundle import INDEX_FILE
 from relay_domain.manifest import Task, TaskKind
 from relay_domain.routes import SMALL_CODE
-from relay_domain.vetting import MAX_DETAIL_CHARS
 from relay_domain.vetting_wrong import (
     MAX_CHECKS,
     MAX_FILES,
@@ -43,9 +39,6 @@ LEAST_ATTEMPT_USD = Decimal("0.01")
 MAX_BRIEF_CHARS = 20000
 KIND_BASE_BYTES = 3072
 KIND_CHECK_BYTES = 256
-MAX_FILE_BYTES = 1 << 20
-MAX_DIFF_BYTES = 200 << 10
-MAX_DIFF_NAME = 500
 KINDS = (
     "an off-by-one error at a boundary the checks may not reach",
     "a case the brief names that it does not handle",
@@ -98,45 +91,6 @@ def commands_of(handoff: Handoff, task: Task) -> list[CheckDefinition]:
     return [item for item in definitions if item.adapter is CheckAdapter.COMMAND]
 
 
-def usable(root: Path, task_id: str) -> bool:
-    """Whether the task's diffs may be written or removed under `root`: no part of the path is a
-    link, each is a directory when it exists, and `root` is not a handoff."""
-    for path in (root, root / task_id):
-        if path.is_symlink() or (path.exists() and not path.is_dir()):
-            return False
-    return not (root / INDEX_FILE).exists()
-
-
-def discard(root: Path, task_id: str) -> None:
-    """Remove the diffs kept for the task."""
-    if usable(root, task_id):
-        shutil.rmtree(root / task_id, ignore_errors=True)
-
-
-def _flat(text: str, limit: int = MAX_DETAIL_CHARS) -> str:
-    """`text` on one line with no control characters, cut to `limit`."""
-    clean = "".join(char if char.isprintable() or char.isspace() else " " for char in text)
-    return " ".join(clean.split())[:limit]
-
-
-def _lay(files: dict[str, tuple[bytes | None, str]]) -> Overlay:
-    def lay(tree: Path) -> None:
-        for path, (data, mode) in files.items():
-            target = tree / path
-            if data is None:
-                target.unlink(missing_ok=True)
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-            target.chmod(0o755 if mode == "100755" else 0o644)
-
-    return lay
-
-
-def _text(data: bytes | None) -> list[str]:
-    return (data or b"").decode("utf-8", errors="replace").splitlines(keepends=True)
-
-
 class WrongAttack:
     """The attempts for one handoff. Each runs in a tree of the pinned commit, with `attempter`
     handing the model its assignment, and `runner` running the checks on what comes back."""
@@ -148,7 +102,7 @@ class WrongAttack:
         runner: CheckRunner,
         attempter: Attempter,
         scratch: Path,
-        diffs: Path,
+        diffs: DiffStore,
         spend_usd: Decimal,
     ) -> None:
         self._handoff = handoff
@@ -182,7 +136,7 @@ class WrongAttack:
         writable = self._writable(task, commands, [])
         if not writable:
             return Skipped("no file the task may write, other than tests, exists at the commit")
-        self._clear(task.id)
+        self._diffs.clear(task.id)
         self._partial, self._partial_task = [], task.id
         stopped: Stopped = "none"
         for number, claim in enumerate(KINDS, start=1):
@@ -299,7 +253,7 @@ class WrongAttack:
             label=label,
             claim=claim,
             made=False,
-            detail=_flat(why),
+            detail=flat(why),
             turns=tried.turns,
             spent_usd=tried.spent,
             estimated=tried.estimated,
@@ -335,9 +289,7 @@ class WrongAttack:
             )
             files[change.path] = (data, change.mode)
             before = self._workspace.blob(base, change.path, MAX_FILE_BYTES)
-            diff += difflib.unified_diff(
-                _text(before), _text(data), f"a/{change.path}", f"b/{change.path}"
-            )
+            diff += unified(change.path, before, data)
         kinds = tally_overlay(
             self._workspace,
             base,
@@ -347,21 +299,21 @@ class WrongAttack:
             self._scratch / "logs",
             f"vet-{task.id}-{label}",
             f"{task.id}-wrong/{label}",
-            _lay(files),
+            lay_files(files),
         )
         found = {
             Kind.FAILS: [item.id for item in commands if kinds.get(item.id) is Kind.FAILS],
             Kind.PASSES: [item.id for item in commands if kinds.get(item.id) is Kind.PASSES],
         }
         errored = [item.id for item in commands if kinds.get(item.id) not in found]
-        shown = [_flat(path, MAX_PATH_CHARS) for path in paths]
+        shown = [flat(path, MAX_PATH_CHARS) for path in paths]
         return WrongImplementation(
             label=label,
             claim=claim,
             made=True,
             files=tuple(shown[:MAX_FILES]),
             more_files=max(len(shown) - MAX_FILES, 0),
-            diff=self._keep(task.id, label, "".join(diff)),
+            diff=self._diffs.keep(task.id, label, "".join(diff)),
             rejected_by=tuple(found[Kind.FAILS]),
             passed_by=tuple(found[Kind.PASSES]),
             errored_by=tuple(errored),
@@ -369,37 +321,3 @@ class WrongAttack:
             spent_usd=tried.spent,
             estimated=tried.estimated,
         )
-
-    def _directory(self, task_id: str) -> Path | None:
-        """The directory the task's diffs go in, made when it is safe to write there."""
-        if not usable(self._diffs, task_id):
-            return None
-        try:
-            (self._diffs / task_id).mkdir(parents=True, exist_ok=True)
-        except OSError:
-            return None
-        return self._diffs / task_id
-
-    def _clear(self, task_id: str) -> None:
-        """Remove the diffs an earlier run left for the task."""
-        found = self._diffs / task_id
-        if usable(self._diffs, task_id) and found.is_dir():
-            for path in found.glob("*.diff"):
-                if path.is_file() and not path.is_symlink():
-                    path.unlink(missing_ok=True)
-
-    def _keep(self, task_id: str, label: str, text: str) -> str | None:
-        """Write the diff beside the handoff, never through a link, and name it relative to the
-        handoff's parent."""
-        found = self._directory(task_id)
-        if found is None:
-            return None
-        path = found / f"{label}.diff"
-        try:
-            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                handle.write(text[:MAX_DIFF_BYTES])
-        except OSError:
-            return None
-        named = f"{self._diffs.name}/{task_id}/{label}.diff"
-        return named if len(named) <= MAX_DIFF_NAME else None

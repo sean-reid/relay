@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from enum import StrEnum
 
-from relay_controller.check_result import MEMORY_KILLED, SIGNALS, Executed
+from relay_controller.check_result import MEMORY_KILLED, SIGNALS, Executed, Fault
 from relay_controller.held_out import try_matches
 from relay_controller.runners import Runner, invocation, is_cargo, is_js_test_run, is_pytest
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
@@ -56,6 +56,7 @@ class Verdict:
     caution: str | None = None
     note: str | None = None
     environment: bool = False
+    timed_out: bool = False
 
 
 def clipped(reason: str) -> str:
@@ -80,6 +81,7 @@ def _verdict(
     note: str | None = None,
     reproduced: bool | None = None,
     environment: bool = False,
+    timed_out: bool = False,
 ) -> Verdict:
     """`reason` for an ordinary check; for a held-out one only the status, the match count and
     whether the reported failure was matched. `environment` says the sandbox, not the check, is
@@ -88,7 +90,7 @@ def _verdict(
         reason = _held_out_reason(status, found)
         if reproduced is not None:
             reason += f", matches the reported failure: {'yes' if reproduced else 'no'}"
-    return Verdict(kind, status, clipped(reason), caution, note, environment)
+    return Verdict(kind, status, clipped(reason), caution, note, environment, timed_out)
 
 
 def _reproduces(pattern: str, output: bytes) -> bool | None:
@@ -146,7 +148,14 @@ def classify(
             )
         return _verdict(Kind.PASSES, definition, status, "passed on the pinned commit")
     if executed.fault is not None or executed.outcome is not CheckOutcome.FAILED:
-        return _verdict(Kind.WRONG_REASON, definition, status, executed.detail, environment=True)
+        return _verdict(
+            Kind.WRONG_REASON,
+            definition,
+            status,
+            executed.detail,
+            environment=True,
+            timed_out=executed.fault is Fault.TIMED_OUT,
+        )
     if recorded is CheckOutcome.ENVIRONMENT_ERROR:
         return _verdict(
             Kind.WRONG_REASON,

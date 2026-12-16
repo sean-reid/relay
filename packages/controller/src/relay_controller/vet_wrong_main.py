@@ -10,20 +10,17 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from relay_controller.checks import CheckRunner
-from relay_controller.container_checks import ContainerRunner
-from relay_controller.deps_source import CommitSource
 from relay_controller.environments import Sandboxes
 from relay_controller.prove_fakes import Skipped
 from relay_controller.prove_handoff import Handoff
-from relay_controller.prove_runner import cache_root, command_environments
 from relay_controller.vet_attack import CannotTryError, Tried
+from relay_controller.vet_diffs import DiffStore, discard
+from relay_controller.vet_runner import container_runner, installed_runner, say
 from relay_controller.vet_wrong import (
     DEFAULT_SPEND_USD,
     DEFAULT_TURNS,
     WrongAttack,
     commands_of,
-    discard,
     task_bytes,
     wrong_key,
 )
@@ -90,12 +87,6 @@ def attempting(
         yield attempt
 
 
-def container_runner(sandboxes: Sandboxes, handoff: Handoff) -> CheckRunner:
-    """The runner the proof uses, over the images of the handoff's command checks."""
-    sandboxes.ready(command_environments(handoff))
-    return ContainerRunner(sandboxes)
-
-
 def carried(handoff: Handoff, args: argparse.Namespace) -> tuple[WrongTask, ...]:
     """The wrong implementations an earlier vet recorded, for each task whose inputs have not
     changed since and whose run was not cut short by a cap this run changes, so a plain rerun
@@ -118,10 +109,6 @@ def carried(handoff: Handoff, args: argparse.Namespace) -> tuple[WrongTask, ...]
     )
 
 
-def _say(line: str) -> None:
-    print(line, file=sys.stderr, flush=True)
-
-
 def tried(
     handoff: Handoff,
     sandboxes: Sandboxes,
@@ -142,41 +129,31 @@ def tried(
             continue
         need = task_bytes(len(commands))
         if need > room:
-            _say(f"not trying task {item.id}: the vetting record has no room for it")
+            say(f"not trying task {item.id}: the vetting record has no room for it")
             continue
         room -= need
         wanted.append(item)
     workspace = Workspace(scratch / "work", datetime.now(UTC))
     workspace.import_bundle(handoff.bundle, handoff.commit)
-    runner = container_runner(sandboxes, handoff)
-    prepare = getattr(runner, "prepare", None)
-    installing = (
-        contextlib.nullcontext({})
-        if prepare is None
-        else prepare(cache_root(), _say)(
-            CommitSource(workspace, handoff.commit), command_environments(handoff)
-        )
-    )
     with (
-        installing as installed,
+        installed_runner(container_runner(sandboxes, handoff), handoff, workspace) as runner,
         attempting(handoff, sandboxes, workspace.commit_all, args, len(wanted)) as attempt,
     ):
-        bound = getattr(runner, "bound", None)
         attack = WrongAttack(
             handoff,
             workspace,
-            bound(installed) if installed and bound else runner,
+            runner,
             attempt,
             scratch,
-            diffs_directory(handoff),
+            DiffStore(diffs_directory(handoff)),
             args.wrong_spend_usd,
         )
         try:
             for task in wanted:
-                _say(f"relay-controller: writing wrong implementations of task {task.id}")
+                say(f"relay-controller: writing wrong implementations of task {task.id}")
                 result = attack.task(task.id)
                 if isinstance(result, Skipped):
-                    _say(f"task {task.id}: wrong implementations skipped: {result.reason}")
+                    say(f"task {task.id}: wrong implementations skipped: {result.reason}")
                 else:
                     found.append(result)
         finally:

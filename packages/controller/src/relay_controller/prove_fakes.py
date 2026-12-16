@@ -8,7 +8,7 @@ from pathlib import Path
 
 from relay_controller.checks import CheckRunner
 from relay_controller.held_out import HeldOutFiles, held_paths, read_scanned
-from relay_controller.prove_classify import Kind, classify
+from relay_controller.prove_classify import Kind, Verdict, classify
 from relay_controller.prove_recording import Recording
 from relay_controller.verify import checked
 from relay_controller.workspace import Workspace, WorkspaceError
@@ -219,12 +219,12 @@ def overlay(files: Mapping[str, str], fake: str) -> Overlay:
     return lay
 
 
-def _tally(
+def _verdicts(
     items: Sequence[CheckDefinition], records: Sequence[CheckRecord], logs: Path, seen: Recording
-) -> dict[str, Kind]:
+) -> dict[str, Verdict]:
     """How each check that ran fared, as the proof itself would sort it. A check whose run was
     not completed or not concluded is left out: the fake was not tried on it."""
-    found: dict[str, Kind] = {}
+    found: dict[str, Verdict] = {}
     for item, record in zip(items, records, strict=True):
         if record.outcome in (CheckOutcome.ENVIRONMENT_ERROR, CheckOutcome.INCONCLUSIVE):
             continue
@@ -232,8 +232,28 @@ def _tally(
         output = read_scanned(logs / record.output) if record.output else b""
         found[item.id] = classify(
             item, None if ran is None else ran[0], record.detail, output, record.outcome
-        ).kind
+        )
     return found
+
+
+def verdict_overlay(
+    workspace: Workspace,
+    commit: str,
+    checks: Sequence[CheckDefinition],
+    held_out: HeldOutFiles,
+    runner: CheckRunner,
+    logs: Path,
+    name: str,
+    evidence: str,
+    lay: Overlay,
+) -> dict[str, Verdict]:
+    """How each of `checks` fared on a tree of `commit` with `lay` applied, in `runner`, sorted
+    by the proof's own classifier. A check that did not conclude is left out."""
+    recording = Recording(runner)
+    records = checked(
+        workspace, checks, commit, name, logs, evidence, recording, held_out, overlay=lay
+    )
+    return _verdicts(checks, records, logs, recording)
 
 
 def tally_overlay(
@@ -247,13 +267,9 @@ def tally_overlay(
     evidence: str,
     lay: Overlay,
 ) -> dict[str, Kind]:
-    """How each of `checks` fared on a tree of `commit` with `lay` applied, in `runner`, sorted
-    by the proof's own classifier. A check that did not conclude is left out."""
-    recording = Recording(runner)
-    records = checked(
-        workspace, checks, commit, name, logs, evidence, recording, held_out, overlay=lay
-    )
-    return _tally(checks, records, logs, recording)
+    """The kind of each verdict `verdict_overlay` gives."""
+    found = verdict_overlay(workspace, commit, checks, held_out, runner, logs, name, evidence, lay)
+    return {check: verdict.kind for check, verdict in found.items()}
 
 
 def tried(
