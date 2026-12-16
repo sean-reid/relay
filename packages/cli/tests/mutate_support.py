@@ -144,8 +144,11 @@ class Proposing:
 
 
 @contextlib.contextmanager
-def proposing(monkeypatch: Any, *replies: Any, spent: str = "0.10") -> Iterator[Proposing]:
-    """Run the real vet with the model replaced by a script and the checks run on this machine."""
+def proposing(
+    monkeypatch: Any, *replies: Any, spent: str = "0.10", local: bool = True
+) -> Iterator[Proposing]:
+    """Run the real vet with the model replaced by a script, and the checks run on this machine
+    unless `local` is false, when they run in the task's image."""
     from relay_controller import vet_main, vet_mutate_main
     from relay_controller.checks import LOCAL
 
@@ -155,8 +158,9 @@ def proposing(monkeypatch: Any, *replies: Any, spent: str = "0.10") -> Iterator[
     def provided(args: Any) -> Iterator[Proposing]:
         yield stand_in
 
-    monkeypatch.setattr(vet_main, "available", lambda: True)
-    monkeypatch.setattr(vet_main, "container_sandboxes", lambda labels=None: object())
-    monkeypatch.setattr(vet_mutate_main, "container_runner", lambda sandboxes, handoff: LOCAL)
+    if local:
+        monkeypatch.setattr(vet_main, "available", lambda: True)
+        monkeypatch.setattr(vet_main, "container_sandboxes", lambda labels=None: object())
+        monkeypatch.setattr(vet_mutate_main, "container_runner", lambda sandboxes, handoff: LOCAL)
     monkeypatch.setattr(vet_mutate_main, "_proposer", provided)
     yield stand_in
