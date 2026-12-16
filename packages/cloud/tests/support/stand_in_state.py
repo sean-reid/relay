@@ -16,6 +16,7 @@ from stand_in_world import ACCOUNT, Moto, Result, objects
 
 CONTROL_FILES = (
     "hold-",
+    "holdonly-",
     "held-",
     "drop-",
     "abandon-",
@@ -55,7 +56,7 @@ def restore(moto: Moto, home: Path, name: str, keep: Path) -> None:
     OpenTofu wrote there names it. Holds go first, and a moment passes, so that a call a test left
     held has answered before the state goes back."""
     moto.beats = False
-    for path in moto.control.glob("hold-*"):
+    for path in moto.control.glob("hold*"):
         path.unlink()
     time.sleep(0.3)
     shutil.rmtree(home)

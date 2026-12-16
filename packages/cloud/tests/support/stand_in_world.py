@@ -16,6 +16,7 @@ import termios
 import threading
 import time
 import urllib.request
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -138,13 +139,21 @@ class Moto:
     def hold(self, action: str, spare_key: str = "") -> None:
         """Hold every call of service:Action until release, except the calls that carry the
         access key `spare_key`, which is how a second profile's calls go through."""
+        (self.control / f"holdonly-{action}").unlink(missing_ok=True)
         (self.control / f"held-{action}").unlink(missing_ok=True)
         (self.control / f"hold-{action}").write_text(spare_key)
 
-    def hold_only(self, action: str, naming: str) -> None:
-        """Hold the calls of service:Action whose path or body holds `naming`; the rest go through."""
+    @contextlib.contextmanager
+    def hold_only(self, action: str, naming: str) -> Iterator[None]:
+        """Hold the calls of service:Action that name `naming`, as a path segment or as the body's
+        Name or FunctionName; the rest go through. The hold ends with the block, passed or failed."""
+        (self.control / f"held-{action}").unlink(missing_ok=True)
         (self.control / f"holdonly-{action}").write_text(naming)
-        self.hold(action)
+        (self.control / f"hold-{action}").write_text("")
+        try:
+            yield
+        finally:
+            self.release(action)
 
     def wait_held(self, action: str, seconds: float = 300) -> None:
         deadline = time.monotonic() + seconds
