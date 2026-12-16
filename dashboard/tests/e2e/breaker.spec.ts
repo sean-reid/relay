@@ -60,10 +60,10 @@ test("a run the breaker tried shows confirmed breaks first, then the claims, and
   await expect(page.getByText("make lint")).toHaveCount(0);
 
   const held = probes(page).filter({ hasText: "Weakened assertion" });
-  await expect(held).toContainText("not shown");
+  await expect(held).toContainText("Explanation not shown.");
   await expect(held).not.toContainText("Generated with");
   await expect(probes(page).filter({ hasText: "A stub passes a check" })).toContainText(
-    "not shown",
+    "Command not shown.",
   );
 
   await expect(page.locator('[data-key="breaker"] a, [data-key^="breaker-probe"] a')).toHaveCount(

@@ -3,7 +3,8 @@ import { formatMoney } from "../format.ts";
 
 export const DAMAGED_LINE = "This run's breaker findings could not be read, so they are not shown.";
 export const ADVICE_LINE = "The findings are advice. They never block a publish.";
-export const NOT_SHOWN = "not shown";
+export const COMMAND_HELD = "Command not shown.";
+export const DETAIL_HELD = "Explanation not shown.";
 
 const FINDINGS: Record<BreakerFinding, string> = {
   broke: "Breaks the result",

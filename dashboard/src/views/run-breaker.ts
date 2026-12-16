@@ -2,11 +2,12 @@ import type { BreakerProbe, RunBreaker, RunDetail } from "../api/types.ts";
 import { h, type Child } from "../dom.ts";
 import {
   ADVICE_LINE,
+  COMMAND_HELD,
   DAMAGED_LINE,
+  DETAIL_HELD,
   findingWords,
   foundNothing,
   nothingText,
-  NOT_SHOWN,
   openingText,
   standing,
 } from "../runs/breaker.ts";
@@ -17,7 +18,7 @@ function probeCard(probe: BreakerProbe, index: number): HTMLElement {
   const confirmed = label === "confirmed";
   const shown = (text: string | null, mono: boolean): HTMLElement =>
     text === null
-      ? h("p", { class: "m" }, NOT_SHOWN)
+      ? h("p", { class: "m" }, mono ? COMMAND_HELD : DETAIL_HELD)
       : mono
         ? h("pre", { class: "mono wrap" }, text)
         : h("p", {}, text);

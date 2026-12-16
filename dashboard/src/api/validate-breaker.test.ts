@@ -82,6 +82,10 @@ describe("a run's breaker record", () => {
       { ...BREAKER, probes: [{ ...BREAKER.probes[0], reproduced: "yes" }] },
       { ...BREAKER, probes: [{ ...BREAKER.probes[0], command: 7 }] },
       { ...BREAKER, probes: "none" },
+      { ...BREAKER, probes: ["none"] },
+      { ...BREAKER, probes: [{ ...BREAKER.probes[0], exit_status: 1.5 }] },
+      { ...BREAKER, spent_usd: "abc" },
+      { ...BREAKER, spent_up_to: "yes" },
     ];
     for (const breaker of odd) {
       const found = runDetail(detail({ breaker }));

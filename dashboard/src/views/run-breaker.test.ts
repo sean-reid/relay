@@ -81,7 +81,14 @@ describe("the breaker section", () => {
 
   it("says text the API held back is not shown", () => {
     const text = shown(record([probe("stub_passes", { command: null, detail: null })])).textContent;
-    expect(text.match(/not shown/g)).toHaveLength(2);
+    expect(text).toContain("Command not shown.");
+    expect(text).toContain("Explanation not shown.");
+  });
+
+  it("calls a break nothing ran again a claim, with no word on a second run", () => {
+    const text = shown(record([probe("broke")])).textContent;
+    expect(text).toContain("claimed, not confirmed");
+    expect(text).not.toContain("second time");
   });
 
   it("puts a model's text in as text, never as markup or a link", () => {
