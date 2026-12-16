@@ -69,11 +69,21 @@ class Splitting(Questioning):
 
     def _split_by(self, from_run: str, plan: SplitPlan) -> None:
         """Split the task by a plan an earlier run accepted, leaving the same records a planning
-        attempt of this run would have. Safe to repeat."""
+        attempt of this run would have. Each step is skipped when it is already done, so a
+        stopped controller goes on from where it was."""
         task = self._task(plan.parent)
-        record = self._tasks()[task.id]
         attempt_id = f"{task.id}-1"
-        if accepted_plan(self.records.attempts(self.run_id, task.id)) is None:
+        self._create_sub_tasks(task, plan)
+        record = next(item for item in self.records.tasks(self.run_id) if item.task_id == task.id)
+        attempt = next(
+            (
+                item
+                for item in self.records.attempts(self.run_id, task.id)
+                if item.attempt_id == attempt_id
+            ),
+            None,
+        )
+        if attempt is None:
             now = self.clock()
             lease = claim(
                 record.lease,
@@ -98,11 +108,15 @@ class Splitting(Questioning):
                 updated_at=now,
             )
             self.records.create(attempt)
-            note = f"the plan of run {from_run}"
-            attempt = self._move(attempt, AttemptState.RUNNING, note)
-            attempt = self._move(attempt, AttemptState.SUBMITTED, note, plan=plan)
-            self._move(attempt, AttemptState.ACCEPTED, note, plan=plan)
-        self._create_sub_tasks(task, plan)
+        note = f"the plan of run {from_run}"
+        steps = (
+            AttemptState.CLAIMED,
+            AttemptState.RUNNING,
+            AttemptState.SUBMITTED,
+            AttemptState.ACCEPTED,
+        )
+        for state in steps[steps.index(attempt.state) + 1 :]:
+            attempt = self._move(attempt, state, note, plan=plan)
         if record.state is TaskState.PENDING:
             self._move(
                 record,
