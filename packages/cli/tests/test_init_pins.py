@@ -3,6 +3,7 @@
 import pytest
 
 from relay_cli.init_pins import (
+    IndeterminatePinError,
     UnreadablePinError,
     go_admits,
     go_pin,
@@ -71,7 +72,8 @@ def test_a_rust_toolchain_without_a_channel_is_unreadable(text: str) -> None:
     [
         ("1.85.0", True),
         ("1.100", True),
-        ("1.100.3", True),
+        ("1.100.1", True),
+        ("1.100.2", False),
         ("1.101.0", False),
         ("2.0.0", False),
         ("stable", True),
@@ -83,20 +85,21 @@ def test_a_rust_toolchain_without_a_channel_is_unreadable(text: str) -> None:
     ],
 )
 def test_rust_admits_a_channel_or_version_at_most_the_sandbox(pinned: str, ok: bool) -> None:
-    assert rust_admits(pinned, "1.100") is ok
+    assert rust_admits(pinned, "1.100.1") is ok
 
 
 def test_a_rust_channel_that_is_no_version_is_unreadable() -> None:
     with pytest.raises(UnreadablePinError):
-        rust_admits("latest", "1.100")
+        rust_admits("latest", "1.100.1")
 
 
 GO_MOD = "module example.com/toy\n\ngo 1.22.3 // minimum\n\ntoolchain go1.23.1\n\nrequire (\n)\n"
 
 
-def test_go_pin_is_the_go_line() -> None:
-    assert go_pin(GO_MOD) == "1.22.3"
+def test_go_pin_is_the_go_line_and_the_toolchain_line() -> None:
+    assert go_pin(GO_MOD) == "1.22.3 toolchain 1.23.1"
     assert go_pin("module x\n\ngo 1.21\n") == "1.21"
+    assert go_pin("module x\n\ngo 1.21\ntoolchain default\n") == "1.21"
 
 
 def test_a_go_mod_without_a_go_line_is_unreadable() -> None:
@@ -111,18 +114,24 @@ def test_a_go_mod_without_a_go_line_is_unreadable() -> None:
         ("1.22.3", True),
         ("1.27", True),
         ("1.27.4", True),
+        ("1.27.5", False),
         ("1.28", False),
         ("1.28rc1", False),
+        ("1.27rc1", True),
         ("2.0", False),
+        ("1.22.3 toolchain 1.23.1", True),
+        ("1.22.3 toolchain 1.27.4", True),
+        ("1.22.3 toolchain 1.27.5", False),
+        ("1.22 toolchain 1.28.0", False),
     ],
 )
-def test_go_admits_a_minor_version_at_most_the_sandbox(pinned: str, ok: bool) -> None:
-    assert go_admits(pinned, "1.27") is ok
+def test_go_admits_a_go_line_and_toolchain_at_most_the_image(pinned: str, ok: bool) -> None:
+    assert go_admits(pinned, "1.27.4") is ok
 
 
 def test_a_go_version_that_is_no_version_is_unreadable() -> None:
     with pytest.raises(UnreadablePinError):
-        go_admits("latest", "1.27")
+        go_admits("latest", "1.27.4")
 
 
 PACKAGE = '{\n  "name": "toy",\n  "engines": {\n    "node": ">=18 <27",\n    "npm": ">=9"\n  }\n}\n'
@@ -152,14 +161,18 @@ def test_an_unreadable_package_json_is_unreadable(text: str) -> None:
         (">= 20", True),
         ("26", True),
         ("26.x", True),
-        ("26.1.0", True),
+        ("26.1.0", False),
+        ("26.14.0", True),
+        (">=26.15", False),
+        (">=26.14", True),
         ("*", True),
         ("", True),
         ("20", False),
         ("^20.0.0", False),
         ("^26.0.0", True),
         ("^25.1.0", False),
-        ("~26.2", True),
+        ("~26.14", True),
+        ("~26.2", False),
         ("~25.9.0", False),
         ("^20 || ^22 || ^26", True),
         ("^18 || ^20", False),
@@ -170,18 +183,20 @@ def test_an_unreadable_package_json_is_unreadable(text: str) -> None:
         (">=27", False),
         ("<26", False),
         ("<=26", True),
+        ("<=26.13", False),
         ("<=25.9.9", False),
-        ("v26.0.0", True),
+        ("v26.0.0", False),
+        ("v26.14.0", True),
         (">=18 <20 || >=24", True),
     ],
 )
-def test_node_admits_a_range_that_includes_the_sandbox_major(range_: str, ok: bool) -> None:
-    assert node_admits(range_, "26") is ok
+def test_node_admits_a_range_that_includes_the_sandbox_node(range_: str, ok: bool) -> None:
+    assert node_admits(range_, "26.14.0") is ok
 
 
 def test_a_node_range_that_is_no_range_is_unreadable() -> None:
     with pytest.raises(UnreadablePinError):
-        node_admits("lts/*", "26")
+        node_admits("lts/*", "26.14.0")
 
 
 PYPROJECT = (
@@ -212,30 +227,33 @@ def test_an_unparseable_pyproject_is_unreadable() -> None:
         (">=3.10", True),
         (">=3.12", True),
         (">=3.13", False),
-        (">3.12", False),
-        (">3.11", True),
         (">=3.10,<3.14", True),
         (">=3.10, <3.12", False),
-        ("<=3.12", True),
-        ("<3.12", False),
+        ("<3.13", True),
+        ("<4", True),
         ("==3.12.*", True),
         ("==3.11.*", False),
-        ("==3.12", True),
         ("!=3.12.*", False),
         ("!=3.11.*", True),
         ("~=3.10", True),
         ("~=3.13", False),
-        ("~=3.12.1", False),
         ("~=3.11.0", False),
-        ("<4", True),
         (">=3.9,!=3.12.*", False),
     ],
 )
-def test_python_admits_3_12_by_the_specifier_rules(spec: str, ok: bool) -> None:
+def test_python_decides_a_specifier_that_holds_for_every_3_12_patch(spec: str, ok: bool) -> None:
     assert python_admits(spec, "3.12") is ok
 
 
-@pytest.mark.parametrize("spec", ["3.12", ">=latest", "~=3", ">=3.12.*"])
+@pytest.mark.parametrize(
+    "spec", [">3.12", ">=3.12.1", "~=3.12.1", "<=3.12", "<3.12.5", "==3.12", "==3.12.0"]
+)
+def test_python_does_not_decide_a_specifier_that_depends_on_the_patch(spec: str) -> None:
+    with pytest.raises(IndeterminatePinError):
+        python_admits(spec, "3.12")
+
+
+@pytest.mark.parametrize("spec", ["3.12", ">=latest", "~=3", ">=3.12.*", "===3.12"])
 def test_a_python_specifier_that_is_no_specifier_is_unreadable(spec: str) -> None:
     with pytest.raises(UnreadablePinError):
         python_admits(spec, "3.12")

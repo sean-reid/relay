@@ -8,15 +8,28 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from relay_cli.init_files import tracked_file
-from relay_cli.init_spec import HandoffSpec, task_environment
-from relay_domain.environments import GO, LEAN, NODE, PYTHON_VERSION, RUST, SHELL
+from relay_cli.init_spec import HandoffSpec, TaskSpec, task_environment
+from relay_domain.environments import (
+    GO,
+    GO_VERSION,
+    LEAN,
+    LEAN_VERSION,
+    NODE,
+    NODE_VERSION,
+    PYTHON_VERSION,
+    RUST,
+    RUST_VERSION,
+    SHELL,
+)
 
 Version = tuple[int, int, int]
 ZERO: Version = (0, 0, 0)
 FOREVER: Version = (10**9, 0, 0)
 CHANNELS = ("stable", "beta", "nightly")
-GO_VERSION = re.compile(r"(\d+)\.(\d+)(?:\.\d+)?(?:(?:rc|beta)\d+)?")
-RUST_VERSION = re.compile(r"(\d+)\.(\d+)(?:\.\d+)?")
+GO_NUMBER = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?((?:rc|beta)\d+)?")
+RUST_NUMBER = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
+UNKNOWN_PATCH = 10**6
+PYTHON_PROGRAMS = ("python", "python3", "pytest", "py.test")
 COMPARATOR = re.compile(r"(>=|<=|>|<|=|\^|~)?(.*)")
 OPERATOR_GAP = re.compile(r"(>=|<=|>|<|=|\^|~)\s+")
 HYPHEN_RANGE = re.compile(r"\s*(\S+)\s+-\s+(\S+)\s*")
@@ -25,6 +38,10 @@ SPECIFIER = re.compile(r"(===|==|!=|~=|>=|<=|>|<)\s*(\S+)")
 
 class UnreadablePinError(ValueError):
     """A pin file that exists but states nothing relay can compare."""
+
+
+class IndeterminatePinError(UnreadablePinError):
+    """A pin the sandbox's stated version does not decide."""
 
 
 def lean_pin(text: str) -> str | None:
@@ -64,27 +81,45 @@ def rust_admits(pinned: str, sandbox: str) -> bool:
         return True
     if word in CHANNELS:
         return False
-    found, have = RUST_VERSION.fullmatch(word), RUST_VERSION.fullmatch(sandbox)
+    found, have = RUST_NUMBER.fullmatch(word), RUST_NUMBER.fullmatch(sandbox)
     if found is None or have is None:
         raise UnreadablePinError(f"{pinned} is not a channel or a version")
-    return (int(found[1]), int(found[2])) <= (int(have[1]), int(have[2]))
+    return _triple(found) <= _triple(have)
+
+
+def _triple(found: re.Match[str]) -> tuple[int, int, int]:
+    """The version a match holds; a Go release candidate sorts before its release."""
+    patch = int(found[3]) if found[3] else (-1 if found.re is GO_NUMBER and found[4] else 0)
+    return int(found[1]), int(found[2]), patch
 
 
 def go_pin(text: str) -> str | None:
-    """The version on the `go` line of a `go.mod`."""
-    for line in text.splitlines():
-        words = line.split("//")[0].split()
-        if len(words) == 2 and words[0] == "go":
-            return words[1]
-    raise UnreadablePinError("there is no go line")
+    """The `go` line of a `go.mod`, followed by `toolchain` and its version when it has that line."""
+    lines = [line.split("//")[0].split() for line in text.splitlines()]
+    versions = [words[1] for words in lines if len(words) == 2 and words[0] == "go"]
+    if not versions:
+        raise UnreadablePinError("there is no go line")
+    chosen = [
+        words[1].removeprefix("go")
+        for words in lines
+        if len(words) == 2 and words[0] == "toolchain" and words[1] not in ("default", "local")
+    ]
+    return f"{versions[0]} toolchain {chosen[0]}" if chosen else versions[0]
 
 
 def go_admits(pinned: str, sandbox: str) -> bool:
-    """The minor version is at most the sandbox's."""
-    found, have = GO_VERSION.fullmatch(pinned), GO_VERSION.fullmatch(sandbox)
-    if found is None or have is None:
-        raise UnreadablePinError(f"{pinned} is not a Go version")
-    return (int(found[1]), int(found[2])) <= (int(have[1]), int(have[2]))
+    """The go line and any toolchain line are at most the sandbox's Go; a newer one is downloaded."""
+    have = GO_NUMBER.fullmatch(sandbox)
+    versions = [word for word in pinned.split() if word != "toolchain"]
+    if have is None:
+        raise UnreadablePinError(f"{sandbox} is not a Go version")
+    for word in versions:
+        found = GO_NUMBER.fullmatch(word)
+        if found is None:
+            raise UnreadablePinError(f"{word} is not a Go version")
+        if _triple(found) > _triple(have):
+            return False
+    return True
 
 
 def node_pin(text: str) -> str | None:
@@ -165,13 +200,9 @@ def _alternative(text: str) -> tuple[Version, Version]:
 
 
 def node_admits(pinned: str, sandbox: str) -> bool:
-    """Whether the semver range includes some version of the sandbox's major."""
-    major = int(sandbox)
-    for branch in pinned.split("||"):
-        low, high = _alternative(branch)
-        if max(low, (major, 0, 0)) < min(high, (major + 1, 0, 0)):
-            return True
-    return False
+    """Whether the semver range includes the sandbox's Node."""
+    have = _low(_partial(sandbox))
+    return any(low <= have < high for low, high in map(_alternative, pinned.split("||")))
 
 
 def python_pin(text: str) -> str | None:
@@ -205,7 +236,7 @@ def _clause(text: str, have: list[int]) -> bool:
         raise UnreadablePinError(f"{text.strip()!r} is not a version specifier")
     operator, wanted = match[1], match[2]
     if operator == "===":
-        return wanted == ".".join(map(str, have))
+        raise UnreadablePinError(f"{text.strip()!r} is not a version specifier")
     if wanted.endswith(".*"):
         if operator not in ("==", "!="):
             raise UnreadablePinError(f"{text.strip()!r} is not a version specifier")
@@ -229,9 +260,16 @@ def _clause(text: str, have: list[int]) -> bool:
 
 
 def python_admits(pinned: str, sandbox: str) -> bool:
-    """Whether every clause of the specifier set admits the sandbox's Python."""
-    have = _release(sandbox)
-    return all(_clause(clause, have) for clause in pinned.split(","))
+    """Whether the specifier set admits every patch release of the sandbox's Python, none of
+    them, or neither (a clause that depends on the patch the image does not state)."""
+    known = _release(sandbox)
+    answers = {
+        all(_clause(clause, [*known, patch]) for clause in pinned.split(","))
+        for patch in (0, UNKNOWN_PATCH)
+    }
+    if len(answers) > 1:
+        raise IndeterminatePinError(f"it depends on the patch release of Python {sandbox}")
+    return answers.pop()
 
 
 @dataclass(frozen=True)
@@ -240,6 +278,8 @@ class Rule:
     files: tuple[str, ...]
     pin: Callable[[str], str | None]
     admits: Callable[[str, str], bool]
+    sandbox: str
+    refuses: bool
 
 
 def _family(environment: str) -> str:
@@ -247,23 +287,41 @@ def _family(environment: str) -> str:
 
 
 RULES = {
-    _family(LEAN): Rule("Lean", ("lean-toolchain",), lean_pin, lean_admits),
-    _family(RUST): Rule("Rust", ("rust-toolchain", "rust-toolchain.toml"), rust_pin, rust_admits),
-    _family(GO): Rule("Go", ("go.mod",), go_pin, go_admits),
-    _family(NODE): Rule("Node", ("package.json",), node_pin, node_admits),
-    _family(SHELL): Rule("Python", ("pyproject.toml",), python_pin, python_admits),
+    _family(LEAN): Rule("Lean", ("lean-toolchain",), lean_pin, lean_admits, LEAN_VERSION, True),
+    _family(RUST): Rule(
+        "Rust", ("rust-toolchain", "rust-toolchain.toml"), rust_pin, rust_admits, RUST_VERSION, True
+    ),
+    _family(GO): Rule("Go", ("go.mod",), go_pin, go_admits, GO_VERSION, True),
+    _family(NODE): Rule("Node", ("package.json",), node_pin, node_admits, NODE_VERSION, False),
+    _family(SHELL): Rule(
+        "Python", ("pyproject.toml",), python_pin, python_admits, PYTHON_VERSION, False
+    ),
 }
 
 
-def sandbox_version(environment: str) -> str:
-    return PYTHON_VERSION if environment == SHELL else environment.partition("@")[2]
+def runs_python(spec: HandoffSpec, task: TaskSpec) -> bool:
+    """Whether a check the task names runs python or pytest."""
+    named = set(task.checks)
+    for check in spec.checks:
+        if check.id in named:
+            words = " ".join(check.argv).split()
+            if any(word.rsplit("/", 1)[-1] in PYTHON_PROGRAMS for word in words):
+                return True
+    return False
 
 
 def pin_findings(repo: Path, spec: HandoffSpec) -> tuple[list[str], list[str]]:
-    """Refusals and warnings for each environment a task runs in whose pin the commit sets."""
+    """Refusals and warnings for each environment a task runs in whose pin the commit sets.
+
+    Lean, Rust and Go refuse, since the sandbox has no network to fetch another toolchain; Node
+    and Python warn, since neither enforces the pin. A task in shell@project is held to its
+    Python pin only when one of its checks runs python or pytest."""
     tasks: dict[str, list[str]] = {}
     for task in spec.tasks:
-        tasks.setdefault(task_environment(task), []).append(task.id)
+        environment = task_environment(task)
+        if environment == SHELL and not runs_python(spec, task):
+            continue
+        tasks.setdefault(environment, []).append(task.id)
     problems: list[str] = []
     warnings: list[str] = []
     for environment, ids in tasks.items():
@@ -271,18 +329,27 @@ def pin_findings(repo: Path, spec: HandoffSpec) -> tuple[list[str], list[str]]:
         if rule is None:
             continue
         who = f"{'tasks' if len(ids) > 1 else 'task'} {', '.join(ids)}"
-        sandbox = sandbox_version(environment)
         for name in rule.files:
             raw = tracked_file(repo, name)
             if raw is None:
                 continue
+            pinned = None
             try:
                 pinned = rule.pin(raw.decode())
-                if pinned is not None and not rule.admits(pinned, sandbox):
-                    problems.append(
+                if pinned is not None and not rule.admits(pinned, rule.sandbox):
+                    found = (
                         f"{who}: {name} pins {rule.tool} {pinned}, but {environment} "
-                        f"has {rule.tool} {sandbox}"
+                        f"has {rule.tool} {rule.sandbox}"
                     )
+                    if rule.refuses:
+                        problems.append(found)
+                    else:
+                        warnings.append(f"{found}, and the build may fail")
+            except IndeterminatePinError as error:
+                warnings.append(
+                    f"{who}: {name} pins {rule.tool} {pinned}, which {environment} does not "
+                    f"settle ({error}), so it was not checked"
+                )
             except (UnreadablePinError, UnicodeDecodeError) as error:
                 warnings.append(
                     f"{who}: {name} could not be read as a {rule.tool} pin ({error}), "

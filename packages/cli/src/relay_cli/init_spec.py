@@ -307,8 +307,18 @@ class TaskSpec(Contract):
     @classmethod
     def _versioned_language(cls, data: Any) -> Any:
         """`language: rust@1.100` is the language and its version."""
-        if isinstance(data, dict) and isinstance(data.get("language"), str):
-            name, at, version = data["language"].partition("@")
+        if not isinstance(data, dict):
+            return data
+        language = data.get("language")
+        if data.get("language_version") is not None and language is None:
+            raise ValueError("language_version needs a language")
+        if isinstance(language, str):
+            name, at, version = language.partition("@")
+            if at and data.get("language_version") not in (None, version):
+                raise ValueError(
+                    f"language {language} and language_version {data['language_version']} "
+                    "name different versions"
+                )
             if at:
                 return data | {"language": name, "language_version": version}
         return data

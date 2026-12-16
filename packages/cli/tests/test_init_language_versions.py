@@ -8,6 +8,13 @@ from test_init import manifest_of, task, write_spec
 
 from relay_cli.init import initialize
 from relay_cli.init_spec import read_spec
+from relay_domain.environments import (
+    GO_VERSION,
+    LEAN_VERSION,
+    NODE_VERSION,
+    PYTHON_VERSION,
+    RUST_VERSION,
+)
 from relay_domain.loading import load_json
 from repo_fixture import Repo
 
@@ -22,6 +29,7 @@ CASES: dict[str, dict[str, Any]] = {
         "match": "leanprover/lean4:v4.36.0\n",
         "mismatch": "leanprover/lean4:v4.35.0\n",
         "pinned": "Lean 4.35.0",
+        "refuses": True,
         "garbled": "\n",
     },
     "rust": {
@@ -30,6 +38,7 @@ CASES: dict[str, dict[str, Any]] = {
         "match": TOML.format("1.85.0"),
         "mismatch": TOML.format("nightly"),
         "pinned": "Rust nightly",
+        "refuses": True,
         "garbled": "[toolchain]\n",
     },
     "go": {
@@ -38,6 +47,7 @@ CASES: dict[str, dict[str, Any]] = {
         "match": "module example.com/toy\n\ngo 1.22\n",
         "mismatch": "module example.com/toy\n\ngo 1.28\n",
         "pinned": "Go 1.28",
+        "refuses": True,
         "garbled": "module example.com/toy\n",
     },
     "typescript": {
@@ -46,6 +56,7 @@ CASES: dict[str, dict[str, Any]] = {
         "match": '{"name": "toy", "engines": {"node": ">=20"}}\n',
         "mismatch": '{"name": "toy", "engines": {"node": "^20 || ^22"}}\n',
         "pinned": "Node ^20 || ^22",
+        "refuses": False,
         "garbled": '{"engines": {"node": 20}}\n',
     },
     "shell@project": {
@@ -54,6 +65,7 @@ CASES: dict[str, dict[str, Any]] = {
         "match": PYPROJECT.format(">=3.10"),
         "mismatch": PYPROJECT.format(">=3.13"),
         "pinned": "Python >=3.13",
+        "refuses": False,
         "garbled": "[project\n",
     },
 }
@@ -71,8 +83,9 @@ def language_of(case: str) -> str | None:
 
 def init_for(tmp_path: Path, repo: Repo, case: str) -> tuple[Path, Any]:
     fields: dict[str, Any] = {} if language_of(case) is None else {"language": language_of(case)}
+    check = CHECK | {"argv": ["pytest", "-q"]} if case == "shell@project" else CHECK
     out = tmp_path / "handoff"
-    spec = write_spec(tmp_path / "spec", tasks=[task(**fields)], checks=[CHECK])
+    spec = write_spec(tmp_path / "spec", tasks=[task(**fields)], checks=[check])
     return out, initialize(spec, out, repo.root)
 
 
@@ -94,22 +107,23 @@ def test_a_commit_with_no_pin_changes_nothing(origin: Repo, tmp_path: Path, case
 
 
 @pytest.mark.parametrize("case", CASES)
-def test_a_pin_the_sandbox_does_not_run_is_refused_with_the_file_and_both_versions(
+def test_a_pin_the_sandbox_does_not_run_is_refused_or_warned_with_the_file_and_both_versions(
     origin: Repo, tmp_path: Path, case: str
 ) -> None:
     sample = CASES[case]
     origin.write(sample["file"], sample["mismatch"])
     origin.commit("pin the toolchain")
     out, result = init_for(tmp_path, origin, case)
-    version = sample["environment"].partition("@")[2]
-    assert not result.written
-    assert not out.exists()
-    assert len(result.problems) == 1
-    line = result.problems[0]
-    assert sample["file"] in line
-    assert sample["pinned"] in line
-    assert sample["environment"] in line
-    assert version in line or case == "shell@project"
+    lines = result.problems if sample["refuses"] else result.warnings
+    found = [line for line in lines if sample["file"] in line and sample["pinned"] in line]
+    assert len(found) == 1
+    assert sample["environment"] in found[0]
+    assert result.written is not sample["refuses"]
+    assert out.exists() is not sample["refuses"]
+    if sample["refuses"]:
+        assert len(result.problems) == 1
+    else:
+        assert result.problems == []
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -200,3 +214,78 @@ def test_a_version_with_no_environment_is_refused_naming_the_versions_relay_has(
     result = initialize(spec, tmp_path / "handoff", origin.root)
     assert result.problems == problems
     assert not result.written
+
+
+PYTHON_13 = PYPROJECT.format(">=3.13")
+
+
+def test_a_task_with_no_language_is_not_held_to_a_python_pin_it_never_runs(
+    origin: Repo, tmp_path: Path
+) -> None:
+    origin.write("pyproject.toml", PYTHON_13)
+    origin.commit("require 3.13")
+    out = tmp_path / "handoff"
+    spec = write_spec(tmp_path / "spec", tasks=[task()], checks=[CHECK])
+    result = initialize(spec, out, origin.root)
+    assert result.problems == []
+    assert result.written
+    assert not any("pins Python" in line for line in result.warnings)
+
+
+def test_a_pytest_check_in_the_same_repository_warns(origin: Repo, tmp_path: Path) -> None:
+    origin.write("pyproject.toml", PYTHON_13)
+    origin.commit("require 3.13")
+    check = CHECK | {"argv": ["uv", "run", "pytest", "-q"]}
+    spec = write_spec(tmp_path / "spec", tasks=[task()], checks=[check])
+    result = initialize(spec, tmp_path / "handoff", origin.root)
+    assert result.problems == []
+    assert result.written
+    assert any("pyproject.toml pins Python >=3.13" in line for line in result.warnings)
+
+
+def test_go_refuses_a_patch_the_image_lacks_and_a_toolchain_it_would_download(
+    origin: Repo, tmp_path: Path
+) -> None:
+    origin.write("go.mod", "module example.com/toy\n\ngo 1.27.5\n")
+    origin.commit("pin go")
+    _, result = init_for(tmp_path / "a", origin, "go")
+    assert any(
+        "go.mod pins Go 1.27.5" in line and "has Go 1.27.4" in line for line in result.problems
+    )
+    origin.write("go.mod", "module example.com/toy\n\ngo 1.22\n\ntoolchain go1.28.0\n")
+    origin.commit("pin a toolchain")
+    _, result = init_for(tmp_path / "b", origin, "go")
+    assert any("toolchain 1.28.0" in line for line in result.problems)
+
+
+def test_the_versions_beside_the_environment_names_are_the_ones_the_images_install() -> None:
+    images = Path(__file__).parents[3] / "images"
+    assert f"go{GO_VERSION}." in (images / "go" / "Dockerfile").read_text()
+    assert f"rust-{RUST_VERSION}-" in (images / "rust" / "Dockerfile").read_text()
+    assert f"v{NODE_VERSION}/" in (images / "node" / "Dockerfile").read_text()
+    assert f"LEAN_VERSION={LEAN_VERSION}" in (images / "lean" / "Dockerfile").read_text()
+    assert f"python:{PYTHON_VERSION}-" in (images / "python" / "Dockerfile").read_text()
+    assert GO_VERSION.startswith("1.27.")
+    assert RUST_VERSION.startswith("1.100.")
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"language": "rust@1.100", "language_version": "1.99"}, "name different versions"),
+        ({"language_version": "1.100"}, "language_version needs a language"),
+    ],
+)
+def test_a_language_and_a_version_that_disagree_or_a_version_alone_is_refused(
+    tmp_path: Path, fields: dict[str, Any], message: str
+) -> None:
+    spec = write_spec(tmp_path / "spec", tasks=[task(**fields)], checks=[CHECK])
+    parsed, problems = read_spec(spec)
+    assert parsed is None
+    assert message in problems[0]
+
+
+def test_a_language_and_the_same_explicit_version_agree(tmp_path: Path) -> None:
+    fields = {"language": "rust@1.100", "language_version": "1.100"}
+    spec = write_spec(tmp_path / "spec", tasks=[task(**fields)], checks=[CHECK])
+    assert read_spec(spec)[1] == []
