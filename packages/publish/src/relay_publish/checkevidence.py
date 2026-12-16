@@ -32,9 +32,10 @@ from relay_store.inputs import Inputs
 
 MAX_REQUIREMENT = 80
 HEAD = "What the checks prove, by requirement:"
+MAX_CHARS = 6000
 NO_VETTING = (
-    "The vetting record describes another handoff than this run's, so the requirements are not "
-    "traced to checks here."
+    "The vetting record could not be used for this handoff, so the requirements are not traced "
+    "to checks here."
 )
 NOT_PROVEN = "None of these checks was proven to fail at the source commit."
 READING = {
@@ -47,7 +48,7 @@ READING = {
 
 class Records:
     """The scoping and vetting records of a run's inputs. A field is None when the record is
-    absent or describes another handoff; `stale_vetting` is true when one was there and did."""
+    absent or unusable for this handoff; `stale_vetting` is true when one was there and was."""
 
     def __init__(
         self, scoping: ScopingRecord | None, vetting: VettingRecord | None, stale_vetting: bool
@@ -113,13 +114,38 @@ def _survivors(vetting: VettingRecord) -> list[str]:
     return lines
 
 
+def _joined(found: list[str]) -> str:
+    unique = list(dict.fromkeys(found))
+    shown = "; ".join(unique[: flagging.MAX_LISTED])
+    rest = len(unique) - flagging.MAX_LISTED
+    return f"{shown}; and {rest} more checks" if rest > 0 else shown
+
+
+def _within(entries: list[str], room: int) -> list[str]:
+    """The leading `entries` that fit in `room` characters, then a count of the rest."""
+    kept: list[str] = []
+    used = 0
+    for entry in entries:
+        if used + len(entry) + 1 > room:
+            break
+        kept.append(entry)
+        used += len(entry) + 1
+    if len(kept) < len(entries):
+        kept.append(f"{len(entries) - len(kept)} more requirements are in the full record.")
+    return kept
+
+
 def lines(records: Records) -> list[str]:
-    """The section for the pull request body, empty when there is nothing to say."""
+    """The section for the pull request body, empty when there is nothing to say. It holds at
+    most `MAX_CHARS` characters besides the lines on survivors."""
     if records.stale_vetting:
         return [NO_VETTING]
     vetting = records.vetting
-    if vetting is None or not vetting.requirements_listed:
+    if vetting is None:
         return []
+    survivors = flagging.capped(_survivors(vetting), lambda line: line, "tasks")
+    if not vetting.requirements_listed:
+        return survivors
     scored = _scored(records.scoping)
     texts: dict[str, str] = {}
     clauses: dict[str, list[str]] = {}
@@ -129,7 +155,7 @@ def lines(records: Records) -> list[str]:
             clauses.setdefault(requirement.id, []).extend(
                 _clause(task.id, check, scored) for check in requirement.checks
             )
-    entries = [(name, "; ".join(dict.fromkeys(found))) for name, found in clauses.items()]
+    entries = [(name, _joined(found)) for name, found in clauses.items()]
     entries += [(item.id, "no check covers it") for item in vetting.uncovered]
     for item in vetting.uncovered:
         texts[item.id] = item.text
@@ -139,7 +165,8 @@ def lines(records: Records) -> list[str]:
         text = flagging.clipped(flagging.screened(texts[name], owner=True), MAX_REQUIREMENT)
         return f"- {name} ({prose(text).rstrip('.')}): {said}"
 
-    section = [HEAD, *flagging.capped(entries, line, "requirements")]
+    shown = flagging.capped(entries, line, "requirements")
+    section = [HEAD, *_within(shown, MAX_CHARS)]
     if records.scoping is None:
         section.append(NOT_PROVEN)
-    return [*section, *_survivors(vetting)]
+    return [*section, *survivors]
