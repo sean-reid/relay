@@ -439,7 +439,8 @@ def test_a_task_that_can_create_a_nested_conftest_is_warned_before_it_is_paid_fo
     assert len(said) == 1
     assert said[0].startswith(
         "task api may write src/**, which can create a path the default protected paths "
-        "**/conftest.py, **/pytest.ini, **/.pytest.ini, **/pytest.toml, **/.pytest.toml of check "
+        "**/conftest.py, **/pytest.ini, **/.pytest.ini, **/pytest.toml, **/.pytest.toml, "
+        "**/test_*.py, **/*_test.py of check "
         "has-reach cover, and an attempt that does is refused; give check has-reach "
         "protected_paths in the spec, without the paths the task must write, to let it write them"
     )
@@ -461,7 +462,8 @@ def test_a_task_is_warned_about_the_defaults_of_a_check_that_belongs_to_another_
     assert len(said) == 1
     assert said[0].startswith(
         "task api may write api/**, which can create a path the default protected paths "
-        "**/conftest.py, **/pytest.ini, **/.pytest.ini, **/pytest.toml, **/.pytest.toml of check "
+        "**/conftest.py, **/pytest.ini, **/.pytest.ini, **/pytest.toml, **/.pytest.toml, "
+        "**/test_*.py, **/*_test.py of check "
         "other cover, and an attempt that does is refused; give check other protected_paths"
     )
     assert len([w for w in result.warnings if w.startswith("task web may write ")]) == 1
@@ -547,6 +549,8 @@ PYTEST_DEFAULTS = [
     "pyproject.toml",
     "tox.ini",
     "setup.cfg",
+    "**/test_*.py",
+    "**/*_test.py",
     "uv.lock",
     "requirements.txt",
 ]
@@ -780,6 +784,8 @@ def test_nested_config_files_in_vendored_directories_are_covered_by_one_pattern_
         "tox.ini",
         "libs/old/tox.ini",
         "setup.cfg",
+        "**/test_*.py",
+        "**/*_test.py",
         "uv.lock",
         "requirements.txt",
         "**/vendor/**",

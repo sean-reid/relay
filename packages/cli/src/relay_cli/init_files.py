@@ -8,6 +8,7 @@ from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
 
+from relay_cli.init_pytest import PytestReach
 from relay_cli.source import looks_secret
 from relay_domain import cargo_lock
 from relay_domain.cargo_lock import LockError
@@ -76,56 +77,6 @@ def literal_pattern(path: str) -> bool:
     return True
 
 
-class PytestReach:
-    """Where a check's pytest looks: `named` are the directories its argv names (the rootdir when
-    it names none), `collected` the directories it collects test files from, `files` the test
-    files it names. `config` is every directory pytest walks for rootdir and inifile discovery."""
-
-    def __init__(self, paths: frozenset[str], argv: tuple[str, ...]) -> None:
-        self.named: list[str] = []
-        self.collected: list[str] = []
-        self.files: list[str] = []
-        self.pytest = False
-        tokens = list(argv)
-        for index, token in enumerate(tokens):
-            if token.rsplit("/", 1)[-1] in ("pytest", "py.test"):
-                self.pytest = True
-                tokens = tokens[index + 1 :]
-                break
-        else:
-            return
-        directories = {d for p in paths for d in _ancestors(p)}
-        for token in tokens:
-            target = token.split("::", 1)[0].removeprefix("./").rstrip("/")
-            if token.startswith("-") or (not target and token != "."):
-                continue
-            if target in ("", "."):
-                self.named.append("")
-                self.collected.append("")
-            elif target in paths or target.endswith(".py"):
-                self.files.append(target)
-                self.named.append(target.rpartition("/")[0])
-            elif target in directories or "/" in target:
-                self.named.append(target)
-                self.collected.append(target)
-        if not self.named:
-            self.named, self.collected = [""], [""]
-
-    @property
-    def config(self) -> list[str]:
-        found: list[str] = []
-        for directory in self.named:
-            parts = directory.split("/") if directory else []
-            for depth in range(len(parts), 0, -1):
-                found.append("/".join(parts[:depth]))
-        return list(dict.fromkeys(found))
-
-
-def _ancestors(path: str) -> list[str]:
-    parts = path.split("/")[:-1]
-    return ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
-
-
 def _is_test_file(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
     return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
@@ -146,10 +97,10 @@ def _missing_markers(paths: frozenset[str], reach: PytestReach) -> list[str]:
         for p in paths
         if _is_test_file(p) and (p in reach.files or any(_under(p, d) for d in reach.collected))
     ]
-    for directory in sorted({p.rsplit("/", 1)[0] for p in tests if "/" in p}):
+    for directory in sorted({p.rpartition("/")[0] for p in tests}):
         if directory == "tests" or directory.startswith("tests/"):
             continue
-        parts = directory.split("/")
+        parts = directory.split("/") if directory else []
         while parts:
             marker = "/".join([*parts, "__init__.py"])
             if marker not in paths:
@@ -164,16 +115,20 @@ def _missing_markers(paths: frozenset[str], reach: PytestReach) -> list[str]:
 
 
 def default_protected(
-    paths: frozenset[str], left_out: list[str] | None = None, argv: tuple[str, ...] = ()
+    paths: frozenset[str],
+    left_out: list[str] | None = None,
+    argv: tuple[str, ...] = (),
+    root: str = "",
 ) -> tuple[str, ...]:
     """The test and configuration paths that decide how Python tests run. pytest reads the files
     only it uses, and conftest.py, in the directory of each path it is given and above it, so
     those are covered at any depth. The lock files uv.lock and requirements.txt are covered at the
     root. pyproject.toml, tox.ini and setup.cfg are covered at the root, by path wherever the
-    commit has one, and, when `argv` runs pytest, in each directory it names and each directory
-    above one, so a new package elsewhere can ship its own. One inside a vendored directory is
+    commit has one, and in each directory the pytest in `argv` names and each directory
+    above one, the `-c` file it names, so a new package elsewhere can ship its own. One inside a vendored directory is
     covered by that directory's own pattern, as the Go and Rust defaults cover vendor/. A pytest
-    argv that names no path or a directory also covers test files under it, which pytest collects
+    that names no path or a directory, which is what a command with no pytest in it is read as,
+    also covers test files under it, which pytest collects
     and runs with the task's code in the process, and the `__init__.py` a commit lacks beside or
     above a committed test file it collects. All of these are covered in a Python project whether
     or not the commit has them, so a task cannot add one. A path that cannot stand as a pattern
@@ -181,7 +136,7 @@ def default_protected(
     found = ["tests/**"] if any(path.startswith("tests/") for path in paths) else []
     if not looks_python(paths):
         return tuple(found)
-    reach = PytestReach(paths, argv)
+    reach = PytestReach(paths, argv, root)
     found += [f"**/{name}" for name in ("conftest.py", *PYTEST_ONLY_FILES)]
     vendored: set[str] = set()
     for name in SHARED_CONFIG_FILES:
@@ -198,21 +153,25 @@ def default_protected(
                 found.append(path)
             elif left_out is not None:
                 left_out.append(path)
-    if reach.pytest:
-        for directory in reach.collected:
-            if "tests/**" in found and (directory == "tests" or _under(directory, "tests")):
-                continue
-            prefix = f"{directory}/" if directory else ""
-            if directory and not literal_pattern(directory):
-                if left_out is not None:
-                    left_out.append(directory)
-                continue
-            found += [f"{prefix}**/test_*.py", f"{prefix}**/*_test.py"]
-        for marker in _missing_markers(paths, reach):
-            if literal_pattern(marker):
-                found.append(marker)
-            elif left_out is not None:
-                left_out.append(marker)
+    for target in reach.config_files:
+        if literal_pattern(target):
+            found.append(target)
+        elif left_out is not None:
+            left_out.append(target)
+    for directory in reach.collected:
+        if "tests/**" in found and (directory == "tests" or _under(directory, "tests")):
+            continue
+        prefix = f"{directory}/" if directory else ""
+        if directory and not literal_pattern(directory):
+            if left_out is not None:
+                left_out.append(directory)
+            continue
+        found += [f"{prefix}**/test_*.py", f"{prefix}**/*_test.py"]
+    for marker in _missing_markers(paths, reach):
+        if literal_pattern(marker):
+            found.append(marker)
+        elif left_out is not None:
+            left_out.append(marker)
     found += PYTHON_LOCKS
     found += [f"**/{name}/**" for name in VENDORED if name in vendored]
     return tuple(dict.fromkeys(found))

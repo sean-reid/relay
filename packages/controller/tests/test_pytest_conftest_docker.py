@@ -203,3 +203,16 @@ def test_a_test_file_outside_the_named_directory_is_not_collected_and_not_refuse
     outcome, protected, _ = run_candidate(python_box, repo, tmp_path, files, NAMES_A_DIRECTORY)
     assert outcome is CheckOutcome.FAILED
     assert protected == []
+
+
+@pytest.mark.parametrize("path", sorted(COLLECT_ONLY))
+def test_a_config_file_in_a_directory_a_shell_string_names_is_refused_too(
+    python_box: DockerSandbox, repo: Repo, tmp_path: Path, path: str
+) -> None:
+    argv = ["sh", "-c", "python -m pytest -q src/suite"]
+    outcome, protected, unprotected = run_candidate(
+        python_box, repo, tmp_path, {path: COLLECT_ONLY[path]}, argv
+    )
+    assert outcome is CheckOutcome.PASSED
+    assert protected == [f"{path} is protected by check unit"]
+    assert unprotected == []

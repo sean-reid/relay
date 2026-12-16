@@ -1,0 +1,157 @@
+"""What a check's argv makes pytest read: the directories it names, collects, and walks for config."""
+
+import posixpath
+import shlex
+
+VALUE_OPTIONS = frozenset(
+    {
+        "-c", "--config-file", "--rootdir", "--ignore", "--ignore-glob", "--junitxml",
+        "--junit-xml", "--basetemp", "--cov", "--cov-report", "--cov-config", "--cov-fail-under",
+        "-k", "-m", "-p", "-o", "--override-ini", "--deselect", "--confcutdir", "--import-mode",
+        "--tb", "-W", "--durations", "--durations-min", "-n", "--numprocesses", "--maxfail",
+        "--log-level", "--log-file", "--log-cli-level", "--log-format", "--capture", "--color",
+        "-r", "--doctest-glob", "--timeout", "--reruns", "--dist", "--html", "--assert",
+        "--show-capture", "--code-highlight", "--max-worker-restart", "--randomly-seed",
+        "--cache-dir", "--log-date-format", "--log-file-level", "--report-log", "--pastebin",
+    }
+)  # fmt: skip
+FLAGS = frozenset(
+    {
+        "-q", "-qq", "-v", "-vv", "-vvv", "-x", "-s", "-l", "-h", "-V", "-ra", "-rA", "-rf", "-rs",
+        "-rx", "-rX", "-rp", "-rP", "-rE", "-rw", "-rfE", "-rsx", "--verbose", "--quiet",
+        "--exitfirst", "--collect-only", "--co", "--lf", "--last-failed", "--ff", "--failed-first",
+        "--nf", "--new-first", "--sw", "--stepwise", "--pyargs", "--no-header", "--no-summary",
+        "--strict-markers", "--strict-config", "--strict", "--disable-warnings",
+        "--disable-pytest-warnings", "--showlocals", "--setup-show", "--fixtures", "--markers",
+        "--trace", "--pdb", "--doctest-modules", "--doctest-continue-on-failure", "--full-trace",
+        "--runxfail", "--no-cov", "--cov-append", "--keep-duplicates", "--version", "--debug",
+        "--continue-on-collection-errors", "--setup-only", "--setup-plan", "--noconftest",
+        "--fixtures-per-test", "--sw-skip", "--stepwise-skip", "--trace-config",
+        "--no-fixture-setup",
+    }
+)  # fmt: skip
+SHELLS = frozenset({"sh", "bash", "zsh", "dash"})
+JOINERS = frozenset({"&&", "||", ";", "|", "&"})
+
+
+def _segments(argv: tuple[str, ...]) -> list[list[str]]:
+    """The commands of `argv`, with the string a shell is given by `-c` split into its own."""
+    if argv and posixpath.basename(argv[0]) in SHELLS and "-c" in argv[1:-1]:
+        text = argv[argv.index("-c", 1) + 1]
+        try:
+            lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            tokens = list(lexer)
+        except ValueError:
+            return [[]]
+        found: list[list[str]] = [[]]
+        for token in tokens:
+            if token in JOINERS:
+                found.append([])
+            else:
+                found[-1].append(token)
+        return found
+    return [list(argv)]
+
+
+class PytestReach:
+    """Where a check's pytest looks. `named` are the directories its argv names, `collected` the
+    ones it collects test files from, `files` the test files it names, `config_files` the files
+    `-c` names. Anything the parser cannot place, and a Python check that runs no pytest it can
+    find, is read as pytest run from the root with no path."""
+
+    def __init__(self, paths: frozenset[str], argv: tuple[str, ...], root: str = "") -> None:
+        self.named: list[str] = []
+        self.collected: list[str] = []
+        self.files: list[str] = []
+        self.config_files: list[str] = []
+        self._directories = {d for p in paths for d in _ancestors(p)}
+        self._paths = paths
+        self._root = root.rstrip("/")
+        unknown = False
+        for segment in _segments(argv):
+            for index, token in enumerate(segment):
+                if posixpath.basename(token) in ("pytest", "py.test"):
+                    unknown |= self._invocation(segment[index + 1 :])
+        if unknown or not self.named:
+            self.named.append("")
+            self.collected.append("")
+
+    def _relative(self, token: str) -> str | None:
+        """`token` as a path under the checkout, or None when it is outside it or unclear."""
+        target = token
+        if posixpath.isabs(target):
+            if not self._root or not (target == self._root or target.startswith(f"{self._root}/")):
+                return None
+            target = target[len(self._root) :].lstrip("/")
+        target = posixpath.normpath(target or ".")
+        if target == ".." or target.startswith("../"):
+            return None
+        return "" if target == "." else target
+
+    def _invocation(self, args: list[str]) -> bool:
+        """Read the arguments of one pytest; whether something in them could not be placed."""
+        unknown = False
+        skip = False
+        after_dashes = False
+        for index, arg in enumerate(args):
+            if skip:
+                skip = False
+                if args[index - 1] in ("-c", "--config-file"):
+                    unknown |= self._config(arg)
+                continue
+            if not after_dashes and arg == "--":
+                after_dashes = True
+            elif not after_dashes and arg.startswith("-") and arg != "-":
+                name, equals, value = arg.partition("=")
+                if name in ("-c", "--config-file") and equals:
+                    unknown |= self._config(value)
+                elif name in VALUE_OPTIONS and not equals:
+                    skip = True
+                elif not (equals or name in FLAGS or name in VALUE_OPTIONS or _attached(name)):
+                    unknown |= index + 1 < len(args) and not args[index + 1].startswith("-")
+            else:
+                unknown |= self._path(arg)
+        return unknown
+
+    def _config(self, value: str) -> bool:
+        target = self._relative(value)
+        if target is None or not target:
+            return True
+        self.config_files.append(target)
+        return False
+
+    def _path(self, token: str) -> bool:
+        node, marker, _ = token.partition("::")
+        target = self._relative(node)
+        if target is None:
+            return True
+        if marker or target.endswith(".py") or target in self._paths:
+            self.files.append(target)
+            self.named.append(target.rpartition("/")[0])
+        elif target == "" or target in self._directories:
+            self.named.append(target)
+            self.collected.append(target)
+        else:
+            return True
+        return False
+
+    @property
+    def config(self) -> list[str]:
+        """Every directory below the root that pytest walks for rootdir and inifile discovery."""
+        found: list[str] = []
+        for directory in self.named:
+            parts = directory.split("/") if directory else []
+            for depth in range(len(parts), 0, -1):
+                found.append("/".join(parts[:depth]))
+        return list(dict.fromkeys(found))
+
+
+def _attached(name: str) -> bool:
+    """Whether a short option carries its value in the same token, as `-kexpr` does."""
+    return len(name) > 2 and name[0] == "-" and name[1] in "kmpocnWr"
+
+
+def _ancestors(path: str) -> list[str]:
+    parts = path.split("/")[:-1]
+    return ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
