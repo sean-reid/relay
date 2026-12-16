@@ -595,3 +595,24 @@ def test_a_marker_lost_in_a_reply_on_s3_is_accepted_and_the_model_is_called_once
     assert stored is not None
     assert stored.body is not None
     assert json.loads(stored.body)["outcome"] != "crashed"
+
+
+def test_a_damaged_breaker_marker_counts_the_whole_budget_in_the_summary_before_and_after_the_record(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path
+) -> None:
+    run = Carrier(tmp_path, gateway, "0.40", apart=True)
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(
+            Breaking, "_reproduced", lambda *args: (_ for _ in ()).throw(KeyboardInterrupt)
+        )
+        with pytest.raises(KeyboardInterrupt):
+            run.carry(LosesFinal)
+    run.evidence.write(run.run_id, "breaker", "breaker-1", b"{")
+    assert run.store.breaker(run.run_id) is None
+    before = summarise(run.store, run.evidence, run.run_id).settled_usd
+
+    assert run.carry(LosesFinal).state is RunState.PUBLISHING
+    found = run.store.breaker(run.run_id)
+    assert found is not None
+    after = summarise(run.store, run.evidence, run.run_id).settled_usd
+    assert (before, after, found.spent_usd) == (Decimal("0.4"),) * 3

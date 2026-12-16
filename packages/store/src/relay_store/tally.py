@@ -75,6 +75,7 @@ class Tally:
                 attempts,
                 breaking(tasks.values()),
                 kept_nanos(self.records, run_id),
+                run.breaker_model_usd,
             )
             settled = {a.attempt_id: found[a.attempt_id] for a in attempts if a.state not in OPEN}
             settled |= {

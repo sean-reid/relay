@@ -1,10 +1,11 @@
 """The summary of a run, built from its task records, attempt records, and settled evidence."""
 
+import json
 from collections import Counter
 from collections.abc import Callable, Iterable
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, NamedTuple
 
 from relay_domain.events import EntityKind
 from relay_domain.manifest import BREAKER_TASK
@@ -44,7 +45,12 @@ def summarise(records: Records, evidence: EvidenceStore, run_id: str) -> RunSumm
     tasks = records.tasks(run_id)
     attempts = [attempt for task in tasks for attempt in records.attempts(run_id, task.task_id)]
     settled = settled_nanos(
-        evidence, run_id, attempts, breaking(tasks), kept_nanos(records, run_id)
+        evidence,
+        run_id,
+        attempts,
+        breaking(tasks),
+        kept_nanos(records, run_id),
+        run.breaker_model_usd,
     )
     stamps = [run.updated_at, *(task.updated_at for task in tasks)]
     stamps.extend(attempt.updated_at for attempt in attempts)
@@ -57,6 +63,37 @@ def summarise(records: Records, evidence: EvidenceStore, run_id: str) -> RunSumm
         lambda: last_rationale(records, run_id, run.state),
         records.questions(run_id),
     )
+
+
+class Spent(NamedTuple):
+    """What one breaker attempt left in evidence: its cost, whether that is only the most it
+    could have cost, and how it ended."""
+
+    nanos: int
+    up_to: bool
+    outcome: str
+
+
+def attempt_name(number: int) -> str:
+    return f"{BREAKER_TASK}-{number}"
+
+
+def breaker_spends(evidence: EvidenceStore, run_id: str, budget: Decimal) -> list[Spent]:
+    """What each breaker attempt that left evidence cost, in the order they ran. Evidence that
+    cannot be read counts as the whole `budget`."""
+    found: list[Spent] = []
+    cap = to_nanos(budget)
+    while (
+        stored := evidence.read_one(run_id, BREAKER_TASK, attempt_name(len(found) + 1))
+    ) is not None:
+        try:
+            data = json.loads(stored.body or b"")
+        except ValueError:
+            data = None
+        nanos, up_to = breaker_spend(data if isinstance(data, dict) else None, cap)
+        outcome = data.get("outcome") if isinstance(data, dict) else None
+        found.append(Spent(nanos, up_to, outcome if isinstance(outcome, str) else ""))
+    return found
 
 
 def breaker_key(attempt_id: str) -> str:
@@ -103,10 +140,13 @@ def settled_nanos(
     attempts: Iterable[AttemptRecord],
     breaker: bool = False,
     kept: int | None = None,
+    budget: Decimal | None = None,
 ) -> dict[str, int]:
     """Each attempt's settled cost in nanodollars, read from the run's evidence in one listing.
     With `breaker`, the breaker's too, which has no attempt record: `kept` when the run's breaker
-    record gave one, else each breaker attempt's evidence."""
+    record gave one, else each breaker attempt's evidence, where `budget`, the run's
+    breaker budget, is what evidence that cannot be read counts as. A run with none has no
+    breaker step, and its breaker evidence counts only where it can be read."""
     data = evidence_data(evidence, run_id)
     held = {key: fields_of(each) for key, each in data.items()}
     found: dict[str, int] = {}
@@ -115,9 +155,13 @@ def settled_nanos(
         found[attempt.attempt_id] = ceil_nanos(Decimal(cost)) if cost else 0
     if breaker and kept is not None:
         found[breaker_key("record")] = kept
-    for (task_id, attempt_id), each in data.items() if breaker and kept is None else ():
-        if task_id == BREAKER_TASK:
-            found[breaker_key(attempt_id)] = breaker_spend(each)[0]
+    if breaker and kept is None and budget is not None:
+        for number, spent in enumerate(breaker_spends(evidence, run_id, budget), 1):
+            found[breaker_key(attempt_name(number))] = spent.nanos
+    elif breaker and kept is None:
+        for (task_id, attempt_id), each in data.items():
+            if task_id == BREAKER_TASK:
+                found[breaker_key(attempt_id)] = breaker_spend(each)[0]
     return found
 
 

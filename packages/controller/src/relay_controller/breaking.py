@@ -1,6 +1,5 @@
 """The step that tries to break the combined result once its checks have passed."""
 
-import json
 import os
 import shlex
 import time
@@ -9,7 +8,7 @@ from collections.abc import Sequence
 from datetime import UTC
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import Literal
 
 from relay_controller.check_result import Executed
 from relay_controller.environments import note_of
@@ -27,12 +26,12 @@ from relay_domain.breaker import (
     printed_line,
 )
 from relay_domain.manifest import BREAKER_TASK, Task, TaskKind
-from relay_domain.money import from_nanos, to_nanos
+from relay_domain.money import from_nanos
 from relay_domain.routes import SMALL_CODE
 from relay_domain.tasks import CandidateRecord
 from relay_store.errors import DamagedBreakerError
 from relay_store.evidence import NOT_STARTED
-from relay_store.summary import breaker_key, breaker_spend
+from relay_store.summary import Spent, attempt_name, breaker_key, breaker_spends
 
 PATCH_BYTES = 60_000
 LISTED_PATHS = 50
@@ -53,15 +52,6 @@ WAITING = "the breaker could not run yet"
 Ended = Literal["finished", "capped", "unfinished"]
 
 
-class Spent(NamedTuple):
-    """What one breaker attempt left in evidence: its cost, whether that is only the most it
-    could have cost, and how it ended."""
-
-    nanos: int
-    up_to: bool
-    outcome: str
-
-
 def _printed(log: Path) -> str:
     try:
         with log.open("rb") as file:
@@ -70,10 +60,6 @@ def _printed(log: Path) -> str:
             return file.read().decode("utf-8", errors="replace")
     except OSError:
         return ""
-
-
-def attempt_name(number: int) -> str:
-    return f"{BREAKER_TASK}-{number}"
 
 
 def confirms(claimed: int | None, status: int | None, expected: str | None, output: str) -> bool:
@@ -169,23 +155,7 @@ class Breaking(Session):
             self.tally.settled[breaker_key(attempt_name(number))] = each.nanos
 
     def _spends(self, budget: Decimal) -> list[Spent]:
-        """What each breaker attempt that left evidence cost, in the order they ran. Evidence that
-        cannot be read counts as the whole budget."""
-        found: list[Spent] = []
-        cap = to_nanos(budget)
-        while (
-            stored := self.evidence.read_one(
-                self.run_id, BREAKER_TASK, attempt_name(len(found) + 1)
-            )
-        ) is not None:
-            try:
-                data = json.loads(stored.body or b"")
-            except ValueError:
-                data = None
-            nanos, up_to = breaker_spend(data if isinstance(data, dict) else None, cap)
-            outcome = data.get("outcome") if isinstance(data, dict) else None
-            found.append(Spent(nanos, up_to, outcome if isinstance(outcome, str) else ""))
-        return found
+        return breaker_spends(self.evidence, self.run_id, budget)
 
     def _given_up(self, spends: list[Spent]) -> bool:
         """Whether attempts that spent nothing, because the provider was away or denied the model,
