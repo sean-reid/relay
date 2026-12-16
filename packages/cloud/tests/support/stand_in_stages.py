@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import unquote
 
+from moto.apigatewayv2.exceptions import BadRequestException
 from moto.apigatewayv2.models import Stage
 from moto.apigatewayv2.responses import ApiGatewayV2Response
 
@@ -27,8 +28,13 @@ FIELDS = {
 def update_stage(self: ApiGatewayV2Response) -> TYPE_RESPONSE:
     api_id = self.path.split("/")[-3]
     stage: Stage = self.apigatewayv2_backend.get_stage(api_id, unquote(self.path.split("/")[-1]))
+    given = json.loads(self.body)
+    keys = {route.route_key for route in self.apigatewayv2_backend.get_routes(api_id)}
+    for key in given.get("routeSettings", {}):
+        if key not in keys:
+            raise BadRequestException(f"Unable to find Route by key {key} within the Api")
     for field, attribute in FIELDS.items():
-        if field in (given := json.loads(self.body)):
+        if field in given:
             setattr(stage, attribute, given[field])
     stage.updated = datetime.now()
     return 200, {}, json.dumps(stage.to_json())

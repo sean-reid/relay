@@ -2,7 +2,7 @@
 addresses before infra/relay: the plan is the moves alone."""
 
 import pytest
-from old_addresses import install_at_old_addresses, modules_of_moved, put_back
+from old_addresses import assert_no_changes, install_at_old_addresses, modules_of_moved, put_back
 from old_install import ARGS, NOTICE, UPDATE_SCREEN, Installed
 from stand_in_state import Standard
 
@@ -24,7 +24,7 @@ def test_update_moves_the_addresses_and_asks_nothing_for_it(installed: Installed
     done = run_with_yes(installed.sandbox, UPDATE, command="update")
     assert done.code == 0, done.output[-3000:]
     assert done.output.index(UPDATE_SCREEN) < done.output.index(NOTICE)
-    assert "to create" not in done.output
+    assert_no_changes(done.output)
     assert modules_of_moved(installed.moto) == {"module.relay"}
     again = run_with_yes(installed.sandbox, UPDATE, command="update")
     assert again.code == 0, again.output[-3000:]

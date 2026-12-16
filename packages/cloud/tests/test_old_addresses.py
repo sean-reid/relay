@@ -4,10 +4,12 @@ from pathlib import Path
 
 import pytest
 from old_install import (
+    ANSWER_LINK,
     ARGS,
     NOTICE,
     UPDATE_SCREEN,
     Installed,
+    infrastructure_rows,
     install_before_the_module,
     modules,
     resources_in_state,
@@ -43,7 +45,12 @@ def test_update_moves_the_addresses_of_an_install_made_before_the_module_and_cre
     done = run_with_yes(installed.sandbox, args, command="update")
     assert done.code == 0, done.output[-3000:]
     assert UPDATE_SCREEN in done.output
-    assert "to create" in done.output
+    assert "2 to update, 6 to create, 0 to delete" in done.output
+    assert infrastructure_rows(done.output) == {
+        **dict.fromkeys(ANSWER_LINK, ""),
+        "aws_apigatewayv2_stage.default": "route_settings",
+        "aws_lambda_function.api": "environment",
+    }
     assert NOTICE not in done.output
     assert modules(installed.moto) == {"module.relay"}
     again = run_with_yes(installed.sandbox, args, command="update")

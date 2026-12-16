@@ -33,13 +33,13 @@ def test_a_worker_that_wakes_before_the_api_moves_stops_the_update_where_it_is(
 ) -> None:
     moto = installed.moto
     ec2 = moto.client("ec2")
-    moto.hold_only("ssm:PutParameter", RELEASE)
-    terminal = Terminal(installed.sandbox, ARGS, command="update")
-    terminal.wait_for("Type yes to go ahead")
-    terminal.send("yes")
-    moto.wait_held("ssm:PutParameter")
-    ec2.start_instances(InstanceIds=[machine_id(moto)])
-    moto.release("ssm:PutParameter")
+    with moto.hold_only("ssm:PutParameter", RELEASE):
+        terminal = Terminal(installed.sandbox, ARGS, command="update")
+        terminal.wait_for("Type yes to go ahead")
+        terminal.send("yes")
+        moto.wait_held("ssm:PutParameter")
+        ec2.start_instances(InstanceIds=[machine_id(moto)])
+        moto.release("ssm:PutParameter")
     done = terminal.finish()
     out = done.output.replace("\r", "")
     ec2.stop_instances(InstanceIds=[machine_id(moto)])
@@ -65,13 +65,13 @@ def test_an_alias_moved_by_something_else_stops_the_update_with_a_clear_sentence
     lam.update_function_configuration(
         FunctionName=LIFECYCLE, Environment={"Variables": kept["Environment"]["Variables"]}
     )
-    moto.hold_only("lambda:PublishVersion", TOKEN)
-    terminal = Terminal(installed.sandbox, ARGS, command="update")
-    terminal.wait_for("Type yes to go ahead")
-    terminal.send("yes")
-    moto.wait_held("lambda:PublishVersion")
-    lam.update_alias(FunctionName=TOKEN, Name="live", FunctionVersion=installed.old[TOKEN])
-    moto.release("lambda:PublishVersion")
+    with moto.hold_only("lambda:PublishVersion", TOKEN):
+        terminal = Terminal(installed.sandbox, ARGS, command="update")
+        terminal.wait_for("Type yes to go ahead")
+        terminal.send("yes")
+        moto.wait_held("lambda:PublishVersion")
+        lam.update_alias(FunctionName=TOKEN, Name="live", FunctionVersion=installed.old[TOKEN])
+        moto.release("lambda:PublishVersion")
     done = terminal.finish()
     assert done.code == 1, done.output[-3000:]
     assert "was changed by something else while I was moving it" in done.output

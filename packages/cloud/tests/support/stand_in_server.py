@@ -719,15 +719,27 @@ def _too_big_for_the_owner(environ: dict[str, Any]) -> bool:
     return sent > CODE_LIMIT and not (key and key.group(1) == TESTS_OWN_KEY)
 
 
+def _is_named(path: str, sent: bytes, naming: str) -> bool:
+    """True when whole path segments spell `naming`, or the JSON body's Name or FunctionName is it."""
+    wanted, parts = naming.strip("/").split("/"), path.strip("/").split("/")
+    if any(parts[i : i + len(wanted)] == wanted for i in range(len(parts))):
+        return True
+    try:
+        body = json.loads(sent)
+    except ValueError:
+        return False
+    return isinstance(body, dict) and naming in (body.get("Name"), body.get("FunctionName"))
+
+
 def _names_what_is_held(environ: dict[str, Any], action: str) -> bool:
-    """False when a test held only the calls whose path or body holds some text, and this one's does not."""
+    """False when a test held only the calls that name some resource, and this one does not."""
     only = os.path.join(CONTROL or "", f"holdonly-{action}")
     if not os.path.exists(only):
         return True
     size = int(environ.get("CONTENT_LENGTH") or 0)
     sent = environ["wsgi.input"].read(size)
     environ["wsgi.input"] = io.BytesIO(sent)
-    return _text(only) in environ.get("PATH_INFO", "") + sent.decode(errors="replace")
+    return _is_named(environ.get("PATH_INFO", ""), sent, _text(only))
 
 
 def _controlled(self: DomainDispatcherApplication, environ: dict[str, Any], respond: Any) -> Any:

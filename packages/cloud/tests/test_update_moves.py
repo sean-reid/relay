@@ -4,6 +4,7 @@ back. The install is made once per process and put back before each test."""
 import json
 
 import pytest
+from old_install import ANSWER_LINK, infrastructure_rows
 from update_support import (
     API,
     BASE,
@@ -27,6 +28,17 @@ from update_support import (
 pytestmark = pytest.mark.tofu
 
 
+UPDATES = {
+    "aws_apigatewayv2_stage.default": "route_settings",
+    "aws_iam_role_policy.api_nudge[0]": "policy",
+    "aws_iam_role_policy.controller": "policy",
+    "aws_iam_role_policy.worker[0]": "policy",
+    "aws_lambda_function.api": "environment",
+    "aws_lambda_function.lifecycle[0]": "environment",
+    "aws_s3_bucket_lifecycle_configuration.evidence": "rule",
+}
+
+
 @pytest.fixture
 def installed(older: Installed) -> Installed:
     older.restore()
@@ -43,8 +55,11 @@ def test_the_screen_lists_every_change_and_a_no_changes_nothing(installed: Insta
     assert release_parameter(installed.moto) == BASE
     screen = declined.output.replace("\r", "")
     assert f"I will bring this install to commit {installed.head[:12]} of main." in screen
-    assert "Infrastructure      7 to update, 6 to create, 0 to delete" in screen
-    assert "aws_lambda_function.lifecycle[0] (environment)" in screen
+    assert (
+        f"Infrastructure      {len(UPDATES)} to update, {len(ANSWER_LINK)} to create, 0 to delete"
+        in screen
+    )
+    assert infrastructure_rows(screen) == {**dict.fromkeys(ANSWER_LINK, ""), **UPDATES}
     for label in ("Token function", "Lifecycle function", "Notify function", "API"):
         assert f"  {label}" in screen
     assert (

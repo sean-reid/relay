@@ -29,6 +29,14 @@ NOTICE = "Updating the addresses in the state. Nothing in AWS changes."
 UP_SCREEN = "Addresses: "
 UPDATE_SCREEN = "  Addresses           "
 ANSWER_LINK_KEY = "/relay/secrets/answer-link-key"
+ANSWER_LINK = {
+    'aws_apigatewayv2_route.answer_link["GET /a/{token}"]',
+    'aws_apigatewayv2_route.answer_link["POST /a/{token}/choose"]',
+    "aws_iam_role_policy.api_answer_link",
+    "aws_iam_role_policy.worker_answer_link[0]",
+    "aws_ssm_parameter.answer_link_key",
+    "random_id.answer_link_key",
+}
 WRITTEN = {STATE_KEY, f"{STATE_KEY}.tflock"}
 
 
@@ -39,6 +47,36 @@ class Installed:
     ids: dict[str, Any]
     objects: dict[str, list[tuple[str, str]]]
     state: str
+
+
+def infrastructure_rows(screen: str) -> dict[str, str]:
+    """The resources the update screen's Infrastructure rows name, each with the attributes it
+    says change, empty for a create."""
+    lines = screen.split("\n")
+    at = next(i for i, line in enumerate(lines) if line.startswith("  Infrastructure"))
+    found = {}
+    for line in lines[at + 1 :]:
+        if not line.startswith(" " * 22):
+            break
+        address, _, changed = line.strip().partition(" (")
+        found[address] = changed.removesuffix(")")
+    return found
+
+
+def routes(moto: Moto) -> dict[str, list[str]]:
+    gateway = moto.client("apigatewayv2")
+    return {
+        api["ApiId"]: sorted(r["RouteKey"] for r in gateway.get_routes(ApiId=api["ApiId"])["Items"])
+        for api in gateway.get_apis()["Items"]
+    }
+
+
+def role_policies(moto: Moto) -> dict[str, list[str]]:
+    iam = moto.client("iam")
+    return {
+        role["RoleName"]: sorted(iam.list_role_policies(RoleName=role["RoleName"])["PolicyNames"])
+        for role in iam.list_roles()["Roles"]
+    }
 
 
 def inventory(moto: Moto) -> dict[str, Any]:
@@ -66,6 +104,8 @@ def inventory(moto: Moto) -> dict[str, Any]:
         ),
         "volumes": sorted(v["VolumeId"] for v in moto.client("ec2").describe_volumes()["Volumes"]),
         "roles": sorted(r["RoleName"] for r in moto.client("iam").list_roles()["Roles"]),
+        "routes": routes(moto),
+        "role_policies": role_policies(moto),
         "parameters": sorted(
             p["Name"] for p in moto.client("ssm").describe_parameters()["Parameters"]
         ),
@@ -154,7 +194,7 @@ def install_before_the_module(
 
 def restore(installed: Installed) -> None:
     """The state as the earlier layout left it, with no lock, so a run moves it again, and without
-    the answer link key an update since then has made."""
+    the answer link key, routes and role policies an update since then has made."""
     s3 = installed.moto.client("s3")
     s3.put_object(Bucket=STATE_BUCKET, Key=STATE_KEY, Body=installed.state.encode())
     s3.delete_object(Bucket=STATE_BUCKET, Key=f"{STATE_KEY}.tflock")
@@ -162,6 +202,17 @@ def restore(installed: Installed) -> None:
     ssm = installed.moto.client("ssm")
     with contextlib.suppress(ssm.exceptions.ParameterNotFound):
         ssm.delete_parameter(Name=ANSWER_LINK_KEY)
+    gateway, iam = installed.moto.client("apigatewayv2"), installed.moto.client("iam")
+    for api, kept in installed.ids["routes"].items():
+        for route in gateway.get_routes(ApiId=api)["Items"]:
+            if route["RouteKey"] not in kept:
+                gateway.delete_route(ApiId=api, RouteId=route["RouteId"])
+    for role, kept in installed.ids["role_policies"].items():
+        for name in iam.list_role_policies(RoleName=role)["PolicyNames"]:
+            if name not in kept:
+                iam.delete_role_policy(RoleName=role, PolicyName=name)
+    assert routes(installed.moto) == installed.ids["routes"]
+    assert role_policies(installed.moto) == installed.ids["role_policies"]
 
 
 def only_state_written(installed: Installed) -> None:
