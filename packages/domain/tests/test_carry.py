@@ -7,6 +7,7 @@ from relay_domain.acceptance import CheckAdapter, CheckOutcome
 from relay_domain.carry import (
     CARRY_FILE,
     NO_PROTECTED,
+    CarriedSplit,
     CarriedTask,
     CarryRecord,
     OpenTask,
@@ -16,6 +17,7 @@ from relay_domain.carry import (
 )
 from relay_domain.hashing import manifest_hash
 from relay_domain.manifest import RunManifest
+from relay_domain.splitting import SplitPlan
 from relay_domain.tasks import CarriedFrom, CheckRecord, KeptBundle
 
 ACCEPTANCE = "a" * 64
@@ -179,3 +181,127 @@ def test_a_check_is_unrecorded_when_it_is_missing_or_has_no_digest() -> None:
     assert unrecorded(both, ["a", "c"])
     assert unrecorded((check("a", None),), ["a"])
     assert unrecorded((), ["a"])
+
+
+def _split(plan: SplitPlan, carried: tuple[str, ...]) -> CarriedSplit:
+    origin = CarriedFrom(
+        run_id="run-0000",
+        task_id="api-left",
+        attempt_id="api-left-1",
+        commit="2" * 40,
+        base_commit="1" * 40,
+        fingerprint="c" * 64,
+        check_fingerprints={},
+    )
+    names = [plan.task_id(sub) for sub in plan.tasks]
+    return CarriedSplit(
+        parent=plan.parent,
+        plan=plan,
+        fingerprint="d" * 64,
+        carried=tuple(
+            CarriedTask(
+                id=name,
+                source=origin,
+                bundle=KeptBundle(name=f"bundles/{name}.bundle", size=1, sha256="b" * 64),
+            )
+            for name in carried
+        ),
+        open=tuple(
+            OpenTask(id=name, reason="it was failed") for name in names if name not in carried
+        ),
+    )
+
+
+def _plan() -> SplitPlan:
+    check = {
+        "adapter": "command",
+        "version": 1,
+        "environment": "shell@project",
+        "timeout_seconds": 30,
+        "argv": ["true"],
+    }
+    return SplitPlan.model_validate(
+        {
+            "parent": "api",
+            "summary": "a part and a join",
+            "budget_usd": "1.50",
+            "tasks": [
+                {
+                    "id": "left",
+                    "goal": "Do the left part.",
+                    "writable_paths": ["src/left/**"],
+                    "added_check": {"id": "left-done", **check},
+                },
+                {
+                    "id": "join",
+                    "goal": "Join it.",
+                    "writable_paths": ["src/**"],
+                    "depends_on": ["left"],
+                    "approved_checks": ["all-done"],
+                },
+            ],
+        }
+    )
+
+
+def test_a_record_that_splits_a_task_is_schema_1_3_and_lists_the_sub_tasks(
+    run_data: dict[str, Any],
+) -> None:
+    manifest = _manifest(run_data)
+    split = _split(_plan(), ("api-left",))
+    record = _record(
+        manifest,
+        "lean-proof",
+        schema_version="1.3",
+        open=(OpenTask(id="api", reason="split as in run run-0000"),),
+        splits=(split,),
+    )
+    assert [item.id for item in record.every_carried()] == ["lean-proof", "api-left"]
+    assert [item.id for item in record.every_open()] == ["api", "api-join"]
+    assert record.shares() == {"api-left": Decimal("0.75")}
+    with pytest.raises(ValueError, match=r"schema_version is 1\.3"):
+        _record(manifest, "lean-proof", splits=(split,), open=record.open)
+
+
+def test_a_split_must_list_the_sub_tasks_of_its_plan_and_have_its_task_open() -> None:
+    plan = _plan()
+    with pytest.raises(ValueError, match="does not list the sub-tasks"):
+        CarriedSplit(
+            parent="api",
+            plan=plan,
+            fingerprint="d" * 64,
+            carried=_split(plan, ("api-left",)).carried,
+            open=(),
+        )
+    with pytest.raises(ValueError, match="no budget"):
+        _split(plan.model_copy(update={"budget_usd": None}), ("api-left",))
+
+
+def test_a_record_without_splits_serializes_without_the_field(run_data: dict[str, Any]) -> None:
+    record = _record(_manifest(run_data), "lean-proof")
+    assert "splits" not in record.model_dump(mode="json")
+    assert CarryRecord.model_validate(record.model_dump(mode="json")) == record
+
+
+def test_the_ceiling_leaves_out_the_share_of_each_sub_task_carried(
+    run_data: dict[str, Any],
+) -> None:
+    manifest = _manifest(run_data)
+    whole = manifest.budget.gross_ceiling_usd
+    shares = {"api-left": Decimal("0.75")}
+    assert open_ceiling_usd(manifest, {"api-left"}, shares) == whole - Decimal("0.75")
+    assert open_ceiling_usd(manifest, set(), shares) == whole
+
+
+def test_a_record_of_a_newer_schema_says_to_update_relay_and_not_to_prepare_again(
+    run_data: dict[str, Any],
+) -> None:
+    manifest = _manifest(run_data)
+    data = _record(manifest, "lean-proof").model_dump(mode="json")
+    data["schema_version"] = "1.9"
+    (found,) = carry_problems(
+        __import__("json").dumps(data).encode(), manifest, ACCEPTANCE, NO_PROTECTED
+    )
+    assert "newer format" in found
+    assert "update relay" in found
+    assert "prepare" not in found

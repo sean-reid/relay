@@ -1,6 +1,6 @@
 """What a submit needs approved first: a ceiling over the approval line, a handoff not proven."""
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -34,10 +34,15 @@ WHY = {
 }
 
 
-def gross_ceiling(manifest: RunManifest, carried: Collection[str] = ()) -> Decimal:
+def gross_ceiling(
+    manifest: RunManifest,
+    carried: Collection[str] = (),
+    shares: Mapping[str, Decimal] | None = None,
+) -> Decimal:
     """The most the run can cost: its total plus the escalation pool and the breaker's budget,
-    less the budgets of the tasks it carries, which never run."""
-    return open_ceiling_usd(manifest, set(carried))
+    less the budgets of the tasks it carries, which never run. `shares` holds the budget of each
+    carried sub-task of a split task."""
+    return open_ceiling_usd(manifest, set(carried), shares)
 
 
 def read_scoping(
@@ -246,9 +251,11 @@ def gate_problems(
         return [
             f"the carry record does not describe this handoff: {item}" for item in found["reasons"]
         ]
-    carried = [item.id for item in carry.carried] if carry else ()
+    carried = [item.id for item in carry.every_carried()] if carry else ()
     return [
         *carry_gate(carry, from_run),
-        *approval_problems(gross_ceiling(manifest, carried), approved),
+        *approval_problems(
+            gross_ceiling(manifest, carried, carry.shares() if carry else None), approved
+        ),
         *proof_problems(record, allow_unproven),
     ]

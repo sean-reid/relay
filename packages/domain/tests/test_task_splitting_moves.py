@@ -62,6 +62,11 @@ def test_a_bare_blocked_task_may_not_split() -> None:
         move(record(TaskState.BLOCKED), TaskState.SPLITTING)
 
 
+def test_a_pending_task_whose_carried_plan_was_allowed_may_split() -> None:
+    allowed = record(TaskState.PENDING, allowed_plan="api-1")
+    assert move(allowed, TaskState.SPLITTING).state is TaskState.SPLITTING
+
+
 @pytest.mark.parametrize("state", [TaskState.PENDING, TaskState.READY])
 def test_only_a_running_verifying_or_blocked_task_starts_splitting(state: TaskState) -> None:
     with pytest.raises(IllegalTransitionError):

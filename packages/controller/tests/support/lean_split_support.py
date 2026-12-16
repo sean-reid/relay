@@ -7,6 +7,7 @@ from typing import Any
 import yaml
 from lean_support import T0
 
+from relay_cli.carry import CarryFrom
 from relay_cli.init import initialize
 from relay_cli.prepare import prepare
 from relay_cli.submit import submit
@@ -89,14 +90,21 @@ def script(
     )
 
 
-def submit_split_proof(repo: Repo, store: LocalStore, tmp_path: Path) -> str:
+def submit_split_proof(
+    repo: Repo,
+    store: LocalStore,
+    tmp_path: Path,
+    carry_from: CarryFrom | None = None,
+    name: str = "handoff",
+) -> str:
     """Prepare and submit a proof task that may split, over a checkout that holds its statement
-    and the definitions the statement imports."""
+    and the definitions the statement imports. A checkout that holds them already is left as it is."""
     repo.git("remote", "set-url", "origin", "git@github.com:example-org/example.git")
-    repo.write("Lib/Defs.lean", DEFS)
-    repo.write("Proofs/Big.lean", BIG)
-    repo.commit("add the statement")
-    spec = tmp_path / "spec" / "spec.yaml"
+    if not (repo.root / "Proofs" / "Big.lean").exists():
+        repo.write("Lib/Defs.lean", DEFS)
+        repo.write("Proofs/Big.lean", BIG)
+        repo.commit("add the statement")
+    spec = tmp_path / f"spec-{name}" / "spec.yaml"
     spec.parent.mkdir()
     (spec.parent / "brief.md").write_text("# Goal\n\nProve big.\n")
     task = {
@@ -109,9 +117,10 @@ def submit_split_proof(repo: Repo, store: LocalStore, tmp_path: Path) -> str:
         "budget_usd": "3.00",
     }
     spec.write_text(yaml.safe_dump({"brief": "brief.md", "tasks": [task]}, sort_keys=False))
-    out = tmp_path / "handoff"
+    out = tmp_path / name
     assert initialize(spec, out, repo.root).problems == []
-    assert prepare(out, repo.root).ready
+    prepared = prepare(out, repo.root, carry_from=carry_from)
+    assert prepared.ready, prepared.problems
     run_id = submit(out, store, store, OWNER, T0).run.run_id
     shutil.rmtree(out)
     return run_id

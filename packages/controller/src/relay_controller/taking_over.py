@@ -2,16 +2,17 @@
 
 from relay_controller.bundling import keep_bundle, restore
 from relay_controller.combine import Combining
-from relay_controller.questioning import Questioning
+from relay_controller.splitting import Splitting
 from relay_controller.verify import scope_problems
 from relay_domain.approval import RUN_APPROVAL_USD, over_line
 from relay_domain.carry import CARRY_FILE, CarriedTask, CarryRecord, open_ceiling_usd
-from relay_domain.loading import load_json
+from relay_domain.loading import explain, load_json
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, TaskState
 from relay_domain.text import shown
 from relay_store.carry import in_order, problems
 from relay_store.gitio import GitError
+from relay_store.plans import accepted_plan
 
 REASON_MAX = 500
 
@@ -22,7 +23,7 @@ def _reason(text: str) -> str:
     return clean if len(clean) <= REASON_MAX else f"{clean[: REASON_MAX - 3]}..."
 
 
-class TakingOver(Combining, Questioning):
+class TakingOver(Combining, Splitting):
     def _carried(self) -> CarryRecord | None:
         if all(entry.path != CARRY_FILE for entry in self.inputs.index(self.revision).files):
             return None
@@ -38,9 +39,18 @@ class TakingOver(Combining, Questioning):
         of them is blocked with a question, and the run waits for the answer. Returns the run when
         it failed or waits, and None when it goes on.
         """
-        record = self._carried()
-        if record is None or all(
-            self._tasks()[item.id].state is not TaskState.PENDING for item in record.carried
+        try:
+            record = self._carried()
+        except (ValueError, OSError) as error:
+            return self._move_run(RunState.FAILED, f"{CARRY_FILE} cannot be read: {explain(error)}")
+        if record is None:
+            return None
+        split = all(
+            accepted_plan(self.records.attempts(self.run_id, each.parent)) is not None
+            for each in record.splits
+        )
+        if split and all(
+            self._tasks()[item.id].state is not TaskState.PENDING for item in record.every_carried()
         ):
             return None
         faults = problems(
@@ -50,10 +60,12 @@ class TakingOver(Combining, Questioning):
             return self._move_run(
                 RunState.FAILED, f"the carried tasks do not match the store: {'; '.join(faults)}"
             )
-        carried = {item.id: item for item in record.carried}
+        for each in record.splits:
+            self._split_by(record.from_run, each.plan)
+        carried = {item.id: item for item in record.every_carried()}
         left_open: set[str] = set()
         why_open: dict[str, str] = {}
-        for task in in_order(self.manifest):
+        for task in in_order(self.manifest.model_copy(update={"tasks": self._every_task()})):
             item = carried.get(task.id)
             if item is None or self._tasks()[task.id].state is not TaskState.PENDING:
                 continue
@@ -69,7 +81,7 @@ class TakingOver(Combining, Questioning):
                 why_open[task.id] = why
                 self._say(f"task {task.id} is not carried from run {record.from_run}: {why}")
                 self._record_reopened(task.id, record.from_run, why)
-        return self._approved(record, [item.id for item in record.carried], why_open)
+        return self._approved(record, [item.id for item in record.every_carried()], why_open)
 
     def _record_reopened(self, task_id: str, from_run: str, why: str) -> None:
         """Keep the first reason on the task record."""
@@ -87,7 +99,7 @@ class TakingOver(Combining, Questioning):
         if (changed := self._dependencies_changed(item)) is not None:
             return changed
         commit = item.source.commit
-        task = self.manifest.task(item.id)
+        task = self._task(item.id)
         if not self.workspace.has_commit(commit) and not restore(
             self.workspace, self.bundles, from_run, item.bundle, commit
         ):
@@ -131,14 +143,15 @@ class TakingOver(Combining, Questioning):
         each check that accepted it ran against the same dependencies."""
         if not self.bound:
             return "dependencies not checked"
-        environments = {check.id: check.environment for check in self.acceptance.checks}
         recorded = {check.check_id: check for check in item.source.checks}
-        for name in self.manifest.task(item.id).acceptance_checks:
+        names = self._task(item.id).acceptance_checks
+        for name, definition in zip(names, self._checks(names), strict=True):
             check = recorded.get(name)
             if check is None or check.dependency_digest is None:
                 return "its dependencies were not recorded"
-            if check.dependency_digest != self.dependency_digest(environments[name]):
-                return f"dependencies changed in environment {environments[name]}"
+            environment = definition.environment
+            if check.dependency_digest != self.dependency_digest(environment):
+                return f"dependencies changed in environment {environment}"
         return None
 
     def _approved(
@@ -150,8 +163,11 @@ class TakingOver(Combining, Questioning):
         reopened = [name for name in carried if tasks[name].state is not TaskState.ACCEPTED]
         if not reopened:
             return None
-        now = open_ceiling_usd(self.manifest, {name for name in carried if name not in reopened})
-        approved = open_ceiling_usd(self.manifest, set(carried))
+        shares = record.shares()
+        now = open_ceiling_usd(
+            self.manifest, {name for name in carried if name not in reopened}, shares
+        )
+        approved = open_ceiling_usd(self.manifest, set(carried), shares)
         names = ", ".join(reopened)
         if not over_line(now) or any(self._held(name) for name in reopened):
             self._say(

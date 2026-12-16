@@ -83,12 +83,14 @@ def carry_view(stores: Services, data: dict[str, Any]) -> tuple[dict[str, Any] |
                 "attempt": item.source.attempt_id,
                 "spent_usd": None if not item.spent_usd else format_usd(item.spent_usd),
             }
-            for item in record.carried
+            for item in record.every_carried()
         ],
         "reopened": [
-            {"id": item.id, "reason": shown(item.reason)} for item in record.open if item.changed
+            {"id": item.id, "reason": shown(item.reason)}
+            for item in record.every_open()
+            if item.changed
         ]
-        + _reopened_at_start(data, {item.id for item in record.open if item.changed}),
+        + _reopened_at_start(data, {item.id for item in record.every_open() if item.changed}),
     }, False
 
 

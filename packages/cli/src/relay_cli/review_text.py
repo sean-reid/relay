@@ -325,6 +325,22 @@ def _carry(found: dict[str, Any]) -> list[str]:
             for line in _wrap(f"task {item['id']}: {item['reason']}", INDENT * 2, INDENT * 3)
         ]
 
+    splits = [
+        line
+        for split in found.get("splits", [])
+        for line in [
+            *_wrap(
+                f"task {split['task']} is split by the plan of run {found['from_run']}: {split['summary']}",
+                INDENT * 2,
+                INDENT * 3,
+            ),
+            *(
+                row
+                for sub in split["sub_tasks"]
+                for row in _wrap(f"{sub['id']}: {sub['goal']}", INDENT * 3, INDENT * 4)
+            ),
+        ]
+    ]
     spent = f", ${found['spent_usd']} spent there" if found["spent_usd"] else ""
     return [
         *_wrap(
@@ -336,6 +352,7 @@ def _carry(found: dict[str, Any]) -> list[str]:
         *_untried(found),
         *block("CHANGED", reasons(found["changed"])),
         *block("OPEN", reasons(found["open"])),
+        *([f"{INDENT}SPLIT ({len(found['splits'])})", *splits] if splits else []),
     ]
 
 

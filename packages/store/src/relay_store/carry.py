@@ -8,6 +8,7 @@ from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.bundle import BundleFile, BundleIndex
 from relay_domain.carry import (
     CARRY_FILE,
+    CarriedSplit,
     CarriedTask,
     CarryRecord,
     EarlierRun,
@@ -21,11 +22,14 @@ from relay_domain.handoff_notes import narrow_digest, protect
 from relay_domain.hashing import manifest_hash
 from relay_domain.loading import load_json
 from relay_domain.manifest import RunManifest, Task
+from relay_domain.money import Usd
+from relay_domain.splitting import SplitPlan
 from relay_domain.states import AttemptState, TaskState
 from relay_domain.tasks import CandidateRecord, CarriedFrom, TaskRecord
 from relay_store.budget import remaining
 from relay_store.bundles import Bundles
 from relay_store.carry_screen import Candidate, screen
+from relay_store.carry_split import extended, plan_problems
 from relay_store.errors import (
     DamagedRecordError,
     StoreError,
@@ -36,6 +40,7 @@ from relay_store.evidence import EvidenceStore
 from relay_store.handoff_notes import read_attached
 from relay_store.history import run_rows
 from relay_store.inputs import Inputs
+from relay_store.plans import plans_of
 from relay_store.records import Records
 
 
@@ -191,6 +196,20 @@ def _in_time() -> None:
         raise StoreUnavailableError("the time for this request ran out")
 
 
+def _carried_spend(inputs: Inputs, revision: str) -> dict[str, Usd]:
+    """What the run's own carry record says earlier runs settled on the tasks it took over, which
+    the run itself spent nothing on."""
+    if all(entry.path != CARRY_FILE for entry in inputs.index(revision).files):
+        return {}
+    try:
+        record = CarryRecord.model_validate(
+            load_json(inputs.input_file(revision, CARRY_FILE).read_text("utf-8"))
+        )
+    except (ValueError, OSError):
+        return {}
+    return {item.id: item.spent_usd for item in record.every_carried() if item.spent_usd}
+
+
 def read_earlier(
     records: Records, inputs: Inputs, evidence: EvidenceStore, run_id: str
 ) -> EarlierRun:
@@ -208,9 +227,17 @@ def read_earlier(
         if (origin := _origin(records, run_id, record, candidate)) is not None:
             origins[record.task_id] = origin
     _in_time()
-    spent = {
+    taken_over = {
+        record.task_id
+        for record in held
+        if record.carried is not None and record.state is TaskState.ACCEPTED
+    }
+    before = _carried_spend(inputs, run.input_revision)
+    spent = {task_id: usd for task_id, usd in before.items() if task_id in taken_over} | {
         row.task_id: row.spent_usd for row in run_rows(records, inputs, evidence, run_id) or ()
     }
+    _in_time()
+    plans = plans_of(handoff.manifest, records, run_id)
     return EarlierRun(
         run_id=run_id,
         manifest=handoff.manifest,
@@ -219,7 +246,38 @@ def read_earlier(
         tasks=held,
         origins=origins,
         spent_usd=spent,
+        plans=plans,
     )
+
+
+def _adopted(
+    earlier_run: EarlierRun, earlier: Handoff, new: Handoff, names: Mapping[str, str]
+) -> tuple[dict[str, SplitPlan], dict[str, str]]:
+    """The plans of the earlier run the new run splits by, and why each other split task is not
+    split that way. A task is split by its earlier plan when its fingerprint is unchanged and the
+    plan holds inside it as the new run has it. A task that was renamed is not split."""
+    plans: dict[str, SplitPlan] = {}
+    refused: dict[str, str] = {}
+    taken = {task.id for task in new.manifest.tasks}
+    olds = _renamed(earlier, names).tasks()
+    prints, old_checks, new_checks = new.tasks(), earlier.checks(), new.checks()
+    old_tasks = {task.id: task for task in earlier.manifest.tasks}
+    for task in new.manifest.tasks:
+        plan = earlier_run.plans.get(task.id)
+        if plan is None or _paired(new.manifest, task.id) != task.id:
+            continue
+        if olds.get(task.id) != prints[task.id]:
+            refused[task.id] = (
+                _differs(old_tasks[task.id], task, old_checks, new_checks)
+                or "an upstream task changed"
+            )
+            continue
+        if found := plan_problems(task, plan, new, taken):
+            refused[task.id] = f"its plan does not hold: {'; '.join(found)}"
+            continue
+        plans[task.id] = plan
+        taken |= {plan.task_id(sub) for sub in plan.tasks}
+    return plans, refused
 
 
 def resolve(earlier_run: EarlierRun, source: Source, bundles: Bundles | None) -> CarryRecord:
@@ -231,6 +289,11 @@ def resolve(earlier_run: EarlierRun, source: Source, bundles: Bundles | None) ->
     compared with the new run's when the run starts. A task is paired with the earlier one of the same id, or the one the manifest's
     carry map names. With no `bundles` the commits are not tried against the source; the
     controller does that when the run starts.
+
+    A task the earlier run split is split by the same plan when its own fingerprint is unchanged
+    and the plan holds inside it; its sub-tasks are then carried or left open one by one, under
+    their own fingerprints, and the task itself stays open to be settled by its join. When none of
+    its sub-tasks can be carried, the task is not split and runs as written.
     """
     from_run = earlier_run.run_id
     earlier = Handoff(earlier_run.manifest, earlier_run.acceptance, earlier_run.files)
@@ -238,10 +301,13 @@ def resolve(earlier_run: EarlierRun, source: Source, bundles: Bundles | None) ->
     if blocked := _refusals(earlier, new.manifest, from_run):
         raise CarryRefusedError("; ".join(blocked))
     names = {old: found for found, old in new.manifest.carry.items()}
+    plans, unsplit = _adopted(earlier_run, earlier, source.handoff, names)
+    earlier, new = extended(earlier, plans), extended(source.handoff, plans)
     old_tasks = {task.id: task for task in earlier.manifest.tasks}
     old_prints = _renamed(earlier, names).tasks()
     old_checks, new_prints, new_checks = earlier.checks(), new.tasks(), new.checks()
     held = {record.task_id: record for record in earlier_run.tasks}
+    subs = {plan.task_id(sub): name for name, plan in plans.items() for sub in plan.tasks}
     open_: dict[str, OpenTask] = {}
     found: dict[str, tuple[TaskRecord, CarriedFrom]] = {}
     for task in in_order(new.manifest):
@@ -251,9 +317,20 @@ def resolve(earlier_run: EarlierRun, source: Source, bundles: Bundles | None) ->
         reason, changed = f"run {from_run} has no task {old_id}", False
         if old_id is None:
             reason = f"the carry map gives task {task.id} of run {from_run} to another task"
+        if task.id in plans:
+            open_[task.id] = OpenTask(id=task.id, reason=f"split as in run {from_run}")
+            continue
         if old is not None and record is not None:
             reason, changed = f"it was {record.state.value} in run {from_run}", False
-            if record.state is TaskState.ACCEPTED:
+            if task.id in unsplit:
+                reason = unsplit[task.id]
+                earlier_plan = earlier_run.plans[task.id]
+                changed = any(
+                    (kept := held.get(earlier_plan.task_id(sub))) is not None
+                    and kept.state is TaskState.ACCEPTED
+                    for sub in earlier_plan.tasks
+                )
+            elif record.state is TaskState.ACCEPTED:
                 changed = True
                 if record.bundle is None or record.accepted_commit is None:
                     reason = "no bundle of its commit was kept"
@@ -290,29 +367,50 @@ def resolve(earlier_run: EarlierRun, source: Source, bundles: Bundles | None) ->
     )
     for task_id, reason in refused.items():
         open_[task_id] = OpenTask(id=task_id, reason=reason, changed=True)
-    carried = []
+    taken_over: dict[str, CarriedTask] = {}
     for task in new.manifest.tasks:
         if task.id in found and task.id not in refused:
             record, origin = found[task.id]
             assert record.bundle is not None
             old_id = _paired(new.manifest, task.id) or task.id
-            carried.append(
-                CarriedTask(
-                    id=task.id,
-                    source=_stamped(origin, task, new_prints, new_checks),
-                    bundle=record.bundle,
-                    spent_usd=earlier_run.spent_usd.get(old_id),
-                )
+            taken_over[task.id] = CarriedTask(
+                id=task.id,
+                source=_stamped(origin, task, new_prints, new_checks),
+                bundle=record.bundle,
+                spent_usd=earlier_run.spent_usd.get(old_id),
             )
+    splits: list[CarriedSplit] = []
+    for name, plan in plans.items():
+        listed = [plan.task_id(sub) for sub in plan.tasks]
+        if not any(each in taken_over for each in listed):
+            open_[name] = OpenTask(
+                id=name, reason=f"none of its sub-tasks could be carried: {open_[listed[0]].reason}"
+            )
+            continue
+        splits.append(
+            CarriedSplit(
+                parent=name,
+                plan=plan,
+                fingerprint=new_prints[name],
+                carried=tuple(taken_over[each] for each in listed if each in taken_over),
+                open=tuple(open_[each] for each in listed if each not in taken_over),
+            )
+        )
+    top = tuple(item for key, item in taken_over.items() if key not in subs)
     return CarryRecord(
-        schema_version=schema_of(tuple(carried), bundles is None),
+        schema_version=schema_of(
+            (*top, *(item for split in splits for item in split.carried)),
+            bundles is None,
+            tuple(splits),
+        ),
         merge_untried=bundles is None,
         from_run=from_run,
         commit=source.commit,
         acceptance_sha256=source.acceptance_sha256,
-        manifest_sha256=manifest_hash(new.manifest),
-        carried=tuple(carried),
-        open=tuple(open_[task.id] for task in new.manifest.tasks if task.id in open_),
+        manifest_sha256=manifest_hash(source.handoff.manifest),
+        carried=top,
+        open=tuple(open_[task.id] for task in source.handoff.manifest.tasks if task.id in open_),
+        splits=tuple(splits),
     )
 
 
@@ -375,13 +473,16 @@ def _unbacked(
     candidate = records.candidate(record.from_run)
     new = read_inputs(inputs, index.content_sha256)
     names = {old: each for each, old in manifest.carry.items()}
+    out = _splits_unbacked(records, record, earlier, new, names)
+    plans = {split.parent: split.plan for split in record.splits}
+    earlier, new = extended(earlier, plans), extended(new, plans)
+    wide = new.manifest
     old_prints = _renamed(earlier, names).tasks()
     new_prints, new_checks = new.tasks(), new.checks()
-    carried = {item.id for item in record.carried}
-    out = []
-    for item in record.carried:
-        task = manifest.task(item.id)
-        paired = _paired(manifest, item.id)
+    carried = {item.id for item in record.every_carried()}
+    for item in record.every_carried():
+        task = wide.task(item.id)
+        paired = _paired(wide, item.id)
         old = held.get(paired or "")
         origin = None if old is None else _origin(records, record.from_run, old, candidate)
         said = _bare(item.source)
@@ -404,4 +505,29 @@ def _unbacked(
             out.append(f"{CARRY_FILE}: task {item.id} does not have the fingerprint it says")
         elif not set(task.depends_on) <= carried:
             out.append(f"{CARRY_FILE}: task {item.id} is carried without a dependency")
+    return out
+
+
+def _splits_unbacked(
+    records: Records, record: CarryRecord, earlier: Handoff, new: Handoff, names: Mapping[str, str]
+) -> list[str]:
+    """What the store does not back in the splits of `record`: each split task must be the earlier
+    run's, with its plan, an unchanged fingerprint, and a plan that holds inside it now."""
+    accepted = plans_of(earlier.manifest, records, record.from_run)
+    old_prints, new_prints = _renamed(earlier, names).tasks(), new.tasks()
+    taken = {task.id for task in new.manifest.tasks}
+    out = []
+    for split in record.splits:
+        task = new.manifest.task(split.parent)
+        if accepted.get(split.parent) != split.plan or _paired(new.manifest, task.id) != task.id:
+            out.append(
+                f"{CARRY_FILE}: task {split.parent} was not split by that plan in run {record.from_run}"
+            )
+        elif not split.fingerprint == new_prints[task.id] == old_prints.get(task.id):
+            out.append(f"{CARRY_FILE}: task {split.parent} does not have the fingerprint it says")
+        elif found := plan_problems(task, split.plan, new, taken):
+            out.append(
+                f"{CARRY_FILE}: the plan of task {split.parent} does not hold: {'; '.join(found)}"
+            )
+        taken |= {split.plan.task_id(sub) for sub in split.plan.tasks}
     return out

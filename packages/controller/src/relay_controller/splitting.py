@@ -67,6 +67,65 @@ class Splitting(Questioning):
             and not any(attempt.plan is not None for attempt in attempts)
         )
 
+    def _split_by(self, from_run: str, plan: SplitPlan) -> None:
+        """Split the task by a plan an earlier run accepted, leaving the same records a planning
+        attempt of this run would have. Each step is skipped when it is already done, so a
+        stopped controller goes on from where it was."""
+        task = self._task(plan.parent)
+        attempt_id = f"{task.id}-1"
+        self._create_sub_tasks(task, plan)
+        record = next(item for item in self.records.tasks(self.run_id) if item.task_id == task.id)
+        attempt = next(
+            (
+                item
+                for item in self.records.attempts(self.run_id, task.id)
+                if item.attempt_id == attempt_id
+            ),
+            None,
+        )
+        if attempt is None:
+            now = self.clock()
+            lease = claim(
+                record.lease,
+                HOLDER,
+                now,
+                timedelta(hours=self.manifest.execution.max_attempt_hours),
+            )
+            attempt = AttemptRecord(
+                schema_version="1.0",
+                run_id=self.run_id,
+                task_id=task.id,
+                attempt_id=attempt_id,
+                number=1,
+                input_revision=self.revision,
+                state=AttemptState.CLAIMED,
+                version=0,
+                holder=HOLDER,
+                fencing_token=lease.fencing_token,
+                base_commit=self.record.source_commit,
+                route_policy=self._route_policy(record, task),
+                rung=record.rung,
+                updated_at=now,
+            )
+            self.records.create(attempt)
+        note = f"the plan of run {from_run}"
+        steps = (
+            AttemptState.CLAIMED,
+            AttemptState.RUNNING,
+            AttemptState.SUBMITTED,
+            AttemptState.ACCEPTED,
+        )
+        for state in steps[steps.index(attempt.state) + 1 :]:
+            attempt = self._move(attempt, state, note, plan=plan)
+        if record.state is TaskState.PENDING:
+            self._move(
+                record,
+                TaskState.SPLITTING,
+                f"split by the plan of run {from_run}, which the owner approved with the carry",
+                attempts=1,
+                allowed_plan=attempt_id,
+            )
+
     def _plan(self, record: TaskRecord, task: Task, reason: str) -> None:
         now = self.clock()
         earlier = self.records.attempts(self.run_id, task.id)

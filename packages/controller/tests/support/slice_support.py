@@ -133,7 +133,7 @@ def submit_slice_to(
         fixture=fixture,
     )
     assert prepared.manifest is not None
-    ceiling = str(gross_ceiling(prepared.manifest, prepared.carried))
+    ceiling = str(gross_ceiling(prepared.manifest, prepared.carried, prepared.shares))
     run_id = submit(directory, records, inputs, OWNER, at, approve_ceiling=ceiling).run.run_id
     shutil.rmtree(directory)
     return run_id
