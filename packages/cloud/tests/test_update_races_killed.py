@@ -32,7 +32,7 @@ def test_a_function_killed_between_its_alias_move_and_its_check_is_found_and_the
     terminal.wait_for("Type yes to go ahead")
     moto.hold("lambda:Invoke")
     terminal.send("yes")
-    moto.wait_held("lambda:Invoke")
+    moto.wait_held("lambda:Invoke", reading=terminal)
     terminal.process.kill()
     killed = terminal.finish()
     moto.release("lambda:Invoke", abandon=True)

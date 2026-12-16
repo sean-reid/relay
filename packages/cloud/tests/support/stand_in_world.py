@@ -155,12 +155,19 @@ class Moto:
         finally:
             self.release(action)
 
-    def wait_held(self, action: str, seconds: float = 300) -> None:
+    def wait_held(
+        self, action: str, seconds: float = 300, reading: "Terminal | None" = None
+    ) -> None:
+        """Waits for a call to be held. A command on a terminal stops when the terminal's buffer
+        is full, so `reading` is drained while this waits."""
         deadline = time.monotonic() + seconds
         while not (self.control / f"held-{action}").exists():
             if time.monotonic() > deadline:
                 raise AssertionError(f"no call of {action} was held")
-            time.sleep(0.05)
+            if reading is not None:
+                reading.drain(0.05)
+            else:
+                time.sleep(0.05)
 
     def release(self, action: str, *, abandon: bool = False) -> None:
         """Let a held call go on. With abandon the call is dropped unprocessed instead, as when the
@@ -429,6 +436,10 @@ class Terminal:
         self.output += data.decode(errors="replace")
         self._changed = time.monotonic()
         return bool(data)
+
+    def drain(self, wait: float) -> None:
+        """Takes in what the command has printed, for up to `wait` seconds."""
+        self._read(wait)
 
     def asking(self) -> bool:
         """The command is alive, has been quiet for a few seconds, and its last line is a question
