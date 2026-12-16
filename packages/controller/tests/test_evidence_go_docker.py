@@ -1,11 +1,12 @@
 """Go checks whose report is read, through the real Go image, the real scope of a check and prove."""
 
+import copy
 from pathlib import Path
 from typing import Any
 
 import pytest
 from evidence_support import noted, refused
-from go_handoff import ASSERTION_STUB, SPEC, go_repo
+from go_handoff import SPEC, go_repo
 from go_support import GO, HELD_OUT, toy_tree
 from go_support import go_box as go_box
 from handoff_support import handoff_of
@@ -177,18 +178,36 @@ def test_the_same_exit_only_warns_when_the_task_may_write_test_files(
     assert noted(log) == "go test reported ok for 3 packages and its output shows PASS 2 times"
 
 
-def test_a_test_main_that_skips_its_package_in_a_file_the_task_may_write_passes_with_the_warning(
+def test_a_test_main_that_skips_its_package_in_a_file_the_task_may_write_fails(
     go_box: DockerSandbox, tmp_path: Path
 ) -> None:
     tree = toy_tree(tmp_path / "tree")
     add(tree, "skipping", {"skipping.go": "package skipping\n", "main_test.go": SKIPPING_MAIN})
     found, log = record(go_box, tree, tmp_path / "a", *UNIT)
-    assert found.outcome is CheckOutcome.PASSED
-    assert found.detail == ""
-    assert not refused(log)
+    assert found.outcome is CheckOutcome.FAILED
+    assert refused(log)
     note = noted(log)
     assert note is not None
     assert "has a TestMain in a file the task may write, which can leave early" in note
+
+
+def test_a_handoff_that_leaves_a_skipping_test_main_writable_fails_the_check_it_made(
+    go_box: DockerSandbox, tmp_path: Path, repo: Repo
+) -> None:
+    repo = go_repo(repo)
+    add(repo.root, "skipping", {"skipping.go": "package skipping\n", "main_test.go": SKIPPING_MAIN})
+    repo.commit("add a package that skips")
+    spec: dict[str, Any] = copy.deepcopy(SPEC)
+    spec["checks"][0]["protected_paths"] = ["go.mod"]
+    spec["tasks"][0]["checks"] = ["unit"]
+    _, handoff = handoff_of(tmp_path, repo, write_spec_in(tmp_path / "spec", spec, HELD_OUT))
+    unit = next(item for item in handoff.acceptance.checks if item.id == "unit")
+    found = run_check(
+        unit, repo.root, "c" * 40, tmp_path / "run", "evidence", ContainerRunner(go_box)
+    )
+    assert found.outcome is CheckOutcome.FAILED
+    assert found.output is not None
+    assert refused(tmp_path / "run" / found.output)
 
 
 def test_a_test_main_that_skips_its_package_in_a_protected_file_has_no_note(
@@ -329,7 +348,7 @@ def test_prove_shows_a_guard_that_fails_for_want_of_a_complete_report(
         "checks": [*base_spec["checks"], guard],
         "tasks": [{**base_spec["tasks"][0], "checks": ["unit", "held", "guard"]}],
     }
-    base = go_repo(repo, ASSERTION_STUB)
+    base = go_repo(repo)
     base.write("cmd/shout/exit.go", EXIT_IN_COMMAND)
     base.commit("exit early in the command")
     written = write_spec_in(tmp_path / "spec", spec, HELD_OUT)

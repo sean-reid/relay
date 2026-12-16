@@ -103,12 +103,13 @@ def incomplete(
     text: str,
     module: str | None = None,
     skipping: Skipping = ((), ()),
-) -> str | None:
-    """What the report lacks when a package reports ok without a PASS of its own, else None.
+) -> tuple[str, bool] | None:
+    """What the report lacks when a package reports ok without a PASS of its own, else None, with
+    whether a package without a PASS has a TestMain in a file the task may write.
     `skipping` is the packages whose TestMain may leave before the tests run, those in trusted
     files and those the task may write, or a function that gives them, called only when some
     package shows no PASS. A trusted one is not counted, and the note says when a package without
-    a PASS is of the second kind, since it can be honest."""
+    a PASS is of the second kind."""
     found = packages(text, module)
     silent = [package for package, passed in found if not passed]
     if not silent:
@@ -126,5 +127,8 @@ def incomplete(
     )
     maybe = [package for package, passed in counted if not passed and package in writable]
     if maybe:
-        note += f"; {', '.join(maybe)} has a TestMain in a file the task may write, which can leave early"
-    return note
+        note += (
+            f"; {', '.join(maybe)} has a TestMain in a file the task may write, "
+            "which can leave early"
+        )
+    return note, bool(maybe)
