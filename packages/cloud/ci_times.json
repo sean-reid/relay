@@ -45,6 +45,7 @@
    "test_platform_moves.py": 483,
    "test_platform_moves_options.py": 577,
    "test_provider_mirror_init.py": 6,
+   "test_image_registry.py": 300,
    "test_relay_inputs.py": 335,
    "test_stack_owner.py": 10,
    "test_status.py": 632,
