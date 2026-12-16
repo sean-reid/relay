@@ -6,7 +6,8 @@ usage: relay-lean-test [-R ROOT] FILE...
 Each FILE imports RelayTest and declares tests with `test "name" := body`, where body is an IO
 action, or `test "name" in MetaM := body` for another monad. A test passes when its body returns
 and fails when it throws. The project modules a file imports are compiled first, as
-relay-lean-compile does. The last line printed is `relay-lean-test: ` and a JSON object whose
+relay-lean-compile does. Lines `relay-lean-test: timing ...` give wall seconds per compile. The last line printed is
+`relay-lean-test: ` and a JSON object whose
 `finished` is true only when every file compiled to the end with status 0, without a sorry, and
 declared at least one test. The exit status is 0 only then and when every test passed.
 The RelayTest library is read from /opt/relay-lean-lib, built with the image.
@@ -17,6 +18,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import compile_project
@@ -26,6 +28,21 @@ LIBS = Path("/opt/relay-lean-lib")
 SORRY = "declaration uses `sorry`"
 MODULE = "RelayTest"
 REPORT_ENV = "RELAY_TEST_REPORT"
+
+
+def compile_timed(
+    label: str,
+    root: Path,
+    scratch: Path,
+    source: Path,
+    module: str,
+    output: list[str] | None = None,
+) -> int:
+    """Compile with the test library searched first, and print the wall seconds to stderr."""
+    started = time.monotonic()
+    status = compile_project.compile_file(root, scratch, source, module, LIBS, output)
+    print(f"{PREFIX}timing compile {label} {time.monotonic() - started:.2f}s", file=sys.stderr)
+    return status
 
 
 def parse(text: str) -> list[dict[str, object]]:
@@ -49,14 +66,14 @@ def run_file(root: Path, scratch: Path, source: Path, index: int) -> tuple[bool,
     tests. A test that does not elaborate records nothing, so the status settles it."""
     for module in compile_project.order(root, compile_project.imports(source)):
         file = root / f"{module.replace('.', '/')}.lean"
-        if compile_project.compile_file(root, scratch, file, module, LIBS) != 0:
+        if compile_timed(f"{file.relative_to(root)}", root, scratch, file, module) != 0:
             return False, []
     report = scratch / f"report-{index}"
     report.touch()
     module = f"RelayTestFile{index}"
     printed: list[str] = []
     os.environ[REPORT_ENV] = str(report)
-    status = compile_project.compile_file(root, scratch, source, module, LIBS, printed)
+    status = compile_timed(source.name, root, scratch, source, module, printed)
     del os.environ[REPORT_ENV]
     tests = parse(report.read_text(encoding="utf-8", errors="replace"))
     if SORRY in "".join(printed):
@@ -76,6 +93,7 @@ def main(argv: list[str]) -> int:
     if (root / f"{MODULE}.lean").exists() or (root / MODULE).exists():
         print(f"{MODULE} is reserved for the test library", file=sys.stderr)
         return 2
+    begun = time.monotonic()
     scratch = Path(tempfile.mkdtemp(prefix="relay-lean-"))
     files: dict[str, list] = {}
     finished = True
@@ -89,6 +107,7 @@ def main(argv: list[str]) -> int:
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     passed = all(test["passed"] for tests in files.values() for test in tests)
+    print(f"{PREFIX}timing total {time.monotonic() - begun:.2f}s", file=sys.stderr, flush=True)
     print(f"\n{PREFIX}{json.dumps({'finished': finished, 'files': files})}", flush=True)
     return 0 if finished and passed else 1
 
