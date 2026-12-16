@@ -69,7 +69,8 @@
  "lean-mathlib": {
   "packages/controller/tests/test_environment_notes_docker.py": 22.7,
   "packages/controller/tests/test_lean_attacks_names.py": 95.4,
-  "packages/controller/tests/test_lean_docker.py": 787.3,
+  "packages/controller/tests/test_lean_docker.py": 277.5,
+  "packages/controller/tests/test_lean_docker_candidates.py": 509.8,
   "packages/controller/tests/test_lean_docker_export.py": 328.0,
   "packages/controller/tests/test_lean_forged.py": 93.9,
   "packages/controller/tests/test_lean_honest.py": 72.1,

@@ -19,7 +19,8 @@ SLIM = "relay-lean-slim:ci"
 NEEDS_MATHLIB = {
     "packages/controller/tests/test_environment_notes_docker.py": 1,
     "packages/controller/tests/test_lean_attacks_names.py": 1,
-    "packages/controller/tests/test_lean_docker.py": 28,
+    "packages/controller/tests/test_lean_docker.py": 7,
+    "packages/controller/tests/test_lean_docker_candidates.py": 21,
     "packages/controller/tests/test_lean_docker_export.py": 2,
     "packages/controller/tests/test_lean_forged.py": 4,
     "packages/controller/tests/test_lean_honest.py": 2,
@@ -107,7 +108,7 @@ def test_the_mathlib_job_builds_the_production_image_and_runs_the_tests_that_nee
         line.strip() for run in builds for line in run.splitlines() if "docker build" in line
     ] == [f"docker build -t {FULL} images/lean"]
     assert job["runs-on"] == "ubuntu-24.04-arm"
-    assert 0 < job["timeout-minutes"] <= 30
+    assert 0 < job["timeout-minutes"] <= 26
     runs = [step.get("run", "") for step in job["steps"]]
     built = next(i for i, run in enumerate(runs) if "docker build" in run)
     tested = next(i for i, run in enumerate(runs) if "pytest" in run)
