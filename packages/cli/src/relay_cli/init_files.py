@@ -2,7 +2,6 @@
 
 import json
 import os
-import re
 import tomllib
 from pathlib import Path
 
@@ -10,6 +9,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from relay_cli.init_pytest import PytestReach
 from relay_cli.source import looks_secret
+from relay_controller.testfiles import TEST_DIRECTORIES, TEST_FILE_FORMS, is_python_test
 from relay_domain import cargo_lock
 from relay_domain.cargo_lock import LockError
 from relay_domain.dependency_files import (
@@ -77,11 +77,6 @@ def literal_pattern(path: str) -> bool:
     return True
 
 
-def _is_test_file(path: str) -> bool:
-    name = path.rsplit("/", 1)[-1]
-    return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
-
-
 def _under(path: str, directory: str) -> bool:
     return not directory or path.startswith(f"{directory}/")
 
@@ -95,7 +90,7 @@ def _missing_markers(paths: frozenset[str], reach: PytestReach) -> list[str]:
     tests = [
         p
         for p in paths
-        if _is_test_file(p) and (p in reach.files or any(_under(p, d) for d in reach.collected))
+        if is_python_test(p) and (p in reach.files or any(_under(p, d) for d in reach.collected))
     ]
     for directory in sorted({p.rpartition("/")[0] for p in tests}):
         if directory == "tests" or directory.startswith("tests/"):
@@ -232,24 +227,6 @@ TYPESCRIPT_PROJECT_FILES = (
     "**/.babelrc*",
     "**/.swcrc",
     "**/vitest.setup.*",
-)
-TEST_DIRECTORIES = (
-    "test",
-    "tests",
-    "__tests__",
-    "__snapshots__",
-    "__fixtures__",
-    "fixtures",
-    "testdata",
-)
-SCRIPT = r"[cm]?[jt]s"
-TEST_FILE_FORMS = (
-    (re.compile(rf"[^/]+\.((?:test|spec)(?:-d)?\.(?:{SCRIPT}|[jt]sx))"), "*.{0}"),
-    (re.compile(rf"[^/]+(-test\.{SCRIPT})"), "*{0}"),
-    (re.compile(rf"[^/]+(_test\.{SCRIPT})"), "*{0}"),
-    (re.compile(rf"(test-)[^/]+(\.{SCRIPT})"), "{0}*{1}"),
-    (re.compile(rf"(test\.{SCRIPT})"), "{0}"),
-    (re.compile(r"[^/]+(\.snap(?:shot)?)"), "*{0}"),
 )
 
 

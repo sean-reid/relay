@@ -214,3 +214,18 @@ def invocation(definition: CheckDefinition) -> Invocation:
 
 def recognise(definition: CheckDefinition) -> Runner:
     return invocation(definition).runner
+
+
+def verbose(definition: CheckDefinition) -> tuple[str, ...]:
+    """The argv of a direct pytest or `go test` run with `-v` added, which makes the log name each
+    test and its result; any other argv, and one that sets verbosity itself, is returned as it is."""
+    argv = definition.argv
+    call = invocation(definition)
+    if call.runner is Runner.PYTEST:
+        if any(a in ("-q", "-qq", "--quiet", "-v", "-vv", "--verbose") for a in call.args):
+            return argv
+        at = len(argv) - len(call.args)
+        return (*argv[:at], "-v", *argv[at:])
+    if call.runner is Runner.GO and "-v" not in call.args and "-args" not in call.args:
+        return (*argv[:2], "-v", *argv[2:])
+    return argv
