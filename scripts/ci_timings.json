@@ -489,6 +489,8 @@
   "packages/controller/tests/test_relay_doc_headings.py": 0.2,
   "packages/controller/tests/test_relay_doc_hidden.py": 0.1,
   "packages/controller/tests/test_relay_doc_links.py": 0.1,
+  "packages/controller/tests/test_relay_doc_sentences.py": 0.3,
+  "packages/controller/tests/test_relay_doc_words.py": 0.3,
   "packages/controller/tests/test_relay_pipe.py": 1.9,
   "packages/controller/tests/test_repeated_crashes.py": 44.4,
   "packages/controller/tests/test_reserved_paths.py": 10.1,

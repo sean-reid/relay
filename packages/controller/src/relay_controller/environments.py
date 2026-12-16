@@ -76,7 +76,7 @@ SHELL_NOTE = (
 
 GENERIC_NOTE = (
     "You have Python 3.12, pytest, gcc, g++, make, git and pandoc on PATH, and relay-doc for "
-    "Markdown: sections (required headings exist), words (the count is in bounds), links "
+    "Markdown: sections (required headings exist), words (the minimum counts prose words, the maximum every visible word), links "
     "(relative links resolve), claims (quoted claims are in their source files) and build "
     "(pandoc converts without warnings; give --to html or latex). There is no network, and "
     "nothing can be installed or fetched. The root filesystem is read-only. You can write in "

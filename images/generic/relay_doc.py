@@ -15,7 +15,20 @@ import tempfile
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import unquote
+
+from relay_doc_text import (
+    DESTINATION,
+    MAX_UNIT,
+    MIN_REPEATS,
+    Source,
+    explain,
+    is_code,
+    locate,
+    prose_words,
+    visible_words,
+)
 
 MAX_DOC_BYTES = 2 << 20
 MAX_MAP_BYTES = 1 << 20
@@ -107,12 +120,6 @@ BLOCK_OPEN = re.compile(r"^ {0,3}</?([A-Za-z][A-Za-z0-9-]*)(?=[ \t]|/?>|$)")
 SINGLE_TAG = re.compile(
     r"^ {0,3}(?:<[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[^<>]{0,500})?/?>|</[A-Za-z][A-Za-z0-9-]*[ \t]*>)[ \t]*$"
 )
-PLAIN = r"(?:[^\s()<>]|\([^\s()<>]{0,200}\)){0,2000}"
-DESTINATION = re.compile(
-    r"\]\([ \t\n]{0,10}(<[^<>\n]{0,2000}>|"
-    + PLAIN
-    + r")(?:[ \t\n]+[\"'][^\"']{0,500}[\"'])?[ \t\n]{0,10}\)"
-)
 REFERENCE = re.compile(r"\[([^\]\[]{0,500})\]\[([^\]\[]{0,200})\]")
 DEFINITION = re.compile(
     r"^ {0,3}\[([^\]\[]{1,200})\]:[ \t]*(<[^<>\n]{0,2000}>|\S{1,2000})", re.MULTILINE
@@ -144,6 +151,22 @@ a heading; raw HTML is not parsed for headings, though link targets and ids in r
 are read.
 
 claims cannot show that a source supports the meaning of a claim; see claims --help.
+words counts prose only; see words --help.
+"""
+
+WORDS_HELP = f"""\
+words counts the words of the document, or of one section, that a reader reads as prose. A word
+is a run of non-space characters with a letter or digit in it. Counted: paragraphs, list items
+(without their markers), block quotes, footnote text, link text and inline code. Not counted:
+table rows, headings, indented code blocks, link destinations and reference definitions, bare
+URLs, images, HTML tags, and what every subcommand blanks (YAML front matter, comments, fenced
+code, raw HTML blocks). A run of {MIN_REPEATS} or more repeats in a row of the same 1 to
+{MAX_UNIT} words counts once, ignoring case and punctuation, so "very very good" counts three
+words and "go go go go go" counts one. A section includes its subsections; its own heading
+line is not counted. --min uses this prose count, and a failure lists what was left out and how
+many words it held. --max uses the count of every visible word, which includes all of the above,
+so padding that --min ignores cannot get under it, and it is never below the prose count before
+repeats are collapsed; only what a renderer hides is left out, and a link's destination and title.
 """
 
 CLAIMS_HELP = f"""\
@@ -159,9 +182,17 @@ when its passage (at least {MIN_PASSAGE} characters) occurs in the document, its
 {MIN_QUOTE} characters) occurs in the source, and the source is a file in the tree other than the
 document and the map. With --source, a source must also be one of those paths or under one.
 Text is compared with runs of whitespace folded to one space; nothing else
-is folded, so copy the text as written. At most {MAX_CLAIMS} claims are read. --min-claims counts
-passing claims after merging any whose passages overlap in the document or whose quotes overlap
-within one source.
+is folded, so copy the text as written. A quote must lie inside one paragraph of its source, a
+paragraph ending at a blank line; the document's passage is not held to that. At most
+{MAX_CLAIMS} claims are read.
+
+--min-claims counts passing claims after merging any whose passages overlap in the document or
+whose quotes touch the same sentence of one source. In a Markdown, text, reStructuredText,
+AsciiDoc, Org or TeX source a sentence ends at . ! or ? and any closing quote or bracket, then a
+space, then a capital letter, a digit or an opening quote or bracket; Dr., e.g., vs. and
+similar abbreviations, dotted ones such as U.S., and a capital initial do not end one, and a
+heading, a list item or a table row is a sentence of its own. In any other source each line is
+one sentence. A sentence that begins with a lowercase letter is not split off.
 
 This cannot show that the source supports the claim's meaning. It shows only that the quote is
 really in the source and the passage is really in the document.
@@ -182,8 +213,9 @@ class Report:
         self.failures: list[str] = []
         self.notes: list[str] = []
 
-    def fail(self, where: str, message: str) -> None:
-        self.failures.append(f"FAIL {self.check} {clean(where)}: {clean(message)}")
+    def fail(self, where: str, message: str, appended: str = "") -> None:
+        """A failure line; `appended` is program-written text, kept whole after the clipped message."""
+        self.failures.append(f"FAIL {self.check} {clean(where)}: {clean(message)}{appended}")
 
     def note(self, where: str, text: str) -> None:
         self.notes.append(f"UNCHECKED {self.check} {clean(where)}: {clean(text)}")
@@ -432,11 +464,6 @@ def anchors_of(text: str) -> set[str]:
     return found
 
 
-def words_of(lines: list[str]) -> int:
-    text = re.sub(r"\]\(" + PLAIN + r"\)", "]", "\n".join(lines))
-    return sum(1 for token in text.split() if any(c.isalnum() for c in token))
-
-
 def sections(args: argparse.Namespace, root: Path) -> int:
     report = Report("sections")
     loaded = load(report, root, args.file)
@@ -454,8 +481,9 @@ def sections(args: argparse.Namespace, root: Path) -> int:
     return report.finish(f"{args.file} has {len(args.require)} required headings")
 
 
-def section_lines(body: list[tuple[int, str]], title: str) -> list[str] | str:
-    """The lines under the one heading titled `title`, or why there is no such section."""
+def section_lines(body: list[tuple[int, str]], title: str) -> range | str:
+    """The indexes of the lines under the one heading titled `title`, or why there is no such
+    section."""
     found = headings(body)
     named = [item for item in found if item[2] == title]
     if not named:
@@ -464,7 +492,7 @@ def section_lines(body: list[tuple[int, str]], title: str) -> list[str] | str:
         return f"{len(named)} headings are titled {title!r}, so the section is ambiguous"
     index, level, _ = named[0]
     end = next((i for i, lvl, _ in found if i > index and lvl <= level), len(body))
-    return [line for _, line in body[index + 1 : end]]
+    return range(index + 1, end)
 
 
 def words(args: argparse.Namespace, root: Path) -> int:
@@ -472,18 +500,32 @@ def words(args: argparse.Namespace, root: Path) -> int:
     loaded = load(report, root, args.file)
     if loaded:
         body = body_of(loaded[1])
-        lines: list[str] | str = [line for _, line in body]
+        span: range | str = range(len(body))
         if args.section is not None:
-            lines = section_lines(body, args.section)
-        if isinstance(lines, str):
-            report.fail(args.file, lines)
+            span = section_lines(body, args.section)
+        if isinstance(span, str):
+            report.fail(args.file, span)
         else:
-            count = words_of(lines)
+            raw = loaded[1].split("\n")
+            count, skipped = prose_words(
+                [raw[number] for number in span], [body[number][1] for number in span]
+            )
             what = args.file if args.section is None else f"{args.file} section {args.section!r}"
             if args.min is not None and count < args.min:
-                report.fail(args.file, f"{what} has {count} words, under the minimum {args.min}")
-            if args.max is not None and count > args.max:
-                report.fail(args.file, f"{what} has {count} words, over the maximum {args.max}")
+                report.fail(
+                    args.file,
+                    f"{what} has {count} prose words, under the minimum {args.min}",
+                    explain(skipped),
+                )
+            every = max(
+                visible_words([body[number][1] for number in span]), count + skipped["repeats"]
+            )
+            if args.max is not None and every > args.max:
+                report.fail(
+                    args.file,
+                    f"{what} has {every} words counting every visible word (tables, headings, "
+                    f"code and repeats included), over the maximum {args.max}",
+                )
     return report.finish(f"{args.file} is within bounds")
 
 
@@ -629,8 +671,8 @@ def verify_claims(
         listed = listed[:MAX_CLAIMS]
     text = fold_space(mask_document(document[1]))
     bases = [found for item in args.source if (found := document_path(root, item))]
-    sources: dict[Path, str] = {}
-    spans: list[tuple[tuple[int, int], Path, tuple[int, int]]] = []
+    sources: dict[Path, Source] = {}
+    spans: list[Span] = []
     for index, item in enumerate(listed, 1):
         where = f"{args.map}[{index}]"
         keys = ("passage", "quote", "source")
@@ -653,26 +695,44 @@ def verify_claims(
             if source not in sources:
                 if len(sources) >= MAX_FILES:
                     raise RefusedError(f"is one of more than {MAX_FILES} sources")
-                sources[source] = fold_space(read(source, MAX_SOURCE_BYTES))
+                sources[source] = Source(
+                    read(source, MAX_SOURCE_BYTES), is_code(source), str(source)
+                )
         except RefusedError as error:
             report.fail(where, f"source {item['source']!r} {error}")
             continue
-        if quote not in sources[source]:
-            report.fail(where, f"quote {quote[:60]!r} is not in {item['source']}")
+        units = locate(sources[source], quote)
+        if units is None:
+            crossed = sources[source].crosses(quote)
+            why = "crosses a paragraph break in" if crossed else "is not in"
+            report.fail(where, f"quote {quote[:60]!r} {why} {item['source']}")
             ok = False
-        if ok:
-            at, there = text.find(passage), sources[source].find(quote)
-            spans.append(((at, at + len(passage)), source, (there, there + len(quote))))
+        if ok and units is not None:
+            at = text.find(passage)
+            spans.append(Span((at, at + len(passage)), units))
     counted = merged(spans)
     if counted < args.min_claims:
+        merged_away = (
+            f"; {len(spans)} passing claims count as {counted}, because quotes in one source "
+            "sentence count once and so do passages that overlap in the document"
+            if len(spans) > counted
+            else ""
+        )
         report.fail(
-            args.map, f"has {counted} supported claims, under the minimum {args.min_claims}"
+            args.map,
+            f"has {counted} supported claims, under the minimum {args.min_claims}",
+            merged_away,
         )
 
 
-def merged(spans: list[tuple[tuple[int, int], Path, tuple[int, int]]]) -> int:
+class Span(NamedTuple):
+    passage: tuple[int, int]
+    units: frozenset[str]
+
+
+def merged(spans: list[Span]) -> int:
     """How many groups remain once claims whose passages overlap in the document, or whose quotes
-    overlap in one source, are merged."""
+    touch one sentence, by its folded text, are merged: a copy of a source adds nothing."""
     parent = list(range(len(spans)))
 
     def root(index: int) -> int:
@@ -683,9 +743,8 @@ def merged(spans: list[tuple[tuple[int, int], Path, tuple[int, int]]]) -> int:
 
     for one in range(len(spans)):
         for two in range(one):
-            (a, b), (c, d) = spans[one][0], spans[two][0]
-            (e, f), (g, h) = spans[one][2], spans[two][2]
-            if (a < d and c < b) or (spans[one][1] == spans[two][1] and e < h and g < f):
+            (a, b), (c, d) = spans[one].passage, spans[two].passage
+            if (a < d and c < b) or spans[one].units & spans[two].units:
                 parent[root(one)] = root(two)
     return len({root(index) for index in range(len(spans))})
 
@@ -779,7 +838,12 @@ def parser() -> argparse.ArgumentParser:
     one.add_argument(
         "--order", action="store_true", help="the headings must appear in the order given"
     )
-    two = add("words", words, "the word count of the file or of one section is within bounds")
+    two = add(
+        "words",
+        words,
+        "the prose word count of the file or of one section is within bounds",
+        WORDS_HELP,
+    )
     two.add_argument("file")
     two.add_argument("--min", type=int, metavar="N")
     two.add_argument("--max", type=int, metavar="N")
