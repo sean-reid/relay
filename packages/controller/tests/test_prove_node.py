@@ -3,10 +3,12 @@ node@26 sandbox, with no Docker. In the samples @X, @A, @C, @M and @I stand for 
 tick, times and info marks the runners print."""
 
 import pytest
+from node_runner_samples import SAMPLES
 
 from relay_controller.check_result import Executed
 from relay_controller.held_out import try_matches
 from relay_controller.prove_classify import Kind, classify
+from relay_controller.runners import is_js_test_run
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 
 NODE = "node@26"
@@ -370,3 +372,100 @@ def test_outside_the_node_environment_npm_output_is_read_as_it_was_before(
         (Kind.FAILS, "exited with status 1"),
         (Kind.WRONG_REASON, "the build did not get as far as running a test"),
     }
+
+
+MOCHA = ("npx", "mocha", "test/")
+JEST = ("npx", "jest")
+VITEST_DOT = ("npx", "vitest", "run", "--reporter=dot")
+VITEST_JSON = ("npx", "vitest", "run", "--reporter=json", "--outputFile=/dev/stdout")
+RAN = Kind.FAILS
+NOT_RAN = Kind.WRONG_REASON
+READINGS = [
+    (MOCHA, "mocha-assert", RAN),
+    (MOCHA, "mocha-missing", RAN),
+    (MOCHA, "mocha-hook", RAN),
+    (MOCHA, "mocha-syntax", NOT_RAN),
+    (MOCHA, "mocha-pkg", NOT_RAN),
+    (MOCHA, "mocha-nofiles", NOT_RAN),
+    (MOCHA, "mocha-unhandled", NOT_RAN),
+    (("npx", "mocha", "--reporter", "dot"), "mocha-dot-assert", RAN),
+    (("npx", "mocha", "--reporter", "dot"), "mocha-dot-hook", RAN),
+    (("npx", "mocha", "--reporter", "dot"), "mocha-dot-syntax", NOT_RAN),
+    (("npx", "mocha", "--reporter", "dot"), "mocha-dot-unhandled", NOT_RAN),
+    (("npx", "mocha", "--reporter", "json"), "mocha-json-assert", RAN),
+    (("npx", "mocha", "--reporter", "json"), "mocha-json-hook", RAN),
+    (("npx", "mocha", "--reporter", "json"), "mocha-json-syntax", NOT_RAN),
+    (("npx", "mocha", "--reporter", "json"), "mocha-json-unhandled", NOT_RAN),
+    (JEST, "jest-assert", RAN),
+    (JEST, "jest-missing", RAN),
+    (JEST, "jest-hook", RAN),
+    (JEST, "jest-syntax", NOT_RAN),
+    (JEST, "jest-pkg", NOT_RAN),
+    (JEST, "jest-nofiles", NOT_RAN),
+    (JEST, "jest-unhandled", NOT_RAN),
+    (("npx", "jest", "--json"), "jest-json-assert", RAN),
+    (("npx", "jest", "--json"), "jest-json-hook", RAN),
+    (("npx", "jest", "--json"), "jest-json-syntax", NOT_RAN),
+    (("npx", "jest", "--json"), "jest-json-unhandled", NOT_RAN),
+    (UNIT_VITEST.argv, "vitest-default-hook", RAN),
+    (UNIT_VITEST.argv, "vitest-default-unhandled", NOT_RAN),
+    (VITEST_DOT, "vitest-dot-assert", RAN),
+    (VITEST_DOT, "vitest-dot-missing", RAN),
+    (VITEST_DOT, "vitest-dot-hook", RAN),
+    (VITEST_DOT, "vitest-dot-syntax", NOT_RAN),
+    (VITEST_DOT, "vitest-dot-pkg", NOT_RAN),
+    (VITEST_DOT, "vitest-dot-nofiles", NOT_RAN),
+    (VITEST_DOT, "vitest-dot-unhandled", NOT_RAN),
+    (VITEST_JSON, "vitest-json-assert", RAN),
+    (VITEST_JSON, "vitest-json-missing", RAN),
+    (VITEST_JSON, "vitest-json-hook", RAN),
+    (VITEST_JSON, "vitest-json-syntax", NOT_RAN),
+    (VITEST_JSON, "vitest-json-pkg", NOT_RAN),
+    (VITEST_JSON, "vitest-json-nofiles", NOT_RAN),
+    (VITEST_JSON, "vitest-json-unhandled", NOT_RAN),
+]
+
+
+def status_of(sample: str) -> int:
+    return 7 if sample.startswith("mocha") and sample.endswith("unhandled") else 1
+
+
+@pytest.mark.parametrize(
+    ("argv", "sample", "kind"), READINGS, ids=[reading[1] for reading in READINGS]
+)
+def test_what_mocha_jest_and_vitest_print_is_read_for_a_failing_test_or_none_at_all(
+    argv: tuple[str, ...], sample: str, kind: Kind
+) -> None:
+    ran = Executed(CheckOutcome.FAILED, status_of(sample), "exited")
+    verdict = classify(definition(*argv, id="unit"), ran, "", SAMPLES[sample])
+    assert verdict.kind is kind
+    if kind is NOT_RAN:
+        assert (verdict.reason, verdict.unrun) == (DID_NOT_RUN, True)
+
+
+@pytest.mark.parametrize("environment", ["shell@project", "generic@1", "go@1.27"])
+@pytest.mark.parametrize("sample", ["mocha-syntax", "jest-syntax", "mocha-unhandled"])
+def test_outside_the_node_environment_mocha_and_jest_output_is_read_as_it_was_before(
+    environment: str, sample: str
+) -> None:
+    check = definition("npx", "mocha", id="unit", environment=environment)
+    ran = Executed(CheckOutcome.FAILED, status_of(sample), "exited")
+    assert classify(check, ran, "", SAMPLES[sample]).kind is Kind.FAILS
+
+
+@pytest.mark.parametrize("argv", [MOCHA, JEST, ("mocha",), ("jest", "--ci"), ("npm", "test")])
+def test_mocha_and_jest_are_test_runs_in_the_node_environment(argv: tuple[str, ...]) -> None:
+    assert is_js_test_run(definition(*argv))
+    assert not is_js_test_run(definition(*argv, environment="shell@project"))
+
+
+def test_a_held_out_mocha_check_says_no_more_than_its_status_and_match_count() -> None:
+    held = {"held_out": "held", "feedback_pattern": r"^\s+\d+\) .+"}
+    check = definition(*MOCHA, **held)
+    seen = classify(check, FAILED, "", SAMPLES["mocha-assert"])
+    assert (seen.kind, seen.reason) == (Kind.FAILS, "exit status 1, 4 distinct pattern matches")
+    syntax = classify(check, FAILED, "", SAMPLES["mocha-syntax"])
+    assert (syntax.kind, syntax.reason) == (
+        Kind.WRONG_REASON,
+        "exit status 1, 0 distinct pattern matches",
+    )

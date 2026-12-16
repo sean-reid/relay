@@ -11,6 +11,7 @@ from relay_domain.acceptance import CheckDefinition
 from relay_domain.environments import GO, NODE, RUST
 
 JS_RUNNER_PROGRAMS = ("npm", "pnpm", "yarn")
+JS_TEST_PROGRAMS = ("vitest", "jest", "mocha")
 JS_TEST_SCRIPT = re.compile(r"test(?::.*)?")
 PYTEST_PROGRAMS = ("pytest", "py.test")
 PYTHONS = re.compile(r"python[0-9.]*")
@@ -158,12 +159,14 @@ def _words(argv: tuple[str, ...]) -> list[str]:
 
 
 def is_js_test_run(definition: CheckDefinition) -> bool:
-    """Whether the check runs vitest or node --test in the Node environment, directly or through
-    an npm test script. A type check or a linter there reads as any other command."""
+    """Whether the check runs vitest, jest, mocha or node --test in the Node environment, directly
+    or through an npm test script. A type check or a linter there reads as any other command."""
     if definition.environment != NODE or is_pytest(definition.argv):
         return False
     words = _words(definition.argv)
-    if "vitest" in words or ("node" in words and "--test" in words):
+    if any(runner in words for runner in JS_TEST_PROGRAMS) or (
+        "node" in words and "--test" in words
+    ):
         return True
     return any(word in JS_RUNNER_PROGRAMS for word in words) and any(
         JS_TEST_SCRIPT.fullmatch(word) for word in words
