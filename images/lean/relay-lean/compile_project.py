@@ -47,14 +47,39 @@ def order(root: Path, start: list[str]) -> list[str]:
     return found
 
 
-def compile_file(root: Path, scratch: Path, source: Path, module: str | None) -> int:
+def compile_file(
+    root: Path,
+    scratch: Path,
+    source: Path,
+    module: str | None,
+    first: Path | None = None,
+    output: list[str] | None = None,
+) -> int:
+    """Compile `source`; `first` is searched for modules before `scratch`, and `output` collects
+    what lean printed, which is still printed."""
     argv = [LEAN, *FLAGS, "-R", str(root)]
     if module is not None:
         target = scratch / f"{module.replace('.', '/')}.olean"
         target.parent.mkdir(parents=True, exist_ok=True)
         argv += ["-o", str(target)]
-    env = dict(os.environ, LEAN_PATH_EXTRA=str(scratch))
-    return subprocess.run([*argv, str(source)], env=env, cwd=root, check=False).returncode
+    extra = os.pathsep.join(str(path) for path in (first, scratch) if path is not None)
+    env = dict(os.environ, LEAN_PATH_EXTRA=extra)
+    if output is None:
+        return subprocess.run([*argv, str(source)], env=env, cwd=root, check=False).returncode
+    done = subprocess.run(
+        [*argv, str(source)],
+        env=env,
+        cwd=root,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+    )
+    sys.stdout.write(done.stdout)
+    sys.stdout.flush()
+    output.append(done.stdout)
+    return done.returncode
 
 
 def main(argv: list[str]) -> int:

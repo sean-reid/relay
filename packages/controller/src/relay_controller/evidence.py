@@ -5,7 +5,9 @@ test` with no report, and a pytest process that exits 0 on import passes with no
 always run a second time to read its junit file. The judgment
 is made only where the report can be read with certainty: an unknown runner, an option that
 changes the output, or a log that was cut give none. `node --test` reports a file that exits 0 at
-load exactly as an empty one, so it is judged only against the tests its trusted files declare.
+load exactly as an empty one, so it is judged only against the tests its trusted files declare. `relay-lean-test` prints its report as its last line, so
+the first run's log is read as it is, and a cut or missing log fails the check. Code inside the
+test process can still forge a Lean report, as in the other languages.
 
 A missing report fails the check where no honest run ends without one, and only warns where one
 can: a `TestMain` the task may write can skip its package, and `node --test` without named files
@@ -19,7 +21,13 @@ from collections.abc import Callable, Mapping
 from enum import StrEnum
 from pathlib import Path
 
-from relay_controller import evidence_cargo, evidence_go, evidence_node, evidence_pytest
+from relay_controller import (
+    evidence_cargo,
+    evidence_go,
+    evidence_lean,
+    evidence_node,
+    evidence_pytest,
+)
 from relay_controller.cargo_harness import harness_off
 from relay_controller.expected_files import Overlay, Reader, Trust
 from relay_controller.expected_go import early_exit_packages, module_path, unreadable_tests
@@ -32,9 +40,10 @@ NOTE_PREFIX = "relay: evidence: "
 UNJUDGED_PREFIX = "relay: evidence not judged: "
 NOTE_CHARS = 500
 HELP = (
-    "RELAY_EVIDENCE=off|warn|enforce (default enforce) a passed go test, cargo test, pytest or "
-    "node --test check whose test report is incomplete fails where no honest run ends without "
-    "one, and is noted in its stored log where one can; warn only notes, off reads nothing"
+    "RELAY_EVIDENCE=off|warn|enforce (default enforce) a passed go test, cargo test, pytest, "
+    "node --test or relay-lean-test check whose test report is incomplete fails where no "
+    "honest run ends without one, and is noted in its stored log where one can; warn only "
+    "notes, off reads nothing"
 )
 CUT = re.compile(r"\[relay: log cut after \d+ bytes\]\s*\Z")
 
@@ -112,6 +121,18 @@ def incomplete(
     file. A `node --test` log is read against the tests of the check's protected and held-out
     files, `files` being the held-out ones. The stored log is left as the first run wrote it.
     When a recognised runner's report is left unjudged, the reason is added to `why`."""
+    lean = evidence_lean.arguments(definition)
+    if lean is not None:
+        wanted_files = evidence_lean.named(lean)
+        text = _text(read_log(log))
+        if wanted_files is None:
+            return Finding(
+                "relay-lean-test was given arguments its report cannot be read for", True
+            )
+        if text is None:
+            return Finding("the log of relay-lean-test is missing or was cut", True)
+        note = evidence_lean.incomplete(text, wanted_files)
+        return None if note is None else Finding(note, True)
     found = invocation(definition)
     if found.runner is Runner.GO:
         reads = evidence_go.verbose(found.args)

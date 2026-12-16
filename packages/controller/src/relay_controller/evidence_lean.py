@@ -1,0 +1,64 @@
+"""The report `relay-lean-test` prints: its last line, written after every Lean process it
+started has ended, so code that ran inside one cannot print what follows it.
+
+Code that runs inside the test process can still write the report file or redefine the test
+syntax, so the report is only as trustworthy as the checks of the other runners; a held-out check
+is the defence.
+
+The line is `relay-lean-test: ` and a JSON object whose `finished` is true when every file
+compiled to the end, and whose `files` maps each file named on the command line to its tests.
+"""
+
+import json
+import os
+import posixpath
+from collections.abc import Sequence
+
+from relay_domain.acceptance import CheckDefinition
+from relay_domain.environments import LEAN
+
+PROGRAM = "relay-lean-test"
+PREFIX = f"{PROGRAM}: "
+
+
+def arguments(definition: CheckDefinition) -> tuple[str, ...] | None:
+    """What follows the program when the check starts it directly in the Lean environment."""
+    argv = definition.argv
+    if definition.environment != LEAN or os.path.basename(argv[0]) != PROGRAM:
+        return None
+    return tuple(argv[1:])
+
+
+def named(args: Sequence[str]) -> list[str] | None:
+    """The test files the arguments name, or None when they are not `[-R ROOT] FILE...`."""
+    rest = list(args)
+    if rest[:1] == ["-R"]:
+        rest = rest[2:]
+    if not rest or any(word.startswith("-") for word in rest):
+        return None
+    return list(dict.fromkeys(posixpath.normpath(word) for word in rest))
+
+
+def incomplete(text: str, files: Sequence[str]) -> str | None:
+    """What the report lacks when the check passed: the last report line is missing, is not
+    finished, names other files than the arguments, or records a test that did not pass."""
+    lines = [line for line in text.splitlines() if line.startswith(PREFIX)]
+    if not lines:
+        return f"{PROGRAM} passed without printing its report"
+    try:
+        report = json.loads(lines[-1][len(PREFIX) :])
+        done = report["finished"] is True
+        tests = report["files"]
+        counts = {name: [t["passed"] is True for t in found] for name, found in tests.items()}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return f"{PROGRAM} printed a report that cannot be read"
+    if not done:
+        return f"{PROGRAM} passed with a report that is not finished"
+    if sorted(counts) != sorted(set(files)):
+        return f"{PROGRAM} reported other files than the ones it was given"
+    for name in files:
+        if not counts[name]:
+            return f"{PROGRAM} reported no test of {name}"
+        if not all(counts[name]):
+            return f"{PROGRAM} passed with a failed test in {name}"
+    return None

@@ -181,4 +181,4 @@ def test_the_help_states_the_tofu_defaults_and_what_they_leave_open() -> None:
     assert "a committed .tofu-mirror is used as it is instead" in plain
     assert "override and *_override files in .tf and .tofu" in plain
     assert "tofu init -backend=false -input=false first" in plain
-    assert "A check outside a Go, Rust, TypeScript, shell or tofu task" in plain
+    assert "A check outside a Go, Rust, TypeScript, shell, tofu or Lean task" in plain

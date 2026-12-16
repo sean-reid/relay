@@ -56,7 +56,7 @@ You can also write a handoff yourself. `uv run agentctl init --help` describes t
 | Go 1.27 | `go build` and `go test` |
 | Rust 1.100 | `cargo build` and `cargo test` |
 | TypeScript on Node 26 | the project's own test scripts |
-| Lean 4.36 with Mathlib | proofs against a fixed statement |
+| Lean 4.36 with Mathlib | proofs against a fixed statement, and Lean code against its own tests |
 | Documents | sections, length, links and quoted sources |
 
 Sandboxes can't download anything, so relay installs a project's dependencies before the run from its committed lock (`uv.lock`, `package-lock.json`, `go.sum` or `Cargo.lock`).

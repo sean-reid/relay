@@ -1,0 +1,178 @@
+"""The report relay-lean-test prints, read from logs the real runner wrote in the Lean image,
+and the hook in run_check that fails a passed check without a complete one."""
+
+from pathlib import Path
+
+import pytest
+from check_support import definition
+from evidence_support import noted, refused
+
+from relay_controller import evidence_lean
+from relay_controller.check_result import Executed
+from relay_controller.checks import run_check
+from relay_domain.acceptance import CheckDefinition, CheckOutcome
+from relay_domain.environments import LEAN, SHELL
+from relay_domain.tasks import CheckRecord
+
+LOGS = Path(__file__).parent / "evidence_logs"
+HONEST = (LOGS / "lean_honest.log").read_text()
+EXITS = (LOGS / "lean_exits.log").read_text()
+FILES = ["tests/Honest.lean"]
+
+
+class Replaying:
+    isolated = False
+
+    def __init__(self, name: str, tail: str = "") -> None:
+        self.name = name
+        self.tail = tail
+        self.runs: list[tuple[str, ...]] = []
+
+    def execute(self, check: CheckDefinition, tree: Path, log: Path) -> Executed:
+        self.runs.append(check.argv)
+        log.write_bytes((LOGS / f"{self.name}.log").read_bytes() + self.tail.encode())
+        return Executed(CheckOutcome.PASSED, 0, "")
+
+
+CUT = "\n[relay: log cut after 1048576 bytes]\n"
+
+
+def lean(*args: str) -> CheckDefinition:
+    return definition("relay-lean-test", *args, environment=LEAN)
+
+
+def test_a_finished_report_naming_the_files_is_complete() -> None:
+    assert evidence_lean.incomplete(HONEST, FILES) is None
+
+
+def test_a_report_the_run_did_not_finish_is_incomplete() -> None:
+    note = evidence_lean.incomplete(EXITS, ["tests/Exits.lean"])
+    assert note == "relay-lean-test passed with a report that is not finished"
+
+
+def test_a_log_without_the_report_is_incomplete() -> None:
+    assert evidence_lean.incomplete("running\n", FILES) == (
+        "relay-lean-test passed without printing its report"
+    )
+
+
+def test_only_the_last_report_line_counts() -> None:
+    assert evidence_lean.incomplete(EXITS + HONEST, FILES) is None
+    assert evidence_lean.incomplete(HONEST + EXITS, FILES) is not None
+
+
+def test_a_report_for_other_files_than_the_arguments_is_incomplete() -> None:
+    assert "other files" in (evidence_lean.incomplete(HONEST, ["tests/Other.lean"]) or "")
+    assert "other files" in (evidence_lean.incomplete(HONEST, [*FILES, "tests/Other.lean"]) or "")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'relay-lean-test: {"finished": true, "files": {"tests/Honest.lean": []}}',
+        'relay-lean-test: {"finished": true, "files": {"tests/Honest.lean": '
+        '[{"name": "a", "passed": false}]}}',
+        'relay-lean-test: {"finished": "yes", "files": {"tests/Honest.lean": '
+        '[{"name": "a", "passed": true}]}}',
+        'relay-lean-test: {"files": {}}',
+        "relay-lean-test: not json",
+        'relay-lean-test: {"finished": true, "files": []}',
+    ],
+)
+def test_a_report_with_no_test_a_failed_test_or_a_shape_that_is_not_the_runners_is_incomplete(
+    line: str,
+) -> None:
+    assert evidence_lean.incomplete(line + "\n", FILES) is not None
+
+
+def test_the_files_are_what_follows_the_root_option() -> None:
+    assert evidence_lean.named(("-R", "src", "a.lean", "b.lean")) == ["a.lean", "b.lean"]
+    assert evidence_lean.named(("a.lean",)) == ["a.lean"]
+    assert evidence_lean.named(()) is None
+    assert evidence_lean.named(("--help", "a.lean")) is None
+
+
+def test_the_runner_is_only_the_one_started_directly_in_the_lean_environment() -> None:
+    assert evidence_lean.arguments(lean("a.lean")) == ("a.lean",)
+    assert evidence_lean.arguments(definition("relay-lean-test", "a.lean")) is None
+    assert (
+        evidence_lean.arguments(definition("sh", "-c", "relay-lean-test a", environment=LEAN))
+        is None
+    )
+    assert evidence_lean.arguments(definition("lean", "a.lean", environment=LEAN)) is None
+    assert definition("relay-lean-test", environment=SHELL).environment == SHELL
+
+
+def ran(
+    check: CheckDefinition, name: str, tmp_path: Path, tail: str = ""
+) -> tuple[Replaying, CheckRecord, Path]:
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    runner = Replaying(name, tail)
+    record = run_check(check, tree, "c" * 40, tmp_path / "run", "evidence", runner)
+    assert record.output is not None
+    return runner, record, tmp_path / "run" / record.output
+
+
+def test_a_passed_check_with_a_finished_report_is_left_as_it_is(tmp_path: Path) -> None:
+    runner, record, log = ran(lean(*FILES), "lean_honest", tmp_path)
+    assert record.outcome is CheckOutcome.PASSED
+    assert runner.runs == [("relay-lean-test", *FILES)]
+    assert log.read_bytes() == (LOGS / "lean_honest.log").read_bytes()
+    assert noted(log) is None
+
+
+def test_a_passed_check_whose_report_is_not_finished_fails_and_the_log_says_why(
+    tmp_path: Path,
+) -> None:
+    runner, record, log = ran(lean("tests/Exits.lean"), "lean_exits", tmp_path)
+    assert record.outcome is CheckOutcome.FAILED
+    assert record.exit_status == 0
+    assert runner.runs == [("relay-lean-test", "tests/Exits.lean")]
+    assert refused(log)
+    assert noted(log) == "relay-lean-test passed with a report that is not finished"
+    assert record.detail == (
+        "check unit failed: its test report is incomplete, relay-lean-test passed with a "
+        "report that is not finished; code it runs may have exited 0 before the tests did"
+    )
+
+
+def test_a_passed_check_with_no_report_line_fails(tmp_path: Path) -> None:
+    _, record, log = ran(lean(*FILES), "go_without_v", tmp_path)
+    assert record.outcome is CheckOutcome.FAILED
+    assert noted(log) == "relay-lean-test passed without printing its report"
+
+
+def test_the_warn_mode_notes_the_report_and_keeps_the_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RELAY_EVIDENCE", "warn")
+    _, record, log = ran(lean("tests/Exits.lean"), "lean_exits", tmp_path)
+    assert record.outcome is CheckOutcome.PASSED
+    assert not refused(log)
+    assert noted(log) == "relay-lean-test passed with a report that is not finished"
+
+
+def test_a_check_that_is_not_the_runner_is_not_read(tmp_path: Path) -> None:
+    _, record, _ = ran(definition("true", environment=LEAN), "lean_exits", tmp_path)
+    assert record.outcome is CheckOutcome.PASSED
+
+
+def test_a_log_cut_at_the_cap_fails_the_check_even_with_a_finished_report_before_the_cut(
+    tmp_path: Path,
+) -> None:
+    _, record, log = ran(lean(*FILES), "lean_honest", tmp_path, CUT)
+    assert record.outcome is CheckOutcome.FAILED
+    assert noted(log) == "the log of relay-lean-test is missing or was cut"
+
+
+@pytest.mark.parametrize("args", [("--help", "a.lean"), ("-R", "src")])
+def test_arguments_the_reader_cannot_parse_fail_the_check(
+    tmp_path: Path, args: tuple[str, ...]
+) -> None:
+    _, record, _ = ran(lean(*args), "lean_honest", tmp_path)
+    assert record.outcome is CheckOutcome.FAILED
+
+
+def test_the_files_are_keyed_as_the_runner_keys_them() -> None:
+    assert evidence_lean.named(("./tests/../a.lean", "a.lean", "./b.lean")) == ["a.lean", "b.lean"]

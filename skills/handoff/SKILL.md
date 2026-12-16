@@ -158,7 +158,7 @@ checks:
     covers: [prints-pairs]
 ```
 
-A spec naming a tier other than `small`, `standard` or `top`, an `environment`, or a task kind other than `code`, `lean_proof` or `documentation` is refused with the field named. The spec has no `environment` key. A Go, Rust, TypeScript, shell or tofu task sets `language: go`, `rust`, `typescript`, `shell` or `tofu`, and `agentctl init --help` says what each one protects and needs committed. Sandboxes have no network.
+A spec naming a tier other than `small`, `standard` or `top`, an `environment`, or a task kind other than `code`, `lean_proof` or `documentation` is refused with the field named. The spec has no `environment` key. A Go, Rust, TypeScript, shell, tofu or Lean task sets `language: go`, `rust`, `typescript`, `shell`, `tofu` or `lean`, and `agentctl init --help` says what each one protects and needs committed. Sandboxes have no network.
 
 Money:
 - Small tier first. Take every figure from the MONEY block of the review screen (`gross ceiling`, the model budget, the reserve). Do not add numbers yourself. The ceiling is the most the run is set up to spend.

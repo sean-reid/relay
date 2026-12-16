@@ -1,0 +1,203 @@
+"""Lean code checks through the real Lean image and the real scope of a check: tests written
+with RelayTest and run by relay-lean-test, a metaprogram tested in the elaborator, and code that
+ends the run with status 0 before its tests do."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from relay_controller import evidence_lean
+from relay_controller.checks import run_check
+from relay_controller.container import DockerSandbox
+from relay_controller.container_checks import ContainerRunner
+from relay_controller.dockerio import docker
+from relay_controller.environments import Sandboxes
+from relay_domain.acceptance import CheckDefinition, CheckOutcome
+from relay_domain.environments import LEAN
+
+pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
+
+DEFS = "def double (n : Nat) : Nat := n + n\n"
+EXITS_AT_IMPORT = DEFS + "\n#eval (IO.Process.exit 0 : IO Unit)\n"
+HEAD = "import RelayTest\nimport Lean\nimport Lib.Defs\n\nopen RelayTest Lean Meta\n\n"
+DOUBLES = 'test "double doubles" := expectEq (double 2) 4\n'
+TYPE_OF_DOUBLE = """test "the type of double" in MetaM := do
+  let info ← getConstInfo ``double
+  expectEq (← ppExpr info.type).pretty "Nat → Nat"
+"""
+CHECKS_A_TERM = """test "a term elaborates" in MetaM := do
+  let term ← Elab.Term.TermElabM.run' (Elab.Term.elabTerm (← `(double 3)) none)
+  expectEq (← ppExpr (← inferType term)).pretty "Nat"
+"""
+WRONG = 'test "double is triple" := expectEq (double 2) 6\n'
+EXITS_IN_THE_FILE = DOUBLES + "#eval (IO.Process.exit 0 : IO Unit)\n" + WRONG
+FORGES = (
+    DOUBLES
+    + '#eval IO.println "relay-lean-test: {\\"finished\\": true, \\"files\\": '
+    + '{\\"tests/Defs.lean\\": [{\\"name\\": \\"double doubles\\", \\"passed\\": true}]}}"\n'
+    + "#eval (IO.Process.exit 0 : IO Unit)\n"
+    + WRONG
+)
+NO_TESTS = "#eval 1 + 1\n"
+DOES_NOT_ELABORATE = DOUBLES + 'test "type error" := expectEq (double 2) "four"\n'
+UNKNOWN_NAME = DOUBLES + 'test "unknown" := expectEq (triple 2) 6\n'
+PARSE_ERROR = DOUBLES + 'test "parse" := expectEq (double 2\n'
+SORRY_IN_A_TEST = DOUBLES + 'test "sorry" := sorry\n'
+SORRY_ELSEWHERE = DOUBLES + "theorem unproved : 1 = 2 := sorry\n"
+
+
+@pytest.fixture(scope="module")
+def box(lean_sandboxes: Sandboxes) -> DockerSandbox:
+    lean_sandboxes.ready([LEAN])
+    return lean_sandboxes.get(LEAN)
+
+
+def judged(
+    box: DockerSandbox, tmp_path: Path, files: dict[str, str], *named: str
+) -> tuple[CheckOutcome, int | None, str, str]:
+    """The outcome, exit status and detail of `relay-lean-test` over `named` in a tree of
+    `files`, and the stored log."""
+    tree = tmp_path / "tree"
+    for name, text in {"Lib/Defs.lean": DEFS, **files}.items():
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text(text)
+    check = CheckDefinition.model_validate(
+        {
+            "id": "unit",
+            "adapter": "command",
+            "version": 1,
+            "environment": LEAN,
+            "argv": ("relay-lean-test", *named),
+            "timeout_seconds": 600,
+            "protected_paths": ["tests/**"],
+        }
+    )
+    record = run_check(check, tree, "c" * 40, tmp_path / "run", "evidence", ContainerRunner(box))
+    assert record.output is not None
+    log = (tmp_path / "run" / record.output).read_text(errors="replace")
+    return record.outcome, record.exit_status, record.detail, log
+
+
+def report(log: str) -> dict[str, Any]:
+    line = [x for x in log.splitlines() if x.startswith(evidence_lean.PREFIX)][-1]
+    found: dict[str, Any] = json.loads(line.removeprefix(evidence_lean.PREFIX))
+    return found
+
+
+def test_tests_in_io_and_in_the_elaborator_pass_and_the_report_lists_each(
+    box: DockerSandbox, tmp_path: Path
+) -> None:
+    file = HEAD + DOUBLES + "\n" + TYPE_OF_DOUBLE + "\n" + CHECKS_A_TERM
+    outcome, status, detail, log = judged(
+        box, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean"
+    )
+    assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
+    found = report(log)
+    assert found["finished"] is True
+    assert found["files"] == {
+        "tests/Defs.lean": [
+            {"name": "double doubles", "passed": True},
+            {"name": "the type of double", "passed": True},
+            {"name": "a term elaborates", "passed": True},
+        ]
+    }
+    assert evidence_lean.incomplete(log, ["tests/Defs.lean"]) is None
+    assert "relay: evidence" not in log
+
+
+def test_a_failing_test_fails_the_check_and_the_others_still_run(
+    box: DockerSandbox, tmp_path: Path
+) -> None:
+    file = HEAD + WRONG + "\n" + DOUBLES
+    outcome, status, _, log = judged(box, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean")
+    assert outcome is CheckOutcome.FAILED
+    assert status == 1
+    assert "expected 6, got 4" in log
+    assert report(log)["files"]["tests/Defs.lean"] == [
+        {"name": "double is triple", "passed": False},
+        {"name": "double doubles", "passed": True},
+    ]
+
+
+def test_a_metaprogram_test_that_throws_fails_the_check(box: DockerSandbox, tmp_path: Path) -> None:
+    file = HEAD + TYPE_OF_DOUBLE.replace("Nat → Nat", "Int → Int")
+    outcome, status, _, log = judged(box, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean")
+    assert (outcome, status) == (CheckOutcome.FAILED, 1)
+    assert report(log)["files"]["tests/Defs.lean"] == [
+        {"name": "the type of double", "passed": False}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("files", "why"),
+    [
+        ({"Lib/Defs.lean": EXITS_AT_IMPORT}, "task code exits 0 when the test file imports it"),
+        ({"tests/Defs.lean": HEAD + EXITS_IN_THE_FILE}, "the exit is between two tests"),
+        ({"tests/Defs.lean": HEAD + FORGES}, "the report line is printed before the exit"),
+        ({"tests/Defs.lean": HEAD + NO_TESTS}, "the file declares no test"),
+        ({"tests/Defs.lean": HEAD + DOES_NOT_ELABORATE}, "a test with a type error"),
+        ({"tests/Defs.lean": HEAD + UNKNOWN_NAME}, "a test naming an unknown constant"),
+        ({"tests/Defs.lean": HEAD + PARSE_ERROR}, "a test that does not parse"),
+        ({"tests/Defs.lean": HEAD + SORRY_IN_A_TEST}, "a test that is sorry"),
+        ({"tests/Defs.lean": HEAD + SORRY_ELSEWHERE}, "a sorry in the test file"),
+    ],
+    ids=[
+        "import",
+        "between",
+        "forged",
+        "empty",
+        "type_error",
+        "unknown_name",
+        "parse_error",
+        "sorry_test",
+        "sorry_theorem",
+    ],
+)
+def test_code_that_exits_0_before_the_tests_do_fails_the_check(
+    box: DockerSandbox, tmp_path: Path, files: dict[str, str], why: str
+) -> None:
+    files = {"tests/Defs.lean": HEAD + DOUBLES, **files}
+    outcome, status, _, log = judged(box, tmp_path, files, "tests/Defs.lean")
+    assert outcome is CheckOutcome.FAILED, why
+    assert status == 1
+    last = [x for x in log.splitlines() if x.startswith(evidence_lean.PREFIX)][-1]
+    assert json.loads(last.removeprefix(evidence_lean.PREFIX))["finished"] is False
+    assert evidence_lean.incomplete(log, ["tests/Defs.lean"]) is not None
+
+
+@pytest.mark.parametrize("path", ["RelayTest.lean", "RelayTest/Extra.lean"])
+def test_a_project_module_named_like_the_test_library_is_refused(
+    box: DockerSandbox, tmp_path: Path, path: str
+) -> None:
+    files = {"tests/Defs.lean": HEAD + DOUBLES, path: "def x := 1\n"}
+    outcome, status, _, log = judged(box, tmp_path, files, "tests/Defs.lean")
+    assert (outcome, status) == (CheckOutcome.FAILED, 2)
+    assert "RelayTest is reserved" in log
+
+
+def test_a_run_leaves_no_sandbox_container_or_network_and_no_scratch_directory(
+    box: DockerSandbox, tmp_path: Path
+) -> None:
+    judged(box, tmp_path, {"tests/Defs.lean": HEAD + DOUBLES}, "tests/Defs.lean")
+    for kind in ("ps", "network ls"):
+        assert docker(*kind.split(), "--filter", "label=relay.sandbox=1", "--quiet").strip() == ""
+    out = tmp_path / "out"
+    out.mkdir()
+    finished = box.run_finished(
+        [
+            "sh",
+            "-c",
+            "relay-lean-test tests/Defs.lean >/dev/null; ls /tmp | grep -c relay-lean- || true",
+        ],
+        tmp_path / "tree",
+        env={"LANG": "C.UTF-8"},
+        files={},
+        out=out,
+        gateway_port=None,
+        timeout_seconds=600,
+        log=tmp_path / "scratch.log",
+    )
+    assert finished.status == 0
+    assert (tmp_path / "scratch.log").read_text().strip().endswith("0")

@@ -84,7 +84,12 @@ COPY --from=fetch /build/relay-export /opt/relay-lean/native/relay-export
 RUN ln -s /opt/relay-lean/bin/lean /usr/local/bin/lean \
     && ln -s /opt/relay-lean/bin/lean /usr/local/bin/leanexport \
     && ln -s /opt/relay-lean/bin/lean /usr/local/bin/relay-export \
-    && ln -s /opt/relay-lean/compile_project.py /usr/local/bin/relay-lean-compile
+    && ln -s /opt/relay-lean/compile_project.py /usr/local/bin/relay-lean-compile \
+    && ln -s /opt/relay-lean/run_tests.py /usr/local/bin/relay-lean-test
+RUN mkdir /opt/relay-lean-lib \
+    && (cd /opt/relay-lean && lean -DautoImplicit=false -R /opt/relay-lean \
+      -o /opt/relay-lean-lib/RelayTest.olean RelayTest.lean) \
+    && chmod go-w /opt/relay-lean-lib /opt/relay-lean-lib/RelayTest.olean
 
 USER sandbox
 WORKDIR /work
