@@ -219,7 +219,11 @@ def test_flagged_paths_are_placed_under_the_root_the_runner_was_given() -> None:
     assert evidence_lean.flagged(FLAGGED, ("Lib/B.lean",), "lean") is None
     assert evidence_lean.root(["-R", "lean", "tests/A.lean"]) == "lean"
     assert evidence_lean.root(["tests/A.lean"]) == "."
-    for base in ("/abs", "..", "../up"):
+    assert evidence_lean.flagged(FLAGGED, ("lean/Lib/B.lean",), "/work/lean") == (
+        "lean/Lib/B.lean uses sorry"
+    )
+    assert evidence_lean.flagged(FLAGGED, ("Lib/B.lean",), "/work") == "Lib/B.lean uses sorry"
+    for base in ("/abs", "/workshop", "..", "../up"):
         with pytest.raises(ValueError, match="flagged"):
             evidence_lean.flagged(FLAGGED, ("Lib/B.lean",), base)
 

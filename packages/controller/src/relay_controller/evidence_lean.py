@@ -20,6 +20,7 @@ from relay_domain.environments import LEAN
 
 PROGRAM = "relay-lean-test"
 PREFIX = f"{PROGRAM}: "
+TREE = "/work"
 
 
 def arguments(definition: CheckDefinition) -> tuple[str, ...] | None:
@@ -77,7 +78,8 @@ def root(args: Sequence[str]) -> str:
 def flagged(text: str, touched: Collection[str], base: str = ".") -> str | None:
     """The sources the report lists as using a sorry or an axiom that are among `touched`, the
     paths the attempt changed that its task may write, or None when there are none. The report
-    names sources under the `-R` root, `base`. Raises ValueError when the report has no list of
+    names sources under the `-R` root, `base`, which may be given as an absolute path
+    under the directory the sandbox mounts the tree at. Raises ValueError when the report has no list of
     them or `base` cannot be placed in the tree."""
     lines = [line for line in text.splitlines() if line.startswith(PREFIX + "{")]
     try:
@@ -85,6 +87,8 @@ def flagged(text: str, touched: Collection[str], base: str = ".") -> str | None:
     except (IndexError, ValueError, KeyError, TypeError):
         raise ValueError("no list of flagged sources") from None
     base = posixpath.normpath(base)
+    if base == TREE or base.startswith(TREE + "/"):
+        base = posixpath.relpath(base, TREE)
     if not isinstance(listed, list) or base == ".." or base.startswith(("/", "../")):
         raise ValueError("flagged sources cannot be placed in the tree")
     found = []

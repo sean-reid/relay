@@ -53,6 +53,11 @@ SNEAKY_AXIOM = (
     "import Lean\nopen Lean Elab Command\nrun_cmd liftCoreM <| addDecl (.axiomDecl\n"
     "  { name := `unproved, levelParams := [], type := mkConst ``False, isUnsafe := false })\n"
 )
+MODULE_HEAD = "module\n\npublic def double (n : Nat) : Nat := n + n\n\n"
+PRIVATE_SORRY = (
+    MODULE_HEAD + "private theorem p : 1 = 2 := sorry\n\npublic theorem t : 1 = 2 := p\n"
+)
+HONEST_MODULE = MODULE_HEAD + "public theorem t : 1 + 1 = 2 := rfl\n"
 SORRY_AX = "theorem unproved : 1 = 2 := sorryAx _ false\n"
 SILENT_SORRY = "set_option warn.«sorry» false in\ntheorem unproved : 1 = 2 := sorry\n"
 AN_AXIOM = "axiom unproved : 1 = 2\n"
@@ -211,6 +216,7 @@ HIDES_A_SORRY = [
     pytest.param(DEFS + SILENT_SORRY, "uses sorry", id="silenced_sorry"),
     pytest.param(DEFS + GUARDED_SORRY, "uses sorry", id="guarded_sorry"),
     pytest.param(DEFS + AN_AXIOM, "declares an axiom", id="axiom"),
+    pytest.param(PRIVATE_SORRY, "uses sorry", id="module_private_sorry"),
     pytest.param(SNEAKY_AXIOM + DEFS, "declares an axiom", id="added_axiom"),
 ]
 
@@ -240,6 +246,17 @@ def test_the_same_sources_the_attempt_did_not_change_pass_and_are_reported(
     assert {item["path"] for item in found} == {"Lib/Defs.lean"}
 
 
+def test_a_module_with_public_theorems_and_no_sorry_is_not_flagged(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    files = {"Lib/Defs.lean": HONEST_MODULE, "tests/Defs.lean": HEAD + DOUBLES}
+    outcome, _, detail, log = judged(
+        boxes, tmp_path, files, "tests/Defs.lean", touched=("Lib/Defs.lean",)
+    )
+    assert (outcome, detail) == (CheckOutcome.PASSED, "")
+    assert report(log)["flagged"] == []
+
+
 def test_flagged_paths_are_judged_under_the_root_option(boxes: Sandboxes, tmp_path: Path) -> None:
     files = {
         "lean/Lib/Defs.lean": DEFS + SORRY_IN_AN_IMPORT,
@@ -249,6 +266,18 @@ def test_flagged_paths_are_judged_under_the_root_option(boxes: Sandboxes, tmp_pa
     outcome, _, detail, _ = judged(boxes, tmp_path, files, *args, touched=("lean/Lib/Defs.lean",))
     assert outcome is CheckOutcome.FAILED
     assert "lean/Lib/Defs.lean uses sorry" in detail
+    absolute = tmp_path / "absolute"
+    absolute.mkdir()
+    outcome, _, _, _ = judged(
+        boxes,
+        absolute,
+        files,
+        "-R",
+        "/work/lean",
+        "lean/tests/Defs.lean",
+        touched=("lean/Lib/Defs.lean",),
+    )
+    assert outcome is CheckOutcome.FAILED
     other = tmp_path / "other"
     other.mkdir()
     outcome, _, _, _ = judged(boxes, other, files, *args, touched=("Lib/Defs.lean",))
