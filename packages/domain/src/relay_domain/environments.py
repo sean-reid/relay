@@ -8,6 +8,7 @@ RUST = "rust@1.100"
 NODE = "node@26"
 OPS = "ops@1"
 TOFU = "tofu@1"
+PYTHON_VERSION = "3.12"
 ENVIRONMENT_NAMES = (SHELL, LEAN, GENERIC, GO, RUST, NODE, OPS, TOFU)
 LEAN_ENVIRONMENTS = (LEAN,)
 FORBIDDEN_AXIOMS = ("sorryAx", "Lean.ofReduceBool", "Lean.trustCompiler")

@@ -20,7 +20,17 @@ from relay_domain.acceptance import (
     theorem_name,
 )
 from relay_domain.base import Contract
-from relay_domain.environments import GENERIC, GO, LEAN, NODE, OPS, RUST, SHELL, TOFU
+from relay_domain.environments import (
+    ENVIRONMENT_NAMES,
+    GENERIC,
+    GO,
+    LEAN,
+    NODE,
+    OPS,
+    RUST,
+    SHELL,
+    TOFU,
+)
 from relay_domain.identifiers import BranchName, RelativeGlob, RelativePath, Slug, may_write
 from relay_domain.lean_checks import PROOF_SUFFIXES
 from relay_domain.loading import explain, load_yaml
@@ -96,9 +106,31 @@ LANGUAGE_ENVIRONMENTS = {
 }
 
 
+def language_environment(language: str, version: str | None) -> str | None:
+    """The environment of `language` at `version`, the current one when no version is given,
+    or None when relay has no environment of that version."""
+    current = LANGUAGE_ENVIRONMENTS[language]
+    if version is None:
+        return current
+    named = f"{current.partition('@')[0]}@{version}"
+    return named if named in ENVIRONMENT_NAMES else None
+
+
+def language_versions(language: str) -> list[str]:
+    """Every `language@version` relay has an environment for."""
+    prefix = LANGUAGE_ENVIRONMENTS[language].partition("@")[0]
+    return [
+        f"{language}@{name.partition('@')[2]}"
+        for name in ENVIRONMENT_NAMES
+        if name.partition("@")[0] == prefix
+    ]
+
+
 def task_environment(task: "TaskSpec") -> str:
     if task.language is not None:
-        return LANGUAGE_ENVIRONMENTS[task.language]
+        found = language_environment(task.language, task.language_version)
+        assert found is not None
+        return found
     return GENERIC if task.document is not None else environment(task.kind)
 
 
@@ -106,7 +138,7 @@ def check_environment(spec: "HandoffSpec", check_id: str) -> str:
     """The environment a listed check runs in: its tasks' language, else the shell one."""
     for task in spec.tasks:
         if task.language is not None and check_id in task.checks:
-            return LANGUAGE_ENVIRONMENTS[task.language]
+            return task_environment(task)
     return SHELL
 
 
@@ -261,6 +293,7 @@ class TaskSpec(Contract):
     context: tuple[RelativePath, ...] = ()
     document: DocumentSpec | None = None
     language: Literal["go", "rust", "typescript", "shell", "tofu", "lean"] | None = None
+    language_version: str | None = Field(default=None, min_length=1, max_length=40)
     refactor: bool = False
     may_split: bool = False
     dependencies: Literal["change"] | None = None
@@ -269,6 +302,16 @@ class TaskSpec(Contract):
         default=None, min_length=1, max_length=MAX_SOURCE_CHARS, pattern=r"^[^\x00-\x1f\x7f]*$"
     )
     instances: tuple[StatementInstance, ...] = Field(default=(), max_length=MAX_INSTANCES)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _versioned_language(cls, data: Any) -> Any:
+        """`language: rust@1.100` is the language and its version."""
+        if isinstance(data, dict) and isinstance(data.get("language"), str):
+            name, at, version = data["language"].partition("@")
+            if at:
+                return data | {"language": name, "language_version": version}
+        return data
 
     @field_validator("theorem")
     @classmethod
@@ -298,6 +341,14 @@ class TaskSpec(Contract):
             raise ValueError(f"task {self.id}: dependencies: change belongs to a code task")
         if self.language is not None and (self.kind is not TaskKind.CODE or self.document):
             raise ValueError(f"task {self.id}: language {self.language} belongs to a code task")
+        if (
+            self.language is not None
+            and language_environment(self.language, self.language_version) is None
+        ):
+            raise ValueError(
+                f"task {self.id}: language {self.language}@{self.language_version} has no "
+                f"environment; relay has {', '.join(language_versions(self.language))}"
+            )
         if self.document is not None:
             return self._document_task(self.document)
         if self.kind is not TaskKind.LEAN_PROOF:

@@ -47,6 +47,7 @@ from relay_cli.init_lean import (
     trusted_target,
     upstream_files,
 )
+from relay_cli.init_pins import pin_findings
 from relay_cli.init_pytest import PytestReach
 from relay_cli.init_rust import manifest_protected
 from relay_cli.init_spec import (
@@ -809,6 +810,9 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
         result.problems.append("HEAD is detached; give target_branch in the spec")
     context, problems = _context(repo, spec)
     result.problems += problems
+    problems, notes = pin_findings(repo, spec)
+    result.problems += problems
+    result.warnings += notes
     held, statements, problems = _held_out(spec_path, spec, repo, result.warnings)
     result.problems += problems
     upstream, copies, problems = upstream_files(repo, spec, statements)

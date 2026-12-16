@@ -230,6 +230,12 @@ def init_handoff(
     Code in the test process can still write the report or redefine test; hold out a check to
     rule that out. lean_proof tasks are unchanged.
 
+    language: takes an optional version, language: rust@1.100, and plain language: rust is the
+    current one; a version with no environment is refused and the ones relay has are named. init
+    reads the pin of each task's environment at the commit, lean-toolchain, rust-toolchain or
+    rust-toolchain.toml, the go line of go.mod, engines.node of package.json, or requires-python
+    of pyproject.toml, and refuses one the sandbox does not run; a pin it cannot parse is a warning.
+
     In every language a check runs the task's own code inside the test process, so code the
     task may write can end that process early or print what it likes; hold out a check whose
     result must not depend only on that process. A passed go test, cargo test, pytest,
