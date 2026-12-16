@@ -239,6 +239,18 @@ def _problems(data: dict[str, Any], standing: Sequence[_Standing]) -> list[str]:
     return lines
 
 
+def _satisfied(present: Sequence[_Standing]) -> list[str]:
+    """A sentence for each task whose attempt changed no file because earlier work had done it."""
+    return flagging.capped(
+        [item for item in present if (item.attempt or {}).get("satisfied_earlier")],
+        lambda item: (
+            f"Task {item.task.id} was already done by earlier work in this run, "
+            "so its commit adds no change."
+        ),
+        "tasks",
+    )
+
+
 def _not_run_again(data: dict[str, Any]) -> list[str]:
     """The sentence for the combined checks that took a task's pass instead of running again."""
     checks = (data["candidate"] or {}).get("checks", [])
@@ -341,6 +353,8 @@ def body(data: dict[str, Any], manifest: RunManifest, moved: str, closing: bool 
     ]
     if flags:
         blocks.append(flagging.sentences(flags))
+    if satisfied := _satisfied(present):
+        blocks.append(satisfied)
     description = None if missing else rendered_description(manifest.pull_description)
     blocks.append([description] if description else _named(present, len(standing)))
     if manifest.work_source:

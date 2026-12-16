@@ -20,6 +20,7 @@ from relay_controller.held import NOT_HELD, Held, hold_spans, read_store
 from relay_controller.held_out import HeldOutFiles, collect, source_conflicts
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.notices import FileNotifier, Notifier
+from relay_controller.proved import failing_at_source
 from relay_controller.verify import Verdict
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
@@ -144,6 +145,7 @@ class Session:
         self.acceptance = protect(
             AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8"))), attached
         )
+        self.proved = failing_at_source(inputs, self.revision, self.manifest, record.source_commit)
         index = inputs.index(self.revision)
         self.fingerprints = check_fingerprints(self.acceptance, index.files)
         self.held_out: HeldOutFiles = collect(

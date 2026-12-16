@@ -325,6 +325,18 @@ def test_dependent_tasks_may_share_paths(origin: Repo, tmp_path: Path) -> None:
     assert len(overlap_problems(specs_of(shared))) == 1
 
 
+def test_dependent_code_tasks_that_share_paths_draw_a_warning(origin: Repo, tmp_path: Path) -> None:
+    tasks = [
+        task("a", writable_paths=["src/**"]),
+        task("b", writable_paths=["src/lib.py"], depends_on=["a"]),
+        task("c", writable_paths=["docs/**"], depends_on=["b"]),
+    ]
+    _, result = run_init(tmp_path, origin, tasks=tasks)
+    shared = [w for w in result.warnings if "may both write" in w]
+    assert len(shared) == 1
+    assert shared[0].startswith("tasks a and b may both write src/lib.py")
+
+
 @pytest.mark.parametrize(
     ("first", "second", "overlap"),
     [

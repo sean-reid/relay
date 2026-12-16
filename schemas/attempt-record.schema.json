@@ -1074,6 +1074,11 @@
       "title": "Rung",
       "type": "integer"
     },
+    "satisfied_earlier": {
+      "default": false,
+      "title": "Satisfied Earlier",
+      "type": "boolean"
+    },
     "schema_version": {
       "const": "1.0",
       "title": "Schema Version",

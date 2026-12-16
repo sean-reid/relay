@@ -3,7 +3,7 @@
 import contextlib
 import posixpath
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from relay_controller.candidate_scan import CandidateScan, printable, scan_candidate
@@ -23,10 +23,12 @@ from relay_store.gitio import GitError
 
 @dataclass(frozen=True)
 class Verdict:
-    """Scope problems mean the checks were not run at all."""
+    """Scope problems mean the checks were not run at all. `satisfied_earlier` marks a candidate
+    that changes no file and passed every check, which earlier work had already made pass."""
 
     problems: tuple[str, ...] = ()
     checks: tuple[CheckRecord, ...] = ()
+    satisfied_earlier: bool = False
 
     @property
     def passed(self) -> bool:
@@ -70,6 +72,7 @@ def describe(checks: Sequence[CheckRecord]) -> str:
     return "; ".join(short) or "every check passed"
 
 
+NO_CHANGE = "the attempt changed no file"
 REGULAR_MODES = ("100644", "100755")
 KINDS = {"120000": "a symlink", "160000": "a gitlink"}
 
@@ -176,7 +179,7 @@ def scope_problems(
     problems: list[str] = []
     changes = workspace.changes(base, candidate)
     if not changes:
-        return ["the attempt changed no file"]
+        return [NO_CHANGE]
     for change in changes:
         if not may_write(task.writable_paths, change.path):
             problems.append(f"{printable(change.path)} is outside the task's writable paths")
@@ -297,8 +300,28 @@ def verify(
     runner: CheckRunner = LOCAL,
     scan: CandidateScan | None = None,
     held_out: HeldOutFiles | None = None,
+    failing_at_source: frozenset[str] = frozenset(),
 ) -> Verdict:
+    """`failing_at_source` is the task's checks that failed on the run's source commit. A candidate
+    that changes no file is checked anyway, and counts as done by earlier work only if every check
+    passes; otherwise it is refused as an empty attempt."""
     problems = scope_problems(workspace, task, base, candidate, protecting, held_out)
+    if problems == [NO_CHANGE] and failing_at_source & set(task.acceptance_checks):
+        unchanged = Verdict(
+            checks=checked(
+                workspace,
+                definitions,
+                candidate,
+                name,
+                run_directory,
+                evidence,
+                runner,
+                held_out,
+                candidate_programs(task, definitions, protecting, held_out or {}),
+            )
+        )
+        if unchanged.passed:
+            return replace(unchanged, satisfied_earlier=True)
     if problems:
         if held_out:
             with contextlib.suppress(GitError):

@@ -335,6 +335,8 @@ def status(report: dict[str, Any]) -> str:
             )
         if task["record"] and task["record"].get("reopened"):
             lines.append(f"    reopened: {_line(task['record']['reopened'])}")
+        if any(attempt.get("satisfied_earlier") for attempt in task["attempts"]):
+            lines.append("    satisfied by earlier work; its commit adds no change")
         if task["record"] and task["record"]["blocker"]:
             lines.append(f"    {_line(task['record']['blocker'])}")
     candidate = report["candidate"]
@@ -492,7 +494,8 @@ def _attempt_lines(tasks: list[dict[str, Any]]) -> list[str]:
         f"| {' | '.join(heads)} |",
         f"|{' --- |' * len(heads)}",
         *(
-            f"| {attempt['attempt_id']} | {attempt['state']} | `{attempt['base_commit']}` "
+            f"| {attempt['attempt_id']} | {attempt['state']}{_earlier(attempt)} "
+            f"| `{attempt['base_commit']}` "
             f"| {_commit(attempt['result'] and attempt['result']['candidate_commit'])} "
             f"| {_cell(_checks(attempt['checks']))} | {_cell(attempt['detail'])} |"
             + (f" {attempt['route_policy']} |" if escalated else "")
@@ -501,6 +504,10 @@ def _attempt_lines(tasks: list[dict[str, Any]]) -> list[str]:
         ),
         "",
     ]
+
+
+def _earlier(attempt: dict[str, Any]) -> str:
+    return " (satisfied by earlier work, no change)" if attempt.get("satisfied_earlier") else ""
 
 
 def _metered(evidence: dict[str, Any] | None) -> str:

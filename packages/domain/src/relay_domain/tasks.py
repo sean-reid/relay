@@ -135,15 +135,19 @@ class AttemptRecord(Contract):
     rung: int = Field(default=0, ge=0)
     plan: SplitPlan | None = None
     bundle: KeptBundle | None = None
+    satisfied_earlier: bool = False
     updated_at: UtcDatetime
 
     @model_serializer(mode="wrap")
     def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A record with no plan and no kept bundle serializes as before those fields existed."""
+        """A record with no plan, no kept bundle and no earlier satisfaction serializes as before
+        those fields existed."""
         data: dict[str, Any] = handler(self)
         for name in ("plan", "bundle"):
             if data.get(name) is None:
                 data.pop(name, None)
+        if not data.get("satisfied_earlier"):
+            data.pop("satisfied_earlier", None)
         return data
 
 

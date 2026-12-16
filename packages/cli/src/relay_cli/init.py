@@ -163,6 +163,34 @@ def overlap_problems(tasks: tuple[TaskSpec, ...]) -> list[str]:
     return problems
 
 
+def shared_path_warnings(tasks: tuple[TaskSpec, ...]) -> list[str]:
+    """A line for each pair of dependent code tasks whose writable paths overlap: the later one may
+    find its work already done and have nothing to change."""
+    by_id = {task.id: task for task in tasks}
+    code = [task for task in tasks if task.kind is TaskKind.CODE]
+    warnings: list[str] = []
+    for index, first in enumerate(code):
+        for second in code[index + 1 :]:
+            if not (second.id in _ancestors(first, by_id) or first.id in _ancestors(second, by_id)):
+                continue
+            shared = next(
+                (
+                    right if "*" in left and "*" not in right else left
+                    for left in first.writable
+                    for right in second.writable
+                    if paths_overlap(left, right)
+                ),
+                None,
+            )
+            if shared is not None:
+                warnings.append(
+                    f"tasks {first.id} and {second.id} may both write {shared}, so one may find "
+                    "its work already done; an attempt that changes no file is accepted only when "
+                    "the task's checks fail at the source commit and pass now"
+                )
+    return warnings
+
+
 def _branch(repo: Path) -> str | None:
     found = git(repo, "symbolic-ref", "--short", "-q", "HEAD", check=False)
     return found.stdout.decode(errors="replace").strip() or None
@@ -811,6 +839,7 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
         + install_warnings(spec, repo)
         + _links(spec, repo, protection)
         + change_notes(spec)
+        + shared_path_warnings(spec.tasks)
     )
     files = {
         RUN_FILE: _yaml(_manifest(spec, repository, commit, branch, project, closed)).encode(),
