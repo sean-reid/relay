@@ -18,12 +18,12 @@ from relay_controller.prove_fakes import Skipped
 from relay_controller.prove_handoff import Handoff
 from relay_controller.prove_runner import cache_root, command_environments
 from relay_controller.vet_attack import CannotTryError, Tried
+from relay_controller.vet_diffs import DiffStore, discard
 from relay_controller.vet_wrong import (
     DEFAULT_SPEND_USD,
     DEFAULT_TURNS,
     WrongAttack,
     commands_of,
-    discard,
     task_bytes,
     wrong_key,
 )
@@ -168,7 +168,7 @@ def tried(
             bound(installed) if installed and bound else runner,
             attempt,
             scratch,
-            diffs_directory(handoff),
+            DiffStore(diffs_directory(handoff)),
             args.wrong_spend_usd,
         )
         try:
