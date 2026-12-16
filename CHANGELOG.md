@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.12.0](https://github.com/sean-reid/relay/compare/v0.11.0...v0.12.0) (2026-12-16)
+
+
+### Features
+
+* **cli:** take a version in language and refuse a repo pin the sandbox does not run ([#462](https://github.com/sean-reid/relay/issues/462)) ([ec48c52](https://github.com/sean-reid/relay/commit/ec48c52e535b98aa0479843291ffc6a8b56d3f4a))
+* **controller:** accept a task an earlier task already did ([#457](https://github.com/sean-reid/relay/issues/457)) ([bf90597](https://github.com/sean-reid/relay/commit/bf90597b9f2d72024019dada0d0e4b3109bc7c1f))
+* **controller:** mutate a reference solution in vet to find checks that miss ([#456](https://github.com/sean-reid/relay/issues/456)) ([499d142](https://github.com/sean-reid/relay/commit/499d142b404baaed01e40c09c995cc0a5860a357))
+* hand off Lean code with tests through language: lean ([#445](https://github.com/sean-reid/relay/issues/445)) ([86242e4](https://github.com/sean-reid/relay/commit/86242e426e22786500ec10b45deea32552ee022f))
+* **publish:** show what each requirement's checks prove in the pull request ([#467](https://github.com/sean-reid/relay/issues/467)) ([53e8bd2](https://github.com/sean-reid/relay/commit/53e8bd2b3e4064fddc269acae6174dcf0605d89f))
+* try model-written wrong implementations against each check in vet ([#433](https://github.com/sean-reid/relay/issues/433)) ([217e8dc](https://github.com/sean-reid/relay/commit/217e8dc0c38d1b742819b79e604d7adf65af0eae))
+* try to break a run's result after its checks pass ([#436](https://github.com/sean-reid/relay/issues/436)) ([2f3eafc](https://github.com/sean-reid/relay/commit/2f3eafc0e5c3f154b76250fe5bfd5981ec8461e7))
+
+
+### Bug Fixes
+
+* **cli:** protect the pytest config and test files a check reads ([#454](https://github.com/sean-reid/relay/issues/454)) ([cab7cc5](https://github.com/sean-reid/relay/commit/cab7cc55c336d9b6c54efde840b382914c2c82a1))
+* **controller:** fail a Go package with a writable TestMain and test that held-out output stays hidden ([#468](https://github.com/sean-reid/relay/issues/468)) ([db9c6db](https://github.com/sean-reid/relay/commit/db9c6db23450879fd02baabed2ca639bee33c274))
+* **controller:** match mutation quotes and keep survivor diffs in the vetting record ([#469](https://github.com/sean-reid/relay/issues/469)) ([f00e857](https://github.com/sean-reid/relay/commit/f00e85783061771f8daccdc676f4f5ff5cbfa8b1))
+* count a breaker attempt's spend once and confirm a break by its expected line ([#443](https://github.com/sean-reid/relay/issues/443)) ([7906017](https://github.com/sean-reid/relay/commit/7906017465f20c8638eba09aa42ce6023b427a1c))
+* **lean:** audit compiled modules for sorry and axioms in files the attempt changed ([#466](https://github.com/sean-reid/relay/issues/466)) ([a34579a](https://github.com/sean-reid/relay/commit/a34579ab3debbcf6edec39a70886c3a26959ff34))
+* protect a nested conftest.py and keep held-out text out of feedback ([#434](https://github.com/sean-reid/relay/issues/434)) ([ecc7d41](https://github.com/sean-reid/relay/commit/ecc7d4172afee02a066eded67e62c28013a690a3))
+* recover a breaker marker and count damaged breaker evidence in the summary ([#451](https://github.com/sean-reid/relay/issues/451)) ([5abbdf9](https://github.com/sean-reid/relay/commit/5abbdf96d9bb2a2d578d686631ae6e343185c2f3))
+* show why a carried task reopened at run start ([#435](https://github.com/sean-reid/relay/issues/435)) ([05d2452](https://github.com/sean-reid/relay/commit/05d24528c629b4579e09faa8cf8e07fb792f8fcb))
+
 ## [0.11.0](https://github.com/sean-reid/relay/compare/v0.10.0...v0.11.0) (2026-12-14)
 
 
