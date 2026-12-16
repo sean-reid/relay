@@ -47,6 +47,7 @@ from relay_cli.init_lean import (
     trusted_target,
     upstream_files,
 )
+from relay_cli.init_pytest import PytestReach
 from relay_cli.init_rust import manifest_protected
 from relay_cli.init_spec import (
     CODE_ROUTES,
@@ -284,6 +285,7 @@ def _protection(
     paths = head_paths(repo)
     found: dict[str, tuple[str, ...]] = {}
     creating: dict[str, tuple[str, ...]] = {}
+    soft: dict[str, set[str]] = {}
     for check in spec.checks:
         if check.protected_paths is not None:
             found[check.id] = check.protected_paths
@@ -309,8 +311,14 @@ def _protection(
         elif language == LEAN:
             found[check.id] = lean_protected()
         elif check.held_out is not None or looks_python(paths):
-            found[check.id] = default_protected(paths, left_out, check.argv, str(repo.resolve()))
+            root = str(repo.resolve())
+            found[check.id] = default_protected(paths, left_out, check.argv, root)
             python = True
+            reach = PytestReach(paths, check.argv, root)
+            if not reach.real:
+                bare = default_protected(paths, None, check.argv, root, False)
+                soft[check.id] = set(found[check.id]) - set(bare)
+            warnings += _doctest_imports(spec, check.id, reach)
         warnings += _opened_locks(spec, check.id, found, problems)
         if found.get(check.id):
             warnings += _left_unprotected(spec, check.id, found, derived)
@@ -322,10 +330,11 @@ def _protection(
                 for path in left_out
             ]
             warnings += [f"check {check.id}: {note}" for note in notes]
-            warnings += _blocked(spec, check.id, found[check.id])
+            refusing = tuple(p for p in found[check.id] if p not in soft.get(check.id, ()))
+            warnings += _blocked(spec, check.id, found[check.id], refusing)
             if python:
                 creating[check.id] = found[check.id]
-            problems += _unwritable(spec, check.id, found[check.id])
+            problems += _unwritable(spec, check.id, refusing)
     warnings += _could_add(spec, creating)
     return found
 
@@ -487,14 +496,16 @@ def _change_all(check_ids: str) -> str:
     )
 
 
-def _blocked(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> list[str]:
+def _blocked(
+    spec: HandoffSpec, check_id: str, protected: tuple[str, ...], refusing: tuple[str, ...]
+) -> list[str]:
     """A warning for each writable path of a task that a default protected path covers, unless
-    `_unwritable` refuses the task."""
+    `_unwritable` refuses the task, which it does for the `refusing` paths only."""
     return [
         f"task {task.id} may write {pattern}, which the default protected path {pin} of check "
         f"{check_id} blocks; {_change(check_id)}"
         for task in spec.tasks
-        if check_id in task.check_ids and not _every_path_covered(task.writable, protected)
+        if check_id in task.check_ids and not _every_path_covered(task.writable, refusing)
         for pattern in task.writable
         for pin in protected
         if _covered(pin, pattern)
@@ -568,6 +579,23 @@ def _left_unprotected(
             "protected_paths on the check replaces all the defaults, the manifest ones included"
         )
     return said
+
+
+def _doctest_imports(spec: HandoffSpec, check_id: str, reach: PytestReach) -> list[str]:
+    """A warning for each task that may write a module a doctest run of the check imports at
+    collection, which no protected path can stop without refusing every honest task."""
+    if not (reach.real and reach.doctest):
+        return []
+    modules = [f"{d}/**/*.py" if d else "**/*.py" for d in reach.collected]
+    return [
+        f"task {task.id} may write {pattern}, and check {check_id} runs pytest with doctests, "
+        "which imports every module under the directories it collects; the task's code runs in "
+        "that process"
+        for task in spec.tasks
+        if check_id in task.check_ids
+        for pattern in task.writable
+        if any(globs_overlap(module, pattern) for module in modules)
+    ]
 
 
 def _unwritable(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> list[str]:

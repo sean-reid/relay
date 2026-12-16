@@ -119,20 +119,21 @@ def default_protected(
     left_out: list[str] | None = None,
     argv: tuple[str, ...] = (),
     root: str = "",
+    reached: bool = True,
 ) -> tuple[str, ...]:
     """The test and configuration paths that decide how Python tests run. pytest reads the files
     only it uses, and conftest.py, in the directory of each path it is given and above it, so
     those are covered at any depth. The lock files uv.lock and requirements.txt are covered at the
-    root. pyproject.toml, tox.ini and setup.cfg are covered at the root, by path wherever the
-    commit has one, and in each directory the pytest in `argv` names and each directory
-    above one, the `-c` file it names, so a new package elsewhere can ship its own. One inside a vendored directory is
-    covered by that directory's own pattern, as the Go and Rust defaults cover vendor/. A pytest
-    that names no path or a directory, which is what a command with no pytest in it is read as,
-    also covers test files under it, which pytest collects
-    and runs with the task's code in the process, and the `__init__.py` a commit lacks beside or
-    above a committed test file it collects. All of these are covered in a Python project whether
-    or not the commit has them, so a task cannot add one. A path that cannot stand as a pattern
-    is added to `left_out`."""
+    root. pyproject.toml, tox.ini and setup.cfg are covered at the root and by path wherever the
+    commit has one. One inside a vendored directory is covered by that directory's own pattern, as
+    the Go and Rust defaults cover vendor/. With `reached`, what `argv` makes pytest read is
+    covered too, so a new package elsewhere can still ship its own config: the three files in each
+    directory its pytest names and above one, and a `-c` file; test files under the directories it
+    collects, which run with the task's code in the process; and the `__init__.py` a commit lacks
+    beside or above a committed test file it collects. An argv that cannot be placed reads as
+    pytest run from the root, and covers the three files at any depth. All of these are covered in
+    a Python project whether or not the commit has them, so a task cannot add one. A path that
+    cannot stand as a pattern is added to `left_out`."""
     found = ["tests/**"] if any(path.startswith("tests/") for path in paths) else []
     if not looks_python(paths):
         return tuple(found)
@@ -140,9 +141,9 @@ def default_protected(
     found += [f"**/{name}" for name in ("conftest.py", *PYTEST_ONLY_FILES)]
     vendored: set[str] = set()
     for name in SHARED_CONFIG_FILES:
-        found.append(name)
+        found.append(f"**/{name}" if reached and reach.unknown else name)
         nested = {p for p in paths if p.endswith(f"/{name}")}
-        nested |= {f"{d}/{name}" for d in reach.config}
+        nested |= {f"{d}/{name}" for d in reach.config} if reached else set()
         for path in sorted(nested):
             inside = [part for part in path.split("/")[:-1] if part in VENDORED]
             if inside:
@@ -153,12 +154,12 @@ def default_protected(
                 found.append(path)
             elif left_out is not None:
                 left_out.append(path)
-    for target in reach.config_files:
+    for target in reach.config_files if reached else []:
         if literal_pattern(target):
             found.append(target)
         elif left_out is not None:
             left_out.append(target)
-    for directory in reach.collected:
+    for directory in reach.collected if reached else []:
         if "tests/**" in found and (directory == "tests" or _under(directory, "tests")):
             continue
         prefix = f"{directory}/" if directory else ""
@@ -167,7 +168,7 @@ def default_protected(
                 left_out.append(directory)
             continue
         found += [f"{prefix}**/test_*.py", f"{prefix}**/*_test.py"]
-    for marker in _missing_markers(paths, reach):
+    for marker in _missing_markers(paths, reach) if reached else []:
         if literal_pattern(marker):
             found.append(marker)
         elif left_out is not None:

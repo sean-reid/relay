@@ -126,13 +126,15 @@ def init_handoff(
     are tests/** when the commit has a tests directory, and in a Python commit, whether or not
     it has them: conftest.py, pytest.ini, .pytest.ini, pytest.toml and .pytest.toml at any depth;
     pyproject.toml, tox.ini and setup.cfg at the root and in each directory that has one, and in
-    each directory a pytest argv names and each directory above it; for a pytest argv that names
-    no path or a directory, or runs no pytest init can find, test_*.py and *_test.py files under it and the __init__.py a commit
-    lacks beside or above a committed test file it collects; and uv.lock and requirements.txt at
-    the root. init
-    prints a warning for a task that may write one of them or has a writable path that could create
-    one, and refuses a task whose every
-    writable path is covered; give the check protected_paths to change that.
+    each directory a pytest argv names and each directory above it, and at any depth when the argv
+    cannot be read (a cd, a $VARIABLE, a PYTEST variable, -p, -o python_files); for a pytest argv
+    that names no path or a directory, or runs no pytest init can find, test_*.py and *_test.py
+    files under it and the __init__.py a commit lacks beside or above a committed test file it
+    collects; and uv.lock and requirements.txt at the root. init prints a warning for a task that
+    may write one of them or has a writable path that could create one, and for a task that may
+    write a module a --doctest-modules run imports. It refuses a task whose every writable path is
+    covered by the defaults of a check that runs pytest; a check that runs none only warns. Give
+    the check protected_paths to change that.
 
     dependencies: change on a code task is for one whose goal is to change the lock files: the
     default protected paths of its checks leave them out, so it may write them. The checks in

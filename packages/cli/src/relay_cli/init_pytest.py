@@ -1,6 +1,7 @@
 """What a check's argv makes pytest read: the directories it names, collects, and walks for config."""
 
 import posixpath
+import re
 import shlex
 
 VALUE_OPTIONS = frozenset(
@@ -30,50 +31,84 @@ FLAGS = frozenset(
         "--no-fixture-setup",
     }
 )  # fmt: skip
-SHELLS = frozenset({"sh", "bash", "zsh", "dash"})
+SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 JOINERS = frozenset({"&&", "||", ";", "|", "&"})
+CHANGES_DIRECTORY = frozenset({"cd", "pushd", "-C", "--directory", "--project", "--chdir"})
+CHANGES_DIRECTORY_WITH = ("--directory=", "--project=", "--chdir=")
+DISCOVERY_SETTINGS = ("python_files", "python_classes", "python_functions", "testpaths")
+SHELL_C = re.compile(r"^-[A-Za-z]*c$")
+REDIRECT = re.compile(r"^\d*(>>?|<)&?$")
+REDIRECT_WITH_TARGET = re.compile(r"^\d*(>>?|<)&?\S+$")
+ENV_PREFIX = re.compile(r"^[A-Za-z_]\w*=")
 
 
-def _segments(argv: tuple[str, ...]) -> list[list[str]]:
-    """The commands of `argv`, with the string a shell is given by `-c` split into its own."""
-    if argv and posixpath.basename(argv[0]) in SHELLS and "-c" in argv[1:-1]:
-        text = argv[argv.index("-c", 1) + 1]
-        try:
-            lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
-            lexer.whitespace_split = True
-            tokens = list(lexer)
-        except ValueError:
-            return [[]]
-        found: list[list[str]] = [[]]
-        for token in tokens:
-            if token in JOINERS:
-                found.append([])
-            else:
-                found[-1].append(token)
-        return found
-    return [list(argv)]
+def _segments(argv: tuple[str, ...]) -> tuple[list[list[str]], bool]:
+    """The commands of `argv`, with the string a shell is given by `-c` split into its own, and
+    whether that string could not be read."""
+    if argv and posixpath.basename(argv[0]) in SHELLS:
+        for index, token in enumerate(argv[1:-1], 1):
+            if SHELL_C.match(token):
+                return _split(argv[index + 1])
+    return [list(argv)], False
+
+
+def _split(text: str) -> tuple[list[list[str]], bool]:
+    try:
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return [[]], True
+    found: list[list[str]] = [[]]
+    for token in tokens:
+        if token in JOINERS:
+            found.append([])
+        else:
+            found[-1].append(token)
+    return found, False
+
+
+def _unsettled(segment: list[str]) -> bool:
+    """Whether the segment changes directory, expands a variable or a command, or sets a
+    PYTEST variable, so that no argument of it can be placed."""
+    for token in segment:
+        if token in CHANGES_DIRECTORY or token.startswith(CHANGES_DIRECTORY_WITH):
+            return True
+        if "$" in token or "`" in token or token in ("(", ")"):
+            return True
+        if ENV_PREFIX.match(token) and "PYTEST" in token.upper():
+            return True
+    return False
 
 
 class PytestReach:
     """Where a check's pytest looks. `named` are the directories its argv names, `collected` the
     ones it collects test files from, `files` the test files it names, `config_files` the files
-    `-c` names. Anything the parser cannot place, and a Python check that runs no pytest it can
-    find, is read as pytest run from the root with no path."""
+    `-c` names. `unknown` is set when the argv cannot be placed: pytest then reads from the root
+    and any directory may hold its config. `real` says the argv holds a pytest invocation; when
+    it does not, the root reading is a fallback. `doctest` is set when pytest imports modules
+    for doctests."""
 
     def __init__(self, paths: frozenset[str], argv: tuple[str, ...], root: str = "") -> None:
         self.named: list[str] = []
         self.collected: list[str] = []
         self.files: list[str] = []
         self.config_files: list[str] = []
+        self.unknown = False
+        self.real = False
+        self.doctest = False
         self._directories = {d for p in paths for d in _ancestors(p)}
         self._paths = paths
         self._root = root.rstrip("/")
-        unknown = False
-        for segment in _segments(argv):
+        segments, unreadable = _segments(argv)
+        self.unknown = unreadable
+        for segment in segments:
+            self.unknown |= _unsettled(segment)
             for index, token in enumerate(segment):
                 if posixpath.basename(token) in ("pytest", "py.test"):
-                    unknown |= self._invocation(segment[index + 1 :])
-        if unknown or not self.named:
+                    self.real = True
+                    self.unknown |= self._invocation(segment[index + 1 :])
+        if self.unknown or not self.named:
             self.named.append("")
             self.collected.append("")
 
@@ -94,22 +129,38 @@ class PytestReach:
         unknown = False
         skip = False
         after_dashes = False
-        for index, arg in enumerate(args):
+        index = 0
+        while index < len(args):
+            arg = args[index]
+            index += 1
             if skip:
                 skip = False
-                if args[index - 1] in ("-c", "--config-file"):
+                if args[index - 2] in ("-c", "--config-file"):
                     unknown |= self._config(arg)
+                else:
+                    unknown |= _discovery(args[index - 2], arg)
                 continue
-            if not after_dashes and arg == "--":
+            if REDIRECT.match(arg):
+                index += 1
+            elif REDIRECT_WITH_TARGET.match(arg) or (
+                arg.isdigit() and index < len(args) and REDIRECT.match(args[index])
+            ):
+                continue
+            elif not after_dashes and arg == "--":
                 after_dashes = True
             elif not after_dashes and arg.startswith("-") and arg != "-":
                 name, equals, value = arg.partition("=")
+                self.doctest |= name in ("--doctest-modules", "--doctest-glob")
+                unknown |= name in ("-p", "--pyargs") or _discovery(name, value)
+                unknown |= name[:2] == "-p" and len(name) > 2 and name[2] != "-"
                 if name in ("-c", "--config-file") and equals:
                     unknown |= self._config(value)
                 elif name in VALUE_OPTIONS and not equals:
                     skip = True
                 elif not (equals or name in FLAGS or name in VALUE_OPTIONS or _attached(name)):
-                    unknown |= index + 1 < len(args) and not args[index + 1].startswith("-")
+                    unknown |= index < len(args) and not args[index].startswith("-")
+                if name[:2] == "-o" and len(name) > 2 and name[2] != "-":
+                    unknown |= _discovery("-o", arg[2:])
             else:
                 unknown |= self._path(arg)
         return unknown
@@ -145,6 +196,11 @@ class PytestReach:
             for depth in range(len(parts), 0, -1):
                 found.append("/".join(parts[:depth]))
         return list(dict.fromkeys(found))
+
+
+def _discovery(option: str, value: str) -> bool:
+    """Whether an -o setting changes which files pytest collects."""
+    return option in ("-o", "--override-ini") and value.split("=", 1)[0] in DISCOVERY_SETTINGS
 
 
 def _attached(name: str) -> bool:

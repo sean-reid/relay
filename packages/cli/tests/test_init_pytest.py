@@ -3,7 +3,7 @@ import shlex
 import pytest
 
 from relay_cli.init_files import default_protected
-from relay_cli.init_pytest import VALUE_OPTIONS, PytestReach
+from relay_cli.init_pytest import PytestReach
 
 PATHS = frozenset(
     {
@@ -64,7 +64,6 @@ def protected(command: str) -> tuple[str, ...]:
         "pytest ../outside",
         "pytest src/not_committed",
         "sh -c 'pytest -q'",
-        "sh -c 'cd x && pytest -q'",
         "make test",
         "tox",
         "uv run poe test",
@@ -80,22 +79,32 @@ def test_a_shape_that_names_no_path_reads_the_root(command: str) -> None:
     assert "src/suite/tox.ini" not in protected(command)
 
 
-@pytest.mark.parametrize("option", sorted(o for o in VALUE_OPTIONS if o.startswith("--")))
+LONG_VALUE_OPTIONS = [
+    "--config-file", "--rootdir", "--ignore", "--ignore-glob", "--junitxml", "--basetemp",
+    "--cov", "--cov-report", "--cov-config", "--deselect", "--confcutdir", "--import-mode",
+    "--tb", "--durations", "--maxfail", "--log-level", "--log-file", "--capture", "--color",
+    "--doctest-glob", "--cache-dir",
+]  # fmt: skip
+SHORT_VALUE_OPTIONS = ["-k", "-m", "-n", "-r", "-W"]
+
+
+@pytest.mark.parametrize("option", LONG_VALUE_OPTIONS)
 def test_every_value_taking_option_hides_its_value_in_both_forms(option: str) -> None:
     for command in (f"pytest {option} src/suite", f"pytest {option}=src/suite"):
         found = reach(command)
         assert found.named == [""], command
         assert found.collected == [""], command
+        assert not found.unknown, command
 
 
-@pytest.mark.parametrize("option", sorted(o for o in VALUE_OPTIONS if not o.startswith("--")))
+@pytest.mark.parametrize("option", SHORT_VALUE_OPTIONS)
 def test_every_short_value_taking_option_hides_its_value(option: str) -> None:
     assert reach(f"pytest {option} src/suite").named == [""]
     assert reach(f"pytest {option}src/suite").named == [""]
 
 
 def test_a_named_directory_is_read_beside_options_and_their_values() -> None:
-    found = reach("pytest -q -k src -m unit --cov src --ignore tests/slow src/suite -p plugin")
+    found = reach("pytest -q -k src -m unit --cov src --ignore tests/slow src/suite")
     assert found.named == ["src/suite"]
     assert found.collected == ["src/suite"]
     assert "src/suite/tox.ini" in protected("pytest -q -k src src/suite")
@@ -165,3 +174,83 @@ def test_a_root_level_test_protects_a_root_init_file() -> None:
     assert "__init__.py" not in protected("pytest src/other")
     assert "src/suite/__init__.py" in protected("pytest src/suite")
     assert "src/suite/__init__.py" in protected("make test")
+
+
+STRICT = ["**/pyproject.toml", "**/tox.ini", "**/setup.cfg", "**/test_*.py", "**/*_test.py"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sh -c 'cd src/suite && pytest -q'",
+        "sh -c 'pushd src && pytest'",
+        "make -C src/suite test pytest",
+        "pytest -C x",
+        "uv run --directory src/suite pytest",
+        "uv run --project src/suite pytest",
+        "env -C src/suite pytest",
+        "pytest --chdir=src/suite",
+        "sh -c 'pytest \"src/suite'",
+        "bash -c 'pytest $TARGET'",
+        "bash -c 'pytest $(echo src/suite)'",
+        "bash -c 'pytest `echo src/suite`'",
+        "pytest $TARGET",
+        "sh -c 'PYTEST_ADDOPTS=-c=x pytest src/suite'",
+        "env PYTEST_ADDOPTS=--rootdir=x pytest src/suite",
+        "pytest -p myplugin src/suite",
+        "pytest -pmyplugin src/suite",
+        "pytest --pyargs pkg",
+        "pytest -o python_files=check_*.py src/suite",
+        "pytest -opython_files=check_*.py src/suite",
+        "pytest --override-ini=testpaths=src src/suite",
+        "pytest --override-ini python_functions=check_* src/suite",
+        "pytest /elsewhere/src/suite",
+        "pytest src/not_committed",
+        "pytest --new-thing value src/suite",
+    ],
+)
+def test_a_shape_that_cannot_be_placed_protects_config_at_any_depth(command: str) -> None:
+    found = reach(command)
+    assert found.unknown, command
+    assert found.named[-1] == ""
+    assert set(STRICT) <= set(protected(command)), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest src/suite",
+        "pytest -o cache_dir=x src/suite",
+        "pytest -o addopts=-q src/suite",
+        "sh -lc 'pytest src/suite'",
+        "sh -ec 'pytest src/suite'",
+        "bash -xc 'pytest src/suite'",
+        "sh -c 'pytest src/suite > out.txt'",
+        "sh -c 'pytest src/suite 2>&1 | tee out.txt'",
+        "sh -c 'pytest src/suite 2>/dev/null'",
+        "sh -c 'pytest src/suite >> out.txt 2>&1'",
+        "sh -c 'pytest < in.txt src/suite'",
+        "pytest src/suite 2>/dev/null",
+        "pytest src/suite > out.txt",
+    ],
+)
+def test_a_readable_shape_does_not_widen_to_any_depth(command: str) -> None:
+    found = reach(command)
+    assert not found.unknown, command
+    assert found.named == ["src/suite"], command
+    assert "**/tox.ini" not in protected(command)
+
+
+def test_the_strict_result_is_real_only_when_a_pytest_invocation_was_found() -> None:
+    assert reach("pytest $X").real
+    assert reach("sh -c 'cd x && make test'").unknown
+    assert not reach("sh -c 'cd x && make test'").real
+    assert not reach("make test").real
+    assert reach("sh -c 'make test; pytest src/suite'").real
+
+
+def test_doctest_options_are_noted_and_protect_nothing_new() -> None:
+    for command in ("pytest --doctest-modules src/suite", "pytest --doctest-glob=*.rst src/suite"):
+        assert reach(command).doctest
+        assert protected(command) == protected("pytest src/suite")
+    assert not reach("pytest src/suite").doctest
