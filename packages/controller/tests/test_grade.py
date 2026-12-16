@@ -12,9 +12,9 @@ from relay_controller.grade_report import Grade, Grading
 from relay_controller.main import main
 from relay_controller.prove_classify import Kind
 from relay_controller.runners import reporting
-from relay_controller.testfiles import Language, Role, role
 from relay_domain.acceptance import CheckAdapter, CheckDefinition
 from relay_domain.environments import GO, SHELL
+from relay_domain.testfiles import Language, Role, role
 
 
 def graded(root: Path, scratch: Path, head: dict[str, str | None], **more: object) -> Grading:

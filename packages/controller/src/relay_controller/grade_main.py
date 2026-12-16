@@ -20,8 +20,8 @@ from relay_controller.prove_runner import (
     cache_root,
     runner_in,
 )
-from relay_controller.testfiles import Language
 from relay_controller.workspace import WorkspaceError
+from relay_domain.testfiles import Language
 from relay_store.gitio import GitError
 
 LOCAL_NOTE = (

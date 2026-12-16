@@ -8,7 +8,7 @@ from relay_controller.grade_report import Finding, Grade
 from relay_controller.prove_classify import Kind, Verdict
 from relay_controller.ran_tests import go_outcomes, pytest_collection_errors, pytest_outcomes
 from relay_controller.runners import Runner
-from relay_controller.testfiles import go_test_names
+from relay_domain.testfiles import go_test_names
 
 PYTEST_PASSED = "PASSED"
 PYTEST_FAILED = ("FAILED", "ERROR")

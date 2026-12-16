@@ -9,7 +9,6 @@ from pydantic import TypeAdapter, ValidationError
 
 from relay_cli.init_pytest import PytestReach
 from relay_cli.source import looks_secret
-from relay_controller.testfiles import TEST_DIRECTORIES, TEST_FILE_FORMS, is_python_test
 from relay_domain import cargo_lock
 from relay_domain.cargo_lock import LockError
 from relay_domain.dependency_files import (
@@ -21,6 +20,7 @@ from relay_domain.dependency_files import (
     TOFU_LOCK,
 )
 from relay_domain.identifiers import RelativeGlob, RelativePath, glob_covers
+from relay_domain.testfiles import TEST_DIRECTORIES, TEST_FILE_FORMS, is_python_test
 from relay_store.gitio import git
 
 REGULAR_MODES = ("100644", "100755")

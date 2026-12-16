@@ -16,7 +16,11 @@ from relay_controller.prove_classify import Kind, classify
 from relay_controller.prove_recording import Recording
 from relay_controller.ran_tests import read_log
 from relay_controller.runners import recognise, reporting
-from relay_controller.testfiles import (
+from relay_controller.verify import checked
+from relay_controller.vet_diffs import Files, lay_files
+from relay_controller.workspace import Change, Workspace, WorkspaceError
+from relay_domain.acceptance import CheckAdapter, CheckDefinition
+from relay_domain.testfiles import (
     ENVIRONMENTS,
     Language,
     Role,
@@ -24,10 +28,6 @@ from relay_controller.testfiles import (
     languages_of,
     role,
 )
-from relay_controller.verify import checked
-from relay_controller.vet_diffs import Files, lay_files
-from relay_controller.workspace import Change, Workspace, WorkspaceError
-from relay_domain.acceptance import CheckAdapter, CheckDefinition
 
 MakeRunner = Callable[[list[str]], CheckRunner]
 MAX_SOURCE_BYTES = 1 << 20
