@@ -5,10 +5,16 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any, Literal, Self
 
-from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, model_validator
+from pydantic import (
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from relay_domain.acceptance import AcceptanceManifest
-from relay_domain.base import Contract
+from relay_domain.base import Contract, known_version
 from relay_domain.bundle import BundleFile
 from relay_domain.hashing import manifest_hash
 from relay_domain.identifiers import CommitId, RunId, Sha256, Slug
@@ -133,6 +139,11 @@ class CarryRecord(Contract):
     protected_sha256: Sha256 | None = None
     splits: tuple[CarriedSplit, ...] = Field(default=(), max_length=MAX_SPLITS)
 
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def _readable(cls, value: object) -> object:
+        return known_version(value, ("1.0", "1.1", "1.2", "1.3"))
+
     @model_serializer(mode="wrap")
     def _omit_no_splits(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         """A record that splits nothing serializes as it did before the field existed."""
@@ -194,7 +205,8 @@ def carry_problems(
     try:
         record = CarryRecord.model_validate(load_json(data.decode("utf-8")))
     except ValueError as error:
-        return [f"{CARRY_FILE}: {explain(error)}; {AGAIN}"]
+        said = explain(error)
+        return [f"{CARRY_FILE}: {said}" + ("" if "newer format" in said else f"; {AGAIN}")]
     problems = [
         f"{CARRY_FILE} describes {what} {theirs}, not {ours}; {AGAIN}"
         for what, theirs, ours in (

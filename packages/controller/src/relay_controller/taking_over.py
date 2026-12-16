@@ -6,7 +6,7 @@ from relay_controller.splitting import Splitting
 from relay_controller.verify import scope_problems
 from relay_domain.approval import RUN_APPROVAL_USD, over_line
 from relay_domain.carry import CARRY_FILE, CarriedTask, CarryRecord, open_ceiling_usd
-from relay_domain.loading import load_json
+from relay_domain.loading import explain, load_json
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, TaskState
 from relay_domain.text import shown
@@ -39,7 +39,10 @@ class TakingOver(Combining, Splitting):
         of them is blocked with a question, and the run waits for the answer. Returns the run when
         it failed or waits, and None when it goes on.
         """
-        record = self._carried()
+        try:
+            record = self._carried()
+        except (ValueError, OSError) as error:
+            return self._move_run(RunState.FAILED, f"{CARRY_FILE} cannot be read: {explain(error)}")
         if record is None:
             return None
         split = all(
@@ -141,11 +144,12 @@ class TakingOver(Combining, Splitting):
         if not self.bound:
             return "dependencies not checked"
         recorded = {check.check_id: check for check in item.source.checks}
-        for name in self._task(item.id).acceptance_checks:
+        names = self._task(item.id).acceptance_checks
+        for name, definition in zip(names, self._checks(names), strict=True):
             check = recorded.get(name)
             if check is None or check.dependency_digest is None:
                 return "its dependencies were not recorded"
-            environment = self._check(name).environment
+            environment = definition.environment
             if check.dependency_digest != self.dependency_digest(environment):
                 return f"dependencies changed in environment {environment}"
         return None

@@ -22,6 +22,7 @@ from relay_domain.handoff_notes import narrow_digest, protect
 from relay_domain.hashing import manifest_hash
 from relay_domain.loading import load_json
 from relay_domain.manifest import RunManifest, Task
+from relay_domain.money import Usd
 from relay_domain.splitting import SplitPlan
 from relay_domain.states import AttemptState, TaskState
 from relay_domain.tasks import CandidateRecord, CarriedFrom, TaskRecord
@@ -195,6 +196,20 @@ def _in_time() -> None:
         raise StoreUnavailableError("the time for this request ran out")
 
 
+def _carried_spend(inputs: Inputs, revision: str) -> dict[str, Usd]:
+    """What the run's own carry record says earlier runs settled on the tasks it took over, which
+    the run itself spent nothing on."""
+    if all(entry.path != CARRY_FILE for entry in inputs.index(revision).files):
+        return {}
+    try:
+        record = CarryRecord.model_validate(
+            load_json(inputs.input_file(revision, CARRY_FILE).read_text("utf-8"))
+        )
+    except (ValueError, OSError):
+        return {}
+    return {item.id: item.spent_usd for item in record.every_carried() if item.spent_usd}
+
+
 def read_earlier(
     records: Records, inputs: Inputs, evidence: EvidenceStore, run_id: str
 ) -> EarlierRun:
@@ -212,9 +227,11 @@ def read_earlier(
         if (origin := _origin(records, run_id, record, candidate)) is not None:
             origins[record.task_id] = origin
     _in_time()
-    spent = {
+    spent = _carried_spend(inputs, run.input_revision) | {
         row.task_id: row.spent_usd for row in run_rows(records, inputs, evidence, run_id) or ()
     }
+    _in_time()
+    plans = plans_of(handoff.manifest, records, run_id)
     return EarlierRun(
         run_id=run_id,
         manifest=handoff.manifest,
@@ -223,7 +240,7 @@ def read_earlier(
         tasks=held,
         origins=origins,
         spent_usd=spent,
-        plans=plans_of(handoff.manifest, records, run_id),
+        plans=plans,
     )
 
 

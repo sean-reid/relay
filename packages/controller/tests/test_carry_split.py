@@ -16,11 +16,13 @@ from carry_split_support import (
 from carry_support import Clock, queue_tampered, record_of, show, states, work
 from carry_support import backend as backend
 from control_support import playing
-from slice_support import PLANNED, SPLIT, prepare_slice
+from slice_support import PLANNED, SPLIT, metered, prepare_slice
 
 from relay_cli.carry import CarryFrom
 from relay_cli.review import build
+from relay_cli.review_text import render
 from relay_cli.submit import SubmitError
+from relay_controller.taking_over import TakingOver
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_store.backend import Backend
 from repo_fixture import Repo
@@ -127,6 +129,12 @@ def test_the_submit_screen_shows_what_is_carried_and_what_is_open_and_the_ceilin
     assert {item["id"] for item in data["carry"]["open"]} == {"api", "api-join", "guide"}
     assert data["money"]["gross_ceiling_usd"] == "4.70"
     assert data["agreeing"]["gross_ceiling_usd"] == "4.70"
+    (split,) = data["carry"]["splits"]
+    assert split["task"] == "api"
+    assert split["sub_tasks"][0] == {"id": "api-reach", "goal": "Describe reach in src/api.txt."}
+    text = render(data)
+    assert "SPLIT (1)" in text
+    assert "api-state: Name the task states in src/state.txt." in text
 
 
 @pytest.mark.parametrize(
@@ -267,7 +275,10 @@ def test_a_sub_task_carried_twice_keeps_the_run_that_accepted_it(
 ) -> None:
     earlier = split_first(backend, repo, clock, JOIN_FAILS)
     second = split_again(backend, repo, earlier)
-    assert work(backend, second, clock, playing([], PLANNED)).state is RunState.PUBLISHING
+    assert (
+        work(backend, second, clock, metered(backend.evidence, PLANNED)).state
+        is RunState.PUBLISHING
+    )
 
     third = split_again(backend, repo, second)
 
@@ -278,6 +289,28 @@ def test_a_sub_task_carried_twice_keeps_the_run_that_accepted_it(
         "api-state": earlier,
         "api-join": second,
     }
+    assert {item.id: item.spent_usd for item in split.carried} == {
+        "api-reach": Decimal("0.0125"),
+        "api-state": Decimal("0.0125"),
+        "api-join": Decimal("0.0125"),
+    }
     seen: list[str] = []
     assert work(backend, third, clock, playing(seen, PLANNED)).state is RunState.PUBLISHING
     assert seen == ["guide-1"]
+
+
+def test_a_carry_record_the_controller_cannot_read_fails_the_run_with_the_reason(
+    backend: Backend, repo: Repo, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    earlier = split_first(backend, repo, clock, JOIN_FAILS)
+    run_id = split_again(backend, repo, earlier)
+
+    def unreadable(self: Any) -> None:
+        raise ValueError("schema_version 1.9 is a newer format than this version of relay reads")
+
+    monkeypatch.setattr(TakingOver, "_carried", unreadable)
+    done = work(backend, run_id, clock, playing([], PLANNED))
+
+    assert done.state is RunState.FAILED
+    events = [event.rationale for event in backend.records.events(run_id)]
+    assert any("attachments/carry.json cannot be read" in e and "newer format" in e for e in events)

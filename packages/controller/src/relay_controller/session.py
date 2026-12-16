@@ -3,7 +3,7 @@
 import contextlib
 import sys
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -344,10 +344,10 @@ class Session:
         """The checks the accepted plans add."""
         return added_of(self.manifest, self.acceptance, self._plans())
 
-    def _check(self, check_id: str) -> CheckDefinition:
-        """An approved check, or one an accepted plan added."""
+    def _checks(self, check_ids: Iterable[str]) -> list[CheckDefinition]:
+        """Approved checks, or ones an accepted plan added, read from the store once."""
         added = self._added()
-        return added[check_id] if check_id in added else self.acceptance.check(check_id)
+        return [added[each] if each in added else self.acceptance.check(each) for each in check_ids]
 
     def _tasks(self) -> dict[str, TaskRecord]:
         stored = {record.task_id: record for record in self.records.tasks(self.run_id)}

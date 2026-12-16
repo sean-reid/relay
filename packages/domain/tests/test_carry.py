@@ -291,3 +291,17 @@ def test_the_ceiling_leaves_out_the_share_of_each_sub_task_carried(
     shares = {"api-left": Decimal("0.75")}
     assert open_ceiling_usd(manifest, {"api-left"}, shares) == whole - Decimal("0.75")
     assert open_ceiling_usd(manifest, set(), shares) == whole
+
+
+def test_a_record_of_a_newer_schema_says_to_update_relay_and_not_to_prepare_again(
+    run_data: dict[str, Any],
+) -> None:
+    manifest = _manifest(run_data)
+    data = _record(manifest, "lean-proof").model_dump(mode="json")
+    data["schema_version"] = "1.9"
+    (found,) = carry_problems(
+        __import__("json").dumps(data).encode(), manifest, ACCEPTANCE, NO_PROTECTED
+    )
+    assert "newer format" in found
+    assert "update relay" in found
+    assert "prepare" not in found
