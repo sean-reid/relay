@@ -398,6 +398,7 @@
   "packages/controller/tests/test_held.py": 2.9,
   "packages/controller/tests/test_held_out.py": 2.7,
   "packages/controller/tests/test_held_out_feedback.py": 6.3,
+  "packages/controller/tests/test_held_out_feedback_boundary.py": 2.0,
   "packages/controller/tests/test_held_out_names.py": 1.8,
   "packages/controller/tests/test_held_out_outcomes.py": 1.9,
   "packages/controller/tests/test_held_out_policy.py": 3.4,
