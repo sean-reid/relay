@@ -1,4 +1,5 @@
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -120,3 +121,85 @@ def test_the_help_states_the_sentence_rule(capsys: pytest.CaptureFixture[str]) -
     text = " ".join(capsys.readouterr().out.split())
     assert "touch the same sentence of one source" in text
     assert "must lie inside one paragraph of its source" in text
+
+
+WRAPPED = "The queue holds at most sixty-four\nentries and when it is full it drops\nthe oldest entry first.\n"
+WRAPPED_QUOTES = [
+    "The queue holds at most sixty-four",
+    "entries and when it is full it drops",
+    "the oldest entry first.",
+]
+
+
+@pytest.mark.parametrize("name", ["notes", "page.html", "run.log", "n.text", "NOTES.TXT"])
+def test_a_wrapped_sentence_in_any_prose_file_is_one_claim(
+    doc: Run, doc_tree: Path, name: str
+) -> None:
+    assert run_claims(doc, doc_tree, WRAPPED, WRAPPED_QUOTES, name)[0] == 1
+
+
+def test_a_copy_of_a_source_does_not_add_claims(doc: Run, doc_tree: Path) -> None:
+    write(doc_tree, "a.txt", SOURCE)
+    write(doc_tree, "b.txt", SOURCE)
+    write(doc_tree, "doc.md", DOCUMENT)
+    quotes = ["The queue holds at most sixty-four entries", "it drops the oldest entry first"]
+    claims = [
+        {"passage": PASSAGES[0], "quote": quotes[0], "source": "a.txt"},
+        {"passage": PASSAGES[1], "quote": quotes[1], "source": "b.txt"},
+    ]
+    write(doc_tree, "claims.json", json.dumps({"claims": claims}))
+    status, out = doc("claims", "claims.json", "--document", "doc.md", "--min-claims", "2")
+    assert (status, "2 passing claims count as 1" in out) == (1, True)
+
+
+def test_ideographic_full_stops_end_a_sentence_without_a_space(doc: Run, doc_tree: Path) -> None:
+    first = "第一句话是这样的内容很长很长很长很长很长很长很长"
+    second = "第二句话是另外的内容也很长很长很长很长很长很长很长"
+    assert run_claims(doc, doc_tree, f"{first}。{second}。\n", [first, second])[0] == 0
+
+
+def test_a_numbered_abbreviation_does_not_end_a_sentence(doc: Run, doc_tree: Path) -> None:
+    source = (
+        "Entries are listed in No. 5 of the sixty-four entry limits table. "
+        "The sweeper drops the oldest entry first.\n"
+    )
+    quotes = ["Entries are listed in No.", "5 of the sixty-four entry limits"]
+    assert run_claims(doc, doc_tree, source, quotes)[0] == 1
+
+
+def test_crlf_sources_and_documents_match_like_lf(doc: Run, doc_tree: Path) -> None:
+    source = (
+        "The queue holds at most\r\nsixty-four entries.\r\n\r\nIt drops the oldest one first.\r\n"
+    )
+    quotes = ["holds at most sixty-four entries", "It drops the oldest one first."]
+    write(doc_tree, "src.txt", source.encode())
+    write(doc_tree, "doc.md", DOCUMENT.replace("\n", "\r\n").encode())
+    claims = [
+        {"passage": passage, "quote": quote, "source": "src.txt"}
+        for passage, quote in zip(PASSAGES, quotes, strict=False)
+    ]
+    write(doc_tree, "claims.json", json.dumps({"claims": claims}))
+    assert doc("claims", "claims.json", "--document", "doc.md", "--min-claims", "2")[0] == 0
+    crossing = [
+        {"passage": PASSAGES[0], "quote": "sixty-four entries. It drops", "source": "src.txt"}
+    ]
+    write(doc_tree, "claims.json", json.dumps({"claims": crossing}))
+    assert "crosses a paragraph break" in doc("claims", "claims.json", "--document", "doc.md")[1]
+
+
+def test_a_long_run_of_dots_is_not_quadratic(doc: Run, doc_tree: Path) -> None:
+    source = "A" + "." * 99_000 + "x " + "word " * 10 + "\n"
+    started = time.monotonic()
+    status, _ = run_claims(doc, doc_tree, source, ["word word word word word"])
+    assert (status, time.monotonic() - started < 10) == (0, True)
+
+
+def test_a_million_tiny_paragraphs_and_hundreds_of_claims_finish(doc: Run, doc_tree: Path) -> None:
+    source = "a\n\n" * 600_000 + "The queue holds at most sixty-four entries.\n"
+    write(doc_tree, "src.txt", source)
+    write(doc_tree, "doc.md", DOCUMENT)
+    claim = {"passage": PASSAGES[0], "quote": "The queue holds at most sixty", "source": "src.txt"}
+    write(doc_tree, "claims.json", json.dumps({"claims": [claim] * 400}))
+    started = time.monotonic()
+    status, _ = doc("claims", "claims.json", "--document", "doc.md")
+    assert (status, time.monotonic() - started < 5) == (0, True)

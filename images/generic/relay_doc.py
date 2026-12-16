@@ -22,12 +22,12 @@ from relay_doc_text import (
     DESTINATION,
     MAX_UNIT,
     MIN_REPEATS,
-    Paragraph,
+    Source,
     explain,
-    is_prose,
+    is_code,
     locate,
-    paragraphs_of,
     prose_words,
+    visible_words,
 )
 
 MAX_DOC_BYTES = 2 << 20
@@ -163,7 +163,9 @@ URLs, images, HTML tags, and what every subcommand blanks (YAML front matter, co
 code, raw HTML blocks). A run of {MIN_REPEATS} or more repeats in a row of the same 1 to
 {MAX_UNIT} words counts once, ignoring case and punctuation, so "very very good" counts three
 words and "go go go go go" counts one. A section includes its subsections; its own heading
-line is not counted. A failure under --min lists what was left out and how many words it held.
+line is not counted. --min uses this prose count, and a failure lists what was left out and how
+many words it held. --max uses the count of every visible word, which includes all of the above,
+so padding that --min ignores cannot get under it; only what a renderer hides is left out.
 """
 
 CLAIMS_HELP = f"""\
@@ -514,9 +516,12 @@ def words(args: argparse.Namespace, root: Path) -> int:
                     f"{what} has {count} prose words, under the minimum {args.min}",
                     explain(skipped),
                 )
-            if args.max is not None and count > args.max:
+            every = visible_words([body[number][1] for number in span])
+            if args.max is not None and every > args.max:
                 report.fail(
-                    args.file, f"{what} has {count} prose words, over the maximum {args.max}"
+                    args.file,
+                    f"{what} has {every} words counting every visible word (tables, headings, "
+                    f"code and repeats included), over the maximum {args.max}",
                 )
     return report.finish(f"{args.file} is within bounds")
 
@@ -663,7 +668,7 @@ def verify_claims(
         listed = listed[:MAX_CLAIMS]
     text = fold_space(mask_document(document[1]))
     bases = [found for item in args.source if (found := document_path(root, item))]
-    sources: dict[Path, list[Paragraph]] = {}
+    sources: dict[Path, Source] = {}
     spans: list[Span] = []
     for index, item in enumerate(listed, 1):
         where = f"{args.map}[{index}]"
@@ -687,19 +692,19 @@ def verify_claims(
             if source not in sources:
                 if len(sources) >= MAX_FILES:
                     raise RefusedError(f"is one of more than {MAX_FILES} sources")
-                sources[source] = paragraphs_of(read(source, MAX_SOURCE_BYTES), is_prose(source))
+                sources[source] = Source(read(source, MAX_SOURCE_BYTES), is_code(source))
         except RefusedError as error:
             report.fail(where, f"source {item['source']!r} {error}")
             continue
         units = locate(sources[source], quote)
         if units is None:
-            joined = " ".join(paragraph.text for paragraph in sources[source])
-            why = "crosses a paragraph break in" if quote in joined else "is not in"
+            crossed = sources[source].crosses(quote)
+            why = "crosses a paragraph break in" if crossed else "is not in"
             report.fail(where, f"quote {quote[:60]!r} {why} {item['source']}")
             ok = False
         if ok and units is not None:
             at = text.find(passage)
-            spans.append(Span((at, at + len(passage)), source, units))
+            spans.append(Span((at, at + len(passage)), units))
     counted = merged(spans)
     if counted < args.min_claims:
         merged_away = (
@@ -717,13 +722,12 @@ def verify_claims(
 
 class Span(NamedTuple):
     passage: tuple[int, int]
-    source: Path
-    units: frozenset[tuple[int, int]]
+    units: frozenset[str]
 
 
 def merged(spans: list[Span]) -> int:
     """How many groups remain once claims whose passages overlap in the document, or whose quotes
-    touch one sentence of one source, are merged."""
+    touch one sentence, by its folded text, are merged: a copy of a source adds nothing."""
     parent = list(range(len(spans)))
 
     def root(index: int) -> int:
@@ -735,8 +739,7 @@ def merged(spans: list[Span]) -> int:
     for one in range(len(spans)):
         for two in range(one):
             (a, b), (c, d) = spans[one].passage, spans[two].passage
-            same = spans[one].source == spans[two].source and spans[one].units & spans[two].units
-            if (a < d and c < b) or same:
+            if (a < d and c < b) or spans[one].units & spans[two].units:
                 parent[root(one)] = root(two)
     return len({root(index) for index in range(len(spans))})
 

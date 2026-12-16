@@ -2,14 +2,69 @@
 of a quoted source end."""
 
 import re
-from bisect import bisect_right
+from array import array
+from bisect import bisect_left, bisect_right
 from collections import Counter
-from dataclasses import dataclass
 from pathlib import Path
 
 MIN_REPEATS = 3
 MAX_UNIT = 25
-PROSE_SUFFIXES = frozenset([".md", ".markdown", ".txt", ".rst", ".adoc", ".org", ".tex"])
+LINE_SUFFIXES = frozenset(
+    [
+        ".py",
+        ".pyi",
+        ".rs",
+        ".go",
+        ".js",
+        ".mjs",
+        ".cjs",
+        ".ts",
+        ".tsx",
+        ".jsx",
+        ".c",
+        ".h",
+        ".cc",
+        ".cpp",
+        ".hpp",
+        ".cs",
+        ".java",
+        ".kt",
+        ".swift",
+        ".rb",
+        ".php",
+        ".lua",
+        ".pl",
+        ".sh",
+        ".bash",
+        ".zsh",
+        ".fish",
+        ".json",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".ini",
+        ".cfg",
+        ".lean",
+        ".tf",
+        ".sql",
+        ".css",
+        ".scss",
+        ".proto",
+        ".gradle",
+        ".mk",
+        ".cmake",
+        ".ex",
+        ".exs",
+        ".erl",
+        ".hs",
+        ".ml",
+        ".scala",
+        ".clj",
+        ".dart",
+        ".r",
+        ".jl",
+    ]
+)
 ABBREVIATIONS = frozenset(
     [
         "mr",
@@ -37,6 +92,7 @@ ABBREVIATIONS = frozenset(
     ]
 )
 OPENERS = "\"'([`" + chr(0x201C) + chr(0x2018)
+FULL_STOPS = chr(0x3002) + chr(0xFF01) + chr(0xFF1F)
 CLOSERS = "\"')]" + chr(0x201D) + chr(0x2019)
 
 PLAIN = r"(?:[^\s()<>]|\([^\s()<>]{0,200}\)){0,2000}"
@@ -55,11 +111,14 @@ QUOTE_PREFIX = re.compile(r"^(?:[ \t]{0,3}>[ \t]?)+")
 TASK_BOX = re.compile(r"^\[[ xX]\][ \t]+")
 FOOTNOTE = re.compile(r"^ {0,3}\[\^[^\]]{1,200}\]:[ \t]*")
 DEFINITION = re.compile(
-    r"^ {0,3}\[[^\]]{1,200}\]:[ \t]*(?:<[^<>]*>|\S+)"
+    r"^ {0,3}\[[^\]]{1,200}\]:[ \t]*(?:<[^<>]*>|(?=\S*[/.#:?])\S+)"
     r"(?:[ \t]+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?[ \t]*$"
 )
 TABLE_DELIMITER = re.compile(r"^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
-BREAK = re.compile("[.!?]+[" + re.escape(CLOSERS) + "]*\\s+(?=\\S)")
+BREAK = re.compile(
+    "(?<![.!?])[.!?]++[" + re.escape(CLOSERS) + "]*+\\s++(?=\\S)"
+    "|(?<![" + FULL_STOPS + "])[" + FULL_STOPS + "]++[" + re.escape(CLOSERS) + "]*+\\s*+(?=\\S)"
+)
 
 NOT_COUNTED = {
     "blanked": "words in code blocks, comments, raw HTML and front matter",
@@ -86,20 +145,30 @@ def explain(skipped: Counter[str]) -> str:
     return "; not counted as prose: " + ", ".join(parts) if parts else ""
 
 
+def cell_of(line: str) -> tuple[str, bool]:
+    """`line` without its block quote prefix, list marker and indent, and whether it had a
+    list marker."""
+    text = QUOTE_PREFIX.sub("", line.expandtabs(4))
+    marker = LIST_MARKER.match(text)
+    return text[marker.end() :].lstrip() if marker else text.lstrip(), bool(marker)
+
+
 def table_rows(lines: list[str]) -> set[int]:
     """The indexes of the lines that form a table: a header row with a pipe, a delimiter row,
-    and the lines after it up to a blank line or the start of another block."""
+    and the lines after it up to a blank line or the start of another block. A table inside a
+    block quote or a list item is found by reading each line without its prefix."""
+    cells = [cell_of(line) for line in lines]
     rows: set[int] = set()
     for at in range(1, len(lines)):
-        line = lines[at]
-        if "|" not in line or not TABLE_DELIMITER.match(line):
+        (cell, marked), (head, _) = cells[at], cells[at - 1]
+        if marked or "|" not in cell or not TABLE_DELIMITER.match(cell) or at - 1 in rows:
             continue
-        if "|" not in lines[at - 1] or not lines[at - 1].strip() or at - 1 in rows:
+        if "|" not in head or not head.strip():
             continue
         rows.update((at - 1, at))
         for after in range(at + 1, len(lines)):
-            row = lines[after].expandtabs(4)
-            if not row.strip() or ATX.match(row) or LIST_MARKER.match(row) or row[:1] == ">":
+            row, starts_item = cells[after]
+            if starts_item or not row.strip() or ATX.match(row) or row[:1] == ">":
                 break
             rows.add(after)
     return rows
@@ -138,7 +207,8 @@ def prose_words(raw: list[str], masked: list[str]) -> tuple[int, Counter[str]]:
     lines = [line.rstrip("\r") for line in masked]
     tables = table_rows(lines)
     prose: list[str] = []
-    in_list = in_code = False
+    item = 0
+    in_code = False
     after_blank = True
     for at, line in enumerate(lines):
         if not line.strip():
@@ -150,15 +220,24 @@ def prose_words(raw: list[str], masked: list[str]) -> tuple[int, Counter[str]]:
         if at in tables:
             skipped["tables"] += len(tokens(line))
             in_code = False
-        elif indent >= 4 and (in_code or (blank_before and not in_list)):
+        elif indent >= item + 4 and (in_code or blank_before):
             skipped["indented code"] += len(tokens(line))
             in_code = True
         else:
             in_code = False
-            in_list = bool(LIST_MARKER.match(text)) or (
-                in_list and not (blank_before and indent < 2)
-            )
-            text = QUOTE_PREFIX.sub("", text)
+            body = QUOTE_PREFIX.sub("", text)
+            marker = LIST_MARKER.match(body)
+            if marker:
+                width = len(marker.group().strip())
+                lead = len(text) - len(body) + len(body) - len(body.lstrip(" "))
+                item = lead + min(
+                    len(marker.group()) - (len(body) - len(body.lstrip(" "))), width + 1
+                )
+            elif FOOTNOTE.match(body):
+                item = indent + 4
+            elif item and blank_before and indent < item:
+                item = 0
+            text = body
             if ATX.match(text):
                 skipped["headings"] += len(tokens(text))
             elif DEFINITION.match(text) and not FOOTNOTE.match(text):
@@ -183,27 +262,28 @@ def prose_words(raw: list[str], masked: list[str]) -> tuple[int, Counter[str]]:
     joined = remove(URL, joined, "link addresses", " ")
     joined = remove(HTML_TAG, joined, "HTML tags", " ")
     found = tokens(joined)
-    kept = collapse([re.sub(r"^\W+|\W+$", "", token).lower() for token in found])
+    kept = collapse([re.sub(r"^[\W_]+|[\W_]+$", "", token).lower() for token in found])
     skipped["repeats"] += len(found) - kept
     return kept, skipped
 
 
-@dataclass(frozen=True)
-class Paragraph:
-    """One paragraph of a source with whitespace folded, and where each sentence starts."""
-
-    text: str
-    starts: list[int]
+def visible_words(lines: list[str]) -> int:
+    """Every word of `lines` a renderer shows, tables, headings, code and repeats included:
+    whitespace-separated tokens with a letter or digit, less the destination of an inline link."""
+    return len(tokens(re.sub(r"\]\(" + PLAIN + r"\)", "]", "\n".join(lines))))
 
 
-def is_prose(path: Path) -> bool:
-    return path.suffix.lower() in PROSE_SUFFIXES
+def is_code(path: Path) -> bool:
+    return path.suffix.lower() in LINE_SUFFIXES
 
 
-def abbreviated(text: str, dot: int) -> bool:
-    """Whether the period at `dot` ends an abbreviation or an initial rather than a sentence."""
+def abbreviated(text: str, dot: int, after: str) -> bool:
+    """Whether the period at `dot`, followed by `after`, ends an abbreviation or an initial
+    rather than a sentence."""
     word = text[text.rfind(" ", 0, dot) + 1 : dot].lstrip(OPENERS)
     if word.lower() in ABBREVIATIONS or re.fullmatch(r"(?:[A-Za-z]\.)+[A-Za-z]", word):
+        return True
+    if word.lower() == "no" and after.isdigit():
         return True
     return len(word) == 1 and word.isupper() and word != "I"
 
@@ -211,59 +291,89 @@ def abbreviated(text: str, dot: int) -> bool:
 def sentence_starts(text: str) -> list[int]:
     """Where each sentence of the folded `text` starts. A sentence ends at a period, question
     mark or exclamation mark, and any closing quote or bracket, followed by a space and then a
-    capital letter, a digit or an opening quote or bracket. A period ending an abbreviation
-    (Dr., e.g., vs.), a dotted abbreviation (U.S.) or a capital initial does not end one."""
+    capital letter, a digit or an opening quote or bracket; an ideographic full stop, question
+    mark or exclamation mark ends one wherever it stands. A period ending an abbreviation
+    (Dr., e.g., vs., No. before a digit), a dotted abbreviation (U.S.) or a capital initial
+    does not end one."""
     starts = []
     for found in BREAK.finditer(text):
         after = text[found.end()]
-        if not (after.isupper() or after.isdigit() or after in OPENERS):
-            continue
-        if found.group(0).rstrip() == "." and abbreviated(text, found.start()):
-            continue
+        if found.group(0)[0] not in FULL_STOPS:
+            if not (after.isupper() or after.isdigit() or after in OPENERS):
+                continue
+            if found.group(0).rstrip() == "." and abbreviated(text, found.start(), after):
+                continue
         starts.append(found.end())
     return starts
 
 
-def paragraph_of(lines: list[str], prose: bool) -> Paragraph:
-    """The folded paragraph made of `lines`. In prose a heading, a list item and a table row
-    start a sentence of their own; in anything else every line does."""
-    text = ""
-    starts = [0]
-    after_heading = False
-    for line in lines:
-        piece = " ".join(line.split())
-        if text:
-            text += " "
-            block = ATX.match(line) or LIST_MARKER.match(line) or piece.startswith("|")
-            if not prose or after_heading or block:
-                starts.append(len(text))
-        text += piece
-        after_heading = bool(prose and ATX.match(line))
-    if prose:
-        starts += sentence_starts(text)
-    return Paragraph(text, sorted(set(starts)))
+class Source:
+    """A quoted file read as paragraphs: whitespace folded, paragraphs joined by a newline in one
+    string so a quote is found with a single search and can never cross a paragraph break."""
 
-
-def paragraphs_of(text: str, prose: bool) -> list[Paragraph]:
-    """The paragraphs of `text`, each folded, split at blank lines."""
-    found: list[Paragraph] = []
-    lines: list[str] = []
-    for line in [*text.split("\n"), ""]:
-        if line.strip():
-            lines.append(line)
-        elif lines:
-            found.append(paragraph_of(lines, prose))
+    def __init__(self, text: str, line_mode: bool) -> None:
+        self.line_mode = line_mode
+        self.starts = array("l")
+        self.forced = array("l")
+        parts: list[str] = []
+        size = 0
+        lines: list[str] = []
+        for line in [*text.split("\n"), ""]:
+            if line.strip():
+                lines.append(line)
+                continue
+            if not lines:
+                continue
+            size += 1 if parts else 0
+            self.starts.append(size)
+            folded, offset, heading = [], 0, False
+            for number, row in enumerate(lines):
+                piece = " ".join(row.split())
+                if number:
+                    offset += 1
+                    block = ATX.match(row) or LIST_MARKER.match(row) or piece.startswith("|")
+                    if line_mode or heading or block:
+                        self.forced.append(size + offset)
+                folded.append(piece)
+                offset += len(piece)
+                heading = not line_mode and bool(ATX.match(row))
+            parts.append(" ".join(folded))
+            size += offset
             lines = []
-    return found
+        self.text = "\n".join(parts)
+        self.sentences: dict[int, tuple[str, list[int]]] = {}
+        self.flat = ""
+
+    def crosses(self, quote: str) -> bool:
+        """Whether `quote` is in the source only when paragraph breaks fold to a space."""
+        self.flat = self.flat or self.text.replace("\n", " ")
+        return quote in self.flat
+
+    def paragraph(self, index: int) -> tuple[str, list[int]]:
+        """The text of paragraph `index` and where each of its sentences starts."""
+        if index not in self.sentences:
+            begin = self.starts[index]
+            end = self.starts[index + 1] - 1 if index + 1 < len(self.starts) else len(self.text)
+            text = self.text[begin:end]
+            found = {0}
+            low, high = bisect_left(self.forced, begin), bisect_left(self.forced, end)
+            found.update(at - begin for at in self.forced[low:high])
+            if not self.line_mode:
+                found.update(sentence_starts(text))
+            self.sentences[index] = (text, sorted(found))
+        return self.sentences[index]
 
 
-def locate(paragraphs: list[Paragraph], quote: str) -> frozenset[tuple[int, int]] | None:
-    """The (paragraph, sentence) units the first occurrence of `quote` touches within one
+def locate(source: Source, quote: str) -> frozenset[str] | None:
+    """The sentences, as folded text, the first occurrence of `quote` touches within one
     paragraph, or None when no paragraph holds it."""
-    for index, paragraph in enumerate(paragraphs):
-        at = paragraph.text.find(quote)
-        if at >= 0:
-            first = bisect_right(paragraph.starts, at) - 1
-            last = bisect_right(paragraph.starts, at + len(quote) - 1) - 1
-            return frozenset((index, number) for number in range(first, last + 1))
-    return None
+    at = source.text.find(quote)
+    if at < 0:
+        return None
+    index = bisect_right(source.starts, at) - 1
+    text, starts = source.paragraph(index)
+    at -= source.starts[index]
+    first = bisect_right(starts, at) - 1
+    last = bisect_right(starts, at + len(quote) - 1) - 1
+    ends = [*starts[1:], len(text)]
+    return frozenset(text[starts[n] : ends[n]].strip() for n in range(first, last + 1))

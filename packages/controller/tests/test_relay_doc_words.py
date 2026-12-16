@@ -57,7 +57,7 @@ def test_an_honest_document_counts_its_prose_and_says_what_it_left_out(
     doc: Run, doc_tree: Path
 ) -> None:
     write(doc_tree, "d.md", HONEST)
-    assert doc("words", "d.md", "--min", "68", "--max", "68")[0] == 0
+    assert doc("words", "d.md", "--min", "68", "--max", "85")[0] == 0
     status, out = doc("words", "d.md", "--min", "69")
     assert (status, out) == (
         1,
@@ -150,3 +150,80 @@ def test_each_subcommand_help_says_what_counts(capsys: pytest.CaptureFixture[str
     text = " ".join(capsys.readouterr().out.split())
     assert "Not counted: table rows, headings, indented code blocks" in text
     assert "list items (without their markers)" in text
+
+
+def over_max(doc: Run, doc_tree: Path, block: str, limit: int = 100) -> tuple[int, str]:
+    write(doc_tree, "d.md", "# Doc\n\none two three\n\n" + block)
+    return doc("words", "d.md", "--max", str(limit))
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "| a | b |\n|---|---|\n" + "".join(f"| x{n} | y{n} |\n" for n in range(PADDING)),
+        "".join(f"## Heading {n}\n\n" for n in range(PADDING)),
+        "".join(f"    line{n} of code\n" for n in range(PADDING)),
+        "word " * (2 * PADDING),
+    ],
+    ids=["table", "headings", "indented code", "repeats"],
+)
+def test_the_maximum_counts_every_visible_word(doc: Run, doc_tree: Path, block: str) -> None:
+    status, out = over_max(doc, doc_tree, block)
+    assert status == 1
+    assert "words counting every visible word (tables, headings, code and repeats included)" in out
+    assert "over the maximum 100" in out
+
+
+def test_the_maximum_does_not_count_what_a_renderer_hides(doc: Run, doc_tree: Path) -> None:
+    block = "<!-- " + "hidden " * 300 + "-->\n\n```\n" + "code " * 300 + "```\n"
+    assert over_max(doc, doc_tree, block)[0] == 0
+
+
+def test_indented_code_after_a_list_item_is_code(doc: Run, doc_tree: Path) -> None:
+    assert padded(doc, doc_tree, "- item\n\n      code one\n      code two\n") == 4
+    assert padded(doc, doc_tree, "1. item\n\n       code one\n\n       code two\n\n") == 4
+
+
+def test_a_list_item_continuation_is_prose_and_nested_items_are_items(
+    doc: Run, doc_tree: Path
+) -> None:
+    assert (
+        padded(doc, doc_tree, "- item\n\n  second paragraph here\n\n    - nested\n")
+        == 3 + 1 + 3 + 1
+    )
+
+
+def test_a_footnote_with_a_second_paragraph_is_prose(doc: Run, doc_tree: Path) -> None:
+    text = "word[^1]\n\n[^1]: first note\n\n    second paragraph words\n"
+    assert padded(doc, doc_tree, text) == 3 + 1 + 2 + 3
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "> | a | b |\n> |---|---|\n> | c1 | d1 |\n",
+        "- | a | b |\n  |---|---|\n  | c1 | d1 |\n",
+        "1. | a | b |\n   |---|---|\n   | c1 | d1 |\n",
+    ],
+    ids=["quote", "bullet", "number"],
+)
+def test_a_table_in_a_quote_or_a_list_item_does_not_count(
+    doc: Run, doc_tree: Path, block: str
+) -> None:
+    assert padded(doc, doc_tree, block) == 3
+
+
+def test_an_underscore_or_star_does_not_make_a_different_word(doc: Run, doc_tree: Path) -> None:
+    assert padded(doc, doc_tree, "_word_ word *word* word **word**\n") == 4
+
+
+def test_a_bracketed_label_with_prose_after_it_is_not_a_definition(
+    doc: Run, doc_tree: Path
+) -> None:
+    assert padded(doc, doc_tree, "[Note]: careful\n\n[x]: https://example.com/x\n") == 5
+
+
+def test_crlf_line_endings_count_the_same(doc: Run, doc_tree: Path) -> None:
+    (doc_tree / "d.md").write_bytes(HONEST.replace("\n", "\r\n").encode())
+    assert count_of(doc) == 68
+    assert doc("words", "d.md", "--max", "85")[0] == 0
