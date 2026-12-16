@@ -131,6 +131,62 @@ def test_an_unquoted_proposal_keeps_its_rule_in_the_record(
     assert found.unquoted == ("The result stays under the cap.",)
 
 
+def test_an_interrupted_pass_keeps_the_dropped_quotes_it_had_read(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from relay_controller.vet_mutate import MutateAttack
+
+    out, root = build(repo, tmp_path, ("basic",))
+    reworded = edit("min(value, high))", "min(value, high + 1))", "The result stays under the cap.")
+
+    def interrupted(self: MutateAttack, *args: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(MutateAttack, "_one", interrupted)
+    with proposing(monkeypatch, [UPPER, reworded]), pytest.raises(KeyboardInterrupt):
+        vet(out, root)
+    found = recorded(out)
+    assert found.cut == "interrupted"
+    assert (found.proposed, found.dropped.unquoted, found.not_run) == (2, 1, 1)
+    assert found.unquoted == ("The result stays under the cap.",)
+
+
+def test_an_oversized_record_cuts_the_patches_before_it_drops_a_task(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from relay_controller import vet_main, vet_mutate_main
+
+    long = edit("min(value, high))", "min(value, high + 1))  # " + "x" * 900)
+    out, root = build(repo, tmp_path, ("basic",))
+    with proposing(monkeypatch, [long]):
+        assert vet(out, root) == 0
+    full = len((out / VETTING_FILE).read_bytes())
+    assert len(recorded(out).survivors[0].patch or "") > 800
+    (out / VETTING_FILE).unlink()
+    monkeypatch.setattr(vet_main, "VETTING_MAX_BYTES", full - 400)
+    monkeypatch.setattr(vet_mutate_main, "task_bytes", lambda mutations: 1)
+    with proposing(monkeypatch, [long]):
+        assert vet(out, root) == 0
+    (survivor,) = recorded(out).survivors
+    assert survivor.patch_cut
+    assert len(survivor.patch or "") == 300
+    assert len((out / VETTING_FILE).read_bytes()) <= full - 400
+
+
+def test_control_characters_in_a_survivors_patch_do_not_reach_the_review_screen(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, root = build(repo, tmp_path, ("basic",))
+    escaped = edit("min(value, high))", "min(value, high + 1))  # \x1b[31mred\x07")
+    with proposing(monkeypatch, [escaped]):
+        assert vet(out, root) == 0
+    assert "\x1b" in (recorded(out).survivors[0].patch or "")
+    text = screen(out, repo)
+    assert "red" in text
+    assert "\x1b" not in text
+    assert "\x07" not in text
+
+
 def test_an_edit_that_only_breaks_formatting_is_not_counted_as_rejected(
     repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1,7 +1,7 @@
 """What `relay-controller vet --mutate-reference` records: single edits a model proposed to a
 reference solution that passes every check, and which of them the checks that count rejected."""
 
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import Field, model_validator
 
@@ -14,6 +14,7 @@ MAX_MUTATIONS = 50
 MUTATION_BYTES = 450
 TASK_BYTES = 1500
 TRIMMED_RULE_CHARS = 100
+TRIMMED_PATCH_CHARS = 300
 MAX_PATCH_CHARS = 3000
 MAX_UNQUOTED = 20
 Outcome = Literal["rejected", "survived", "did_not_build", "timed_out", "errored"]
@@ -37,9 +38,9 @@ DROP_WORDS = (
 
 def task_bytes(mutations: int) -> int:
     """What the record of one task's mutations usually takes: a mutation with a short file name
-    and a rule of a sentence is about 300 bytes. A record over its cap is trimmed, then loses
-    tasks."""
-    return TASK_BYTES + MUTATION_BYTES * mutations
+    and a rule of a sentence is about 300 bytes, plus the room a survivor's patch takes once
+    trimmed. A record over its cap is trimmed, then loses tasks."""
+    return TASK_BYTES + (MUTATION_BYTES + 2 * TRIMMED_PATCH_CHARS) * mutations
 
 
 class Omitted(Contract):
@@ -137,13 +138,17 @@ class MutatedTask(Contract):
         return tuple(item for item in self.mutations if item.outcome == "survived")
 
 
+def _trimmed_mutation(item: Mutation) -> Mutation:
+    update: dict[str, Any] = {"detail": "", "rule": item.rule[:TRIMMED_RULE_CHARS]}
+    if item.patch is not None and len(item.patch) > TRIMMED_PATCH_CHARS:
+        update |= {"patch": item.patch[:TRIMMED_PATCH_CHARS], "patch_cut": True}
+    return item.model_copy(update=update)
+
+
 def trimmed(found: MutatedTask) -> MutatedTask:
-    """`found` with each mutation's detail cleared and its rule cut, and the dropped quotes
-    removed, to take less room."""
-    shorter = tuple(
-        item.model_copy(update={"detail": "", "rule": item.rule[:TRIMMED_RULE_CHARS]})
-        for item in found.mutations
-    )
+    """`found` with each mutation's detail cleared and its rule and patch cut, and the dropped
+    quotes removed, to take less room."""
+    shorter = tuple(_trimmed_mutation(item) for item in found.mutations)
     return found.model_copy(update={"mutations": shorter, "unquoted": ()})
 
 

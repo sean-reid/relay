@@ -160,3 +160,12 @@ def test_the_quotes_kept_from_refused_proposals_are_capped() -> None:
     found = validate(refused, FILES.get, lambda path: True, [BRIEF])
     assert found.dropped == {"unquoted": 30}
     assert len(found.unquoted) == 20
+
+
+def test_a_marker_only_in_the_quote_is_ignored_because_both_sides_are_normalised() -> None:
+    found = rust(
+        "Returns the leftmost-first match of this regex in the haystack given, or // "
+        "`None` if no match exists."
+    )
+    assert len(found.kept) == 1
+    assert found.unquoted == []

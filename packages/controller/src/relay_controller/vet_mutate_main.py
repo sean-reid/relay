@@ -48,6 +48,7 @@ from relay_domain.vetting_mutate import (
     Omitted,
     mutate_reading,
     task_bytes,
+    trimmed,
 )
 
 DEFAULT_SPEND_USD = Decimal("1.00")
@@ -273,7 +274,7 @@ class Mutating:
                 result = self._attack.task(task.id)
                 if isinstance(result, MutatedTask):
                     found.append(result)
-                    room -= len(result.model_dump_json(indent=2))
+                    room -= len(trimmed(result).model_dump_json(indent=2))
                     continue
                 left.append(Omitted(task=task.id, reason=flat(result.reason, 250)))
                 if isinstance(result, Failed):

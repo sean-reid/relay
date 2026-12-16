@@ -175,6 +175,7 @@ class MutateAttack:
         self._counted: dict[str, tuple[list[CheckDefinition], list[CheckDefinition]]] = {}
         self._stop = threading.Event()
         self.partial: MutatedTask | None = None
+        self._asked: tuple[int, Dropped, list[str]] = (0, Dropped(), [])
 
     def _task(self, task_id: str) -> Task:
         return next(item for item in self._handoff.manifest.tasks if item.id == task_id)
@@ -307,6 +308,7 @@ class MutateAttack:
             allowed.__contains__,
             [brief, *context.values()],
         )
+        self._asked = (len(asked), Dropped(**checked.dropped), checked.unquoted)
         wanted = checked.kept[: self._limits.mutations]
         left = len(checked.kept) - len(wanted)
         ran = self._run(task, counting, wanted, started + self._limits.task_seconds)
@@ -392,7 +394,7 @@ class MutateAttack:
             for future in futures:
                 future.cancel()
             pool.shutdown(wait=True, cancel_futures=True)
-            self.partial = self._interrupted(task, counting, futures, len(wanted))
+            self.partial = self._interrupted(task, counting, futures)
             raise
         finally:
             pool.shutdown(wait=True)
@@ -402,8 +404,8 @@ class MutateAttack:
         task: Task,
         counting: Sequence[CheckDefinition],
         futures: Sequence[Future[Mutation | None]],
-        proposed: int,
     ) -> MutatedTask | None:
+        proposed, dropped, unquoted = self._asked
         done = [
             found
             for future in futures
@@ -417,10 +419,11 @@ class MutateAttack:
             ignored,
             "interrupted",
             proposed,
-            Dropped(),
-            proposed - len(done),
+            dropped,
+            proposed - dropped.total - len(done),
             done,
             Decimal("0"),
+            unquoted,
         )
 
     def _one(

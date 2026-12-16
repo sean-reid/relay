@@ -14,6 +14,7 @@ from relay_domain.vetting_mutate import (
     mutate_flags,
     mutate_reading,
     omitted_flags,
+    task_bytes,
     trimmed,
 )
 
@@ -150,3 +151,14 @@ def test_a_trimmed_record_drops_the_quotes_it_kept() -> None:
     found = task(mutation("mutation-1", "survived"), proposed=3, dropped=Dropped(unquoted=2))
     found = found.model_copy(update={"unquoted": ("one", "two")})
     assert trimmed(found).unquoted == ()
+
+
+def test_a_trimmed_record_cuts_a_long_patch_and_says_so_and_leaves_a_short_one() -> None:
+    found = task(held("mutation-1", "x" * 1000), held("mutation-2", "-a\n+b\n"))
+    first, second = trimmed(found).mutations
+    assert (len(first.patch or ""), first.patch_cut) == (300, True)
+    assert (second.patch, second.patch_cut) == ("-a\n+b\n", False)
+
+
+def test_the_room_a_task_needs_covers_its_trimmed_patches() -> None:
+    assert task_bytes(10) - task_bytes(0) >= 10 * (450 + 300)

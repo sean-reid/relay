@@ -293,7 +293,7 @@ def vet_command(args: argparse.Namespace) -> int:
         shorter = tuple(trimmed(item) for item in mutated)
         print(
             f"the trace is {len(data)} bytes, over the {VETTING_MAX_BYTES} byte limit: "
-            "cutting the rule and detail of each mutation and the dropped quotes",
+            "cutting the rule, detail and patch of each mutation and the dropped quotes",
             file=sys.stderr,
         )
         mutated = shorter
