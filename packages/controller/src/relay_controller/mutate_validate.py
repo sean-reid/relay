@@ -7,6 +7,11 @@ from dataclasses import dataclass, field
 
 MIN_RULE_CHARS = 12
 FENCE = re.compile(r"^```[a-z]*\s*\n(.*?)\n```\s*$", re.DOTALL)
+LINE_MARKER = re.compile(r"^\s*(?:///|//!|//|#+|--|/\*+|\*/|\*(?!\*))\s*")
+INLINE_MARKER = re.compile(r"(?<!\S)(?:///|//!|//|/\*+|\*/)(?!\S)")
+DASHES = str.maketrans({"\u2013": "-", "\u2014": "-", "\u2212": "-", "\u2010": "-", "\u2011": "-"})
+QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u00a0": " "})
+MAX_KEPT_QUOTES = 20
 
 
 @dataclass(frozen=True)
@@ -25,6 +30,7 @@ class Validated:
 
     kept: list[Proposal] = field(default_factory=list)
     dropped: dict[str, int] = field(default_factory=dict)
+    unquoted: list[str] = field(default_factory=list)
 
     def drop(self, reason: str) -> None:
         self.dropped[reason] = self.dropped.get(reason, 0) + 1
@@ -32,6 +38,14 @@ class Validated:
 
 def collapse(text: str) -> str:
     return " ".join(text.split())
+
+
+def normalise(text: str) -> str:
+    """`text` as one line of plain words: comment markers at the start of a line and standing
+    alone in it are gone, quotes and dashes are the ASCII ones, and whitespace is collapsed."""
+    lines = (LINE_MARKER.sub("", line) for line in text.splitlines())
+    joined = INLINE_MARKER.sub(" ", " ".join(lines))
+    return collapse(joined.translate(QUOTES).translate(DASHES))
 
 
 def parse(reply: str) -> list[object] | None:
@@ -74,9 +88,9 @@ def validate(
 ) -> Validated:
     """Keep each item whose file is one the task may write and `text_of` can read, whose `old`
     occurs exactly once there, whose `new` differs, and whose rule appears in one of `sources`
-    once whitespace is collapsed. Every other item is dropped under one reason: `malformed`,
+    once both are normalised. Every other item is dropped under one reason: `malformed`,
     `out_of_scope`, `not_found`, `ambiguous`, `unchanged`, `unquoted` or `repeated`."""
-    collapsed = [collapse(source) for source in sources]
+    normalised = [normalise(source) for source in sources]
     found = Validated()
     seen: set[tuple[str, str, str]] = set()
     for item in items:
@@ -95,8 +109,10 @@ def validate(
             found.drop("ambiguous")
         elif proposal.new == proposal.old:
             found.drop("unchanged")
-        elif not _quoted(proposal.rule, collapsed):
+        elif not _quoted(proposal.rule, normalised):
             found.drop("unquoted")
+            if len(found.unquoted) < MAX_KEPT_QUOTES:
+                found.unquoted.append(collapse(proposal.rule))
         elif (proposal.file, proposal.old, proposal.new) in seen:
             found.drop("repeated")
         else:
@@ -105,6 +121,6 @@ def validate(
     return found
 
 
-def _quoted(rule: str, collapsed: Sequence[str]) -> bool:
-    said = collapse(rule)
-    return len(said) >= MIN_RULE_CHARS and any(said in source for source in collapsed)
+def _quoted(rule: str, normalised: Sequence[str]) -> bool:
+    said = normalise(rule)
+    return len(said) >= MIN_RULE_CHARS and any(said in source for source in normalised)

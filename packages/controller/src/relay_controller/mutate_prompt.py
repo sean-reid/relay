@@ -65,7 +65,8 @@ def prompt(
         'item is an object {"file": ..., "old": ..., "new": ..., "rule": ...}. `file` is one '
         "of the solution files above. `old` is text that occurs exactly once in that file and "
         "`new` replaces it. `rule` is the sentence of the brief or a context file that the "
-        "edit breaks, copied word for word. Make each edit small, keep the code compiling "
+        "edit breaks: one exact sentence copied character for character from the source, as one "
+        "unbroken passage, not reworded, joined or shortened. Make each edit small, keep the code compiling "
         "where you can, and break one rule at a time. Do not edit tests."
     )
 
