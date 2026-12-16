@@ -67,6 +67,8 @@ def _expected(prefix: str) -> list[tuple[str, str, str]]:
         ("aws_cloudwatch_event_rule", "name", f"{quoted}-(lifecycle-schedule|images)"),
         ("aws_lambda_function", "function_name", f"{quoted}-[a-z0-9-]+"),
         ("aws_iam_role", "name", f"{quoted}-[a-z0-9-]+"),
+        ("aws_ecr_repository", "name", f"{quoted}-[a-z0-9-]+"),
+        ("aws_codebuild_project", "name", f"{quoted}-images"),
         ("aws_sns_topic", "name", f"{quoted}-owner(-alarms)?"),
         ("aws_cognito_user_pool", "name", f"{quoted}-owner"),
         ("aws_apigatewayv2_api", "name", f"{quoted}-api"),

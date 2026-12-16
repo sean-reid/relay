@@ -8,7 +8,6 @@ BILLED_WHILE_IDLE = {
     "aws_cloudwatch_metric_alarm": "a CloudWatch alarm",
     "aws_lb": "a load balancer",
     "aws_nat_gateway": "a NAT gateway",
-    "aws_vpc_endpoint": "a VPC endpoint",
     "aws_eip": "an Elastic IP",
 }
 PER_USE = {
@@ -64,6 +63,7 @@ FREE = frozenset(
         "aws_subnet",
         "aws_volume_attachment",
         "aws_vpc",
+        "aws_vpc_endpoint",
         "random_id",
     }
 )
