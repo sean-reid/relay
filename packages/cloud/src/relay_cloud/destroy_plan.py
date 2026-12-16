@@ -25,12 +25,15 @@ ALLOWED = frozenset(
         "aws_cloudwatch_log_group",
         "aws_cloudwatch_log_metric_filter",
         "aws_cloudwatch_metric_alarm",
+        "aws_codebuild_project",
         "aws_cognito_resource_server",
         "aws_cognito_user_pool",
         "aws_cognito_user_pool_client",
         "aws_cognito_user_pool_domain",
         "aws_default_security_group",
         "aws_dynamodb_table",
+        "aws_ecr_lifecycle_policy",
+        "aws_ecr_repository",
         "aws_ebs_volume",
         "aws_iam_instance_profile",
         "aws_iam_role",
@@ -56,6 +59,7 @@ ALLOWED = frozenset(
         "aws_subnet",
         "aws_volume_attachment",
         "aws_vpc",
+        "aws_vpc_endpoint",
         "random_id",
     }
 )
