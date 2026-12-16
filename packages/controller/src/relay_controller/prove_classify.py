@@ -22,7 +22,9 @@ CARGO_FAILED = 101
 CARGO_TEST_FAILED = re.compile(rb"^test result: FAILED|^test .+ \.\.\. FAILED", re.MULTILINE)
 TEST_FILE = r"\S+\.[cm]?[jt]sx?"
 JS_TEST_FAILED = re.compile(
-    rb"^\s*Tests\s[^\n]*\b[1-9]\d* failed"
+    rb"^[ \t]*Tests:?\s[^\n]*\b[1-9]\d* failed"
+    + rb"|^[ \t]*[1-9]\d* failing\b"
+    + rb'|"numFailedTests":\s*[1-9]|^[ \t]*"failures":\s*[1-9]'
     + rb"|^\xe2\x9c\x96 (?!"
     + TEST_FILE.encode()
     + rb" \().+ \([0-9.]+m?s\)$"
@@ -37,7 +39,9 @@ NPM_NO_PACKAGE = re.compile(
 PYTEST_SHAPED = re.compile(rb"collected \d+ items?|\b\d+ (?:passed|failed|errors?)\b")
 PYTEST_FAILURE = re.compile(rb"^FAILED |\b[1-9]\d* failed\b", re.MULTILINE)
 PYTEST_BROKEN = re.compile(
-    rb"ERROR collecting|errors? during collection|No module named '?pytest|ModuleNotFoundError"
+    rb"ERROR collecting|errors? during collection|No module named '?pytest"
+    rb"|ImportError while loading conftest|Error importing plugin|^ERROR [^\s:]+\.py(?: - |$)",
+    re.MULTILINE,
 )
 
 
@@ -128,6 +132,8 @@ def _pytest_problem(status: int | None, output: bytes) -> str | None:
     if status != PYTEST_FAILED:
         return f"pytest exited with status {status}, which is not a test failure"
     if not PYTEST_FAILURE.search(output):
+        if b"ModuleNotFoundError" in output:
+            return BROKE_COLLECTING
         return "pytest exited 1 but no test is shown failing"
     return None
 

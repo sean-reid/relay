@@ -84,6 +84,39 @@ def test_a_failing_pytest_test_counts_as_failing(
     assert checks(document)["api-has-reach"]["classification"] == "fails"
 
 
+def test_a_pytest_test_that_imports_missing_code_in_its_body_counts_as_failing(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    body = "def test_reach():\n    from reach import api\n    assert api() == 1\n"
+    directory = prepared(
+        repo,
+        acceptance=lambda c: replace(c, "api-has-reach", argv=[*PYTEST, "tests/test_reach.py"]),
+        files={"tests/test_reach.py": body},
+    )
+    code, document, _ = prove(directory, capsys)
+    found = checks(document)["api-has-reach"]
+    assert code == 0
+    assert (found["classification"], found["exit_status"]) == ("fails", 1)
+
+
+def test_a_pytest_file_that_imports_missing_code_at_the_top_is_the_wrong_reason(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    top = "from reach import api\n\n\ndef test_reach():\n    assert api() == 1\n"
+    directory = prepared(
+        repo,
+        acceptance=lambda c: replace(
+            c, "api-has-reach", argv=[*PYTEST, "--continue-on-collection-errors", "tests"]
+        ),
+        files={"tests/test_reach.py": top, "tests/test_other.py": "def test_x():\n    assert 0\n"},
+    )
+    code, document, _ = prove(directory, capsys)
+    found = checks(document)["api-has-reach"]
+    assert code == 1
+    assert (found["classification"], found["exit_status"]) == ("wrong_reason", 1)
+    assert found["reason"] == "pytest broke before or while collecting tests"
+
+
 def test_a_pytest_collection_error_is_the_wrong_reason(
     repo: Repo, capsys: pytest.CaptureFixture[str]
 ) -> None:
