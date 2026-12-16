@@ -232,6 +232,12 @@ variable "worker_data_volume_gb" {
   }
 }
 
+variable "image_build_repository_url" {
+  description = "Git URL the image build project fetches the release in /relay/host/release from. The worker's own update fetches the same URL."
+  type        = string
+  default     = "https://github.com/sean-reid/relay.git"
+}
+
 variable "worker_release" {
   description = "Full commit SHA (40 lowercase hex characters) of this repository that the worker's first boot installs; the boot checks out exactly that commit and powers off if HEAD differs. It is also the first value of /relay/host/release. Required when worker_enabled is true. Afterwards the owner changes the parameter by hand, and later updates on the box accept a tag or a SHA there."
   type        = string

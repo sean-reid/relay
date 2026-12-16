@@ -249,6 +249,8 @@ resource "aws_ssm_parameter" "worker_hand_edited" {
 
   tags = var.tags
 
+  depends_on = [aws_cloudwatch_event_target.image_build]
+
   lifecycle {
     ignore_changes = [value]
   }
