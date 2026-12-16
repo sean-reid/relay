@@ -21,6 +21,7 @@ from relay_controller import vet_wrong_main
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.dockerio import available
 from relay_controller.main import main as controller
+from relay_controller.vet_runner import container_runner
 from relay_domain.vetting import VETTING_FILE, VettingRecord
 from repo_fixture import Repo
 
@@ -48,7 +49,7 @@ def test_each_check_runs_in_the_task_image_on_the_code_laid_over_the_tree(
         made.append(Scripted(commit, [OFF_BY_ONE, MISSED_LOW, HARD_CODED]))
         yield made[0]
 
-    real = vet_wrong_main.container_runner
+    real = container_runner
     runners: list[Any] = []
 
     def spying(sandboxes: Any, handoff: Any) -> Any:
