@@ -213,7 +213,7 @@ def advance[R: (RunRecord, TaskRecord, AttemptRecord)](
         )
         or (target is TaskState.SPLITTING and record.accepted_commit is not None)
         or (
-            record.state is TaskState.BLOCKED
+            record.state in (TaskState.BLOCKED, TaskState.PENDING)
             and target is TaskState.SPLITTING
             and record.allowed_plan is None
         )

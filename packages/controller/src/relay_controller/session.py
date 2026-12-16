@@ -176,11 +176,13 @@ class Session:
         return self.kept.get(environment, NO_DEPENDENCIES)
 
     def install_digests(self) -> dict[str, str]:
-        """The install digest of each check's environment, by check id; none until bound."""
+        """The install digest of each check's environment, by check id, the checks the accepted
+        plans add included; none until bound."""
         if not self.bound:
             return {}
         return {
-            check.id: self.dependency_digest(check.environment) for check in self.acceptance.checks
+            check.id: self.dependency_digest(check.environment)
+            for check in (*self.acceptance.checks, *self._added().values())
         }
 
     def bind(self, installed: dict[str, Installed]) -> None:

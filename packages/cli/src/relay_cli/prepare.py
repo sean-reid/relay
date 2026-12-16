@@ -78,6 +78,7 @@ class Prepared:
     problems: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     carried: tuple[str, ...] = ()
+    shares: dict[str, Decimal] = field(default_factory=dict)
     reported: bool = False
 
     @property
@@ -176,9 +177,10 @@ def prepare(
         else:
             found, faults = kept_carry(directory, manifest, loose, attached)
         result.problems += faults
-        if found and found.merge_untried and found.carried:
+        if found and found.merge_untried and found.every_carried():
             result.warnings.append(UNTRIED)
-        result.carried = tuple(item.id for item in found.carried) if found else ()
+        result.carried = tuple(item.id for item in found.every_carried()) if found else ()
+        result.shares = found.shares() if found else {}
     files = list_files(directory, result, held)
     if acceptance is not None:
         result.problems += held_out_problems(directory, repo, captured, manifest, acceptance, files)
@@ -456,7 +458,7 @@ def summarize(result: Prepared) -> dict[str, Any]:
         }
     manifest = result.manifest
     if manifest is not None:
-        total = gross_ceiling(manifest, result.carried)
+        total = gross_ceiling(manifest, result.carried, result.shares)
         report["run"] = {
             "project": manifest.project_id,
             "repository": manifest.source.repository,

@@ -2,6 +2,7 @@
 
 import json
 import shlex
+from collections.abc import Mapping
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -312,7 +313,9 @@ def _spent(amount: Decimal | None) -> str | None:
 def _carry(record: CarryRecord | None, state: dict[str, Any]) -> dict[str, Any]:
     """What the run takes over from an earlier one, what changed since, and what is new or was
     not accepted there."""
-    spent = [item.spent_usd for item in (record.carried if record else ()) if item.spent_usd]
+    spent = [
+        item.spent_usd for item in (record.every_carried() if record else ()) if item.spent_usd
+    ]
     total = sum(spent, Decimal(0))
     return {
         **state,
@@ -328,16 +331,16 @@ def _carry(record: CarryRecord | None, state: dict[str, Any]) -> dict[str, Any]:
                 "commit": item.source.commit,
                 "spent_usd": _spent(item.spent_usd),
             }
-            for item in (record.carried if record else ())
+            for item in (record.every_carried() if record else ())
         ],
         "changed": [
             {"id": item.id, "reason": shown(item.reason)}
-            for item in (record.open if record else ())
+            for item in (record.every_open() if record else ())
             if item.changed
         ],
         "open": [
             {"id": item.id, "reason": shown(item.reason)}
-            for item in (record.open if record else ())
+            for item in (record.every_open() if record else ())
             if not item.changed
         ],
     }
@@ -446,10 +449,13 @@ def _vetting(record: VettingRecord | None, state: dict[str, Any]) -> dict[str, A
 
 
 def _money(
-    manifest: RunManifest, estimate: dict[str, Any], carried: tuple[str, ...] = ()
+    manifest: RunManifest,
+    estimate: dict[str, Any],
+    carried: tuple[str, ...] = (),
+    shares: Mapping[str, Decimal] | None = None,
 ) -> dict[str, Any]:
     budget = manifest.budget
-    ceiling = gross_ceiling(manifest, carried)
+    ceiling = gross_ceiling(manifest, carried, shares)
     money: dict[str, Any] = {
         "model_usd": str(budget.model_usd),
         "verification_reserve_usd": str(budget.verification_model_reserve_usd),
@@ -634,8 +640,9 @@ def _screen(
     refused = [*found["reasons"], *carry_gate(taken, from_run)]
     if refused:
         return _not_current(directory, refused)
-    carried = tuple(item.id for item in taken.carried) if taken else ()
-    money = _money(manifest, _estimate(likely, state), carried)
+    carried = tuple(item.id for item in taken.every_carried()) if taken else ()
+    shares = taken.shares() if taken else {}
+    money = _money(manifest, _estimate(likely, state), carried, shares)
     mode = manifest.policy.publication
     sandbox = manifest.policy.sandbox_deployment_profile
     settle = [
@@ -712,7 +719,7 @@ def _screen(
             "weak_or_unproven_tasks": sum(1 for t in tasks if t["strength"] in (*UNPROVEN, None)),
             "settle": settle,
             "submit_flags": [
-                *shlex.split(flags(gross_ceiling(manifest, carried), record)),
+                *shlex.split(flags(gross_ceiling(manifest, carried, shares), record)),
                 *(["--from-run", taken.from_run] if taken else []),
                 *(destination or {}).get("flags", []),
             ],

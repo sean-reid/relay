@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from slice_support import GOOD, metered, prepare_slice, submit_slice_to
+from slice_support import GOOD, SLICE, metered, prepare_slice, submit_slice_to
 
 from relay_cli.carry import CarryFrom
 from relay_cli.gates import gross_ceiling
@@ -129,15 +129,24 @@ def remove_bundle(backend: Backend, run_id: str, task_id: str) -> None:
         (backend.scratch.run_directory(run_id) / bundle_name(task_id)).unlink()
 
 
-def queue_tampered(backend: Backend, repo: Repo, clock: Clock, earlier: str, change: Edit) -> None:
+def queue_tampered(
+    backend: Backend,
+    repo: Repo,
+    clock: Clock,
+    earlier: str,
+    change: Edit,
+    fixture: Path = SLICE,
+) -> None:
     """Prepare a handoff that carries from `earlier`, change what its carry record says, and
     queue it."""
-    directory, prepared = prepare_slice(repo, carry_from=CarryFrom(earlier, backend))
+    directory, prepared = prepare_slice(
+        repo, carry_from=CarryFrom(earlier, backend), fixture=fixture
+    )
     path = directory / CARRY_FILE
     data = load_json(path.read_text("utf-8"))
     change(data)
     path.write_text(json.dumps(data))
     assert prepare(directory, repo.root).ready
     assert prepared.manifest is not None
-    ceiling = str(gross_ceiling(prepared.manifest, prepared.carried))
+    ceiling = str(gross_ceiling(prepared.manifest, prepared.carried, prepared.shares))
     submit(directory, backend.records, backend.inputs, OWNER, clock(), approve_ceiling=ceiling)
