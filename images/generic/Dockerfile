@@ -11,7 +11,9 @@ RUN pip install --no-cache-dir pytest==9.2.0 claude-agent-sdk==0.2.189 \
     && chown sandbox:sandbox /work
 
 COPY relay_doc.py /usr/local/bin/relay-doc
-RUN chmod 0755 /usr/local/bin/relay-doc
+COPY relay_doc_text.py /usr/local/bin/relay_doc_text.py
+RUN chmod 0755 /usr/local/bin/relay-doc \
+    && chmod 0644 /usr/local/bin/relay_doc_text.py
 
 USER sandbox
 WORKDIR /work

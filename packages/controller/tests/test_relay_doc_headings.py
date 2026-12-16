@@ -148,13 +148,19 @@ def test_a_usage_error_exits_two(doc: Run, capsys: pytest.CaptureFixture[str]) -
 WORDS = "# Title\n\none two three\n\n## Part\n\nfour five six seven\n\n```\ncode words galore here\n```\n\n## Other\n\neight\n"
 
 
-def test_the_whole_file_counts_prose_words_without_fenced_code(doc: Run, doc_tree: Path) -> None:
+def test_the_whole_file_counts_prose_words_without_headings_or_fenced_code(
+    doc: Run, doc_tree: Path
+) -> None:
     write(doc_tree, "d.md", WORDS)
-    assert doc("words", "d.md", "--min", "11", "--max", "11")[0] == 0
-    status, out = doc("words", "d.md", "--min", "12")
-    assert out == "FAIL words d.md: d.md has 11 words, under the minimum 12\n"
-    status, out = doc("words", "d.md", "--max", "10")
-    assert (status, "over the maximum 10" in out) == (1, True)
+    assert doc("words", "d.md", "--min", "8", "--max", "8")[0] == 0
+    status, out = doc("words", "d.md", "--min", "9")
+    assert out == (
+        "FAIL words d.md: d.md has 8 prose words, under the minimum 9"
+        "; not counted as prose: 4 words in code blocks, comments, raw HTML and front matter,"
+        " 3 heading words\n"
+    )
+    status, out = doc("words", "d.md", "--max", "7")
+    assert (status, "has 8 prose words, over the maximum 7" in out) == (1, True)
 
 
 def test_a_section_runs_to_the_next_heading_of_its_level_or_higher(
@@ -162,8 +168,8 @@ def test_a_section_runs_to_the_next_heading_of_its_level_or_higher(
 ) -> None:
     write(doc_tree, "d.md", WORDS + "\n### Deep\n\nnine ten\n")
     assert doc("words", "d.md", "--section", "Part", "--min", "4", "--max", "4")[0] == 0
-    assert doc("words", "d.md", "--section", "Other", "--min", "4", "--max", "4")[0] == 0
-    assert doc("words", "d.md", "--section", "Title", "--min", "13", "--max", "13")[0] == 0
+    assert doc("words", "d.md", "--section", "Other", "--min", "3", "--max", "3")[0] == 0
+    assert doc("words", "d.md", "--section", "Title", "--min", "10", "--max", "10")[0] == 0
 
 
 def test_a_missing_or_ambiguous_section_fails(doc: Run, doc_tree: Path) -> None:
