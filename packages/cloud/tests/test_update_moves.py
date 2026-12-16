@@ -71,7 +71,7 @@ def test_the_screen_lists_every_change_and_a_no_changes_nothing(installed: Insta
         "The worker isn't started, and your keys, GitHub App and answers stay as they are."
         in screen
     )
-    assert "While idle: a CloudWatch alarm bill by the hour or the month." in screen
+    assert "While idle: a CloudWatch alarm bills by the hour or the month." in screen
     assert "CodeBuild, per build minute" in screen
     assert "ECR, per GB stored" in screen
     positions = [

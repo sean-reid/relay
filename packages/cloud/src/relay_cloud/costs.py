@@ -75,7 +75,8 @@ def cost_lines(plans: list[Plan], priced: frozenset[str] = frozenset()) -> list[
     types = {t for plan in plans for t in plan.types.values()}
     idle = sorted(BILLED_WHILE_IDLE[t] for t in types - priced if t in BILLED_WHILE_IDLE)
     lines = [
-        "While idle: " + ", ".join(idle) + " bill by the hour or the month."
+        f"While idle: {', '.join(idle)} {'bills' if len(idle) == 1 else 'bill'} by the hour or "
+        "the month."
         if idle
         else "While idle: nothing else in this plan bills by the hour or the month."
     ]
