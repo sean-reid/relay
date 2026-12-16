@@ -109,7 +109,7 @@ def test_every_role_gets_the_permissions_boundary_when_one_is_given(
         len(re.findall(r'^resource "aws_iam_role"', path.read_text(), re.MULTILINE))
         for path in (find() / "infra" / "relay").glob("*.tf")
     )
-    assert len(roles) == declared == 6
+    assert len(roles) == declared == 8
     for address in roles:
         assert bounded[address]["permissions_boundary"] == boundary, address
         assert free[address]["permissions_boundary"] is None, address
@@ -130,7 +130,7 @@ def test_every_alarm_goes_to_the_topic_given_and_the_modules_alarm_topic_is_not_
     given = created(call.plan(alarm_topic={"arn": topic}))
     assert not own & set(given)
     alarms = [a for a in given if a.startswith("aws_cloudwatch_metric_alarm.")]
-    assert len(alarms) == 6
+    assert len(alarms) == 7
     for address in alarms:
         assert given[address]["alarm_actions"] == [topic], address
     assert given["aws_sns_topic.owner"]["name"] == "relay-owner"

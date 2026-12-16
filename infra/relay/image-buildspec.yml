@@ -1,0 +1,19 @@
+version: 0.2
+env:
+  shell: bash
+phases:
+  install:
+    commands:
+      - pip3 install --quiet uv==0.13.7
+  build:
+    commands:
+      - |
+        set -euo pipefail
+        release=$(aws ssm get-parameter --name /relay/host/release --query Parameter.Value --output text)
+        export RELAY_RELEASE=$release
+        git init --quiet release
+        cd release
+        git fetch --quiet --depth 1 -- "$RELAY_REPO_URL" "$release"
+        git checkout --quiet FETCH_HEAD
+        uv sync --frozen --no-dev
+        .venv/bin/relay-worker images publish

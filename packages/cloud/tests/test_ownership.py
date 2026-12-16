@@ -200,3 +200,32 @@ def test_parameters_that_name_another_table_are_not_this_installs_to_remove() ->
         ownership.verify_parameters(_Ssm({ownership.CONFIG_TABLE: "other-main"}), found)
     with pytest.raises(CloudError, match=r"says other-inputs"):
         ownership.verify_parameters(_Ssm({ownership.CONFIG_INPUTS: "other-inputs"}), found)
+
+
+def with_resources(*extra: dict[str, Any]) -> str:
+    loaded = json.loads(state_text())
+    loaded["resources"] += list(extra)
+    return json.dumps(loaded)
+
+
+def test_the_registry_and_build_project_are_accepted_under_the_prefix() -> None:
+    state = with_resources(
+        _resource("aws_ecr_repository", "image", {"name": "relay-lean"}, index_key="lean"),
+        _resource("aws_codebuild_project", "images", {"name": "relay-images"}),
+    )
+    assert ownership.verify(an_install(state)).one("aws_codebuild_project", "images") is not None
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "attributes"),
+    [
+        ("aws_ecr_repository", "image", {"name": "other-lean"}),
+        ("aws_codebuild_project", "images", {"name": "other-images"}),
+        ("aws_codebuild_project", "images", {"name": "relay-something"}),
+    ],
+)
+def test_a_registry_or_build_project_of_another_name_is_refused(
+    kind: str, name: str, attributes: dict[str, Any]
+) -> None:
+    with pytest.raises(CloudError, match="not named for the prefix relay"):
+        ownership.verify(an_install(with_resources(_resource(kind, name, attributes))))

@@ -8,7 +8,6 @@ BILLED_WHILE_IDLE = {
     "aws_cloudwatch_metric_alarm": "a CloudWatch alarm",
     "aws_lb": "a load balancer",
     "aws_nat_gateway": "a NAT gateway",
-    "aws_vpc_endpoint": "a VPC endpoint",
     "aws_eip": "an Elastic IP",
 }
 PER_USE = {
@@ -16,6 +15,8 @@ PER_USE = {
     "aws_apigatewayv2_api": "API Gateway, per request",
     "aws_dynamodb_table": "DynamoDB, per read and write and per GB stored",
     "aws_s3_bucket": "S3, per GB stored and per request",
+    "aws_codebuild_project": "CodeBuild, per build minute",
+    "aws_ecr_repository": "ECR, per GB stored",
     "aws_cloudfront_distribution": "CloudFront, per request and GB served",
     "aws_cloudfront_function": "CloudFront Functions, per invocation",
     "aws_cognito_user_pool": "Cognito, per monthly active user past the free tier",
@@ -40,6 +41,7 @@ FREE = frozenset(
         "aws_cognito_user_pool_client",
         "aws_cognito_user_pool_domain",
         "aws_default_security_group",
+        "aws_ecr_lifecycle_policy",
         "aws_iam_instance_profile",
         "aws_iam_openid_connect_provider",
         "aws_iam_role",
@@ -61,6 +63,7 @@ FREE = frozenset(
         "aws_subnet",
         "aws_volume_attachment",
         "aws_vpc",
+        "aws_vpc_endpoint",
         "random_id",
     }
 )
@@ -72,7 +75,8 @@ def cost_lines(plans: list[Plan], priced: frozenset[str] = frozenset()) -> list[
     types = {t for plan in plans for t in plan.types.values()}
     idle = sorted(BILLED_WHILE_IDLE[t] for t in types - priced if t in BILLED_WHILE_IDLE)
     lines = [
-        "While idle: " + ", ".join(idle) + " bill by the hour or the month."
+        f"While idle: {', '.join(idle)} {'bills' if len(idle) == 1 else 'bill'} by the hour or "
+        "the month."
         if idle
         else "While idle: nothing else in this plan bills by the hour or the month."
     ]

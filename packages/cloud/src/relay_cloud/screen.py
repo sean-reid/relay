@@ -35,6 +35,11 @@ GROUPS: tuple[tuple[str, str, Callable[[str, str], bool]], ...] = (
         "the machine, its data volume and a network with no inbound access",
         lambda t, a: t in WORKER_TYPES,
     ),
+    (
+        "Images",
+        "a private registry for the sandbox images and the build project that fills it",
+        lambda t, a: t.startswith(("aws_ecr_", "aws_codebuild_")),
+    ),
     ("Dashboard", "a CloudFront site and the bucket behind it", _dashboard),
     (
         "Sign-in",

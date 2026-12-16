@@ -4,11 +4,12 @@ from pathlib import Path
 
 import pytest
 from old_install import (
-    ANSWER_LINK,
     ARGS,
+    NEW_RESOURCES,
     NOTICE,
     UPDATE_SCREEN,
     Installed,
+    created_rows,
     infrastructure_rows,
     install_before_the_module,
     modules,
@@ -25,6 +26,12 @@ from stand_in_world import (
 )
 
 pytestmark = pytest.mark.tofu
+
+UPDATES = {
+    "aws_apigatewayv2_stage.default": "route_settings",
+    "aws_iam_role_policy.worker[0]": "policy",
+    "aws_lambda_function.api": "environment",
+}
 
 
 @pytest.fixture(scope="module")
@@ -45,12 +52,8 @@ def test_update_moves_the_addresses_of_an_install_made_before_the_module_and_cre
     done = run_with_yes(installed.sandbox, args, command="update")
     assert done.code == 0, done.output[-3000:]
     assert UPDATE_SCREEN in done.output
-    assert "2 to update, 6 to create, 0 to delete" in done.output
-    assert infrastructure_rows(done.output) == {
-        **dict.fromkeys(ANSWER_LINK, ""),
-        "aws_apigatewayv2_stage.default": "route_settings",
-        "aws_lambda_function.api": "environment",
-    }
+    assert f"{len(UPDATES)} to update, {len(NEW_RESOURCES)} to create, 0 to delete" in done.output
+    assert infrastructure_rows(done.output) == {**created_rows(NEW_RESOURCES), **UPDATES}
     assert NOTICE not in done.output
     assert modules(installed.moto) == {"module.relay"}
     again = run_with_yes(installed.sandbox, args, command="update")

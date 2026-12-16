@@ -23,6 +23,7 @@ from relay_store.backend import open_backend
 from relay_store.records import resolve
 from relay_worker.images_hygiene import list_images, prune_images
 from relay_worker.images_main import build_images
+from relay_worker.images_registry import publish_images, pull_images
 from relay_worker.lifecycle_main import lifecycle_beat
 from relay_worker.loop_main import work_loop
 from relay_worker.run import Overrides, RefusedError, work_run
@@ -169,6 +170,30 @@ def _parser() -> argparse.ArgumentParser:
         "and print each tag with built or present. Needs Docker, no store, and no provider "
         "key. Exits 1 when Docker does not answer or a build fails.",
     )
+    pull = actions.add_parser(
+        "pull",
+        help="pull every sandbox image that is missing from the install's registry",
+        description="Pull each sandbox image the environments name, unless its tag exists, "
+        "from the ECR repository whose digest /relay/images/<image> holds, and tag it as this "
+        "release computes. Needs Docker, the aws command line with credentials, and no store. "
+        "Exits 3 when an image is not published for this release yet and nothing else failed, "
+        "and 1 when Docker does not answer, a pull fails or the build of this release failed to "
+        "publish an image.",
+    )
+    pull.add_argument(
+        "--no-room",
+        action="store_true",
+        help="do not free disk space first, for a pull that repeats while images are awaited",
+    )
+    actions.add_parser(
+        "publish",
+        help="build and push the sandbox images to the install's registry",
+        description="For each sandbox image the environments name, push it to its ECR "
+        "repository, building it first unless the repository already holds its tag, and write "
+        "the digest to /relay/images/<image>. Run by the install's build project, which gives "
+        "the repositories in RELAY_IMAGE_REPOSITORIES. Exits 1 when Docker does not answer or an "
+        "image fails; the others are still published.",
+    )
     actions.add_parser(
         "list",
         help="print each sandbox image, its tags, and the build cache size",
@@ -230,7 +255,14 @@ def _terminate(signum: int, frame: object) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "images":
-        actions = {"build": build_images, "list": list_images, "prune": prune_images}
+        if args.action == "pull":
+            return pull_images(room=not args.no_room)
+        actions = {
+            "build": build_images,
+            "list": list_images,
+            "prune": prune_images,
+            "publish": publish_images,
+        }
         return actions[args.action]()
     if args.command == "lifecycle":
         return lifecycle_beat(args.store)

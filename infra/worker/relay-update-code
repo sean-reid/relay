@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Moves /data/relay/current to the release named by the SSM parameter, building images first if they changed.
+# Moves /data/relay/current to the release named by the SSM parameter, pulling images first if they changed.
 set -euo pipefail
 
 LIB=${RELAY_LIB:-/usr/local/lib/relay}
@@ -19,6 +19,9 @@ export UV_PYTHON_INSTALL_DIR=${UV_PYTHON_INSTALL_DIR:-$RELAY_DATA/python}
 
 FETCH_SECONDS=${RELAY_FETCH_SECONDS:-600}
 SYNC_SECONDS=${RELAY_SYNC_SECONDS:-600}
+IMAGES_WAIT_SECONDS=${RELAY_IMAGES_WAIT_SECONDS:-7200}
+IMAGES_POLL_SECONDS=${RELAY_IMAGES_POLL_SECONDS:-30}
+NOT_PUBLISHED=3
 
 repo() { git --git-dir="$GIT_DIR_PATH" "$@"; }
 
@@ -45,7 +48,7 @@ smoke() {
   help=$("$bin" loop --help 2>&1) || return 1
   grep -q -- '--exit-when-idle' <<<"$help" || return 1
   grep -q -- '--min-uptime' <<<"$help" || return 1
-  "$bin" images build --help >/dev/null 2>&1 || return 1
+  "$bin" images pull --help >/dev/null 2>&1 || return 1
   "$bin" lifecycle beat --help >/dev/null 2>&1
 }
 
@@ -63,14 +66,26 @@ build_tree() {
   : >"$tree/.ready"
 }
 
-build_images() {
-  local tree=$1 old new
+# The build project publishes the digests when the release parameter changes; wait for it.
+pull_images() {
+  local tree=$1 old new waited=0 rc
+  local -a flags=()
   new=$(<"$tree/.images-tree")
   old=
   [[ -f $(current_tree)/.images-tree ]] && old=$(<"$(current_tree)/.images-tree")
   [[ $new != "$old" ]] || return 0
-  log "images changed, building"
-  (cd "$tree" && "$tree/.venv/bin/relay-worker" images build)
+  aws_region || die "cannot find the region"
+  while :; do
+    rc=0
+    (cd "$tree" && "$tree/.venv/bin/relay-worker" images pull ${flags[@]+"${flags[@]}"}) || rc=$?
+    ((rc == 0)) && return 0
+    ((rc == NOT_PUBLISHED)) || return "$rc"
+    ((waited < IMAGES_WAIT_SECONDS)) || die "the images for this release were not published within $IMAGES_WAIT_SECONDS s"
+    log "images not published yet, waiting"
+    flags=(--no-room)
+    sleep "$IMAGES_POLL_SECONDS"
+    waited=$((waited + IMAGES_POLL_SECONDS))
+  done
 }
 
 # Blocks while a relay-disk image prune runs, then holds the lock until the swap is done.
@@ -118,7 +133,7 @@ main() {
   drop_old
   [[ -f $tree/.ready ]] || build_tree "$sha" "$tree"
   hold_images_lock
-  build_images "$tree"
+  pull_images "$tree"
   swap_link "$tree" "$CURRENT"
   exec 8>&-
   touch "$tree/.ready"
