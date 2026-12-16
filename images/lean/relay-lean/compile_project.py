@@ -14,7 +14,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping
 from pathlib import Path
 
 LEAN = "lean"
@@ -55,19 +54,16 @@ def compile_file(
     module: str | None,
     first: Path | None = None,
     output: list[str] | None = None,
-    echo: bool = True,
-    environ: Mapping[str, str] | None = None,
 ) -> int:
-    """Compile `source`; `first` is searched for modules before `scratch`, `output` collects
-    what lean printed, which is printed too unless `echo` is false, and `environ` is added to
-    the environment of the process."""
+    """Compile `source`; `first` is searched for modules before `scratch`, and `output` collects
+    what lean printed, which is still printed."""
     argv = [LEAN, *FLAGS, "-R", str(root)]
     if module is not None:
         target = scratch / f"{module.replace('.', '/')}.olean"
         target.parent.mkdir(parents=True, exist_ok=True)
         argv += ["-o", str(target)]
     extra = os.pathsep.join(str(path) for path in (first, scratch) if path is not None)
-    env = {**os.environ, **(environ or {}), "LEAN_PATH_EXTRA": extra}
+    env = dict(os.environ, LEAN_PATH_EXTRA=extra)
     if output is None:
         return subprocess.run([*argv, str(source)], env=env, cwd=root, check=False).returncode
     done = subprocess.run(
@@ -80,9 +76,8 @@ def compile_file(
         text=True,
         errors="replace",
     )
-    if echo:
-        sys.stdout.write(done.stdout)
-        sys.stdout.flush()
+    sys.stdout.write(done.stdout)
+    sys.stdout.flush()
     output.append(done.stdout)
     return done.returncode
 

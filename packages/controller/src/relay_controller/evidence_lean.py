@@ -1,9 +1,10 @@
 """The report `relay-lean-test` prints: its last line, written after every Lean process it
 started has ended, so code that ran inside one cannot print what follows it.
 
-Code that runs inside the test process can still write the report file or redefine the test
-syntax, so the report is only as trustworthy as the checks of the other runners; a held-out check
-is the defence.
+Code that runs inside the test process can still write the report file, exit 0 with a forged
+report, or redefine the test syntax or an instance, so the report is only as trustworthy as the
+checks of the other runners; a held-out check is the defence. The runner refuses a sorry, an axiom
+or a panic in the project.
 
 The report line is `relay-lean-test: ` and a JSON object whose `finished` is true when every file
 compiled to the end, and whose `files` maps each file named on the command line to its tests.
