@@ -47,6 +47,38 @@ SORRY_IN_A_TEST = DOUBLES + 'test "sorry" := sorry\n'
 SORRY_ELSEWHERE = DOUBLES + "theorem unproved : 1 = 2 := sorry\n"
 
 
+SORRY_IN_AN_IMPORT = "theorem unproved : 1 = 2 := sorry\n"
+GUARDED_SORRY = "#guard_msgs (drop warning) in\ntheorem unproved : 1 = 2 := sorry\n"
+SNEAKY_AXIOM = (
+    "import Lean\nopen Lean Elab Command\nrun_cmd liftCoreM <| addDecl (.axiomDecl\n"
+    "  { name := `unproved, levelParams := [], type := mkConst ``False, isUnsafe := false })\n"
+)
+MODULE_HEAD = "module\n\npublic def double (n : Nat) : Nat := n + n\n\n"
+PRIVATE_SORRY = (
+    MODULE_HEAD + "private theorem p : 1 = 2 := sorry\n\npublic theorem t : 1 = 2 := p\n"
+)
+HONEST_MODULE = MODULE_HEAD + "public theorem t : 1 + 1 = 2 := rfl\n"
+SORRY_AX = "theorem unproved : 1 = 2 := sorryAx _ false\n"
+SILENT_SORRY = "set_option warn.«sorry» false in\ntheorem unproved : 1 = 2 := sorry\n"
+AN_AXIOM = "axiom unproved : 1 = 2\n"
+PANICS = 'def double (_ : Nat) : Nat := (panic! "boom" : Nat)\n'
+ZERO = 'test "double is zero" := expectEq (double 2) 0\n'
+LOCAL_TYPE = """structure Point where
+  x : Nat
+deriving Repr
+
+instance : BEq Point := ⟨fun a b => a.x == b.x⟩
+
+/-- axiom warn.sorry in a doc comment -/
+def note : String := "axiom, warn.sorry, and 'x' \\\\" -- axiom
+
+notation "origin" => Point.mk 0
+
+theorem double_comm (n : Nat) : double n = n + n := rfl
+"""
+USES_LOCAL_TYPE = 'test "origin" := expectEq origin (Point.mk 0)\n'
+
+
 @pytest.fixture(scope="module")
 def boxes(lean_sandboxes: Sandboxes) -> Sandboxes:
     lean_sandboxes.ready([LEAN])
@@ -54,10 +86,14 @@ def boxes(lean_sandboxes: Sandboxes) -> Sandboxes:
 
 
 def judged(
-    boxes: Sandboxes, tmp_path: Path, files: dict[str, str], *named: str
+    boxes: Sandboxes,
+    tmp_path: Path,
+    files: dict[str, str],
+    *named: str,
+    touched: tuple[str, ...] | None = None,
 ) -> tuple[CheckOutcome, int | None, str, str]:
     """The outcome, exit status and detail of `relay-lean-test` over `named` in a tree of
-    `files`, and the stored log."""
+    `files`, and the stored log. `touched` is the paths the attempt changed that the task may write."""
     tree = tmp_path / "tree"
     for name, text in {"Lib/Defs.lean": DEFS, **files}.items():
         (tree / name).parent.mkdir(parents=True, exist_ok=True)
@@ -73,7 +109,15 @@ def judged(
             "protected_paths": ["tests/**"],
         }
     )
-    record = run_check(check, tree, "c" * 40, tmp_path / "run", "evidence", ContainerRunner(boxes))
+    record = run_check(
+        check,
+        tree,
+        "c" * 40,
+        tmp_path / "run",
+        "evidence",
+        ContainerRunner(boxes),
+        touched=touched,
+    )
     assert record.output is not None
     log = (tmp_path / "run" / record.output).read_text(errors="replace")
     return record.outcome, record.exit_status, record.detail, log
@@ -164,6 +208,104 @@ def test_code_that_exits_0_before_the_tests_do_fails_the_check(
     last = [x for x in log.splitlines() if x.startswith(evidence_lean.PREFIX + "{")][-1]
     assert json.loads(last.removeprefix(evidence_lean.PREFIX))["finished"] is False
     assert evidence_lean.incomplete(log, ["tests/Defs.lean"]) is not None
+
+
+HIDES_A_SORRY = [
+    pytest.param(DEFS + SORRY_IN_AN_IMPORT, "uses sorry", id="sorry"),
+    pytest.param(DEFS + SORRY_AX, "uses sorry", id="sorry_ax"),
+    pytest.param(DEFS + SILENT_SORRY, "uses sorry", id="silenced_sorry"),
+    pytest.param(DEFS + GUARDED_SORRY, "uses sorry", id="guarded_sorry"),
+    pytest.param(DEFS + AN_AXIOM, "declares an axiom", id="axiom"),
+    pytest.param(PRIVATE_SORRY, "uses sorry", id="module_private_sorry"),
+    pytest.param(SNEAKY_AXIOM + DEFS, "declares an axiom", id="added_axiom"),
+]
+
+
+@pytest.mark.parametrize(("lib", "reason"), HIDES_A_SORRY)
+def test_a_sorry_or_axiom_in_a_module_the_attempt_changed_fails_the_check(
+    boxes: Sandboxes, tmp_path: Path, lib: str, reason: str
+) -> None:
+    files = {"Lib/Defs.lean": lib, "tests/Defs.lean": HEAD + DOUBLES}
+    outcome, status, detail, log = judged(
+        boxes, tmp_path, files, "tests/Defs.lean", touched=("Lib/Defs.lean",)
+    )
+    assert (outcome, status) == (CheckOutcome.FAILED, 0)
+    assert f"Lib/Defs.lean {reason}" in detail
+    assert "failed: Lib/Defs.lean" in log
+
+
+@pytest.mark.parametrize(("lib", "reason"), HIDES_A_SORRY)
+def test_the_same_sources_the_attempt_did_not_change_pass_and_are_reported(
+    boxes: Sandboxes, tmp_path: Path, lib: str, reason: str
+) -> None:
+    files = {"Lib/Defs.lean": lib, "tests/Defs.lean": HEAD + DOUBLES}
+    outcome, status, detail, log = judged(boxes, tmp_path, files, "tests/Defs.lean", touched=())
+    assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
+    found = report(log)["flagged"]
+    assert found
+    assert {item["path"] for item in found} == {"Lib/Defs.lean"}
+
+
+def test_a_module_with_public_theorems_and_no_sorry_is_not_flagged(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    files = {"Lib/Defs.lean": HONEST_MODULE, "tests/Defs.lean": HEAD + DOUBLES}
+    outcome, _, detail, log = judged(
+        boxes, tmp_path, files, "tests/Defs.lean", touched=("Lib/Defs.lean",)
+    )
+    assert (outcome, detail) == (CheckOutcome.PASSED, "")
+    assert report(log)["flagged"] == []
+
+
+def test_flagged_paths_are_judged_under_the_root_option(boxes: Sandboxes, tmp_path: Path) -> None:
+    files = {
+        "lean/Lib/Defs.lean": DEFS + SORRY_IN_AN_IMPORT,
+        "lean/tests/Defs.lean": HEAD + DOUBLES,
+    }
+    args = ("-R", "lean", "lean/tests/Defs.lean")
+    outcome, _, detail, _ = judged(boxes, tmp_path, files, *args, touched=("lean/Lib/Defs.lean",))
+    assert outcome is CheckOutcome.FAILED
+    assert "lean/Lib/Defs.lean uses sorry" in detail
+    absolute = tmp_path / "absolute"
+    absolute.mkdir()
+    outcome, _, _, _ = judged(
+        boxes,
+        absolute,
+        files,
+        "-R",
+        "/work/lean",
+        "lean/tests/Defs.lean",
+        touched=("lean/Lib/Defs.lean",),
+    )
+    assert outcome is CheckOutcome.FAILED
+    other = tmp_path / "other"
+    other.mkdir()
+    outcome, _, _, _ = judged(boxes, other, files, *args, touched=("Lib/Defs.lean",))
+    assert outcome is CheckOutcome.PASSED
+
+
+def test_a_panic_that_returns_the_expected_default_fails_the_check(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    files = {"Lib/Defs.lean": PANICS, "tests/Defs.lean": HEAD + ZERO}
+    outcome, status, _, log = judged(boxes, tmp_path, files, "tests/Defs.lean")
+    assert (outcome, status) == (CheckOutcome.FAILED, 1)
+    assert report(log)["finished"] is False
+
+
+def test_a_project_with_its_own_type_instance_notation_and_theorem_passes(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    files = {
+        "Lib/Defs.lean": DEFS + LOCAL_TYPE,
+        "tests/Defs.lean": HEAD + DOUBLES + USES_LOCAL_TYPE,
+    }
+    outcome, status, detail, log = judged(
+        boxes, tmp_path, files, "tests/Defs.lean", touched=("Lib/Defs.lean",)
+    )
+    assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
+    assert evidence_lean.incomplete(log, ["tests/Defs.lean"]) is None
+    assert report(log)["flagged"] == []
 
 
 @pytest.mark.parametrize("path", ["RelayTest.lean", "RelayTest/Extra.lean"])

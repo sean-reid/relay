@@ -15,6 +15,7 @@ from relay_controller.verify import (
     reserved_problems,
 )
 from relay_domain.acceptance import CheckDefinition
+from relay_domain.identifiers import may_write
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_domain.tasks import CandidateRecord
@@ -98,6 +99,11 @@ class Combining(Breaking):
                 self.held_out,
                 owners=self._owners(),
                 reuse=self._reuse(candidate),
+                touched=tuple(
+                    path
+                    for path in changed
+                    if any(may_write(task.writable_paths, path) for task in self.manifest.tasks)
+                ),
             ),
         )
         self.records.save_candidate(candidate.model_copy(update={"checks": checks}))

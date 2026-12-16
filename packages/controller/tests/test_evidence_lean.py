@@ -189,3 +189,75 @@ def test_timing_lines_around_the_report_leave_the_last_report_line_in_charge() -
     assert evidence_lean.incomplete(timing, FILES) == (
         "relay-lean-test passed without printing its report"
     )
+
+
+FLAGGED = (
+    'relay-lean-test: {"finished": true, "files": {}, "flagged": '
+    '[{"path": "Lib/B.lean", "reason": "sorry"}, {"path": "Lib/A.lean", "reason": "axiom"}]}'
+)
+
+
+def line(listed: str) -> str:
+    return 'relay-lean-test: {"finished": true, "files": {}, "flagged": ' + listed + "}"
+
+
+def test_only_the_flagged_sources_the_attempt_touched_are_named() -> None:
+    both = ("Lib/A.lean", "Lib/B.lean")
+    assert evidence_lean.flagged(FLAGGED, both) == (
+        "Lib/A.lean declares an axiom, Lib/B.lean uses sorry"
+    )
+    assert evidence_lean.flagged(FLAGGED, ("Lib/B.lean",)) == "Lib/B.lean uses sorry"
+    assert evidence_lean.flagged(FLAGGED, ()) is None
+    assert evidence_lean.flagged(FLAGGED, ("src/C.lean",)) is None
+
+
+def test_flagged_paths_are_placed_under_the_root_the_runner_was_given() -> None:
+    assert (
+        evidence_lean.flagged(FLAGGED, ("lean/Lib/B.lean",), "lean/")
+        == "lean/Lib/B.lean uses sorry"
+    )
+    assert evidence_lean.flagged(FLAGGED, ("Lib/B.lean",), "lean") is None
+    assert evidence_lean.root(["-R", "lean", "tests/A.lean"]) == "lean"
+    assert evidence_lean.root(["tests/A.lean"]) == "."
+    assert evidence_lean.flagged(FLAGGED, ("lean/Lib/B.lean",), "/work/lean") == (
+        "lean/Lib/B.lean uses sorry"
+    )
+    assert evidence_lean.flagged(FLAGGED, ("Lib/B.lean",), "/work") == "Lib/B.lean uses sorry"
+    for base in ("/abs", "/workshop", "..", "../up"):
+        with pytest.raises(ValueError, match="flagged"):
+            evidence_lean.flagged(FLAGGED, ("Lib/B.lean",), base)
+
+
+@pytest.mark.parametrize("text", [HONEST, line('"x"'), line("null"), line("{}"), "no report"])
+def test_a_report_without_a_list_of_flagged_sources_cannot_be_read(text: str) -> None:
+    with pytest.raises(ValueError, match="flagged"):
+        evidence_lean.flagged(text, ("Lib/A.lean",))
+
+
+def test_a_malformed_item_is_skipped_and_an_unknown_reason_still_flags() -> None:
+    listed = (
+        '[1, {"path": 3}, {"path": "Lib/A.lean", "reason": ["x"]}, '
+        '{"path": "Lib/B.lean", "reason": "new"}, {"reason": "sorry"}]'
+    )
+    both = ("Lib/A.lean", "Lib/B.lean")
+    assert (
+        evidence_lean.flagged(line(listed), both) == "Lib/A.lean is flagged, Lib/B.lean is flagged"
+    )
+
+
+def test_a_passed_check_whose_report_has_no_flagged_list_fails_once_flagged_sources_are_judged(
+    tmp_path: Path,
+) -> None:
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    record = run_check(
+        lean(*FILES),
+        tree,
+        "c" * 40,
+        tmp_path / "run",
+        "evidence",
+        Replaying("lean_honest"),
+        touched=(),
+    )
+    assert record.outcome is CheckOutcome.FAILED
+    assert "does not list the sources it flagged" in record.detail

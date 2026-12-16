@@ -59,13 +59,16 @@ DEFAULT = Mode.ENFORCE
 
 class Finding(str):
     """The note on an incomplete report. `fatal` says no honest run ends this way, so the check
-    fails; otherwise the note is only a warning."""
+    fails; otherwise the note is only a warning. `held_out` is what a held-out check says of it,
+    in place of the usual line."""
 
     fatal: bool
+    held_out: str | None
 
-    def __new__(cls, note: str, fatal: bool = False) -> "Finding":
+    def __new__(cls, note: str, fatal: bool = False, held_out: str | None = None) -> "Finding":
         found = super().__new__(cls, note)
         found.fatal = fatal
+        found.held_out = held_out
         return found
 
 
@@ -113,6 +116,7 @@ def incomplete(
     again: Callable[[CheckDefinition], bytes | None],
     files: Mapping[str, Path] | None = None,
     why: list[str] | None = None,
+    touched: tuple[str, ...] | None = None,
 ) -> Finding | None:
     """Why the report of a check that passed is incomplete, or None when it is complete or
     cannot be judged. The finding is fatal where no honest run ends without a report. `again` runs a definition once more and returns the log of the run if it
@@ -120,7 +124,10 @@ def incomplete(
     with it, and a pytest log with no closing line is settled by a second run that writes a junit
     file. A `node --test` log is read against the tests of the check's protected and held-out
     files, `files` being the held-out ones. The stored log is left as the first run wrote it.
-    When a recognised runner's report is left unjudged, the reason is added to `why`."""
+    When a recognised runner's report is left unjudged, the reason is added to `why`. `touched` is
+    the paths the attempt changed that the task may write; a Lean source among them that the
+    report lists as using a sorry or an axiom fails the check, and none given leaves those
+    unjudged."""
     lean = evidence_lean.arguments(definition)
     if lean is not None:
         wanted_files = evidence_lean.named(lean)
@@ -132,7 +139,17 @@ def incomplete(
         if text is None:
             return Finding("the log of relay-lean-test is missing or was cut", True)
         note = evidence_lean.incomplete(text, wanted_files)
-        return None if note is None else Finding(note, True)
+        if note is not None:
+            return Finding(note, True)
+        if touched is None:
+            return None
+        try:
+            written = evidence_lean.flagged(text, touched, evidence_lean.root(lean))
+        except ValueError:
+            return Finding("relay-lean-test's report does not list the sources it flagged", True)
+        if written is None:
+            return None
+        return Finding(written, True, "a file the task may write uses sorry or an axiom")
     found = invocation(definition)
     if found.runner is Runner.GO:
         reads = evidence_go.verbose(found.args)
