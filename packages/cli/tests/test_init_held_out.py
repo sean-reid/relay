@@ -1029,3 +1029,28 @@ def test_a_doctest_run_warns_a_task_that_may_write_a_module_it_imports(
     assert not [w for w in result.warnings if "runs pytest with doctests" in w]
     _, result = run_init(tmp_path / "c", origin, checks=[pytest_check("src/suite")], tasks=tasks)
     assert not [w for w in result.warnings if "runs pytest with doctests" in w]
+
+
+def test_a_doctest_run_of_one_module_warns_a_task_that_may_write_it(
+    origin: Repo, tmp_path: Path
+) -> None:
+    python_repo(origin, "pyproject.toml", "src/suite/a.py", "src/suite/b.py")
+    check = pytest_check("--doctest-modules", "src/suite/a.py::thing")
+    for writable, expected in ((["src/suite/a.py"], 1), (["src/suite/b.py"], 0)):
+        _, result = run_init(
+            tmp_path / writable[0].replace("/", "_"),
+            origin,
+            checks=[check],
+            tasks=[task(writable_paths=writable)],
+        )
+        said = [w for w in result.warnings if "runs pytest with doctests" in w]
+        assert len(said) == expected, writable
+
+
+def test_a_doctest_glob_run_does_not_warn_about_modules(origin: Repo, tmp_path: Path) -> None:
+    python_repo(origin, "pyproject.toml", "src/suite/a.py")
+    check = pytest_check("--doctest-glob=*.rst", "src/suite")
+    _, result = run_init(
+        tmp_path, origin, checks=[check], tasks=[task(writable_paths=["src/suite/**"])]
+    )
+    assert not [w for w in result.warnings if "runs pytest with doctests" in w]

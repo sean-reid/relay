@@ -587,6 +587,7 @@ def _doctest_imports(spec: HandoffSpec, check_id: str, reach: PytestReach) -> li
     if not (reach.real and reach.doctest):
         return []
     modules = [f"{d}/**/*.py" if d else "**/*.py" for d in reach.collected]
+    modules += [f for f in reach.files if f.endswith(".py")]
     return [
         f"task {task.id} may write {pattern}, and check {check_id} runs pytest with doctests, "
         "which imports every module under the directories it collects; the task's code runs in "

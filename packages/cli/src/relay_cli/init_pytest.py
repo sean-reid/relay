@@ -35,7 +35,7 @@ SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 JOINERS = frozenset({"&&", "||", ";", "|", "&"})
 CHANGES_DIRECTORY = frozenset({"cd", "pushd", "-C", "--directory", "--project", "--chdir"})
 CHANGES_DIRECTORY_WITH = ("--directory=", "--project=", "--chdir=")
-DISCOVERY_SETTINGS = ("python_files", "python_classes", "python_functions", "testpaths")
+DISCOVERY_SETTINGS = ("python_files", "python_classes", "python_functions", "testpaths", "addopts")
 SHELL_C = re.compile(r"^-[A-Za-z]*c$")
 REDIRECT = re.compile(r"^\d*(>>?|<)&?$")
 REDIRECT_WITH_TARGET = re.compile(r"^\d*(>>?|<)&?\S+$")
@@ -43,12 +43,16 @@ ENV_PREFIX = re.compile(r"^[A-Za-z_]\w*=")
 
 
 def _segments(argv: tuple[str, ...]) -> tuple[list[list[str]], bool]:
-    """The commands of `argv`, with the string a shell is given by `-c` split into its own, and
-    whether that string could not be read."""
-    if argv and posixpath.basename(argv[0]) in SHELLS:
-        for index, token in enumerate(argv[1:-1], 1):
-            if SHELL_C.match(token):
-                return _split(argv[index + 1])
+    """The commands of `argv`, with the string the first shell in it is given by a `-c` flag split
+    into its own, and whether that string could not be read. What comes before the shell is a
+    command of its own."""
+    for index, token in enumerate(argv):
+        if posixpath.basename(token) not in SHELLS:
+            continue
+        for flag in range(index + 1, len(argv) - 1):
+            if SHELL_C.match(argv[flag]):
+                found, unreadable = _split(argv[flag + 1])
+                return [list(argv[:index]), *found], unreadable
     return [list(argv)], False
 
 
@@ -72,6 +76,8 @@ def _unsettled(segment: list[str]) -> bool:
     """Whether the segment changes directory, expands a variable or a command, or sets a
     PYTEST variable, so that no argument of it can be placed."""
     for token in segment:
+        if any(c.isspace() for c in token) and "pytest" in token.lower():
+            return True
         if token in CHANGES_DIRECTORY or token.startswith(CHANGES_DIRECTORY_WITH):
             return True
         if "$" in token or "`" in token or token in ("(", ")"):
@@ -104,6 +110,8 @@ class PytestReach:
         self.unknown = unreadable
         for segment in segments:
             self.unknown |= _unsettled(segment)
+            if any(any(c.isspace() for c in t) and "pytest" in t.lower() for t in segment):
+                self.real = True
             for index, token in enumerate(segment):
                 if posixpath.basename(token) in ("pytest", "py.test"):
                     self.real = True
@@ -150,7 +158,7 @@ class PytestReach:
                 after_dashes = True
             elif not after_dashes and arg.startswith("-") and arg != "-":
                 name, equals, value = arg.partition("=")
-                self.doctest |= name in ("--doctest-modules", "--doctest-glob")
+                self.doctest |= name == "--doctest-modules"
                 unknown |= name in ("-p", "--pyargs") or _discovery(name, value)
                 unknown |= name[:2] == "-p" and len(name) > 2 and name[2] != "-"
                 if name in ("-c", "--config-file") and equals:

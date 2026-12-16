@@ -207,6 +207,14 @@ STRICT = ["**/pyproject.toml", "**/tox.ini", "**/setup.cfg", "**/test_*.py", "**
         "pytest /elsewhere/src/suite",
         "pytest src/not_committed",
         "pytest --new-thing value src/suite",
+        "pytest -o addopts=-q src/suite",
+        "pytest -oaddopts=-q src/suite",
+        "pytest --override-ini=addopts=-c=x src/suite",
+        "pytest --override-ini addopts=-p=x src/suite",
+        "uv run --directory src sh -c 'pytest src/suite'",
+        "xargs sh -c 'pytest src/suite $0'",
+        "python -c 'import os; os.system(\"pytest src/suite\")'",
+        "script 'pytest src/suite'",
     ],
 )
 def test_a_shape_that_cannot_be_placed_protects_config_at_any_depth(command: str) -> None:
@@ -221,8 +229,12 @@ def test_a_shape_that_cannot_be_placed_protects_config_at_any_depth(command: str
     [
         "pytest src/suite",
         "pytest -o cache_dir=x src/suite",
-        "pytest -o addopts=-q src/suite",
         "sh -lc 'pytest src/suite'",
+        "env sh -c 'pytest src/suite'",
+        "timeout 60 bash -c 'pytest src/suite'",
+        "uv run sh -c 'pytest src/suite'",
+        "nice -n 5 sh -ec 'pytest src/suite'",
+        "env -i FOO=1 zsh -c 'pytest src/suite'",
         "sh -ec 'pytest src/suite'",
         "bash -xc 'pytest src/suite'",
         "sh -c 'pytest src/suite > out.txt'",
@@ -249,8 +261,17 @@ def test_the_strict_result_is_real_only_when_a_pytest_invocation_was_found() -> 
     assert reach("sh -c 'make test; pytest src/suite'").real
 
 
-def test_doctest_options_are_noted_and_protect_nothing_new() -> None:
-    for command in ("pytest --doctest-modules src/suite", "pytest --doctest-glob=*.rst src/suite"):
-        assert reach(command).doctest
-        assert protected(command) == protected("pytest src/suite")
+def test_doctest_modules_is_noted_and_protects_nothing_new() -> None:
+    command = "pytest --doctest-modules src/suite"
+    assert reach(command).doctest
+    assert protected(command) == protected("pytest src/suite")
+    assert not reach("pytest --doctest-glob=*.rst src/suite").doctest
     assert not reach("pytest src/suite").doctest
+
+
+def test_a_whitespace_token_that_names_pytest_is_a_pytest_invocation_that_cannot_be_read() -> None:
+    found = reach("script 'pytest src/suite'")
+    assert found.real
+    assert found.unknown
+    assert set(STRICT) <= set(protected("script 'pytest src/suite'"))
+    assert not reach("script 'make test'").real
