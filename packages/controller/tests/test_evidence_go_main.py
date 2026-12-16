@@ -203,9 +203,17 @@ def test_a_dead_package_only_warns_when_the_task_may_write_test_files(tmp_path: 
     assert fatal(tmp_path, tree, DEAD, ("a/**",)) is False
 
 
-def test_a_test_main_the_task_may_write_only_warns(tmp_path: Path) -> None:
+def test_a_silent_package_with_a_test_main_the_task_may_write_is_fatal(tmp_path: Path) -> None:
     tree = tree_with(tmp_path, SKIPPING)
-    assert fatal(tmp_path, tree, report(("a", False), ("c", True)), ()) is False
+    assert fatal(tmp_path, tree, report(("a", False), ("c", True)), ()) is True
+
+
+def test_a_silent_package_beside_a_test_main_the_task_may_write_elsewhere_only_warns(
+    tmp_path: Path,
+) -> None:
+    tree = tree_with(tmp_path, SKIPPING)
+    text = report(("a", True), ("b", False))
+    assert fatal(tmp_path, tree, text, ()) is False
 
 
 def test_a_report_only_warns_when_the_module_is_unknown(tmp_path: Path) -> None:

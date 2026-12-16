@@ -10,8 +10,9 @@ the first run's log is read as it is, and a cut or missing log fails the check. 
 test process can still forge a Lean report, as in the other languages.
 
 A missing report fails the check where no honest run ends without one, and only warns where one
-can: a `TestMain` the task may write can skip its package, and `node --test` without named files
-searches for its files by rules this code only approximates.
+can: `node --test` without named files searches for its files by rules this code only
+approximates. A Go package without a PASS whose `TestMain` sits in a file the task may write
+fails, since that `TestMain` can leave before the tests run.
 """
 
 import contextlib
@@ -175,10 +176,14 @@ def incomplete(
             trust = Trust(definition.protected_paths, landed)
             return early_exit_packages(overlay, trust, module, landed)
 
-        note = evidence_go.incomplete(text, module, skipping)
-        if note is None:
+        gap = evidence_go.incomplete(text, module, skipping)
+        if gap is None:
             return None
-        return Finding(note, module is not None and _go_tests_protected(definition, tree, files))
+        note, writable_main = gap
+        fatal = writable_main or (
+            module is not None and _go_tests_protected(definition, tree, files)
+        )
+        return Finding(note, fatal)
     if found.runner is Runner.CARGO:
         exempt = harness_off(tree, definition.protected_paths)
         if not evidence_cargo.known(found.args):
