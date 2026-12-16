@@ -14,6 +14,7 @@ from relay_domain.vetting_mutate import (
     mutate_flags,
     mutate_reading,
     omitted_flags,
+    task_bytes,
     trimmed,
 )
 
@@ -27,6 +28,19 @@ def mutation(label: str, outcome: str, by: str | None = None) -> Mutation:
             "outcome": outcome,
             "rejected_by": by,
             "diff": f"handoff.vet-mutate/clamp/{label}.diff",
+        }
+    )
+
+
+def held(label: str, patch: str, cut: bool = False) -> Mutation:
+    return Mutation.model_validate(
+        {
+            "label": label,
+            "file": "src/clamp.py",
+            "rule": "The result never exceeds the upper bound.",
+            "outcome": "survived",
+            "patch": patch,
+            "patch_cut": cut,
         }
     )
 
@@ -117,3 +131,34 @@ def test_a_trimmed_record_keeps_the_outcomes_and_loses_detail_and_the_end_of_a_l
 def test_a_task_left_out_is_named_with_its_reason() -> None:
     line = omitted_flags(Omitted(task="clamp", reason="the vetting record has no room"))
     assert line == "task clamp: no mutations in the record: the vetting record has no room"
+
+
+def test_a_survivor_that_holds_its_diff_says_so_and_says_when_it_was_cut() -> None:
+    whole = mutate_flags(task(held("mutation-1", "-a\n+b\n")))
+    assert whole[-1].endswith("passes every check that counts, diff in the record")
+    cut = mutate_flags(task(held("mutation-1", "-a\n+b\n", True)))
+    assert cut[-1].endswith("diff in the record (cut short)")
+
+
+def test_a_record_written_before_patches_and_dropped_quotes_still_loads() -> None:
+    old = mutation("mutation-1", "survived")
+    assert (old.patch, old.patch_cut) == (None, False)
+    assert task(old).unquoted == ()
+    assert mutate_flags(task(old))[-1].endswith("diff at handoff.vet-mutate/clamp/mutation-1.diff")
+
+
+def test_a_trimmed_record_drops_the_quotes_it_kept() -> None:
+    found = task(mutation("mutation-1", "survived"), proposed=3, dropped=Dropped(unquoted=2))
+    found = found.model_copy(update={"unquoted": ("one", "two")})
+    assert trimmed(found).unquoted == ()
+
+
+def test_a_trimmed_record_cuts_a_long_patch_and_says_so_and_leaves_a_short_one() -> None:
+    found = task(held("mutation-1", "x" * 1000), held("mutation-2", "-a\n+b\n"))
+    first, second = trimmed(found).mutations
+    assert (len(first.patch or ""), first.patch_cut) == (300, True)
+    assert (second.patch, second.patch_cut) == ("-a\n+b\n", False)
+
+
+def test_the_room_a_task_needs_covers_its_trimmed_patches() -> None:
+    assert task_bytes(10) - task_bytes(0) >= 10 * (450 + 300)

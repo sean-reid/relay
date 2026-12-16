@@ -82,16 +82,15 @@ def test_a_check_with_a_known_hole_gives_a_survivor_and_closing_the_hole_removes
     assert found.mutations[1].rejected_by == "basic"
     (survivor,) = found.survivors
     assert (survivor.file, survivor.rule) == ("src/clamp.py", UPPER_RULE)
-    diff = out.parent / (survivor.diff or "")
-    assert "+    return max(low, min(value, high + 1))" in diff.read_text()
+    assert "+    return max(low, min(value, high + 1))" in (survivor.patch or "")
+    assert not survivor.patch_cut
     assert found.model == "claude-opus-5-5"
     assert found.spent_usd == Decimal("0.10")
     assert len(model.asked) == 1
     text = screen(out, repo)
     assert "mutations: 2 run, 1 rejected, 1 survived, 0 did not build, 0 timed out" in text
     assert f'mutation-1 in src/clamp.py breaks "{UPPER_RULE}" and passes every check' in text
-    assert survivor.diff
-    assert survivor.diff in text
+    assert "+ return max(low, min(value, high + 1))" in text
 
     closed, root = build(repo, tmp_path / "closed", ("basic", "upper"))
     with proposing(monkeypatch, [UPPER, LOWER]):
@@ -99,6 +98,93 @@ def test_a_check_with_a_known_hole_gives_a_survivor_and_closing_the_hole_removes
     assert outcomes(recorded(closed)) == {"mutation-1": "rejected", "mutation-2": "rejected"}
     assert recorded(closed).mutations[0].rejected_by == "upper"
     assert recorded(closed).survivors == ()
+
+
+def test_a_second_run_on_one_handoff_leaves_the_first_runs_survivors_in_its_record(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, root = build(repo, tmp_path, ("basic",))
+    first = tmp_path / "first-record.json"
+    with proposing(monkeypatch, [UPPER]):
+        assert vet(out, root) == 0
+    shutil.copy(out / VETTING_FILE, first)
+    second = edit("min(value, high))", "min(value, high + 2))")
+    with proposing(monkeypatch, [second]):
+        assert vet(out, root, "--mutate-model", "claude-sonnet-5-5") == 0
+    (kept,) = VettingRecord.model_validate_json(first.read_text()).mutated
+    (latest,) = recorded(out).survivors
+    assert kept.model == "claude-opus-5-5"
+    assert "high + 1" in (kept.survivors[0].patch or "")
+    assert "high + 2" in (latest.patch or "")
+    assert not list(tmp_path.glob("*.vet-mutate"))
+
+
+def test_an_unquoted_proposal_keeps_its_rule_in_the_record(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, root = build(repo, tmp_path, ("basic",))
+    reworded = edit("min(value, high))", "min(value, high + 1))", "The result stays under the cap.")
+    with proposing(monkeypatch, [reworded, LOWER]):
+        assert vet(out, root) == 0
+    found = recorded(out)
+    assert found.dropped.unquoted == 1
+    assert found.unquoted == ("The result stays under the cap.",)
+
+
+def test_an_interrupted_pass_keeps_the_dropped_quotes_it_had_read(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from relay_controller.vet_mutate import MutateAttack
+
+    out, root = build(repo, tmp_path, ("basic",))
+    reworded = edit("min(value, high))", "min(value, high + 1))", "The result stays under the cap.")
+
+    def interrupted(self: MutateAttack, *args: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(MutateAttack, "_one", interrupted)
+    with proposing(monkeypatch, [UPPER, reworded]), pytest.raises(KeyboardInterrupt):
+        vet(out, root)
+    found = recorded(out)
+    assert found.cut == "interrupted"
+    assert (found.proposed, found.dropped.unquoted, found.not_run) == (2, 1, 1)
+    assert found.unquoted == ("The result stays under the cap.",)
+
+
+def test_an_oversized_record_cuts_the_patches_before_it_drops_a_task(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from relay_controller import vet_main, vet_mutate_main
+
+    long = edit("min(value, high))", "min(value, high + 1))  # " + "x" * 900)
+    out, root = build(repo, tmp_path, ("basic",))
+    with proposing(monkeypatch, [long]):
+        assert vet(out, root) == 0
+    full = len((out / VETTING_FILE).read_bytes())
+    assert len(recorded(out).survivors[0].patch or "") > 800
+    (out / VETTING_FILE).unlink()
+    monkeypatch.setattr(vet_main, "VETTING_MAX_BYTES", full - 400)
+    monkeypatch.setattr(vet_mutate_main, "task_bytes", lambda mutations: 1)
+    with proposing(monkeypatch, [long]):
+        assert vet(out, root) == 0
+    (survivor,) = recorded(out).survivors
+    assert survivor.patch_cut
+    assert len(survivor.patch or "") == 300
+    assert len((out / VETTING_FILE).read_bytes()) <= full - 400
+
+
+def test_control_characters_in_a_survivors_patch_do_not_reach_the_review_screen(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, root = build(repo, tmp_path, ("basic",))
+    escaped = edit("min(value, high))", "min(value, high + 1))  # \x1b[31mred\x07")
+    with proposing(monkeypatch, [escaped]):
+        assert vet(out, root) == 0
+    assert "\x1b" in (recorded(out).survivors[0].patch or "")
+    text = screen(out, repo)
+    assert "red" in text
+    assert "\x1b" not in text
+    assert "\x07" not in text
 
 
 def test_an_edit_that_only_breaks_formatting_is_not_counted_as_rejected(

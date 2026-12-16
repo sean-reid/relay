@@ -37,7 +37,6 @@ from relay_controller.vet_mutate_main import (
     earlier,
     mutating,
 )
-from relay_controller.vet_mutate_main import drop as drop_mutations
 from relay_controller.vet_mutate_main import reading as mutate_reading
 from relay_controller.vet_wrong_main import add_wrong_options, carried, drop, reading
 from relay_controller.vet_wrong_main import run as wrong_run
@@ -294,7 +293,7 @@ def vet_command(args: argparse.Namespace) -> int:
         shorter = tuple(trimmed(item) for item in mutated)
         print(
             f"the trace is {len(data)} bytes, over the {VETTING_MAX_BYTES} byte limit: "
-            "cutting the rule and detail of each mutation",
+            "cutting the rule, detail and patch of each mutation and the dropped quotes",
             file=sys.stderr,
         )
         mutated = shorter
@@ -312,7 +311,6 @@ def vet_command(args: argparse.Namespace) -> int:
         if record.mutated:
             dropped = record.mutated[-1].task
             what = "the mutations"
-            drop_mutations(handoff, dropped)
             mutated = mutated[:-1]
             omitted = (*omitted, Omitted(task=dropped, reason="left out to keep the trace small"))
         else:
