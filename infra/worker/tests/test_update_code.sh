@@ -32,7 +32,11 @@ case $1 in
       [[ ! -f $here/NO_IMAGES_CMD ]]
       exit
     fi
-    echo "images-build cwd=$(pwd) current=$(readlink "$RELAY_DATA/current")" >>"$CALLS"
+    if [[ -f $T/unpublished ]]; then
+      echo "images-pull unpublished" >>"$CALLS"
+      exit 3
+    fi
+    echo "images-pull cwd=$(pwd) current=$(readlink "$RELAY_DATA/current")" >>"$CALLS"
     [[ ! -f $here/IMAGES_FAIL ]]
     ;;
   lifecycle)
@@ -64,14 +68,14 @@ check "current points at the release tree" test "$(target)" = "$RELEASES/$(sha v
 check "the tree holds the checked out files" test "$(cat "$RELAY_DATA/current/code.txt")" = v1
 check "the tree has its own venv" test -x "$RELAY_DATA/current/.venv/bin/relay-worker"
 check "uv ran with the lockfile frozen" called "uv sync --frozen"
-check "a first release builds the images" test "$(count images-build)" -eq 1
-check "images build in the new tree" called "images-build cwd=$RELEASES/$(sha v1.0.0)"
+check "a first release pulls the images" test "$(count images-pull)" -eq 1
+check "images pull in the new tree" called "images-pull cwd=$RELEASES/$(sha v1.0.0)"
 
 : >"$CALLS"
 run
 check "the same parameter succeeds" test $? -eq 0
 check "the same parameter does not sync" test "$(count uv)" -eq 0
-check "the same parameter does not build" test "$(count images-build)" -eq 0
+check "the same parameter does not pull" test "$(count images-pull)" -eq 0
 check "the same parameter keeps current" test "$(target)" = "$RELEASES/$(sha v1.0.0)"
 
 printf 'v2\n' >"$SRC/code.txt"
@@ -81,7 +85,7 @@ param /relay/host/release v1.1.0
 run
 check "a code only release switches current" test "$(target)" = "$RELEASES/$(sha v1.1.0)"
 check "a code only release syncs once" test "$(count 'uv sync')" -eq 1
-check "a code only release does not build images" test "$(count images-build)" -eq 0
+check "a code only release does not pull images" test "$(count images-pull)" -eq 0
 check "the old tree is kept" test -f "$RELEASES/$(sha v1.0.0)/.ready"
 
 printf 'FROM scratch\nRUN true\n' >"$SRC/images/lean/Dockerfile"
@@ -90,8 +94,8 @@ param /relay/host/release v1.2.0
 : >"$CALLS"
 run
 check "an images release switches current" test "$(target)" = "$RELEASES/$(sha v1.2.0)"
-check "an images release builds once" test "$(count images-build)" -eq 1
-check "images build before the switch" called "images-build cwd=$RELEASES/$(sha v1.2.0) current=$RELEASES/$(sha v1.1.0)"
+check "an images release pulls once" test "$(count images-pull)" -eq 1
+check "images pull before the switch" called "images-pull cwd=$RELEASES/$(sha v1.2.0) current=$RELEASES/$(sha v1.1.0)"
 
 touch "$SRC/BROKEN"
 printf 'v4\n' >"$SRC/code.txt"
@@ -103,7 +107,7 @@ run
 check "a failed smoke check fails the unit" test $? -ne 0
 check "a failed smoke check leaves current alone" test "$(target)" = "$RELEASES/$(sha v1.2.0)"
 check "a failed smoke check removes the tree" test ! -e "$RELEASES/$(sha v1.3.0)"
-check "a failed smoke check builds no images" test "$(count images-build)" -eq 0
+check "a failed smoke check pulls no images" test "$(count images-pull)" -eq 0
 
 for missing in NO_IDLE NO_UPTIME NO_IMAGES_CMD NO_LIFECYCLE; do
   touch "$SRC/$missing"
@@ -129,8 +133,8 @@ release v1.5.0
 rm "$SRC/IMAGES_FAIL"
 param /relay/host/release v1.5.0
 run
-check "a failed image build fails the unit" test $? -ne 0
-check "a failed image build leaves current alone" test "$(target)" = "$RELEASES/$(sha v1.4.0)"
+check "a failed image pull fails the unit" test $? -ne 0
+check "a failed image pull leaves current alone" test "$(target)" = "$RELEASES/$(sha v1.4.0)"
 
 param /relay/host/release "$(sha v1.1.0)"
 run
@@ -140,6 +144,23 @@ check "a rollback is remembered" test "$(cat "$RELEASES/.requested")" = "$(sha v
 trees=$(find "$RELEASES" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
 check "no more than three trees are kept" test "$trees" -le 3
 check "the live tree is among them" test -f "$(target)/.ready"
+
+printf 'FROM scratch\nRUN echo six-b\n' >"$SRC/images/lean/Dockerfile"
+release v1.5.1
+param /relay/host/release v1.5.1
+touch "$T/unpublished"
+: >"$CALLS"
+RELAY_IMAGES_WAIT_SECONDS=2 RELAY_IMAGES_POLL_SECONDS=1 run
+check "images that are never published fail the unit" test $? -ne 0
+check "images that are never published leave current alone" test "$(target)" = "$RELEASES/$(sha v1.1.0)"
+check "the failure says the images were not published" grep -q 'not published within 2 s' "$T/out"
+check "the pull is tried again while waiting" test "$(count 'images-pull unpublished')" -ge 2
+
+: >"$CALLS"
+(sleep 2 && rm "$T/unpublished") &
+RELAY_IMAGES_WAIT_SECONDS=30 RELAY_IMAGES_POLL_SECONDS=1 run
+check "images published while waiting let the update finish" test $? -eq 0
+check "the update switches once the images are there" test "$(target)" = "$RELEASES/$(sha v1.5.1)"
 
 param /relay/host/release '-upload-pack=evil'
 run
@@ -154,7 +175,7 @@ check "a release name with shell characters fails" test $? -ne 0
 touch "$SSM/.broken"
 run
 check "an unreadable parameter fails" test $? -ne 0
-check "an unreadable parameter keeps current" test "$(target)" = "$RELEASES/$(sha v1.1.0)"
+check "an unreadable parameter keeps current" test "$(target)" = "$RELEASES/$(sha v1.5.1)"
 
 rm "$SSM/.broken"
 fake_flock
@@ -169,12 +190,12 @@ until [[ -f $T/held ]]; do sleep 0.1; done
 run &
 updater=$!
 sleep 2
-check "an update waits while a prune holds the images lock" test "$(count images-build)" -eq 0
-check "a waiting update leaves current alone" test "$(target)" = "$RELEASES/$(sha v1.1.0)"
+check "an update waits while a prune holds the images lock" test "$(count images-pull)" -eq 0
+check "a waiting update leaves current alone" test "$(target)" = "$RELEASES/$(sha v1.5.1)"
 touch "$T/release"
 wait "$holder"
 wait "$updater"
 check "the update proceeds when the lock is released" test "$(target)" = "$RELEASES/$(sha v1.6.0)"
-check "the update built the images" test "$(count images-build)" -eq 1
+check "the update pulled the images" test "$(count images-pull)" -eq 1
 
 finish

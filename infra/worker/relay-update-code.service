@@ -1,4 +1,4 @@
-# Moves relay to the release named in SSM at each start, building any changed images first.
+# Moves relay to the release named in SSM at each start, pulling any changed images first.
 [Unit]
 Description=relay code update
 After=network-online.target relay-fetch-secrets.service relay-update-os.service docker.service

@@ -51,6 +51,10 @@ if [[ $1 == sns && $2 == publish ]]; then
   echo message-id
   exit 0
 fi
+if [[ $1 == ecr && $2 == get-login-password ]]; then
+  echo registry-token
+  exit 0
+fi
 [[ $1 == ssm && $2 == get-parameter ]] || exit 2
 name=$4
 file=$SSM/$(printf %s "$name" | tr / _)
