@@ -350,7 +350,7 @@ def _path_warnings(acceptance: AcceptanceManifest) -> list[str]:
     if any(check.environment == GENERIC for check in acceptance.checks):
         warnings.append(
             "relay-controller prove --runner local runs checks on this machine, so proving the "
-            "generic@1 checks that way needs relay-doc and pandoc on this PATH"
+            "generic@1 checks that way needs relay-doc, with relay_doc_text.py beside it, and pandoc on this PATH"
         )
     return warnings
 
