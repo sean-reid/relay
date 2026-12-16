@@ -234,7 +234,7 @@ def run_check(
     candidate_program: bool = False,
     candidate_signals: bool = True,
     candidate_setup: bool = False,
-    writable: tuple[str, ...] | None = None,
+    touched: tuple[str, ...] | None = None,
 ) -> CheckRecord:
     """Run one check and record it.
 
@@ -303,7 +303,7 @@ def run_check(
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
     outcome, status, detail, fault = executed[:4]
     if outcome is CheckOutcome.PASSED:
-        refused = _note_evidence(definition, tree, log, runner, held_out, writable)
+        refused = _note_evidence(definition, tree, log, runner, held_out, touched)
         if refused is not None:
             return record(CheckOutcome.FAILED, refused, status, relative, _sha256(log))
     blame = blamed(
@@ -366,7 +366,7 @@ def _note_evidence(
     log: Path,
     runner: CheckRunner,
     held_out: HeldOutFiles | None,
-    writable: tuple[str, ...] | None = None,
+    touched: tuple[str, ...] | None = None,
 ) -> str | None:
     """Note an incomplete test report in the stored log. Where no honest run ends without a
     report the check fails, and the line to record as its detail is returned; elsewhere the note
@@ -383,7 +383,7 @@ def _note_evidence(
             lambda repeat: _passing_log(repeat, tree, runner, held_out),
             (held_out or {}).get(definition.id),
             why,
-            writable,
+            touched,
         )
         if note is None:
             if why:
@@ -446,7 +446,7 @@ def run_checks(
     held_out: HeldOutFiles | None = None,
     candidate_programs: frozenset[str] = frozenset(),
     candidate_setups: frozenset[str] = frozenset(),
-    writable: tuple[str, ...] | None = None,
+    touched: tuple[str, ...] | None = None,
 ) -> tuple[CheckRecord, ...]:
     return tuple(
         run_check(
@@ -459,7 +459,7 @@ def run_checks(
             held_out,
             candidate_program=item.id in candidate_programs,
             candidate_setup=item.id in candidate_setups,
-            writable=writable,
+            touched=touched,
         )
         for item in definitions
     )

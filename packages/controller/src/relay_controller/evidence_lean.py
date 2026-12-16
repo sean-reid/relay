@@ -4,7 +4,7 @@ started has ended, so code that ran inside one cannot print what follows it.
 Code that runs inside the test process can still write the report file, exit 0 with a forged
 report, or redefine the test syntax or an instance, so the report is only as trustworthy as the
 checks of the other runners; a held-out check is the defence. The runner refuses a panic and a sorry in the test file, and
-lists the project sources that use a sorry or an axiom for `flagged`.
+lists the project sources whose compiled module uses a sorry or an axiom under `flagged`.
 
 The report line is `relay-lean-test: ` and a JSON object whose `finished` is true when every file
 compiled to the end, and whose `files` maps each file named on the command line to its tests.
@@ -13,11 +13,10 @@ compiled to the end, and whose `files` maps each file named on the command line 
 import json
 import os
 import posixpath
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from relay_domain.acceptance import CheckDefinition
 from relay_domain.environments import LEAN
-from relay_domain.identifiers import may_write
 
 PROGRAM = "relay-lean-test"
 PREFIX = f"{PROGRAM}: "
@@ -66,24 +65,36 @@ def incomplete(text: str, files: Sequence[str]) -> str | None:
     return None
 
 
-REASONS = {
-    "sorry": "uses sorry",
-    "axiom": "declares an axiom",
-    "warn.sorry": "sets warn.sorry",
-}
+REASONS = {"sorry": "uses sorry", "axiom": "declares an axiom"}
 
 
-def flagged(text: str, writable: Sequence[str]) -> str | None:
-    """The sources the report lists as using a sorry or an axiom that the task may write, or
-    None when there are none. Sources the task cannot write are the handoff's and are ignored."""
+def root(args: Sequence[str]) -> str:
+    """The `-R` root the arguments name, `.` when they name none."""
+    rest = list(args)
+    return rest[1] if rest[:1] == ["-R"] and len(rest) > 1 else "."
+
+
+def flagged(text: str, touched: Collection[str], base: str = ".") -> str | None:
+    """The sources the report lists as using a sorry or an axiom that are among `touched`, the
+    paths the attempt changed that its task may write, or None when there are none. The report
+    names sources under the `-R` root, `base`. Raises ValueError when the report has no list of
+    them or `base` cannot be placed in the tree."""
     lines = [line for line in text.splitlines() if line.startswith(PREFIX + "{")]
     try:
-        listed = json.loads(lines[-1][len(PREFIX) :]).get("flagged", [])
-        found = sorted(
-            f"{item['path']} {REASONS[item['reason']]}"
-            for item in listed
-            if may_write(tuple(writable), item["path"])
-        )
-    except (IndexError, ValueError, KeyError, TypeError, AttributeError):
-        return None
-    return ", ".join(found) if found else None
+        listed = json.loads(lines[-1][len(PREFIX) :])["flagged"]
+    except (IndexError, ValueError, KeyError, TypeError):
+        raise ValueError("no list of flagged sources") from None
+    base = posixpath.normpath(base)
+    if not isinstance(listed, list) or base == ".." or base.startswith(("/", "../")):
+        raise ValueError("flagged sources cannot be placed in the tree")
+    found = []
+    for item in listed:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            continue
+        path = posixpath.normpath(posixpath.join(base, item["path"]))
+        reason = item.get("reason")
+        if path in touched:
+            found.append(
+                f"{path} {REASONS.get(reason, 'is flagged') if isinstance(reason, str) else 'is flagged'}"
+            )
+    return ", ".join(sorted(found)) if found else None

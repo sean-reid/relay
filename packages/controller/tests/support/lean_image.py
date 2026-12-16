@@ -30,7 +30,7 @@ def derive(base: str, tag: str, replacements: Mapping[str, str] | None = None) -
     with tempfile.TemporaryDirectory(prefix="relay-derive-") as scratch:
         context = Path(scratch)
         scripts = spec.image_dir / "relay-lean"
-        for path in [*scripts.glob("*.py"), scripts / "RelayTest.lean"]:
+        for path in [*scripts.glob("*.py"), *scripts.glob("*.lean")]:
             text = path.read_text(encoding="utf-8")
             for old, new in (replacements or {}).items():
                 text = text.replace(old, new)

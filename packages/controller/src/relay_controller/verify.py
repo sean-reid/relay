@@ -210,10 +210,11 @@ def checked(
     candidate_setups: frozenset[str] = frozenset(),
     reuse: Reuse | None = None,
     overlay: Callable[[Path], None] | None = None,
-    writable: tuple[str, ...] | None = None,
+    touched: tuple[str, ...] | None = None,
 ) -> tuple[CheckRecord, ...]:
     """Run checks on an export of `commit` with no repository in it, removed after. `overlay`
-    changes the export before any check runs. `writable` is the paths the task may write."""
+    changes the export before any check runs. `touched` is the paths
+    the attempt changed that its task may write, which a Lean check judges flagged sources by."""
     tree = workspace.export(commit, name)
     try:
         if overlay is not None:
@@ -230,7 +231,7 @@ def checked(
             owners,
             candidate_setups,
             reuse,
-            writable,
+            touched,
         )
     finally:
         workspace.remove(tree)
@@ -281,6 +282,11 @@ def candidate_setups(
     return frozenset(found)
 
 
+def touched_by(task: Task, changed: Sequence[str]) -> tuple[str, ...]:
+    """The paths among `changed` that `task` may write."""
+    return tuple(path for path in changed if may_write(task.writable_paths, path))
+
+
 def tree_path(program: str) -> str | None:
     """`program` as a path inside the tree, or None when the shell would look it up elsewhere."""
     if "/" not in program or program.startswith("/"):
@@ -320,7 +326,7 @@ def verify(
                 runner,
                 held_out,
                 candidate_programs(task, definitions, protecting, held_out or {}),
-                writable=task.writable_paths,
+                touched=(),
             )
         )
         if unchanged.passed:
@@ -332,6 +338,7 @@ def verify(
                     workspace.changed_paths(base, candidate), held_out, run_directory, evidence
                 )
         return Verdict(problems=tuple(problems))
+    changed = [change.path for change in workspace.changes(base, candidate)]
     scanned: tuple[CheckRecord, ...] = ()
     if scan is not None:
         record = scan_candidate(workspace, scan, base, candidate, run_directory, evidence)
@@ -350,9 +357,7 @@ def verify(
             runner,
             held_out,
             candidate_programs(task, definitions, protecting, held_out or {}),
-            candidate_setups=candidate_setups(
-                definitions, [change.path for change in workspace.changes(base, candidate)]
-            ),
-            writable=task.writable_paths,
+            candidate_setups=candidate_setups(definitions, changed),
+            touched=touched_by(task, changed),
         )
     )
