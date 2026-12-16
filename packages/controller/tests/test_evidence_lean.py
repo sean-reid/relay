@@ -189,3 +189,21 @@ def test_timing_lines_around_the_report_leave_the_last_report_line_in_charge() -
     assert evidence_lean.incomplete(timing, FILES) == (
         "relay-lean-test passed without printing its report"
     )
+
+
+FLAGGED = (
+    'relay-lean-test: {"finished": true, "files": {}, "flagged": '
+    '[{"path": "Lib/B.lean", "reason": "sorry"}, {"path": "Lib/A.lean", "reason": "axiom"}]}'
+)
+
+
+def test_only_the_flagged_sources_the_task_may_write_are_named() -> None:
+    assert evidence_lean.flagged(FLAGGED, ("Lib/**",)) == (
+        "Lib/A.lean declares an axiom, Lib/B.lean uses sorry"
+    )
+    assert evidence_lean.flagged(FLAGGED, ("Lib/B.lean",)) == "Lib/B.lean uses sorry"
+    assert evidence_lean.flagged(FLAGGED, ("src/**",)) is None
+
+
+def test_a_report_without_a_flagged_list_names_nothing() -> None:
+    assert evidence_lean.flagged(HONEST, ("**",)) is None

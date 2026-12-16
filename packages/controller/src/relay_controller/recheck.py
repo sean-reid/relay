@@ -137,6 +137,7 @@ def recheck(
                 None,
                 candidate_programs(opened.task, [definition], _protecting(opened), {}),
                 candidate_setups=candidate_setups([definition], changed),
+                writable=opened.task.writable_paths,
             )
         log = scratch / "run" / record.output if record.output else None
         return Rechecked(record, _read(log))

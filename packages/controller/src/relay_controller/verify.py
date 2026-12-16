@@ -210,9 +210,10 @@ def checked(
     candidate_setups: frozenset[str] = frozenset(),
     reuse: Reuse | None = None,
     overlay: Callable[[Path], None] | None = None,
+    writable: tuple[str, ...] | None = None,
 ) -> tuple[CheckRecord, ...]:
     """Run checks on an export of `commit` with no repository in it, removed after. `overlay`
-    changes the export before any check runs."""
+    changes the export before any check runs. `writable` is the paths the task may write."""
     tree = workspace.export(commit, name)
     try:
         if overlay is not None:
@@ -229,6 +230,7 @@ def checked(
             owners,
             candidate_setups,
             reuse,
+            writable,
         )
     finally:
         workspace.remove(tree)
@@ -318,6 +320,7 @@ def verify(
                 runner,
                 held_out,
                 candidate_programs(task, definitions, protecting, held_out or {}),
+                writable=task.writable_paths,
             )
         )
         if unchanged.passed:
@@ -350,5 +353,6 @@ def verify(
             candidate_setups=candidate_setups(
                 definitions, [change.path for change in workspace.changes(base, candidate)]
             ),
+            writable=task.writable_paths,
         )
     )

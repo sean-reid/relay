@@ -8,9 +8,12 @@ action, or `test "name" in MetaM := body` for another monad. A test passes when 
 and fails when it throws. The project modules a file imports are compiled first, as
 relay-lean-compile does. Lines `relay-lean-test: timing ...` give wall seconds per compile. The last line printed is
 `relay-lean-test: ` and a JSON object whose
-`finished` is true only when every file compiled to the end with status 0, no project source
-declared an axiom or set warn.sorry, no project module or test file used a sorry, no panic ran,
-and the file declared at least one test. The exit status is 0 only then and when every test passed.
+`finished` is true only when every file compiled to the end with status 0, no sorry or
+warn.sorry is in a test file, no panic ran, and the file declared at least one test. `flagged`
+lists each project source, by path under the root, that uses a sorry or declares an axiom or sets
+warn.sorry, with the reason; it does not change the exit status, since only the reader of the
+report knows which of those files the task wrote. The exit status is 0 only when finished and
+every test passed.
 The RelayTest library is read from /opt/relay-lean-lib, built with the image.
 """
 
@@ -88,34 +91,39 @@ def code(text: str) -> str:
     return "".join(out)
 
 
-def hides_sorry(sources: list[Path]) -> str | None:
-    """The first source that declares an axiom or turns off the sorry warning."""
-    for source in sources:
-        text = code(source.read_text(encoding="utf-8", errors="replace"))
-        if AXIOM.search(text):
-            return f"{source}: an axiom is not allowed"
-        if SILENCED.search(text):
-            return f"{source}: warn.sorry may not be set"
-    return None
+def reasons(source: Path) -> list[str]:
+    """Why `source` can hide a sorry: it declares an axiom, or sets warn.sorry."""
+    text = code(source.read_text(encoding="utf-8", errors="replace"))
+    return [
+        reason
+        for reason, pattern in (("axiom", AXIOM), ("warn.sorry", SILENCED))
+        if pattern.search(text)
+    ]
 
 
-def run_file(root: Path, scratch: Path, source: Path, index: int) -> tuple[bool, list]:
-    """Whether one test file compiled to the end with status 0 and without a `sorry`, and its
-    tests. A test that does not elaborate records nothing, so the status settles it."""
+def run_file(
+    root: Path, scratch: Path, source: Path, index: int, flagged: set[tuple[str, str]]
+) -> tuple[bool, list]:
+    """Whether one test file compiled to the end with status 0, and its tests. A test that does
+    not elaborate records nothing, so the status settles it. A sorry or silenced warning in the
+    test file fails it; those of the project modules, and any axiom, are added to `flagged` as
+    (path relative to `root`, reason) and left to the reader of the report."""
     modules = compile_project.order(root, compile_project.imports(source))
-    files = [root / f"{module.replace('.', '/')}.lean" for module in modules]
-    refused = hides_sorry([*files, source])
-    if refused:
-        print(refused, file=sys.stderr)
-        return False, []
-    for module, file in zip(modules, files, strict=True):
+    for module in modules:
+        file = root / f"{module.replace('.', '/')}.lean"
+        label = file.relative_to(root).as_posix()
+        flagged.update((label, reason) for reason in reasons(file))
         printed: list[str] = []
-        label = f"{file.relative_to(root)}"
         if compile_timed(label, root, scratch, file, module, printed) != 0:
             return False, []
         if SORRY in "".join(printed):
-            print(f"{label}: a project module may not use sorry", file=sys.stderr)
-            return False, []
+            flagged.add((label, "sorry"))
+    label = Path(os.path.relpath(source, root)).as_posix()
+    own = reasons(source)
+    flagged.update((label, reason) for reason in own if reason == "axiom")
+    if "warn.sorry" in own:
+        print(f"{label}: warn.sorry may not be set", file=sys.stderr)
+        return False, []
     report = scratch / f"report-{index}"
     report.touch()
     module = f"RelayTestFile{index}"
@@ -148,9 +156,10 @@ def main(argv: list[str]) -> int:
     scratch = Path(tempfile.mkdtemp(prefix="relay-lean-"))
     files: dict[str, list] = {}
     finished = True
+    flagged: set[tuple[str, str]] = set()
     try:
         for index, name in enumerate(dict.fromkeys(os.path.normpath(a) for a in argv)):
-            ended, tests = run_file(root, scratch, Path(name).resolve(), index)
+            ended, tests = run_file(root, scratch, Path(name).resolve(), index, flagged)
             files[name] = tests
             if not tests:
                 print(f"{name}: no test ran", file=sys.stderr)
@@ -159,7 +168,9 @@ def main(argv: list[str]) -> int:
         shutil.rmtree(scratch, ignore_errors=True)
     passed = all(test["passed"] for tests in files.values() for test in tests)
     print(f"{PREFIX}timing total {time.monotonic() - begun:.2f}s", file=sys.stderr, flush=True)
-    print(f"\n{PREFIX}{json.dumps({'finished': finished, 'files': files})}", flush=True)
+    found = [{"path": path, "reason": reason} for path, reason in sorted(flagged)]
+    report = {"finished": finished, "files": files, "flagged": found}
+    print(f"\n{PREFIX}{json.dumps(report)}", flush=True)
     return 0 if finished and passed else 1
 
 
