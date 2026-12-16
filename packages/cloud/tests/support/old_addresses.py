@@ -14,7 +14,7 @@ from stand_in_world import Moto, objects
 
 MODULE = "module.relay"
 BLOCK = re.compile(r"moved \{\s*from\s*=\s*(\S+)\s*to\s*=\s*(\S+)\s*\}")
-COMMENT = re.compile(r"/\*.*?\*/|(?:#|//)[^\n]*", re.DOTALL)
+COMMENT = re.compile(r'("(?:[^"\\]|\\.)*")|/\*.*?\*/|(?:#|//)[^\n]*', re.DOTALL)
 KEYED = re.compile(r'^(\w+)\.(\w+)\["([^"]+)"\]$')
 
 
@@ -26,7 +26,7 @@ def parse(source: str) -> dict[tuple[str, str], tuple[str, str, str | None]]:
     """Each moved block of infra/platform as the new (type, name) and the old type, name and key.
     A block from a keyed address wins over one from an unkeyed address to the same place, wherever
     each sits in the file."""
-    text = COMMENT.sub("", source)
+    text = COMMENT.sub(lambda m: m[1] or "", source)
     found: dict[tuple[str, str], tuple[str, str, str | None]] = {}
     for old, new in BLOCK.findall(text):
         keyed = KEYED.match(old)

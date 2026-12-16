@@ -24,3 +24,10 @@ def test_the_keyed_block_wins_whichever_comes_first() -> None:
     both = ("aws_s3_bucket_lifecycle_configuration", "both", "a")
     assert parse(UNKEYED + KEYED)[KEY] == both
     assert parse(KEYED + UNKEYED)[KEY] == both
+
+
+def test_a_comment_marker_inside_a_quoted_key_is_not_a_comment() -> None:
+    block = (
+        'moved {\n  from = aws_s3_bucket.both["a//b#c"]\n  to   = module.relay.aws_s3_bucket.a\n}\n'
+    )
+    assert parse(block) == {("aws_s3_bucket", "a"): ("aws_s3_bucket", "both", "a//b#c")}
