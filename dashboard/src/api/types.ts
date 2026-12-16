@@ -87,6 +87,7 @@ export interface AttemptRecord {
   detail: string;
   route_policy?: string;
   rung?: number;
+  satisfied_earlier?: boolean;
   checks: CheckRecord[];
   evidence?: AttemptEvidence | null;
   /** Set when the attempt's commit was kept, so `agentctl attempt open` can check it out. */
