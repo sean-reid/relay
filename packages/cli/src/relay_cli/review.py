@@ -197,6 +197,12 @@ def _mutated(
         "spent_usd": str(found.spent_usd),
         "ignored": list(found.ignored),
         "flags": [shown(line) for line in mutate_flags(found, base)],
+        "unquoted": [shown(quote) for quote in found.unquoted],
+        "patches": [
+            {"label": item.label, "patch": shown(item.patch or ""), "cut": item.patch_cut}
+            for item in found.survivors
+            if item.patch
+        ],
     }
 
 

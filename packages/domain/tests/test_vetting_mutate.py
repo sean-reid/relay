@@ -31,6 +31,19 @@ def mutation(label: str, outcome: str, by: str | None = None) -> Mutation:
     )
 
 
+def held(label: str, patch: str, cut: bool = False) -> Mutation:
+    return Mutation.model_validate(
+        {
+            "label": label,
+            "file": "src/clamp.py",
+            "rule": "The result never exceeds the upper bound.",
+            "outcome": "survived",
+            "patch": patch,
+            "patch_cut": cut,
+        }
+    )
+
+
 def task(*found: Mutation, **fields: Any) -> MutatedTask:
     values: dict[str, Any] = {
         "task": "clamp",
@@ -117,3 +130,23 @@ def test_a_trimmed_record_keeps_the_outcomes_and_loses_detail_and_the_end_of_a_l
 def test_a_task_left_out_is_named_with_its_reason() -> None:
     line = omitted_flags(Omitted(task="clamp", reason="the vetting record has no room"))
     assert line == "task clamp: no mutations in the record: the vetting record has no room"
+
+
+def test_a_survivor_that_holds_its_diff_says_so_and_says_when_it_was_cut() -> None:
+    whole = mutate_flags(task(held("mutation-1", "-a\n+b\n")))
+    assert whole[-1].endswith("passes every check that counts, diff in the record")
+    cut = mutate_flags(task(held("mutation-1", "-a\n+b\n", True)))
+    assert cut[-1].endswith("diff in the record (cut short)")
+
+
+def test_a_record_written_before_patches_and_dropped_quotes_still_loads() -> None:
+    old = mutation("mutation-1", "survived")
+    assert (old.patch, old.patch_cut) == (None, False)
+    assert task(old).unquoted == ()
+    assert mutate_flags(task(old))[-1].endswith("diff at handoff.vet-mutate/clamp/mutation-1.diff")
+
+
+def test_a_trimmed_record_drops_the_quotes_it_kept() -> None:
+    found = task(mutation("mutation-1", "survived"), proposed=3, dropped=Dropped(unquoted=2))
+    found = found.model_copy(update={"unquoted": ("one", "two")})
+    assert trimmed(found).unquoted == ()

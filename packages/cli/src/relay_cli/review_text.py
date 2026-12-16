@@ -134,6 +134,12 @@ def _mutated(found: dict[str, Any] | None) -> list[str]:
     lines += _field("  counted", ", ".join(found["counted"]) or "none")
     lines += _field("  ignored", ", ".join(found["ignored"]) or "none")
     lines += [line for flag in found["flags"] for line in _wrap(flag, INDENT * 2, INDENT * 3)]
+    for item in found["patches"]:
+        lines.append(f"{INDENT * 2}{item['label']}" + (" (cut short)" if item["cut"] else ""))
+        lines += [f"{INDENT * 3}{line}" for line in item["patch"].splitlines()]
+    if found["unquoted"]:
+        lines.append(f"{INDENT * 2}rules not found in the brief or a context file:")
+        lines += [f"{INDENT * 3}{quote}" for quote in found["unquoted"]]
     return lines
 
 

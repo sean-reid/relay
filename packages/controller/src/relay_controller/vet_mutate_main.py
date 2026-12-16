@@ -20,7 +20,7 @@ from relay_controller.mutate_reference import (
 )
 from relay_controller.prove_handoff import Handoff
 from relay_controller.vet_attack import CannotTryError
-from relay_controller.vet_diffs import DiffStore, discard, flat
+from relay_controller.vet_diffs import flat
 from relay_controller.vet_mutate import (
     Failed,
     Limits,
@@ -140,16 +140,6 @@ def add_mutate_options(
         metavar="CHECK",
         help="never count CHECK as rejecting an edit; repeatable",
     )
-
-
-def diffs_directory(handoff: Handoff) -> Path:
-    """Where the diffs of mutations are kept: beside the handoff, never in it."""
-    return handoff.directory.with_name(f"{handoff.directory.name}.vet-mutate")
-
-
-def drop(handoff: Handoff, task_id: str) -> None:
-    """Remove the diffs of a task whose mutations are left out of the record."""
-    discard(diffs_directory(handoff), task_id)
 
 
 def earlier(handoff: Handoff) -> tuple[tuple[MutatedTask, ...], tuple[Omitted, ...]]:
@@ -358,7 +348,6 @@ def mutating(
             propose,
             reference,
             scratch,
-            DiffStore(diffs_directory(handoff)),
             limits,
             named,
             args.mutate_model,

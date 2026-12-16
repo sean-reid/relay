@@ -14,6 +14,8 @@ MAX_MUTATIONS = 50
 MUTATION_BYTES = 450
 TASK_BYTES = 1500
 TRIMMED_RULE_CHARS = 100
+MAX_PATCH_CHARS = 3000
+MAX_UNQUOTED = 20
 Outcome = Literal["rejected", "survived", "did_not_build", "timed_out", "errored"]
 Cut = Literal["none", "spend", "time", "count", "interrupted"]
 CUT_WORDS = {
@@ -66,7 +68,9 @@ class Dropped(Contract):
 class Mutation(Contract):
     """One edit to the reference and what became of it. `rule` is the sentence of the brief or a
     context file it breaks. `rejected_by` is the first check that counts to fail it as a test;
-    a survivor passed every check that counts. `diff` is where the change is kept."""
+    a survivor passed every check that counts. A survivor's change is `patch`, cut to
+    `MAX_PATCH_CHARS` with `patch_cut` set when it was longer. `diff` names a file beside the
+    handoff, which records written before the patch existed use instead."""
 
     label: Label
     file: Annotated[str, Field(min_length=1, max_length=MAX_PATH_CHARS)]
@@ -74,6 +78,8 @@ class Mutation(Contract):
     outcome: Outcome
     rejected_by: Slug | None = None
     diff: Annotated[str, Field(max_length=500)] | None = None
+    patch: Annotated[str, Field(max_length=MAX_PATCH_CHARS)] | None = None
+    patch_cut: bool = False
     detail: Line = ""
 
     @model_validator(mode="after")
@@ -89,7 +95,8 @@ class MutatedTask(Contract):
     `reference_sha256` name the directory they were made against and what it held. `counted` are the checks whose failure counts as a rejection;
     `ignored` are the checks that pass the reference and were left out, which a failed format or
     lint check would otherwise have joined. `proposed` is what the model returned, and `not_run`
-    the valid ones a limit left unrun."""
+    the valid ones a limit left unrun. `unquoted` holds the rules of up to `MAX_UNQUOTED` proposals
+    dropped as not quoted, to show how they missed."""
 
     task: Slug
     key: str = Field(max_length=64)
@@ -105,6 +112,7 @@ class MutatedTask(Contract):
     cut: Cut = "none"
     proposed: int = Field(ge=0)
     dropped: Dropped = Dropped()
+    unquoted: tuple[Line, ...] = Field(default=(), max_length=MAX_UNQUOTED)
     not_run: int = Field(default=0, ge=0)
     counted: CheckIds = ()
     ignored: CheckIds = ()
@@ -130,12 +138,13 @@ class MutatedTask(Contract):
 
 
 def trimmed(found: MutatedTask) -> MutatedTask:
-    """`found` with each mutation's detail cleared and its rule cut, to take less room."""
+    """`found` with each mutation's detail cleared and its rule cut, and the dropped quotes
+    removed, to take less room."""
     shorter = tuple(
         item.model_copy(update={"detail": "", "rule": item.rule[:TRIMMED_RULE_CHARS]})
         for item in found.mutations
     )
-    return found.model_copy(update={"mutations": shorter})
+    return found.model_copy(update={"mutations": shorter, "unquoted": ()})
 
 
 def mutate_reading(found: MutatedTask) -> str:
@@ -172,12 +181,15 @@ def mutate_flags(found: MutatedTask, base: str = "") -> list[str]:
         lines.append(f"{who}: {found.dropped.total} of {found.proposed} proposals dropped: {why}")
     lines += [
         f'{who}: {item.label} in {item.file} breaks "{item.rule}" and passes every check that '
-        "counts"
-        + (
-            f", diff at {base + '/' if base else ''}{item.diff}"
-            if item.diff
-            else ", no diff was kept"
-        )
+        "counts" + _where(item, base)
         for item in found.survivors
     ]
     return lines
+
+
+def _where(item: Mutation, base: str) -> str:
+    if item.patch:
+        return ", diff in the record" + (" (cut short)" if item.patch_cut else "")
+    if item.diff:
+        return f", diff at {base + '/' if base else ''}{item.diff}"
+    return ", no diff was kept"
