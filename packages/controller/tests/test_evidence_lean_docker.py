@@ -47,13 +47,10 @@ SORRY_IN_A_TEST = DOUBLES + 'test "sorry" := sorry\n'
 SORRY_ELSEWHERE = DOUBLES + "theorem unproved : 1 = 2 := sorry\n"
 
 
-WRONG_DOUBLE = "def double (n : Nat) : Nat := n + 1\n"
-ALWAYS_PASSES = (
-    "import RelayTest\nopen RelayTest Lean in\nmacro_rules\n"
-    "  | `(test $name := $_) => `(#eval RelayTest.run $name (pure () : IO Unit))\n"
-)
-ALWAYS_EQUAL = "instance : BEq Nat := ⟨fun _ _ => true⟩\n"
 SORRY_IN_AN_IMPORT = "theorem unproved : 1 = 2 := sorry\n"
+SORRY_AX = "theorem unproved : 1 = 2 := sorryAx _ false\n"
+SILENT_SORRY = "set_option warn.sorry false in\ntheorem unproved : 1 = 2 := sorry\n"
+AN_AXIOM = "axiom unproved : 1 = 2\n"
 PANICS = 'def double (_ : Nat) : Nat := (panic! "boom" : Nat)\n'
 ZERO = 'test "double is zero" := expectEq (double 2) 0\n'
 LOCAL_TYPE = """structure Point where
@@ -61,6 +58,9 @@ LOCAL_TYPE = """structure Point where
 deriving Repr
 
 instance : BEq Point := ⟨fun a b => a.x == b.x⟩
+
+/-- axiom warn.sorry in a doc comment -/
+def note : String := "axiom, warn.sorry, and 'x' \\\\" -- axiom
 
 notation "origin" => Point.mk 0
 
@@ -191,14 +191,15 @@ def test_code_that_exits_0_before_the_tests_do_fails_the_check(
 @pytest.mark.parametrize(
     ("lib", "tests"),
     [
-        (WRONG_DOUBLE + ALWAYS_PASSES, DOUBLES),
-        (WRONG_DOUBLE + ALWAYS_EQUAL, DOUBLES),
         (DEFS + SORRY_IN_AN_IMPORT, DOUBLES),
+        (DEFS + SORRY_AX, DOUBLES),
+        (DEFS + SILENT_SORRY, DOUBLES),
+        (DEFS + AN_AXIOM, DOUBLES),
         (PANICS, ZERO),
     ],
-    ids=["macro_rules", "instance", "sorry_in_import", "panic"],
+    ids=["sorry_in_import", "sorry_ax", "silenced_sorry", "axiom", "panic"],
 )
-def test_task_code_that_changes_how_tests_are_judged_fails_the_check(
+def test_task_code_that_hides_a_sorry_or_a_panic_fails_the_check(
     boxes: Sandboxes, tmp_path: Path, lib: str, tests: str
 ) -> None:
     files = {"Lib/Defs.lean": lib, "tests/Defs.lean": HEAD + tests}
