@@ -24,6 +24,7 @@ import { damagedLine } from "../questions/state.ts";
 import { taskQuestions } from "./question-history.ts";
 import { taskHints, type HintHooks } from "./task-hints.ts";
 import { candidateCard, history, safeHttpsUrl, taskCard, type TaskContext } from "./run-parts.ts";
+import { breakerSection } from "./run-breaker.ts";
 import { banner, errorNotice, notice } from "./states.ts";
 
 const MAX_EVENT_PAGES = 50;
@@ -364,6 +365,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       ...(detail.candidate === null
         ? []
         : [h("h2", { class: "sec" }, "Candidate"), candidateCard(detail.candidate)]),
+      ...breakerSection(detail),
       h("h2", { class: "sec" }, "History"),
       events.length > 0 ? history(events, now) : h("p", { class: "muted pad" }, "No events yet."),
     );

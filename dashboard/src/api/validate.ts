@@ -14,6 +14,7 @@ import type {
   TaskState,
 } from "./types.ts";
 import { count, list, MalformedError, obj, page, strings, type Obj } from "./shape.ts";
+import { lenientBreaker } from "./validate-breaker.ts";
 import { lenientCarry, lenientSplitFields } from "./validate-carry.ts";
 import { lenientRunEscalation, lenientTaskEscalation } from "./validate-escalation.ts";
 import { lenientRunEstimate } from "./validate-estimate.ts";
@@ -156,6 +157,7 @@ export function runDetail(value: unknown): RunDetail {
     estimate: lenientRunEstimate(body["estimate"]),
     carry: lenientCarry(body["carry"]),
     carry_damaged: body["carry_damaged"] === true,
+    ...lenientBreaker(body["breaker"]),
     publish_request: lenientRequest(request),
     ...heldControl(body["control"] ?? null, body["control_damaged"]),
     questions: lenientQuestions(body["questions"]),

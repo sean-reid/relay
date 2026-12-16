@@ -36,6 +36,8 @@ function detail(state: RunState, request: Partial<PublishRequest> | null): RunDe
     estimate: null,
     carry: null,
     carry_damaged: false,
+    breaker: null,
+    breaker_damaged: false,
     damaged: [],
     hints: [],
     control: null,

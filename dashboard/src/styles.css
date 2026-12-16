@@ -152,6 +152,12 @@ a {
   font-size: 12px;
 }
 
+.mono.wrap {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .muted {
   color: var(--ink2);
 }
