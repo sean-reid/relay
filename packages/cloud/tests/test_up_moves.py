@@ -4,7 +4,7 @@ nothing else to change: the state moves under module.relay and AWS is left as it
 import subprocess
 
 import pytest
-from old_addresses import install_at_old_addresses, modules_of_moved, put_back
+from old_addresses import assert_no_changes, install_at_old_addresses, modules_of_moved, put_back
 from old_install import (
     ARGS,
     NOTICE,
@@ -35,8 +35,9 @@ def test_the_plan_of_the_install_is_the_moves_and_nothing_else(installed: Instal
     terminal = Terminal(installed.sandbox, ARGS)
     terminal.wait_for("Type yes to go ahead")
     assert UP_SCREEN in terminal.output
-    for other in ("Platform: ", "Infrastructure", "to create", "to update", "to delete"):
+    for other in ("Platform: ", "Infrastructure"):
         assert other not in terminal.output, other
+    assert_no_changes(terminal.output)
     terminal.send("no")
     declined = terminal.finish()
     assert declined.code == 1, declined.output[-2000:]

@@ -14,17 +14,26 @@ from stand_in_world import Moto, objects
 
 MODULE = "module.relay"
 BLOCK = re.compile(r"moved \{\s*from\s*=\s*(\S+)\s*to\s*=\s*(\S+)\s*\}")
+COMMENT = re.compile(r"/\*.*?\*/|(?:#|//)[^\n]*", re.DOTALL)
 KEYED = re.compile(r'^(\w+)\.(\w+)\["([^"]+)"\]$')
 
 
 def pairs() -> dict[tuple[str, str], tuple[str, str, str | None]]:
-    """Each moved block of infra/platform as the new (type, name) and the old type, name and key."""
-    text = (find() / "infra" / "platform" / "moved.tf").read_text()
+    return parse((find() / "infra" / "platform" / "moved.tf").read_text())
+
+
+def parse(source: str) -> dict[tuple[str, str], tuple[str, str, str | None]]:
+    """Each moved block of infra/platform as the new (type, name) and the old type, name and key.
+    A block from a keyed address wins over one from an unkeyed address to the same place, wherever
+    each sits in the file."""
+    text = COMMENT.sub("", source)
     found: dict[tuple[str, str], tuple[str, str, str | None]] = {}
     for old, new in BLOCK.findall(text):
         keyed = KEYED.match(old)
         kind, name, key = keyed.groups() if keyed else (*old.split("."), None)
         new_kind, new_name = new.removeprefix(f"{MODULE}.").split(".")
+        if key is None and found.get((new_kind, new_name), (0, 0, None))[2] is not None:
+            continue
         found[(new_kind, new_name)] = (kind, name, key)
     return found
 
@@ -57,6 +66,12 @@ def at_old_addresses(document: dict[str, Any]) -> dict[str, Any]:
         if not resource["dependencies"]:
             resource.pop("dependencies", None)
     return {**document, "resources": kept, "serial": document["serial"] + 1}
+
+
+def assert_no_changes(output: str) -> None:
+    """The output counts no resource to create, update, replace or delete."""
+    for kind in ("create", "update", "replace", "delete"):
+        assert f"to {kind}" not in output, kind
 
 
 def modules_of_moved(moto: Moto) -> set[str | None]:
