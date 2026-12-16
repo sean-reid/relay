@@ -18,6 +18,7 @@ from relay_controller.prove_runner import (
     cache_root,
     runner_in,
 )
+from relay_domain.environments import ENVIRONMENT_NAMES, LEAN_ENVIRONMENTS
 from relay_domain.testfiles import Language
 
 LOCAL_NOTE = (
@@ -75,6 +76,12 @@ def add_grade_options(parser: argparse.ArgumentParser) -> None:
         help="the sandbox language, when the changed test files do not name one",
     )
     parser.add_argument(
+        "--environment",
+        choices=[name for name in ENVIRONMENT_NAMES if name not in LEAN_ENVIRONMENTS],
+        help="the sandbox image, when the language's default lacks a tool the tests need; python "
+        "runs in shell@project, which has no git or compiler, and generic@1 has both",
+    )
+    parser.add_argument(
         "--runner",
         choices=RUNNERS,
         default=CONTAINER,
@@ -112,6 +119,7 @@ def grade_command(args: argparse.Namespace) -> int:
                     language,
                     args.timeout,
                     _say,
+                    args.environment,
                 )
         except GradeError as error:
             print(error, file=sys.stderr)

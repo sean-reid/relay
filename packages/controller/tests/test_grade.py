@@ -10,6 +10,7 @@ from prove_support import digest
 
 from relay_controller.grade import GradeError, grade
 from relay_controller.grade_report import Grade, Grading
+from relay_controller.grade_select import python_tests, select
 from relay_controller.main import main
 from relay_controller.prove_classify import Kind
 from relay_controller.runners import reporting
@@ -346,7 +347,7 @@ def test_a_changed_helper_with_no_changed_test_is_not_judged(tmp_path: Path) -> 
     head = {"tests/test_calc.py": "def helper():\n    return 1 - 1\n\n\n" + body}
     grading = run(tmp_path, head, base)
     assert grades(grading) == {"tests/test_calc.py": Grade.NOT_JUDGED}
-    assert "helper or an import" in grading.findings[0].reason
+    assert "constant, fixture, helper or import" in grading.findings[0].reason
     assert grading.exit_code == 6
 
 
@@ -478,3 +479,142 @@ def test_an_unexpected_error_exits_three_and_a_bad_timeout_is_refused(
     monkeypatch.setattr("relay_controller.grade_main.grade", explode)
     assert main([*arguments, "--", "true"]) == 3
     assert "RuntimeError: boom" in capsys.readouterr().err
+
+
+def test_a_form_feed_or_line_separator_in_the_file_does_not_hide_an_edit(tmp_path: Path) -> None:
+    for number, mark in enumerate(("\x0c", chr(0x2028))):
+        top = f"# note {mark}\n{ADD}"
+        base = {"tests/test_f.py": top + "def test_a():\n    assert add(0, 0) == 0\n"}
+        head = {
+            "calc/__init__.py": FIXED,
+            "tests/test_f.py": top + "def test_a():\n    assert add(1, 2) == 3\n",
+        }
+        grading = run(tmp_path / str(number), head, base)
+        assert grades(grading) == {"tests/test_f.py::test_a": Grade.MEANINGFUL}
+
+
+def test_a_unittest_class_makes_the_whole_file_graded_with_a_note(tmp_path: Path) -> None:
+    case = (
+        "import unittest\n\nfrom calc import add\n\n\nclass Calc(unittest.TestCase):\n"
+        "    def test_zero(self):\n        self.assertEqual(add(0, 0), 0)\n"
+    )
+    head = {
+        "calc/__init__.py": FIXED,
+        "tests/test_u.py": case
+        + "\n    def test_sum(self):\n        self.assertEqual(add(1, 2), 3)\n",
+    }
+    grading = run(tmp_path, head, {"tests/test_u.py": case})
+    assert grades(grading) == {
+        "tests/test_u.py::Calc::test_zero": Grade.PASSES_AT_BASE,
+        "tests/test_u.py::Calc::test_sum": Grade.MEANINGFUL,
+    }
+    assert any("tests/test_u.py" in note and "in full" in note for note in grading.notes)
+    assert grading.exit_code == 1
+
+
+def test_a_nested_class_and_an_inherited_test_are_graded_in_full(tmp_path: Path) -> None:
+    text = (
+        ADD + "class TestBase:\n    def test_inherited(self):\n        assert add(0, 0) == 0\n\n\n"
+        "class TestChild(TestBase):\n    pass\n"
+    )
+    head = {"calc/__init__.py": FIXED, "tests/test_i.py": text}
+    grading = run(tmp_path, head)
+    assert set(grades(grading)) == {
+        "tests/test_i.py::TestBase::test_inherited",
+        "tests/test_i.py::TestChild::test_inherited",
+    }
+
+
+CASES = (
+    ADD
+    + "import pytest\n\n\n@pytest.mark.parametrize(('a', 'b', 'want'), [{}])\n"
+    + "def test_p(a, b, want):\n    assert add(a, b) == want\n"
+)
+
+
+def test_adding_a_case_to_a_parametrize_list_grades_only_the_new_id(tmp_path: Path) -> None:
+    base = {"tests/test_p.py": CASES.format("(0, 0, 0)")}
+    head = {"calc/__init__.py": FIXED, "tests/test_p.py": CASES.format("(0, 0, 0), (1, 2, 3)")}
+    grading = run(tmp_path, head, base)
+    assert grades(grading) == {"tests/test_p.py::test_p[1-2-3]": Grade.MEANINGFUL}
+    assert grading.exit_code == 0
+    assert [line.where for line in grading.runs] == ["base", "head", "unchanged base"]
+
+
+def test_a_changed_module_constant_leaves_its_tests_not_judged(tmp_path: Path) -> None:
+    body = "def test_c():\n    assert add(*PAIR) == 3\n"
+    base = {"tests/test_c.py": f"{ADD}PAIR = (1, 1)\n\n\n{body}"}
+    head = {"calc/__init__.py": FIXED, "tests/test_c.py": f"{ADD}PAIR = (1, 2)\n\n\n{body}"}
+    grading = run(tmp_path, head, base)
+    assert grades(grading) == {"tests/test_c.py": Grade.NOT_JUDGED}
+    assert "constant, fixture, helper or import" in grading.findings[0].reason
+
+
+def test_a_changed_helper_beside_a_changed_test_is_noted(tmp_path: Path) -> None:
+    base = {
+        "tests/test_c.py": f"{ADD}PAIR = (1, 1)\n\n\ndef test_c():\n    assert add(*PAIR) == 2\n"
+    }
+    head = {
+        "calc/__init__.py": FIXED,
+        "tests/test_c.py": f"{ADD}PAIR = (1, 2)\n\n\ndef test_c():\n    assert add(*PAIR) == 3\n"
+        "\n\ndef test_d():\n    assert add(1, 2) == 3\n",
+    }
+    grading = run(tmp_path, head, base)
+    assert any("module-level" in note for note in grading.notes)
+
+
+def test_a_teardown_error_after_a_pass_is_an_error_at_head(tmp_path: Path) -> None:
+    test = (
+        "import pytest\n\nfrom calc import add\n\n\n@pytest.fixture\ndef boom():\n    yield\n"
+        "    raise RuntimeError('teardown')\n\n\ndef test_t(boom):\n    assert add(1, 2) == 3\n"
+    )
+    grading = run(tmp_path, {"calc/__init__.py": FIXED, "tests/test_t.py": test})
+    assert grades(grading) == {"tests/test_t.py::test_t": Grade.FAILS_AT_HEAD}
+
+
+def test_a_source_the_parser_cannot_take_is_one_the_selector_cannot_read() -> None:
+    assert python_tests("1+" * 524287 + "1") is None
+    assert select(Language.PYTHON, None, "-" * 1000000 + "1") is None
+
+
+def test_the_log_tail_of_a_run_without_a_report_is_shown_without_control_characters(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, first, last = history(
+        tmp_path / "repo",
+        {
+            "calc/__init__.py": FIXED,
+            "tests/test_n.py": ADD + "def test_n():\n    assert add(1, 2) == 3\n",
+        },
+    )
+    arguments = ["grade", str(repo.root), "--base", first, "--head", last, "--runner", "local"]
+    command = [*PYTEST, "-p", "no_such_plugin_xyz", "--color=yes"]
+    main([*arguments, "--json", "--", *command])
+    document = json.loads(capsys.readouterr().out)
+    tail = document["runs"][0]["log_tail"]
+    assert "no_such_plugin_xyz" in tail
+    assert all(char == "\n" or char.isprintable() for char in tail)
+    assert len(tail.splitlines()) <= 20
+    main([*arguments, "--", *command])
+    assert "no_such_plugin_xyz" in capsys.readouterr().out
+
+
+def test_the_sandbox_environment_can_be_chosen(tmp_path: Path) -> None:
+    repo, first, last = history(tmp_path / "repo", {"tests/test_n.py": "def test_n():\n    pass\n"})
+    grading = grade(repo.root, first, last, PYTEST, tmp_path / "s", environment="generic@1")
+    assert grading.environment == "generic@1"
+
+
+def test_env_assignments_before_pytest_still_name_the_tests() -> None:
+    definition = CheckDefinition(
+        id="grade",
+        adapter=CheckAdapter.COMMAND,
+        version=1,
+        environment=SHELL,
+        argv=("env", "PYTHONPATH=src", "python3", "-m", "pytest", "tests"),
+        timeout_seconds=30,
+    )
+    assert reporting(definition) == (
+        "env", "PYTHONPATH=src", "python3", "-m", "pytest",
+        "--continue-on-collection-errors", "-v", "tests",
+    )  # fmt: skip

@@ -172,13 +172,15 @@ def pytest_collection_errors(log: bytes) -> set[str]:
 
 def pytest_report(log: bytes) -> dict[tuple[str, str], str] | None:
     """The status of each test of a verbose run by file and name, or None when the log cannot be
-    trusted: a test has two statuses, or the result lines and the collection errors do not add up
+    trusted: a test has two statuses other than a pass and a later teardown error, or the result lines and the collection errors do not add up
     to the count of pytest's closing line, as when a test prints a result line of its own."""
     found: dict[tuple[str, str], str] = {}
     outcomes = pytest_outcomes(log)
     for group, name, status in outcomes:
-        if found.setdefault((group, name), status) != status:
+        key = (group, name)
+        if key in found and (found[key], status) != ("PASSED", "ERROR"):
             return None
+        found[key] = status
     expected = _summary(list(_lines(log)))
     if expected is None or expected != len(outcomes) + len(pytest_collection_errors(log)):
         return None

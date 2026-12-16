@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
@@ -10,7 +10,7 @@ from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.deps_source import CommitSource
 from relay_controller.deps_types import Prepare
 from relay_controller.grade_judge import Seen, judge
-from relay_controller.grade_report import Finding, Grade, Grading, RunLine
+from relay_controller.grade_report import Finding, Grade, Grading, RunLine, log_tail
 from relay_controller.grade_select import Selection, select
 from relay_controller.held_out import read_scanned
 from relay_controller.prove_classify import Kind, classify
@@ -67,9 +67,8 @@ def _changed(workspace: Workspace, head: str, changes: list[Change], language: L
     moved = set(renamed.values())
     found = Changed([], {}, [], [])
     for change in changes:
-        if not PurePosixPath(change.path).parts or {"..", ".git"} & set(
-            PurePosixPath(change.path).parts
-        ):
+        parts = {part.lower() for part in PurePosixPath(change.path).parts}
+        if ".." in parts or ".git" in parts:
             continue
         kind = role(change.path, language)
         if change.deleted:
@@ -192,7 +191,10 @@ class Observer:
             said,
             0.0 if seen is None else round(seen[1], 2),
         )
-        return Seen(verdict, (read_log(path) if path else None) or b""), line
+        log = (read_log(path) if path else None) or b""
+        if verdict.kind is Kind.WRONG_REASON:
+            line = replace(line, log_tail=log_tail(log) or None)
+        return Seen(verdict, log), line
 
 
 def grade(
@@ -206,6 +208,7 @@ def grade(
     language: Language | None = None,
     timeout_seconds: int = 900,
     say: Callable[[str], None] = lambda text: None,
+    environment: str | None = None,
 ) -> Grading:
     """Grade the test files `head` adds or changes since its merge base with `base`.
 
@@ -238,12 +241,13 @@ def grade(
         id="grade",
         adapter=CheckAdapter.COMMAND,
         version=1,
-        environment=ENVIRONMENTS[chosen],
+        environment=environment or ENVIRONMENTS[chosen],
         argv=argv,
         timeout_seconds=timeout_seconds,
     )
     definition = definition.model_copy(update={"argv": reporting(definition)})
     grading.argv = definition.argv
+    grading.environment = definition.environment
     runner = (make_runner or (lambda _: LOCAL))([definition.environment])
     grading.runner = "container" if getattr(runner, "isolated", False) else "local"
     prepare = getattr(runner, "prepare", None)
@@ -258,7 +262,17 @@ def grade(
     for path in changed.tests:
         now = _text(workspace, head_commit, path)
         then = _text(workspace, merge_base, path)
-        selections[path] = None if now is None else select(chosen, then, now)
+        picked = None if now is None else select(chosen, then, now)
+        selections[path] = picked
+        if picked is None and chosen in (Language.PYTHON, Language.GO):
+            grading.notes.append(
+                f"{path} is graded in full: it has a class or syntax the test selector cannot read"
+            )
+        elif picked is not None and picked.shell_changed and picked.changed:
+            grading.notes.append(
+                f"{path} changed module-level code beside its tests, so a test that uses it and "
+                "was not edited is not graded"
+            )
 
     def plain() -> Seen:
         seen, line = observer.observe(merge_base, "unchanged base")

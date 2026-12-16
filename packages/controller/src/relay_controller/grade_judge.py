@@ -20,7 +20,10 @@ PYTEST_FAILED = ("FAILED", "ERROR")
 GO_PASS = "PASS"
 GO_FAIL = "FAIL"
 INCONSISTENT = "the report disagrees with itself, so no result is trusted"
-NO_CHANGED_TEST = "the file changed but no test in it did, so a helper or an import did"
+NO_CHANGED_TEST = (
+    "the file changed but no test in it did; a module-level constant, fixture, helper or import "
+    "did, and the tests that use it are not judged"
+)
 
 
 @dataclass(frozen=True)
@@ -87,9 +90,24 @@ def _split(
     return kept
 
 
-def _wanted(chosen: Selection | None, name: str, out: Judged) -> bool:
-    if chosen is None or name.partition("[")[0] in chosen.changed:
+def _wanted(
+    chosen: Selection | None,
+    path: str,
+    name: str,
+    known: Callable[[], Mapping[tuple[str, str], str] | None],
+    out: Judged,
+) -> bool:
+    """Whether the test is one the change added or edited. A case a parametrize list gained is
+    new only if the unchanged base has no test of that id."""
+    key = name.partition("[")[0]
+    if chosen is None or (
+        key in chosen.changed and not (key in chosen.decorated_only and name != key)
+    ):
         return True
+    if key in chosen.decorated_only and name != key:
+        found = known()
+        if found is None or (path, name) not in found:
+            return True
     out.untouched += 1
     return False
 
@@ -111,6 +129,13 @@ def _pytest(
         out.findings += [Finding(path, None, Grade.UNREADABLE, INCONSISTENT) for path in files]
         return out
     before = pytest_report(base.log)
+    original: list[Mapping[tuple[str, str], str] | None] = []
+
+    def known() -> Mapping[tuple[str, str], str] | None:
+        if not original:
+            original.append(pytest_report(plain().log))
+        return original[0]
+
     broken = pytest_collection_errors(base.log)
     unloaded = pytest_collection_errors(head.log)
     for path in files:
@@ -123,7 +148,9 @@ def _pytest(
                 out.findings.append(Finding(path, None, Grade.UNREADABLE, reason))
             continue
         chosen = selections.get(path)
-        graded = [(name, status) for name, status in tests if _wanted(chosen, name, out)]
+        graded = [
+            (name, status) for name, status in tests if _wanted(chosen, path, name, known, out)
+        ]
         if not graded:
             reason = "none of the changed tests shows a result at head"
             out.findings.append(Finding(path, None, Grade.UNREADABLE, reason))

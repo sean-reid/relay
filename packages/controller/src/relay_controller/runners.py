@@ -68,10 +68,23 @@ def _pytest_starts(argv: tuple[str, ...]) -> list[int | None]:
     return starts
 
 
+def _env_offset(argv: tuple[str, ...]) -> int:
+    """Where the command starts after `env` and its NAME=VALUE words, or 0 when `argv` is not an
+    `env` command."""
+    if not argv or os.path.basename(argv[0]) != "env":
+        return 0
+    at = 1
+    while at < len(argv) and (ASSIGNMENT.match(argv[at]) or argv[at].startswith("-")):
+        at += 1
+    return at
+
+
 def _pytest_args(argv: tuple[str, ...]) -> tuple[str, ...] | None:
     """What follows pytest on a command line that starts it, or None."""
-    start = _pytest_starts(argv)[0] if argv else None
-    return None if start is None else argv[start:]
+    offset = _env_offset(argv)
+    rest = argv[offset:]
+    start = _pytest_starts(rest)[0] if rest else None
+    return None if start is None else argv[offset + start :]
 
 
 def is_pytest(argv: tuple[str, ...]) -> bool:

@@ -1,6 +1,7 @@
 """What `relay-controller grade` found about the tests a change adds, as a table and as JSON."""
 
 import json
+import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -30,6 +31,10 @@ MEANINGS = {
     Grade.UNREADABLE: "could not be read",
     Grade.NOT_JUDGED: "not judged",
 }
+TAIL_LINES = 20
+TAIL_LINE_CHARS = 200
+TAIL_CHARS = 2000
+ESCAPES = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 PROBLEM_GRADES = (Grade.PASSES_AT_BASE, Grade.FAILS_AT_HEAD, Grade.UNREADABLE)
 
 
@@ -45,6 +50,17 @@ class Finding:
         return self.path if self.test is None else f"{self.path}::{self.test}"
 
 
+def log_tail(log: bytes) -> str:
+    """The last lines of a run's log, with escapes and control characters removed, each line and
+    the whole cut short."""
+    text = ESCAPES.sub("", log.decode("utf-8", errors="replace"))
+    lines = [
+        "".join(c if c.isprintable() else " " for c in line)[:TAIL_LINE_CHARS]
+        for line in text.splitlines()
+    ]
+    return "\n".join(line.rstrip() for line in lines[-TAIL_LINES:])[-TAIL_CHARS:].strip("\n")
+
+
 @dataclass(frozen=True)
 class RunLine:
     where: str
@@ -52,6 +68,7 @@ class RunLine:
     exit_status: int | None
     reason: str
     seconds: float
+    log_tail: str | None = None
 
 
 @dataclass
@@ -68,6 +85,7 @@ class Grading:
     notes: list[str] = field(default_factory=list)
     support: list[str] = field(default_factory=list)
     untouched: int = 0
+    environment: str | None = None
 
     @property
     def exit_code(self) -> int:
@@ -100,6 +118,8 @@ def as_table(grading: Grading) -> str:
             f"{run.where} run: {run.classification.value} ({status}, {run.seconds:.1f}s): "
             f"{run.reason}"
         )
+        if run.log_tail:
+            lines.extend(f"    | {line}" for line in run.log_tail.splitlines())
     lines.extend(f"note: {note}" for note in grading.notes)
     if not grading.findings:
         lines.append("no test was added or changed")
@@ -123,6 +143,7 @@ def as_json(grading: Grading) -> str:
         "merge_base": grading.merge_base,
         "language": grading.language,
         "argv": list(grading.argv),
+        "environment": grading.environment,
         "runner": grading.runner,
         "outcome": grading.outcome,
         "exit_code": grading.exit_code,
@@ -136,6 +157,7 @@ def as_json(grading: Grading) -> str:
                 "exit_status": run.exit_status,
                 "reason": run.reason,
                 "seconds": run.seconds,
+                "log_tail": run.log_tail,
             }
             for run in grading.runs
         ],
