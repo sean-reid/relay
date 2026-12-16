@@ -67,6 +67,7 @@ def _task(task: dict[str, Any]) -> list[str]:
     if task["fakes"]:
         lines += _field("fakes", task["fakes"])
     lines += _wrong(task["wrong"])
+    lines += _mutated(task["mutated"])
     lines += _wrap(f"goal: {task['goal']}", INDENT, INDENT * 2)
     lines += _field("depends on", ", ".join(task["depends_on"]) or "none")
     lines += _field("writable", ", ".join(task["writable_paths"]))
@@ -114,6 +115,19 @@ def _wrong(found: dict[str, Any] | None) -> list[str]:
         row += f", reads {found['reading'].upper()}"
     spent = ("up to " if found["estimated"] else "") + f"${found['spent_usd']}"
     lines = _field("wrong code", f"{row} (spent {spent})")
+    lines += [line for flag in found["flags"] for line in _wrap(flag, INDENT * 2, INDENT * 3)]
+    return lines
+
+
+def _mutated(found: dict[str, Any] | None) -> list[str]:
+    """What single edits to the reference solution showed about the task."""
+    if found is None:
+        return []
+    row = (
+        f"{found['made']} run, {found['rejected']} rejected, {found['survived']} survived, "
+        f"{found['did_not_build']} did not build, {found['timed_out']} timed out"
+    )
+    lines = _field("mutations", f"{row} ({found['model']}, spent ${found['spent_usd']})")
     lines += [line for flag in found["flags"] for line in _wrap(flag, INDENT * 2, INDENT * 3)]
     return lines
 

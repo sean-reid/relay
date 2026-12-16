@@ -47,6 +47,7 @@ from relay_domain.routes import CODE_TIERS
 from relay_domain.text import shown
 from relay_domain.vetting import VETTING_FILE, ProofAttempt, StatementAttack, VettingRecord
 from relay_domain.vetting import flags as vetting_flags
+from relay_domain.vetting_mutate import MutatedTask, mutate_flags
 from relay_domain.vetting_wrong import WrongCheck, WrongTask, wrong_flags
 from relay_publish.pulltext import rendered_description, rendered_title
 from relay_store.gitio import GitError, text
@@ -172,6 +173,25 @@ def _wrong(found: WrongTask | None, base: str) -> dict[str, Any] | None:
     }
 
 
+def _mutated(found: MutatedTask | None, base: str) -> dict[str, Any] | None:
+    """What single edits to the reference showed about a task, None when none were tried."""
+    if found is None:
+        return None
+    return {
+        "model": shown(found.model),
+        "made": len(found.mutations),
+        "rejected": found.count("rejected"),
+        "survived": found.count("survived"),
+        "did_not_build": found.count("did_not_build"),
+        "timed_out": found.count("timed_out"),
+        "errored": found.count("errored"),
+        "cut": found.cut,
+        "spent_usd": str(found.spent_usd),
+        "ignored": list(found.ignored),
+        "flags": [shown(line) for line in mutate_flags(found, base)],
+    }
+
+
 def _check(
     check_id: str,
     kinds: dict[str, CheckDefinition],
@@ -205,6 +225,7 @@ def _task(
     escalation: Escalation | None = None,
     wrong: WrongTask | None = None,
     base: str = "",
+    mutated: MutatedTask | None = None,
 ) -> dict[str, Any]:
     proved = {check.id: check for check in found.checks} if found else {}
     tried = {check.id: check for check in wrong.checks} if wrong else {}
@@ -236,6 +257,7 @@ def _task(
         "strength_reason": unproven or (found.strength_reason if found else None),
         "fakes": shown(found.fakes) if found and found.fakes else None,
         "wrong": _wrong(wrong, base),
+        "mutated": _mutated(mutated, base),
         "unproven": unproven is not None,
         "refactor": task.refactor,
         "guards": sum(1 for item in checks if item["strength"] == Strength.GUARD.value),
@@ -570,6 +592,7 @@ def _screen(
     vetted = any(entry.path == VETTING_FILE for entry in index.files)
     trace, trace_state = read_vetting(kept, manifest, checks_sha, vetted)
     tried = {item.task: item for item in trace.wrong} if trace else {}
+    changed = {item.task: item for item in trace.mutated} if trace else {}
     tasks = [
         _task(
             task,
@@ -580,6 +603,7 @@ def _screen(
             manifest.execution.escalation,
             tried.get(task.id),
             str(directory.resolve().parent),
+            changed.get(task.id),
         )
         for task in manifest.tasks
     ]
