@@ -142,11 +142,12 @@ def settled_nanos(
     kept: int | None = None,
     budget: Decimal | None = None,
 ) -> dict[str, int]:
-    """Each attempt's settled cost in nanodollars, read from the run's evidence in one listing.
-    With `breaker`, the breaker's too, which has no attempt record: `kept` when the run's breaker
-    record gave one, else each breaker attempt's evidence, where `budget`, the run's
-    breaker budget, is what evidence that cannot be read counts as. A run with none has no
-    breaker step, and its breaker evidence counts only where it can be read."""
+    """Each attempt's settled cost in nanodollars, read from one listing of the run's
+    evidence. With `breaker`, the breaker's too, which has no attempt record: `kept` when the
+    run's breaker record gave one, else each breaker attempt's evidence, read one object at a
+    time, where `budget`, the run's breaker budget, is what evidence that cannot be read counts
+    as. A run with none has no breaker step, and its breaker evidence counts only where it can
+    be read."""
     data = evidence_data(evidence, run_id)
     held = {key: fields_of(each) for key, each in data.items()}
     found: dict[str, int] = {}

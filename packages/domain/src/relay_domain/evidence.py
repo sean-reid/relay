@@ -24,6 +24,7 @@ class Evidence(Contract):
     month: str | None = None
     rung: int = Field(default=0, ge=0)
     detail: str = ""
+    marker: str = ""
     exit_status: int | None = None
     timed_out: bool = False
     commit: str | None = None
