@@ -1,0 +1,93 @@
+"""The record of mutations of a reference solution: what it refuses and what it says."""
+
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from relay_domain.vetting_mutate import (
+    Dropped,
+    MutatedTask,
+    Mutation,
+    mutate_flags,
+    mutate_reading,
+)
+
+
+def mutation(label: str, outcome: str, by: str | None = None) -> Mutation:
+    return Mutation.model_validate(
+        {
+            "label": label,
+            "file": "src/clamp.py",
+            "rule": "The result never exceeds the upper bound.",
+            "outcome": outcome,
+            "rejected_by": by,
+            "diff": f"handoff.vet-mutate/clamp/{label}.diff",
+        }
+    )
+
+
+def task(*found: Mutation, **fields: Any) -> MutatedTask:
+    values: dict[str, Any] = {
+        "task": "clamp",
+        "key": "k",
+        "inputs": "i",
+        "model": "claude-opus-5-5",
+        "limit_usd": Decimal("1.00"),
+        "spent_usd": Decimal("0.10"),
+        "max_mutations": 30,
+        "task_seconds": 300,
+        "mutation_seconds": 120,
+        "proposed": len(found),
+        "mutations": found,
+    }
+    return MutatedTask.model_validate(values | fields)
+
+
+def test_only_a_rejected_mutation_names_the_check_that_rejected_it() -> None:
+    with pytest.raises(ValidationError, match="only a rejected mutation"):
+        mutation("mutation-1", "survived", "basic")
+    with pytest.raises(ValidationError, match="only a rejected mutation"):
+        mutation("mutation-1", "rejected")
+
+
+def test_the_proposals_must_add_up_to_what_was_dropped_run_and_left() -> None:
+    task(mutation("mutation-1", "survived"), proposed=4, dropped=Dropped(unquoted=2), not_run=1)
+    with pytest.raises(ValidationError, match="do not add up"):
+        task(mutation("mutation-1", "survived"), proposed=4, dropped=Dropped(unquoted=2))
+    with pytest.raises(ValidationError, match="twice"):
+        task(mutation("mutation-1", "survived"), mutation("mutation-1", "survived"))
+
+
+def test_the_reading_counts_each_outcome() -> None:
+    found = task(
+        mutation("mutation-1", "survived"),
+        mutation("mutation-2", "rejected", "basic"),
+        mutation("mutation-3", "did_not_build"),
+        mutation("mutation-4", "timed_out"),
+    )
+    assert mutate_reading(found) == (
+        "4 mutations run, 1 rejected, 1 survived, 1 did not build, 1 timed out"
+    )
+
+
+def test_the_flags_name_each_survivor_a_limit_and_what_was_dropped() -> None:
+    found = task(
+        mutation("mutation-1", "survived"),
+        mutation("mutation-2", "rejected", "basic"),
+        proposed=6,
+        dropped=Dropped(unquoted=1, ambiguous=1),
+        not_run=2,
+        cut="time",
+    )
+    assert mutate_flags(found, "/tmp/x") == [
+        "task clamp: the mutation pass stopped at the time limit after 2 mutations and $0.10, "
+        "2 proposed mutations were not run",
+        "task clamp: 2 of 6 proposals dropped: 1 whose old text occurs more than once, "
+        "1 whose rule is not in the brief or a context file",
+        'task clamp: mutation-1 in src/clamp.py breaks "The result never exceeds the upper '
+        'bound." and passes every check that counts, diff at '
+        "/tmp/x/handoff.vet-mutate/clamp/mutation-1.diff",
+    ]
+    assert mutate_flags(task(mutation("mutation-1", "rejected", "basic"))) == []

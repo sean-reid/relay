@@ -14,6 +14,7 @@ from relay_domain.identifiers import CommitId, Sha256, Slug
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import RunManifest
 from relay_domain.money import Usd
+from relay_domain.vetting_mutate import MutatedTask, mutate_flags
 from relay_domain.vetting_wrong import WrongTask, wrong_flags
 
 VETTING_SCHEMA_VERSION: Literal["1.0"] = "1.0"
@@ -143,6 +144,7 @@ class VettingRecord(Contract):
     tasks: tuple[VettedTask, ...] = Field(max_length=MAX_TASKS)
     statements: tuple[VettedStatement, ...] = Field(default=(), max_length=MAX_TASKS)
     wrong: tuple[WrongTask, ...] = Field(default=(), max_length=MAX_TASKS)
+    mutated: tuple[MutatedTask, ...] = Field(default=(), max_length=MAX_TASKS)
 
     @model_validator(mode="after")
     def _listed(self) -> Self:
@@ -159,6 +161,9 @@ class VettingRecord(Contract):
         tried = [item.task for item in self.wrong]
         if len(set(tried)) != len(tried):
             raise ValueError("the record lists a task's wrong implementations twice")
+        changed = [item.task for item in self.mutated]
+        if len(set(changed)) != len(changed):
+            raise ValueError("the record lists a task's mutations twice")
         return self
 
 
@@ -168,9 +173,10 @@ def vet(
     acceptance_sha256: str,
     statements: tuple[VettedStatement, ...] = (),
     wrong: tuple[WrongTask, ...] = (),
+    mutated: tuple[MutatedTask, ...] = (),
 ) -> VettingRecord:
-    """Trace each requirement to the checks that cover it, task by task, and keep `statements`
-    and `wrong`."""
+    """Trace each requirement to the checks that cover it, task by task, and keep `statements`,
+    `wrong` and `mutated`."""
     commit = manifest.source.commit
     manifest_sha256 = manifest_hash(manifest)
     defined = {check.id: check for check in acceptance.checks}
@@ -207,6 +213,7 @@ def vet(
         tasks=tuple(tasks),
         statements=statements,
         wrong=wrong,
+        mutated=mutated,
     )
 
 
@@ -250,7 +257,7 @@ def _statement_flags(statement: VettedStatement) -> list[str]:
 
 def flags(record: VettingRecord, wrong: bool = True) -> list[str]:
     """The sentences that say what a trace found wanting, none when it is complete. The ones
-    about wrong implementations are left out when `wrong` is false."""
+    about wrong implementations and mutations are left out when `wrong` is false."""
     found: list[str] = []
     if record.requirements_listed:
         found += [f"requirement {item.id} has no check that covers it" for item in record.uncovered]
@@ -262,7 +269,8 @@ def flags(record: VettingRecord, wrong: bool = True) -> list[str]:
     found += [line for item in record.statements for line in _statement_flags(item)]
     if not wrong:
         return found
-    return found + [line for item in record.wrong for line in wrong_flags(item)]
+    found += [line for item in record.wrong for line in wrong_flags(item)]
+    return found + [line for item in record.mutated for line in mutate_flags(item)]
 
 
 def vetting_problems(data: bytes, manifest: RunManifest, acceptance_sha256: str) -> list[str]:
@@ -282,7 +290,11 @@ def vetting_problems(data: bytes, manifest: RunManifest, acceptance_sha256: str)
         )
         if theirs != ours
     ]
-    named = {item.task for item in record.statements} | {item.task for item in record.wrong}
+    named = (
+        {item.task for item in record.statements}
+        | {item.task for item in record.wrong}
+        | {item.task for item in record.mutated}
+    )
     unknown = sorted(named - {t.id for t in manifest.tasks})
     if unknown:
         problems.append(f"{VETTING_FILE} names tasks the run lacks: {', '.join(unknown)}; {AGAIN}")
