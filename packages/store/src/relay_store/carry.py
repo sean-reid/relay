@@ -227,7 +227,13 @@ def read_earlier(
         if (origin := _origin(records, run_id, record, candidate)) is not None:
             origins[record.task_id] = origin
     _in_time()
-    spent = _carried_spend(inputs, run.input_revision) | {
+    taken_over = {
+        record.task_id
+        for record in held
+        if record.carried is not None and record.state is TaskState.ACCEPTED
+    }
+    before = _carried_spend(inputs, run.input_revision)
+    spent = {task_id: usd for task_id, usd in before.items() if task_id in taken_over} | {
         row.task_id: row.spent_usd for row in run_rows(records, inputs, evidence, run_id) or ()
     }
     _in_time()
