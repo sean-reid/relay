@@ -108,6 +108,7 @@ data "aws_iam_policy_document" "image_build" {
     sid = "PushToTheImageRepositories"
     actions = [
       "ecr:BatchCheckLayerAvailability",
+      "ecr:BatchGetImage",
       "ecr:CompleteLayerUpload",
       "ecr:DescribeImages",
       "ecr:InitiateLayerUpload",
@@ -124,8 +125,8 @@ data "aws_iam_policy_document" "image_build" {
   }
 
   statement {
-    sid       = "WriteTheDigests"
-    actions   = ["ssm:PutParameter"]
+    sid       = "ReadAndWriteTheDigests"
+    actions   = ["ssm:GetParameter", "ssm:PutParameter"]
     resources = [local.image_parameters]
   }
 }
@@ -267,7 +268,7 @@ resource "aws_cloudwatch_metric_alarm" "image_build_failed" {
   count = local.worker_count
 
   alarm_name          = "${local.image_build_name}-failed"
-  alarm_description   = "A sandbox image build failed, so the worker keeps waiting for the release's images"
+  alarm_description   = "A sandbox image build failed, so the worker stays on the release it runs"
   namespace           = "AWS/CodeBuild"
   metric_name         = "FailedBuilds"
   dimensions          = { ProjectName = aws_codebuild_project.images[0].name }

@@ -99,8 +99,8 @@ def test_the_worker_pulls_and_the_build_pushes_only_on_the_image_repositories(
 
     build = {s["sid"]: s for s in statements(shown, "image_build")}
     assert build["PushToTheImageRepositories"]["resources"] == ["local.image_repository_arns"]
-    assert build["WriteTheDigests"]["resources"] == ["local.image_parameters"]
-    assert build["WriteTheDigests"]["actions"] == ["ssm:PutParameter"]
+    assert build["ReadAndWriteTheDigests"]["resources"] == ["local.image_parameters"]
+    assert build["ReadAndWriteTheDigests"]["actions"] == ["ssm:GetParameter", "ssm:PutParameter"]
     assert build["ReadTheRelease"]["actions"] == ["ssm:GetParameter"]
     start = statements(shown, "image_build_start")
     assert [s["actions"] for s in start] == [["codebuild:StartBuild"]]
