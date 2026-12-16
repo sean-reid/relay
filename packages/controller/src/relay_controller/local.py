@@ -61,6 +61,12 @@ from relay_store.notes import NoteRecords
 from relay_store.records import Records
 from relay_store.scratch import Scratch
 
+ACCEPTED = "every check passed and it merged into the run branch"
+SATISFIED_EARLIER = (
+    "every check passed on a candidate that changes no file: earlier work had already done this "
+    "task, so its commit adds no change"
+)
+
 __all__ = ["CARRIED", "ControllerError", "carry", "run_branch"]
 
 
@@ -571,6 +577,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
                 self.runner,
                 self.candidate_scan,
                 self.held_out,
+                self.proved.get(task.id, frozenset()),
             )
         except GitError as error:
             self._turn_down(record, attempt, error)
@@ -628,10 +635,12 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         attempt = self._move(
             attempt,
             AttemptState.ACCEPTED,
-            "every check passed and it merged into the run branch",
+            SATISFIED_EARLIER if verdict.satisfied_earlier else ACCEPTED,
             VERIFIER,
             (f"candidate:{merged.head}",),
             checks=stamped(self.fingerprints, verdict.checks, self.install_digests()),
+            satisfied_earlier=verdict.satisfied_earlier,
+            **({"detail": SATISFIED_EARLIER} if verdict.satisfied_earlier else {}),
         )
         self._integrate(attempt, candidate, merged)
         self._accept_task(record, candidate)
