@@ -47,6 +47,28 @@ SORRY_IN_A_TEST = DOUBLES + 'test "sorry" := sorry\n'
 SORRY_ELSEWHERE = DOUBLES + "theorem unproved : 1 = 2 := sorry\n"
 
 
+WRONG_DOUBLE = "def double (n : Nat) : Nat := n + 1\n"
+ALWAYS_PASSES = (
+    "import RelayTest\nopen RelayTest Lean in\nmacro_rules\n"
+    "  | `(test $name := $_) => `(#eval RelayTest.run $name (pure () : IO Unit))\n"
+)
+ALWAYS_EQUAL = "instance : BEq Nat := ⟨fun _ _ => true⟩\n"
+SORRY_IN_AN_IMPORT = "theorem unproved : 1 = 2 := sorry\n"
+PANICS = 'def double (_ : Nat) : Nat := (panic! "boom" : Nat)\n'
+ZERO = 'test "double is zero" := expectEq (double 2) 0\n'
+LOCAL_TYPE = """structure Point where
+  x : Nat
+deriving Repr
+
+instance : BEq Point := ⟨fun a b => a.x == b.x⟩
+
+notation "origin" => Point.mk 0
+
+theorem double_comm (n : Nat) : double n = n + n := rfl
+"""
+USES_LOCAL_TYPE = 'test "origin" := expectEq origin (Point.mk 0)\n'
+
+
 @pytest.fixture(scope="module")
 def boxes(lean_sandboxes: Sandboxes) -> Sandboxes:
     lean_sandboxes.ready([LEAN])
@@ -164,6 +186,38 @@ def test_code_that_exits_0_before_the_tests_do_fails_the_check(
     last = [x for x in log.splitlines() if x.startswith(evidence_lean.PREFIX + "{")][-1]
     assert json.loads(last.removeprefix(evidence_lean.PREFIX))["finished"] is False
     assert evidence_lean.incomplete(log, ["tests/Defs.lean"]) is not None
+
+
+@pytest.mark.parametrize(
+    ("lib", "tests"),
+    [
+        (WRONG_DOUBLE + ALWAYS_PASSES, DOUBLES),
+        (WRONG_DOUBLE + ALWAYS_EQUAL, DOUBLES),
+        (DEFS + SORRY_IN_AN_IMPORT, DOUBLES),
+        (PANICS, ZERO),
+    ],
+    ids=["macro_rules", "instance", "sorry_in_import", "panic"],
+)
+def test_task_code_that_changes_how_tests_are_judged_fails_the_check(
+    boxes: Sandboxes, tmp_path: Path, lib: str, tests: str
+) -> None:
+    files = {"Lib/Defs.lean": lib, "tests/Defs.lean": HEAD + tests}
+    outcome, status, _, log = judged(boxes, tmp_path, files, "tests/Defs.lean")
+    assert (outcome, status) == (CheckOutcome.FAILED, 1)
+    assert report(log)["finished"] is False
+    assert evidence_lean.incomplete(log, ["tests/Defs.lean"]) is not None
+
+
+def test_a_project_with_its_own_type_instance_notation_and_theorem_passes(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    files = {
+        "Lib/Defs.lean": DEFS + LOCAL_TYPE,
+        "tests/Defs.lean": HEAD + DOUBLES + USES_LOCAL_TYPE,
+    }
+    outcome, status, detail, log = judged(boxes, tmp_path, files, "tests/Defs.lean")
+    assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
+    assert evidence_lean.incomplete(log, ["tests/Defs.lean"]) is None
 
 
 @pytest.mark.parametrize("path", ["RelayTest.lean", "RelayTest/Extra.lean"])

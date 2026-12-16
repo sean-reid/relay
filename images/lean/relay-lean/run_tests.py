@@ -8,17 +8,21 @@ action, or `test "name" in MetaM := body` for another monad. A test passes when 
 and fails when it throws. The project modules a file imports are compiled first, as
 relay-lean-compile does. Lines `relay-lean-test: timing ...` give wall seconds per compile. The last line printed is
 `relay-lean-test: ` and a JSON object whose
-`finished` is true only when every file compiled to the end with status 0, without a sorry, and
-declared at least one test. The exit status is 0 only then and when every test passed.
+`finished` is true only when every file compiled to the end with status 0, no project module or
+test file used a sorry, no panic ran, the file declared at least one test, and a set of tests of
+known outcome, compiled against the same project modules, came out as they should. The exit status is 0 only then and when every test passed.
 The RelayTest library is read from /opt/relay-lean-lib, built with the image.
 """
 
 import json
 import os
+import secrets
 import shutil
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import compile_project
@@ -28,6 +32,13 @@ LIBS = Path("/opt/relay-lean-lib")
 SORRY = "declaration uses `sorry`"
 MODULE = "RelayTest"
 REPORT_ENV = "RELAY_TEST_REPORT"
+PANIC_ENV = "LEAN_ABORT_ON_PANIC"
+SAMPLES = {
+    "nat": ("(2 + 2 : Nat)", "4", "5"),
+    "string": ('"ab"', '"ab"', '"ba"'),
+    "list": ("[1, 2]", "[1, 2]", "[1, 3]"),
+    "bool": ("(true && false)", "false", "true"),
+}
 
 
 def compile_timed(
@@ -37,10 +48,14 @@ def compile_timed(
     source: Path,
     module: str,
     output: list[str] | None = None,
+    echo: bool = True,
+    environ: Mapping[str, str] | None = None,
 ) -> int:
     """Compile with the test library searched first, and print the wall seconds to stderr."""
     started = time.monotonic()
-    status = compile_project.compile_file(root, scratch, source, module, LIBS, output)
+    status = compile_project.compile_file(
+        root, scratch, source, module, LIBS, output, echo, environ
+    )
     print(f"{PREFIX}timing compile {label} {time.monotonic() - started:.2f}s", file=sys.stderr)
     return status
 
@@ -61,25 +76,68 @@ def parse(text: str) -> list[dict[str, object]]:
     return tests
 
 
+def canary(root: Path, scratch: Path, source: Path, index: int) -> bool:
+    """Whether the test syntax and the equality of common types still judge as RelayTest does in
+    the environment the test file sees: tests of known outcome are compiled against the same
+    project modules, and each must come out as it should."""
+    modules = compile_project.order(root, compile_project.imports(source))
+    tag = secrets.token_hex(4)
+    good = [f"{tag}-ok-{kind}" for kind in SAMPLES]
+    bad = [f"{tag}-bad-{kind}" for kind in SAMPLES] + [f"{tag}-bad-throw", f"{tag}-bad-meta"]
+    lines = ["import RelayTest", *(f"import {name}" for name in modules), "open RelayTest", ""]
+    for kind, (left, same, other) in SAMPLES.items():
+        lines.append(f'test "{tag}-ok-{kind}" := expectEq {left} {same}')
+        lines.append(f'test "{tag}-bad-{kind}" := expectEq {left} {other}')
+    lines.append(f'test "{tag}-bad-throw" := throw (IO.userError "no")')
+    lines.append(f'test "{tag}-bad-meta" in Lean.Meta.MetaM := expect false')
+    file = scratch / f"Canary{index}.lean"
+    file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    report = scratch / f"canary-{index}"
+    report.touch()
+    compile_timed("canary", scratch, scratch, file, None, [], False, {REPORT_ENV: str(report)})
+    seen = {str(test["name"]): test["passed"] for test in parse(report.read_text(errors="replace"))}
+    return all(seen.get(name) is True for name in good) and all(
+        seen.get(name) is False for name in bad
+    )
+
+
 def run_file(root: Path, scratch: Path, source: Path, index: int) -> tuple[bool, list]:
     """Whether one test file compiled to the end with status 0 and without a `sorry`, and its
     tests. A test that does not elaborate records nothing, so the status settles it."""
     for module in compile_project.order(root, compile_project.imports(source)):
         file = root / f"{module.replace('.', '/')}.lean"
-        if compile_timed(f"{file.relative_to(root)}", root, scratch, file, module) != 0:
+        printed: list[str] = []
+        label = f"{file.relative_to(root)}"
+        if compile_timed(label, root, scratch, file, module, printed) != 0:
+            return False, []
+        if SORRY in "".join(printed):
+            print(f"{label}: a project module may not use sorry", file=sys.stderr)
             return False, []
     report = scratch / f"report-{index}"
     report.touch()
     module = f"RelayTestFile{index}"
-    printed: list[str] = []
-    os.environ[REPORT_ENV] = str(report)
-    status = compile_timed(source.name, root, scratch, source, module, printed)
-    del os.environ[REPORT_ENV]
+    printed = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        judged = pool.submit(canary, root, scratch, source, index)
+        status = compile_timed(
+            source.name,
+            root,
+            scratch,
+            source,
+            module,
+            printed,
+            environ={REPORT_ENV: str(report), PANIC_ENV: "1"},
+        )
     tests = parse(report.read_text(encoding="utf-8", errors="replace"))
     if SORRY in "".join(printed):
         print(f"{source.name}: a test file may not use sorry", file=sys.stderr)
         return False, tests
-    return status == 0 and (scratch / f"{module}.olean").is_file(), tests
+    if status != 0 or not (scratch / f"{module}.olean").is_file():
+        return False, tests
+    if not judged.result():
+        print(f"{source.name}: the test library does not judge as it should", file=sys.stderr)
+        return False, tests
+    return True, tests
 
 
 def main(argv: list[str]) -> int:
