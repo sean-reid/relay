@@ -61,8 +61,8 @@ prune() {
   prune_images
 }
 
-# update-code holds the images lock from before it builds until after it swaps, so the prune never
-# runs between a release's build and its swap. A failure is logged and the unit still succeeds.
+# update-code holds the images lock from before it pulls until after it swaps, so the prune never
+# runs between a release's pull and its swap. A failure is logged and the unit still succeeds.
 prune_images() {
   local out line rc=0
   local -a locked=()

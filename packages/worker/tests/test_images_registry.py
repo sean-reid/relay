@@ -12,7 +12,11 @@ from relay_controller.environments import ENVIRONMENTS
 from relay_worker import images_registry
 from relay_worker.images_registry import (
     NOT_PUBLISHED,
+    PLACEHOLDER,
+    RELEASE_ENV,
+    RELEASE_PARAMETER,
     REPOSITORIES_ENV,
+    Failure,
     Published,
     parameter_name,
     publish_images,
@@ -35,6 +39,7 @@ class Cloud:
         self.local: set[str] = set()
         self.calls: list[tuple[str, ...]] = []
         self.failing: set[str] = set()
+        self.unpublished: set[str] = set()
 
     def aws(self, *args: str, check: bool = True) -> str:
         self.calls.append(args)
@@ -68,7 +73,11 @@ class Cloud:
             repository, content = args[-1].split("/", 1)[1].split(":")
             self.pushed[f"{repository}:{content}"] = f"sha256:{content}"
         elif args[0] == "pull":
+            if args[-1] in self.unpublished:
+                raise SandboxError("docker pull failed: manifest unknown")
             self.local.add(args[-1])
+        elif args[:2] == ("image", "rm"):
+            self.local.discard(args[-1])
         return ""
 
 
@@ -179,3 +188,122 @@ def test_a_parameter_that_is_not_a_tag_and_an_image_fails_the_pull(cloud: Cloud)
     assert pull_images(quiet, errors.append, cloud.aws) == 1
     assert errors
     assert "does not hold a tag and an image" in errors[0]
+
+
+def test_pull_drops_the_digest_reference_and_keeps_the_tag(cloud: Cloud) -> None:
+    publish_images(quiet, quiet, cloud.aws)
+    cloud.local.clear()
+    assert pull_images(quiet, quiet, cloud.aws) == 0
+    assert cloud.local == set(tags().values())
+
+
+def test_the_placeholder_tofu_declares_means_not_published(cloud: Cloud) -> None:
+    for spec in ENVIRONMENTS.values():
+        cloud.parameters[parameter_name(spec)] = PLACEHOLDER
+    errors: list[str] = []
+    assert pull_images(quiet, errors.append, cloud.aws) == NOT_PUBLISHED
+    assert all("not published yet" in line for line in errors)
+
+
+def test_a_digest_the_registry_does_not_hold_means_not_published(cloud: Cloud) -> None:
+    publish_images(quiet, quiet, cloud.aws)
+    cloud.local.clear()
+    held = Published.decode(cloud.parameters["/relay/images/lean"])
+    cloud.unpublished = {held.image}
+    assert pull_images(quiet, quiet, cloud.aws) == NOT_PUBLISHED
+    assert held.image not in cloud.local
+    assert tags()["shell@project"] in cloud.local
+
+
+def test_a_pull_that_fails_otherwise_still_fails(
+    cloud: Cloud, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    publish_images(quiet, quiet, cloud.aws)
+    cloud.local.clear()
+    plain = cloud.docker
+
+    def broken(*args: str, check: bool = True, timeout: float | None = 120) -> str:
+        if args[0] == "pull":
+            raise SandboxError("docker pull failed: connection reset")
+        return plain(*args, check=check, timeout=timeout)
+
+    monkeypatch.setattr(dockerio, "docker", broken)
+    assert pull_images(quiet, quiet, cloud.aws) == 1
+
+
+def test_a_failed_publish_ends_the_wait_of_its_release(
+    cloud: Cloud, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = "a" * 40
+    cloud.parameters[RELEASE_PARAMETER] = release
+    monkeypatch.setenv(RELEASE_ENV, release)
+    cloud.failing = {"relay-lean-sandbox"}
+    assert publish_images(quiet, quiet, cloud.aws) == 1
+    failure = images_registry.parse(cloud.parameters["/relay/images/lean"])
+    assert isinstance(failure, Failure)
+    assert failure.release == release
+    assert "step 3 returned 1" in failure.reason
+    cloud.local.clear()
+    errors: list[str] = []
+    assert pull_images(quiet, errors.append, cloud.aws) == 1
+    assert any("the build failed to publish it: " in line for line in errors)
+
+
+def test_a_failure_of_an_earlier_release_does_not_end_the_wait(
+    cloud: Cloud, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cloud.parameters[RELEASE_PARAMETER] = "a" * 40
+    monkeypatch.setenv(RELEASE_ENV, "a" * 40)
+    cloud.failing = {"relay-lean-sandbox"}
+    publish_images(quiet, quiet, cloud.aws)
+    cloud.parameters[RELEASE_PARAMETER] = "b" * 40
+    cloud.local.clear()
+    assert pull_images(quiet, quiet, cloud.aws) == NOT_PUBLISHED
+
+
+def test_a_rebuild_of_the_same_release_recovers_from_its_failure(
+    cloud: Cloud, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = "a" * 40
+    cloud.parameters[RELEASE_PARAMETER] = release
+    monkeypatch.setenv(RELEASE_ENV, release)
+    cloud.failing = {"relay-lean-sandbox"}
+    publish_images(quiet, quiet, cloud.aws)
+    cloud.local.clear()
+    assert pull_images(quiet, quiet, cloud.aws) == 1
+
+    cloud.failing = set()
+    cloud.pushed.clear()
+    seen: list[str] = []
+    plain = cloud.aws
+
+    def watching(*args: str, check: bool = True) -> str:
+        if args[:2] == ("ssm", "put-parameter") and args[args.index("--name") + 1].endswith("lean"):
+            seen.append(args[args.index("--value") + 1])
+        return plain(*args, check=check)
+
+    assert publish_images(quiet, quiet, watching) == 0
+    assert seen[0] == PLACEHOLDER
+    assert isinstance(images_registry.parse(seen[-1]), Published)
+    cloud.local.clear()
+    assert pull_images(quiet, quiet, cloud.aws) == 0
+
+
+def test_a_failure_for_a_release_moved_on_or_unnamed_is_not_recorded(
+    cloud: Cloud, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cloud.failing = {"relay-lean-sandbox"}
+    publish_images(quiet, quiet, cloud.aws)
+    assert "/relay/images/lean" not in cloud.parameters
+    cloud.parameters[RELEASE_PARAMETER] = "b" * 40
+    monkeypatch.setenv(RELEASE_ENV, "a" * 40)
+    publish_images(quiet, quiet, cloud.aws)
+    assert "/relay/images/lean" not in cloud.parameters
+
+
+def test_pull_makes_room_unless_told_not_to(cloud: Cloud, monkeypatch: pytest.MonkeyPatch) -> None:
+    rooms: list[int] = []
+    monkeypatch.setattr(images_registry, "make_room", lambda out, err: rooms.append(1))
+    pull_images(quiet, quiet, cloud.aws)
+    pull_images(quiet, quiet, cloud.aws, room=False)
+    assert rooms == [1]

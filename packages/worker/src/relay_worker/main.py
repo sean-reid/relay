@@ -170,14 +170,20 @@ def _parser() -> argparse.ArgumentParser:
         "and print each tag with built or present. Needs Docker, no store, and no provider "
         "key. Exits 1 when Docker does not answer or a build fails.",
     )
-    actions.add_parser(
+    pull = actions.add_parser(
         "pull",
         help="pull every sandbox image that is missing from the install's registry",
         description="Pull each sandbox image the environments name, unless its tag exists, "
         "from the ECR repository whose digest /relay/images/<image> holds, and tag it as this "
         "release computes. Needs Docker, the aws command line with credentials, and no store. "
         "Exits 3 when an image is not published for this release yet and nothing else failed, "
-        "and 1 when Docker does not answer or a pull fails.",
+        "and 1 when Docker does not answer, a pull fails or the build of this release failed to "
+        "publish an image.",
+    )
+    pull.add_argument(
+        "--no-room",
+        action="store_true",
+        help="do not free disk space first, for a pull that repeats while images are awaited",
     )
     actions.add_parser(
         "publish",
@@ -249,11 +255,12 @@ def _terminate(signum: int, frame: object) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "images":
+        if args.action == "pull":
+            return pull_images(room=not args.no_room)
         actions = {
             "build": build_images,
             "list": list_images,
             "prune": prune_images,
-            "pull": pull_images,
             "publish": publish_images,
         }
         return actions[args.action]()

@@ -69,6 +69,7 @@ build_tree() {
 # The build project publishes the digests when the release parameter changes; wait for it.
 pull_images() {
   local tree=$1 old new waited=0 rc
+  local -a flags=()
   new=$(<"$tree/.images-tree")
   old=
   [[ -f $(current_tree)/.images-tree ]] && old=$(<"$(current_tree)/.images-tree")
@@ -76,11 +77,12 @@ pull_images() {
   aws_region || die "cannot find the region"
   while :; do
     rc=0
-    (cd "$tree" && "$tree/.venv/bin/relay-worker" images pull) || rc=$?
+    (cd "$tree" && "$tree/.venv/bin/relay-worker" images pull ${flags[@]+"${flags[@]}"}) || rc=$?
     ((rc == 0)) && return 0
     ((rc == NOT_PUBLISHED)) || return "$rc"
     ((waited < IMAGES_WAIT_SECONDS)) || die "the images for this release were not published within $IMAGES_WAIT_SECONDS s"
     log "images not published yet, waiting"
+    flags=(--no-room)
     sleep "$IMAGES_POLL_SECONDS"
     waited=$((waited + IMAGES_POLL_SECONDS))
   done

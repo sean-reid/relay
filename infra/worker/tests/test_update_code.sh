@@ -33,7 +33,7 @@ case $1 in
       exit
     fi
     if [[ -f $T/unpublished ]]; then
-      echo "images-pull unpublished" >>"$CALLS"
+      echo "images-pull unpublished ${*:3}" >>"$CALLS"
       exit 3
     fi
     echo "images-pull cwd=$(pwd) current=$(readlink "$RELAY_DATA/current")" >>"$CALLS"
@@ -155,6 +155,8 @@ check "images that are never published fail the unit" test $? -ne 0
 check "images that are never published leave current alone" test "$(target)" = "$RELEASES/$(sha v1.1.0)"
 check "the failure says the images were not published" grep -q 'not published within 2 s' "$T/out"
 check "the pull is tried again while waiting" test "$(count 'images-pull unpublished')" -ge 2
+check "the first try may free disk space" test "$(count 'images-pull unpublished $')" -eq 1
+check "the tries that follow do not free disk space again" test "$(count 'images-pull unpublished --no-room')" -ge 1
 
 : >"$CALLS"
 (sleep 2 && rm "$T/unpublished") &

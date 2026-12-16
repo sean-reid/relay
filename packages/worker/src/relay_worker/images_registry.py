@@ -20,6 +20,9 @@ REPOSITORIES_ENV = "RELAY_IMAGE_REPOSITORIES"
 RELEASE_ENV = "RELAY_RELEASE"
 RELEASE_PARAMETER = "/relay/host/release"
 NOT_PUBLISHED = 3
+PLACEHOLDER = "unpublished"
+MISSING_FROM_REGISTRY = ("manifest unknown", "name unknown")
+REASON_CHARS = 300
 AWS_SECONDS = 60
 PULL_SECONDS = 1800
 
@@ -50,6 +53,33 @@ class Published:
             raise RegistryError("an image parameter does not hold a tag and an image") from None
 
 
+@dataclass(frozen=True)
+class Failure:
+    """What a parameter holds after the build of `release` failed to publish the image of `tag`."""
+
+    tag: str
+    reason: str
+    release: str
+
+    def encode(self) -> str:
+        return json.dumps(
+            {"tag": self.tag, "failed": self.reason, "release": self.release}, sort_keys=True
+        )
+
+
+def parse(text: str) -> Published | Failure | None:
+    """The placeholder tofu declares the parameter with means nothing is published, so None."""
+    if text == PLACEHOLDER:
+        return None
+    try:
+        loaded = json.loads(text)
+        if isinstance(loaded, dict) and "failed" in loaded:
+            return Failure(str(loaded["tag"]), str(loaded["failed"]), str(loaded["release"]))
+    except (ValueError, KeyError, TypeError):
+        raise RegistryError("an image parameter does not hold a tag and an image") from None
+    return Published.decode(text)
+
+
 def parameter_name(spec: Environment) -> str:
     return f"{PARAMETER_PREFIX}/{spec.image_dir.name}"
 
@@ -78,7 +108,7 @@ def aws(*args: str, check: bool = True) -> str:
     return done.stdout.strip()
 
 
-def _read(spec: Environment, run: Aws) -> Published | None:
+def _read(spec: Environment, run: Aws) -> Published | Failure | None:
     name = parameter_name(spec)
     try:
         text = run("ssm", "get-parameter", "--name", name, "--query", "Parameter.Value",
@@ -87,7 +117,7 @@ def _read(spec: Environment, run: Aws) -> Published | None:
         if "ParameterNotFound" in str(error):
             return None
         raise
-    return Published.decode(text)
+    return parse(text)
 
 
 def _login(registry: str, run: Aws) -> None:
@@ -125,43 +155,72 @@ def _err(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
+def _missing(error: SandboxError) -> bool:
+    text = str(error)
+    return text.endswith(": not found") or any(phrase in text for phrase in MISSING_FROM_REGISTRY)
+
+
+def _ends_the_wait(failure: Failure, tag: str, run: Aws) -> bool:
+    """Whether `failure` is for this tag and for the release the worker is waiting on."""
+    if failure.tag != tag:
+        return False
+    current = run("ssm", "get-parameter", "--name", RELEASE_PARAMETER, "--query",
+                  "Parameter.Value", "--output", "text")  # fmt: skip
+    return failure.release == current
+
+
 def pull_images(
     out: Callable[[str], None] = _out,
     err: Callable[[str], None] = _err,
     run: Aws = aws,
+    room: bool = True,
 ) -> int:
     """Pull each environment's image at the digest its parameter holds and tag it as the release
-    computes, unless that tag exists. Returns 3 when an image is not published for this release
-    yet and nothing else failed, 1 when Docker does not answer or a pull fails, 0 otherwise."""
+    computes, unless that tag exists, and drop the digest reference so that removing the tag
+    removes the image. A digest the registry does not hold counts as not published. Returns 3
+    when an image is not published for this release yet and nothing else failed, 1 when Docker
+    does not answer, a pull fails or the build of this release failed to publish an image, 0
+    otherwise."""
     if not available():
         err("Docker is not answering, so no image was pulled")
         return 1
-    wanted = []
-    for name, spec in sorted(ENVIRONMENTS.items()):
+    wanted: list[tuple[str, Environment]] = []
+    for _, spec in sorted(ENVIRONMENTS.items()):
         tag = image_tag(spec.image_dir / "Dockerfile", spec.image_name)
         if image_exists(tag):
             out(f"{tag} present")
         else:
-            wanted.append((name, spec, tag))
+            wanted.append((tag, spec))
     if not wanted:
         return 0
-    make_room(out, err)
+    if room:
+        make_room(out, err)
     status = 0
     waiting = 0
     logged_in = ""
     try:
-        for _, spec, tag in wanted:
+        for tag, spec in wanted:
             try:
                 published = _read(spec, run)
-                if published is None or published.tag != tag:
+                if isinstance(published, Failure) and _ends_the_wait(published, tag, run):
+                    raise RegistryError(f"the build failed to publish it: {published.reason}")
+                if not isinstance(published, Published) or published.tag != tag:
                     err(f"{tag} is not published yet")
                     waiting += 1
                     continue
                 if not logged_in:
                     _login(published.image.split("/", 1)[0], run)
                     logged_in = published.image.split("/", 1)[0]
-                dockerio.docker("pull", "--quiet", published.image, timeout=PULL_SECONDS)
+                try:
+                    dockerio.docker("pull", "--quiet", published.image, timeout=PULL_SECONDS)
+                except SandboxError as error:
+                    if not _missing(error):
+                        raise
+                    err(f"{tag} is not published yet, the registry does not hold {published.image}")
+                    waiting += 1
+                    continue
                 dockerio.docker("tag", published.image, tag)
+                dockerio.docker("image", "rm", published.image)
             except (RegistryError, SandboxError) as error:
                 err(f"{tag} failed: {error}{space_note(error)}")
                 status = 1
@@ -203,6 +262,41 @@ def _superseded(run: Aws) -> bool:
     return now != started
 
 
+def _put(spec: Environment, value: str, run: Aws) -> None:
+    run(
+        "ssm", "put-parameter", "--name", parameter_name(spec), "--type", "String",
+        "--overwrite", "--value", value,
+    )  # fmt: skip
+
+
+def _record_failure(spec: Environment, tag: str, error: Exception, run: Aws) -> None:
+    """Lets the update waiting for this release stop at once. A release that has moved on, or no
+    release to name, writes nothing, and a failure to write is reported and does not stop the
+    run."""
+    release = os.environ.get(RELEASE_ENV)
+    if not release:
+        return
+    reason = " ".join(str(error).split())[:REASON_CHARS]
+    try:
+        if not _superseded(run):
+            _put(spec, Failure(tag, reason, release).encode(), run)
+    except RegistryError as written:
+        _err(f"{tag} failure not recorded: {written}")
+
+
+def _clear_failures(run: Aws) -> None:
+    """A build starts over: a failure an earlier build left would end the wait of the update this
+    one serves."""
+    try:
+        if _superseded(run):
+            return
+        for _, spec in sorted(ENVIRONMENTS.items()):
+            if isinstance(_read(spec, run), Failure):
+                _put(spec, PLACEHOLDER, run)
+    except RegistryError as error:
+        _err(f"earlier failures not cleared: {error}")
+
+
 def publish_images(
     out: Callable[[str], None] = _out,
     err: Callable[[str], None] = _err,
@@ -223,6 +317,7 @@ def publish_images(
         return 1
     status = 0
     registry = ""
+    _clear_failures(run)
     try:
         for _, spec in sorted(ENVIRONMENTS.items()):
             tag = image_tag(spec.image_dir / "Dockerfile", spec.image_name)
@@ -246,16 +341,15 @@ def publish_images(
                 if _superseded(run):
                     out("the release moved on, so the build it started publishes the digests")
                     return status
-                run(
-                    "ssm", "put-parameter", "--name", parameter_name(spec), "--type", "String",
-                    "--overwrite", "--value", Published(tag, f"{uri}@{digest}").encode(),
-                )  # fmt: skip
+                _put(spec, Published(tag, f"{uri}@{digest}").encode(), run)
             except KeyError:
                 err(f"{tag} failed: no repository for {spec.image_dir.name}")
+                _record_failure(spec, tag, RegistryError("no repository for the image"), run)
                 status = 1
                 continue
             except (RegistryError, SandboxError) as error:
                 err(f"{tag} failed: {error}")
+                _record_failure(spec, tag, error, run)
                 status = 1
                 continue
             out(f"{tag} published as {digest}")
