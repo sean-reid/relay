@@ -169,8 +169,10 @@ resource "aws_codebuild_project" "images" {
   }
 
   source {
-    type      = "NO_SOURCE"
-    buildspec = file("${path.module}/image-buildspec.yml")
+    type            = "GITHUB"
+    location        = var.image_build_repository_url
+    git_clone_depth = 1
+    buildspec       = file("${path.module}/image-buildspec.yml")
   }
 
   tags = var.tags

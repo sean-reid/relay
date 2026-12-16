@@ -233,7 +233,7 @@ variable "worker_data_volume_gb" {
 }
 
 variable "image_build_repository_url" {
-  description = "Git URL the image build project fetches the release in /relay/host/release from. The worker's own update fetches the same URL."
+  description = "GitHub URL of the repository the image build project reads. The build checks out the release in /relay/host/release from it, and the worker's own update fetches the same URL. A private repository needs a CodeBuild GitHub connection in the account."
   type        = string
   default     = "https://github.com/sean-reid/relay.git"
 }

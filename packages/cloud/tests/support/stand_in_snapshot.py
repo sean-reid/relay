@@ -15,6 +15,7 @@ import collections
 import io
 import pickle
 import sys
+import threading
 import traceback
 import types
 import weakref
@@ -31,6 +32,7 @@ _saved: dict[str, tuple[bytes, list[Any]]] = {}
 
 
 _ever: dict[str, BackendDict[Any]] = {}
+_LOCKS = (type(threading.RLock()), type(threading.Lock()))
 
 
 def _backend_dicts() -> dict[str, BackendDict[Any]]:
@@ -63,7 +65,7 @@ def _fill(obj: Any, state: tuple[dict[str, Any], dict[Any, Any], Any]) -> None:
 
 
 class _Pickler(pickle.Pickler):
-    """Backend dicts, local functions and keys stay the very objects they are, since they are not
+    """Backend dicts, locks, local functions and keys stay the very objects they are, since they are not
     pickled by name or are never changed."""
 
     def __init__(self, file: io.BytesIO, held: list[Any]) -> None:
@@ -74,7 +76,7 @@ class _Pickler(pickle.Pickler):
         if isinstance(obj, BackendDict):
             return ("backend-dict", obj._id)
         local = isinstance(obj, types.FunctionType) and "<" in obj.__qualname__
-        if local or type(obj).__module__.startswith("cryptography"):
+        if local or isinstance(obj, _LOCKS) or type(obj).__module__.startswith("cryptography"):
             self._held.append(obj)
             return ("held", len(self._held) - 1)
         return None

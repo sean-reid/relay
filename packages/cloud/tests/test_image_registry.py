@@ -64,7 +64,7 @@ def test_one_private_immutable_repository_per_image_directory(
     assert len([k for k in made if k.startswith("aws_ecr_lifecycle_policy.image[")]) == len(IMAGES)
 
 
-def test_a_release_change_starts_an_arm_build_that_fetches_no_source_of_its_own(
+def test_a_release_change_starts_an_arm_build_of_that_release(
     world: tuple[Moto, Sandbox], tmp_path: Path
 ) -> None:
     made = created(caller(world, tmp_path).plan())
@@ -73,7 +73,7 @@ def test_a_release_change_starts_an_arm_build_that_fetches_no_source_of_its_own(
     assert environment["privileged_mode"] is True
     assert made["aws_codebuild_project.images[0]"]["concurrent_build_limit"] == 1
     (source,) = made["aws_codebuild_project.images[0]"]["source"]
-    assert source["type"] == "NO_SOURCE"
+    assert source["type"] == "GITHUB"
     assert "relay-worker images publish" in source["buildspec"]
     pattern = json.loads(made["aws_cloudwatch_event_rule.image_build[0]"]["event_pattern"])
     assert pattern["detail"]["name"] == ["/relay/host/release"]
