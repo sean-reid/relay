@@ -25,7 +25,12 @@ def flat(text: str, limit: int = MAX_DETAIL_CHARS) -> str:
 
 def _parts(path: str) -> tuple[str, ...]:
     parts = Path(path).parts
-    if not parts or ".." in parts or ".git" in parts or Path(path).is_absolute():
+    if (
+        not parts
+        or ".." in parts
+        or ".git" in {p.lower() for p in parts}
+        or Path(path).is_absolute()
+    ):
         raise ValueError(f"{path} is not a path a tree may hold")
     return parts
 
