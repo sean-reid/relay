@@ -24,6 +24,19 @@
   "additionalProperties": false,
   "description": "A submitted run: the inputs it is bound to and where it stands.",
   "properties": {
+    "breaker_model_usd": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Breaker Model Usd"
+    },
     "budget_total_usd": {
       "pattern": "^[0-9]{1,9}(\\.[0-9]{1,9})?$",
       "title": "Budget Total Usd",

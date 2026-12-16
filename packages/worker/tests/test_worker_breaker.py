@@ -35,7 +35,7 @@ from relay_gateway.admission import run_scope, task_scope
 from relay_gateway.fake_provider import FakeUpstream
 from relay_gateway.serve import Serving
 from relay_store.errors import StoreUnavailableError
-from relay_store.evidence import EVIDENCE_DIRECTORY, FileEvidence
+from relay_store.evidence import EVIDENCE_DIRECTORY, PROVISIONAL_DETAIL, FileEvidence, evidence_stem
 from relay_store.local import LocalStore
 from relay_store.summary import summarise
 from relay_worker import SdkWorker
@@ -159,6 +159,15 @@ class Taken(FileEvidence):
     def replace(self, *args: Any, **kwargs: Any) -> bool:
         super().write(args[0], args[1], args[2], FOREIGN)
         return False
+
+
+class RepliesTwice(FileEvidence):
+    """Takes the marker, loses the reply, and refuses the retry, as a bucket does when a put that
+    landed is sent again."""
+
+    def replace(self, *args: Any, **kwargs: Any) -> bool:
+        super().replace(*args, **kwargs)
+        return super().replace(*args, **kwargs)
 
 
 class Carrier:
@@ -530,3 +539,84 @@ def test_an_attempt_another_writer_already_holds_is_refused_and_left_as_it_was(
     assert held is not None
     assert held.body == FOREIGN
     assert asked_of(scripted) == 0
+
+
+def test_a_marker_that_stored_but_whose_local_file_cannot_be_written_does_not_use_up_the_budget(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path
+) -> None:
+    run = Carrier(tmp_path, gateway, "0.40")
+    worker = run.worker(FileEvidence, lambda tree, message: "c" * 40)
+    stem = evidence_stem(worker._evidence, run.run_id, "breaker", "breaker-1")
+    stem.parent.mkdir(parents=True)
+    (stem.parent / f"{stem.name}.json.tmp").mkdir()
+    with pytest.raises(OSError, match="Is a directory"):
+        worker.break_result(breaker_assignment(run.run_id, 1, tmp_path / "first"))
+    assert asked_of(scripted) == 0
+    idle = run.evidence.read_one(run.run_id, "breaker", "breaker-1")
+    assert idle is not None
+    assert idle.body is not None
+    assert (json.loads(idle.body)["held_nanos"], json.loads(idle.body)["outcome"]) == (
+        0,
+        "not_started",
+    )
+
+
+def test_a_marker_this_worker_stored_is_not_refused_when_its_retry_is_told_it_exists(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path
+) -> None:
+    run = Carrier(tmp_path, gateway, "0.40")
+    assert run.carry(RepliesTwice).state is RunState.PUBLISHING
+    assert asked_of(scripted) == 2
+    found = run.store.breaker(run.run_id)
+    assert found is not None
+    assert found.ended == "finished"
+
+
+def test_a_damaged_breaker_marker_counts_the_whole_budget_in_the_summary_before_and_after_the_record(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path
+) -> None:
+    run = Carrier(tmp_path, gateway, "0.40", apart=True)
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(
+            Breaking, "_reproduced", lambda *args: (_ for _ in ()).throw(KeyboardInterrupt)
+        )
+        with pytest.raises(KeyboardInterrupt):
+            run.carry(LosesFinal)
+    run.evidence.write(run.run_id, "breaker", "breaker-1", b"{")
+    assert run.store.breaker(run.run_id) is None
+    before = summarise(run.store, run.evidence, run.run_id).settled_usd
+
+    assert run.carry(LosesFinal).state is RunState.PUBLISHING
+    found = run.store.breaker(run.run_id)
+    assert found is not None
+    after = summarise(run.store, run.evidence, run.run_id).settled_usd
+    assert (before, after, found.spent_usd) == (Decimal("0.4"),) * 3
+
+
+def test_a_second_worker_sending_the_same_assignment_is_refused_and_the_model_is_called_once(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path
+) -> None:
+    run = Carrier(tmp_path, gateway, "0.40")
+    first = run.worker(FileEvidence, lambda tree, message: "c" * 40)
+    second = run.worker(FileEvidence, lambda tree, message: "c" * 40)
+    assignment = breaker_assignment(run.run_id, 1, tmp_path / "first")
+    facts = {
+        "outcome": "crashed",
+        "detail": PROVISIONAL_DETAIL,
+        "log": str(first._evidence.parent / "breaker.log"),
+        "month": "2026-11",
+        "drained": False,
+        "held_nanos": to_nanos(Decimal("0.40")),
+        "held_usd": "0.4",
+    }
+    route = first._routes[assignment.route_policy]
+    marker = first._encode(assignment, route, {**facts, "marker": "first"})
+    first._mark(assignment, route, facts, marker, "first")
+    assert first._encode(assignment, route, {**facts, "marker": "second"}) != marker
+
+    with pytest.raises(AttemptHeldError):
+        second.break_result(breaker_assignment(run.run_id, 1, tmp_path / "second"))
+    assert asked_of(scripted) == 0
+    held = run.evidence.read_one(run.run_id, "breaker", "breaker-1")
+    assert held is not None
+    assert held.body == marker

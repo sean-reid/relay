@@ -1,5 +1,6 @@
 """A worker that runs each attempt as an agent session in a sandbox behind the metering gateway."""
 
+import json
 import logging
 import os
 import signal
@@ -11,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from relay_controller.container import DockerSandbox, MemoryKilledError
 from relay_controller.environments import Sandboxes, sandbox_of
@@ -36,7 +38,13 @@ from relay_domain.splitting import SplitPlan
 from relay_gateway.admission import AttemptBinding, month_scope
 from relay_gateway.runtime import ANSWERED, AWAY, BILLING, DENIED, LIMITED, REFUSED
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
-from relay_store.evidence import NOT_STARTED, PROVISIONAL_DETAIL, EvidenceStore, evidence_stem
+from relay_store.evidence import (
+    NOT_STARTED,
+    PROVISIONAL_DETAIL,
+    EvidenceStore,
+    Stored,
+    evidence_stem,
+)
 from relay_worker.agent_files import _breaker, _plan, _report, _session
 from relay_worker.attempt_time import attempt_seconds
 from relay_worker.models import (
@@ -265,9 +273,17 @@ class SdkWorker:
             "held_usd": format_usd(from_nanos(limits.attempt)),
         }
         if breaking:
-            marker = self._encode(assignment, route, facts)
-            self._mark(assignment, route, facts, marker)
-            self._keep_file(stem, marker)
+            token = uuid4().hex
+            marker = self._encode(assignment, route, {**facts, "marker": token})
+            self._mark(assignment, route, facts, marker, token)
+            try:
+                self._keep_file(stem, marker)
+            except BaseException as error:
+                ids = (assignment.run_id, assignment.task.id, assignment.attempt_id)
+                self._unmark(
+                    ids, assignment, route, facts, token, f"{type(error).__name__}: {error}"
+                )
+                raise
         else:
             marker = self._write(assignment, route, stem, facts)
             self._hand_off(assignment, marker, facts, PROVISIONAL_SECONDS)
@@ -616,12 +632,19 @@ class SdkWorker:
         self._hand_off(assignment, data, facts)
 
     def _mark(
-        self, assignment: Assignment, route: Route, facts: dict[str, Any], data: bytes
+        self,
+        assignment: Assignment,
+        route: Route,
+        facts: dict[str, Any],
+        data: bytes,
+        token: str,
     ) -> None:
         """Store the breaker attempt's provisional evidence before any model call, so a restart
         counts the funds it held even if the final evidence never lands. Refuses when it cannot,
         or when another writer holds the attempt. A marker that may have landed on a failed call
-        is replaced by one that held nothing, only if it is still the one this call sent."""
+        is replaced by one that held nothing, only if it still carries this call's token. A
+        refused write whose object carries the token is this call's own marker, retried after a
+        lost reply."""
         if self._store is None:
             raise WorkerCrashError("the breaker needs an evidence store to record its budget")
         ids = (assignment.run_id, assignment.task.id, assignment.attempt_id)
@@ -629,9 +652,15 @@ class SdkWorker:
             placed = self._store.replace(*ids, data, None, within=MARKER_SECONDS)
         except Exception as error:
             message = f"{type(error).__name__}: {error}"
-            self._unmark(ids, assignment, route, facts, data, message)
+            self._unmark(ids, assignment, route, facts, token, message)
             raise OutageError(f"the breaker's budget was not recorded: {message}") from error
-        if not placed:
+        if placed:
+            return
+        try:
+            stored = self._store.read_one(*ids, within=UNMARK_SECONDS)
+        except Exception as error:
+            raise OutageError(f"the breaker's marker could not be read back: {error}") from error
+        if stored is None or not _carries(stored, token):
             raise AttemptHeldError(f"{assignment.attempt_id} is held by another writer")
 
     def _unmark(
@@ -640,15 +669,15 @@ class SdkWorker:
         assignment: Assignment,
         route: Route,
         facts: dict[str, Any],
-        data: bytes,
+        token: str,
         message: str,
     ) -> None:
-        """Overwrite the marker with one that held nothing, if the object is byte for byte the
-        marker sent. Never raises; a marker left standing counts the full budget."""
+        """Overwrite the marker with one that held nothing, if the object carries the token of
+        the marker sent. Never raises; a marker left standing counts the full budget."""
         assert self._store is not None
         with suppress(Exception):
             stored = self._store.read_one(*ids, within=UNMARK_SECONDS)
-            if stored is None or stored.body != data:
+            if stored is None or not _carries(stored, token):
                 return
             idle = {
                 **facts,
@@ -735,6 +764,13 @@ def _sync_directory(path: Path) -> None:
         full_sync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def _carries(stored: Stored, token: str) -> bool:
+    try:
+        return bool(json.loads(stored.body or b"").get("marker") == token)
+    except (ValueError, AttributeError):
+        return False
 
 
 def _beside(stem: Path, suffix: str) -> Path:

@@ -21,6 +21,7 @@ export interface RunRecord {
   source_commit: string;
   target_branch: string;
   budget_total_usd: string;
+  breaker_model_usd?: string | null;
   state: RunState;
   version: number;
   submitted_at: string;

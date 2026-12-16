@@ -30,6 +30,7 @@ class RunRecord(Contract):
     input_revision: Sha256
     manifest_sha256: Sha256
     budget_total_usd: Usd
+    breaker_model_usd: Usd | None = None
     state: RunState
     version: int = Field(ge=0)
     submitted_at: UtcDatetime
@@ -72,6 +73,7 @@ def queue(
         input_revision=index.content_sha256,
         manifest_sha256=index.manifest_sha256,
         budget_total_usd=manifest.budget.gross_ceiling_usd,
+        breaker_model_usd=manifest.budget.breaker_model_usd,
         state=state,
         version=version,
         submitted_at=at,
