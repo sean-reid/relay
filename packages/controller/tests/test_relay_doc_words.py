@@ -227,3 +227,18 @@ def test_crlf_line_endings_count_the_same(doc: Run, doc_tree: Path) -> None:
     (doc_tree / "d.md").write_bytes(HONEST.replace("\n", "\r\n").encode())
     assert count_of(doc) == 68
     assert doc("words", "d.md", "--max", "85")[0] == 0
+
+
+def test_the_maximum_is_never_under_the_minimum_count(doc: Run, doc_tree: Path) -> None:
+    write(doc_tree, "d.md", "one two three\n\nw1<br>w2<br>w3\n")
+    assert doc("words", "d.md", "--min", "6")[0] == 0
+    status, out = doc("words", "d.md", "--max", "5")
+    assert (status, "has 6 words counting every visible word" in out) == (1, True)
+    write(doc_tree, "d.md", "one two three\n\nx![a](b)y\n")
+    assert doc("words", "d.md", "--min", "5")[0] == 0
+    assert doc("words", "d.md", "--max", "4")[0] == 1
+
+
+def test_a_link_title_is_not_a_visible_word(doc: Run, doc_tree: Path) -> None:
+    write(doc_tree, "d.md", 'one [a](<dest> "some title words") two\n')
+    assert doc("words", "d.md", "--max", "3")[0] == 0

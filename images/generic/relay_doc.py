@@ -165,7 +165,8 @@ code, raw HTML blocks). A run of {MIN_REPEATS} or more repeats in a row of the s
 words and "go go go go go" counts one. A section includes its subsections; its own heading
 line is not counted. --min uses this prose count, and a failure lists what was left out and how
 many words it held. --max uses the count of every visible word, which includes all of the above,
-so padding that --min ignores cannot get under it; only what a renderer hides is left out.
+so padding that --min ignores cannot get under it, and it is never below the prose count before
+repeats are collapsed; only what a renderer hides is left out, and a link's destination and title.
 """
 
 CLAIMS_HELP = f"""\
@@ -516,7 +517,9 @@ def words(args: argparse.Namespace, root: Path) -> int:
                     f"{what} has {count} prose words, under the minimum {args.min}",
                     explain(skipped),
                 )
-            every = visible_words([body[number][1] for number in span])
+            every = max(
+                visible_words([body[number][1] for number in span]), count + skipped["repeats"]
+            )
             if args.max is not None and every > args.max:
                 report.fail(
                     args.file,
@@ -692,7 +695,9 @@ def verify_claims(
             if source not in sources:
                 if len(sources) >= MAX_FILES:
                     raise RefusedError(f"is one of more than {MAX_FILES} sources")
-                sources[source] = Source(read(source, MAX_SOURCE_BYTES), is_code(source))
+                sources[source] = Source(
+                    read(source, MAX_SOURCE_BYTES), is_code(source), str(source)
+                )
         except RefusedError as error:
             report.fail(where, f"source {item['source']!r} {error}")
             continue

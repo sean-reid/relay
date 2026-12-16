@@ -203,3 +203,33 @@ def test_a_million_tiny_paragraphs_and_hundreds_of_claims_finish(doc: Run, doc_t
     started = time.monotonic()
     status, _ = doc("claims", "claims.json", "--document", "doc.md")
     assert (status, time.monotonic() - started < 5) == (0, True)
+
+
+def two_sources(doc: Run, doc_tree: Path, files: dict[str, str], quote: str) -> tuple[int, str]:
+    write(doc_tree, "doc.md", DOCUMENT)
+    for name, text in files.items():
+        write(doc_tree, name, text)
+    claims = [
+        {"passage": passage, "quote": quote, "source": name}
+        for passage, name in zip(PASSAGES, files, strict=False)
+    ]
+    write(doc_tree, "claims.json", json.dumps({"claims": claims}))
+    return doc("claims", "claims.json", "--document", "doc.md", "--min-claims", str(len(files)))
+
+
+def test_a_short_common_line_in_two_code_files_is_two_claims(doc: Run, doc_tree: Path) -> None:
+    line = "supercalifragilistic_identifier_one;"
+    files = {"a.rs": f"fn a() {{}}\n{line}\n", "b.rs": f"fn b() {{}}\n{line}\n"}
+    assert two_sources(doc, doc_tree, files, line)[0] == 0
+
+
+def test_a_short_sentence_in_two_prose_files_is_two_claims(doc: Run, doc_tree: Path) -> None:
+    word = "Internationalization."
+    files = {"a.txt": f"First thing here. {word} Last.\n", "b.txt": f"Other thing. {word} End.\n"}
+    assert two_sources(doc, doc_tree, files, word)[0] == 0
+
+
+def test_a_copied_full_sentence_still_merges_across_files(doc: Run, doc_tree: Path) -> None:
+    files = {"a.txt": SOURCE, "b.txt": SOURCE}
+    status, out = two_sources(doc, doc_tree, files, "The queue holds at most sixty-four entries")
+    assert (status, "2 passing claims count as 1" in out) == (1, True)

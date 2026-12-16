@@ -9,6 +9,7 @@ from pathlib import Path
 
 MIN_REPEATS = 3
 MAX_UNIT = 25
+SHARED_WORDS = 6
 LINE_SUFFIXES = frozenset(
     [
         ".py",
@@ -269,8 +270,8 @@ def prose_words(raw: list[str], masked: list[str]) -> tuple[int, Counter[str]]:
 
 def visible_words(lines: list[str]) -> int:
     """Every word of `lines` a renderer shows, tables, headings, code and repeats included:
-    whitespace-separated tokens with a letter or digit, less the destination of an inline link."""
-    return len(tokens(re.sub(r"\]\(" + PLAIN + r"\)", "]", "\n".join(lines))))
+    whitespace-separated tokens with a letter or digit, less the destination and title of an inline link."""
+    return len(tokens(DESTINATION.sub("]", "\n".join(lines))))
 
 
 def is_code(path: Path) -> bool:
@@ -311,8 +312,9 @@ class Source:
     """A quoted file read as paragraphs: whitespace folded, paragraphs joined by a newline in one
     string so a quote is found with a single search and can never cross a paragraph break."""
 
-    def __init__(self, text: str, line_mode: bool) -> None:
+    def __init__(self, text: str, line_mode: bool, name: str) -> None:
         self.line_mode = line_mode
+        self.name = name
         self.starts = array("l")
         self.forced = array("l")
         parts: list[str] = []
@@ -365,8 +367,9 @@ class Source:
 
 
 def locate(source: Source, quote: str) -> frozenset[str] | None:
-    """The sentences, as folded text, the first occurrence of `quote` touches within one
-    paragraph, or None when no paragraph holds it."""
+    """The sentences the first occurrence of `quote` touches within one paragraph, or None when
+    no paragraph holds it. A sentence of SHARED_WORDS words or more is named by its folded text,
+    so a copy in another file is the same sentence; a shorter one by its file and place."""
     at = source.text.find(quote)
     if at < 0:
         return None
@@ -376,4 +379,8 @@ def locate(source: Source, quote: str) -> frozenset[str] | None:
     first = bisect_right(starts, at) - 1
     last = bisect_right(starts, at + len(quote) - 1) - 1
     ends = [*starts[1:], len(text)]
-    return frozenset(text[starts[n] : ends[n]].strip() for n in range(first, last + 1))
+    return frozenset(
+        sentence if len(sentence.split()) >= SHARED_WORDS else f"{source.name}#{index}#{n}"
+        for n in range(first, last + 1)
+        for sentence in [text[starts[n] : ends[n]].strip()]
+    )
