@@ -78,22 +78,21 @@
 
 <section id="why"><h2>Why</h2>
 <div class="cols"><div>
-<p>I usually design a piece of work up front, then want to hand the tasks to an agent and leave. I also want to close my laptop. Relay runs the tasks in the cloud, so nothing depends on my machine staying awake.</p>
-<p>If I&rsquo;m not watching, the important things have to be settled before the work starts: what counts as done, which files can change, and the most it can cost. Code outside the agent&rsquo;s reach enforces them.</p>
-<p>Other agents also work in a sandbox and open pull requests. Many are built around a conversation, where you read the result and ask for changes. Relay is for work that&rsquo;s already designed, and it runs in your own AWS account.</p>
+<p>I usually design a piece of work up front, then want to hand it off and close my laptop. That only works if the important things are settled first: what counts as done, which files can change, and the most it can cost. Relay enforces them with code the agent can&rsquo;t reach.</p>
+<p>Many other agents are built around a conversation, where you read the result and ask for changes. Relay is for work that&rsquo;s already designed, and it runs in your own AWS account.</p>
 </div></div></section>
 
 <section id="run"><h2><span>1</span>A run</h2>
 <div class="cols"><div>
-<p>You start with a handoff: a brief, a list of tasks, the checks each one has to pass, and what you&rsquo;re willing to spend. Your coding agent writes it from the plan you made together, using relay&rsquo;s <code>/handoff</code> skill. You see everything on one screen before you submit, with your code pinned to a commit.</p>
-<p>Relay works the tasks in order. A task starts from your commit plus the accepted work it depends on. If a check fails, the next attempt is told what failed. When every task has passed, all the checks run again on the combined result, except an unchanged Lean proof that passed.</p>
-</div><aside><p>The run opens its pull request when you ask, or by itself if the handoff says so. Relay never merges.</p><p>Tasks run one at a time.</p></aside></div></section>
+<p>You start with a handoff: a brief, a list of tasks, the checks each one has to pass, and a budget. Your coding agent writes it from the plan you made together, from a GitHub issue, or from a section of a paper. You see it all on one screen before you submit.</p>
+<p>Relay works the tasks in order. When a check fails, the agent is told what went wrong and tries again. Once every task has passed, the combined result is checked too, and you get a pull request. Relay never merges.</p>
+</div><aside><p>If a run ends with work left, a new one can keep the tasks that passed.</p></aside></div></section>
 
 <section id="sandbox"><h2><span>2</span>The sandbox and the gateway</h2>
 <div class="cols"><div>
-<p>The agent can run any command it likes, so the container is what limits it. It gets a copy of your files and one network port, which leads to the gateway. It has no other network access.</p>
-<p>The real API key stays with the gateway. The agent holds a token that works for one attempt and one model, and it&rsquo;s revoked when the attempt ends.</p>
-</div><aside><p>Dependencies come from the lockfile in your commit. Relay fetches them before the task starts and checks each one against the lock&rsquo;s hashes. The agent itself never reaches the network.</p></aside></div>
+<p>The agent can run any command it likes, so the container is what limits it. It gets a copy of your files and one way out, which leads to the gateway.</p>
+<p>The gateway holds the real API key. The agent only has a token for one attempt and one model, and it&rsquo;s revoked when the attempt ends.</p>
+</div><aside><p>Dependencies are fetched before the task starts, from the lockfile in your commit.</p></aside></div>
 <figure id="fig-2">
 <div class="wide"><svg viewBox="0 0 960 402" role="img" aria-label="The agent runs in a container on the worker machine. Its only connection is one port to the gateway, which holds the real API key and forwards allowed requests to the model provider. The internet, GitHub and cloud credentials cannot be reached. Files come back through a filter, and relay makes the commit outside the sandbox.">
 <rect class="f " x="1" y="12" width="738" height="378" rx="3"/><text class="fl" x="15" y="35">Worker machine</text>
@@ -146,9 +145,9 @@
 
 <section id="checks"><h2><span>3</span>Checking the work</h2>
 <div class="cols"><div>
-<p>The agent doesn&rsquo;t get to say it&rsquo;s finished. Relay takes its commit, refuses it if it touches a file the task wasn&rsquo;t given, and runs each check in a new container. Some of the tests can be hidden: they&rsquo;re added only when the check runs, so the agent can&rsquo;t write code to fit them.</p>
-<p>A Lean proof gets a stricter route. The statement is fixed before the work starts. One container compiles the proof and writes it out as text. A second one, which never loads the compiled proof, confirms that the statement is unchanged and that only permitted axioms are used (the three standard ones by default), then replays the proof in an independent kernel.</p>
-</div><aside><p>A code check runs the agent&rsquo;s code inside the test process, so code written to cheat could still fool it. Review the pull request before you merge it.</p></aside></div>
+<p>The agent doesn&rsquo;t get to say it&rsquo;s finished. A new check has to fail on your code before the work starts, then pass on the agent&rsquo;s commit, in a container of its own. Some tests can stay hidden, so the agent can&rsquo;t write code to fit them.</p>
+<p>A Lean proof gets a stricter route. One container compiles it. Another, which never loads the compiled proof, confirms that the statement is unchanged and that only permitted axioms are used, then replays the proof in an independent kernel.</p>
+</div><aside><p>A code check runs the agent&rsquo;s code inside the test process, so code written to cheat could still fool it. You can have a model try to break the result, but review the pull request before you merge it.</p></aside></div>
 <figure id="fig-3">
 <div class="wide"><svg viewBox="0 0 960 440" role="img" aria-label="Code: the agent&#x27;s commit passes path rules, then each check runs in a new container with no network, with hidden tests added that the agent never sees. Lean proofs: one container compiles the proof and writes it out as text, and a second container compares it with the trusted statement, checks the axioms and replays it in a second kernel.">
 <text class="fl" x="0" y="20" text-anchor="start">Code</text>
@@ -205,9 +204,9 @@
 
 <section id="money"><h2><span>4</span>Budgets and model tiers</h2>
 <div class="cols"><div>
-<p>Before a request goes out, the gateway holds the most it could cost. If the task, the run or the month can&rsquo;t cover that, the request isn&rsquo;t sent. When the reply arrives, the hold is replaced by the real cost.</p>
-<p>Each task names a tier: small, standard or top. You can let a code task that fails on a smaller tier move up to a larger one, once, paid from a pool you set aside for it.</p>
-</div><aside><p>If a reply&rsquo;s cost can&rsquo;t be read, the hold stays and counts as spent.</p><p>When the month runs out, work waits for the next month or a higher limit.</p></aside></div>
+<p>Before a request goes out, the gateway holds the most it could cost. If the task, the run or the month can&rsquo;t cover that, the request isn&rsquo;t sent.</p>
+<p>You choose a model tier for each task. If a smaller model fails at a code task, you can let it move up once, paid from a pool you set aside.</p>
+</div><aside><p>When the month runs out, work waits for the next month or a higher limit.</p></aside></div>
 <figure id="fig-4">
 <div class="wide"><svg viewBox="0 0 960 246" role="img" aria-label="Before a request the gateway holds the most it could cost against the task&#x27;s budget. After the reply only the real cost is kept and the rest is free again. When a task uses up its attempts or budget on a cheaper model, it can move once to a dearer model paid from a separate pool.">
 <text class="fl" x="0" y="20" text-anchor="start">One request against a task&#x27;s budget</text>
@@ -247,8 +246,8 @@
 
 <section id="cloud"><h2><span>5</span>Running in the cloud</h2>
 <div class="cols"><div>
-<p>Relay runs on a laptop with Docker, or in your own AWS account. There, one worker machine does the work. It&rsquo;s started when a run is queued and powers itself off after ten idle minutes. If it hangs, it&rsquo;s stopped and you get a message, and it starts again if there&rsquo;s work left. After two of those stops in a day, the next hang is left for you to deal with.</p>
-<p>The machine doesn&rsquo;t keep a GitHub key. When a run is ready to publish, it asks for a token that covers one repository and lasts an hour.</p>
+<p>Relay runs on a laptop with Docker, or in your own AWS account. There, one worker machine starts when a run is queued and powers itself off after ten idle minutes. If it hangs, it&rsquo;s stopped and you get a message.</p>
+<p>The machine doesn&rsquo;t keep a GitHub key. To publish a run, it asks for a token that covers one repository and lasts an hour.</p>
 </div><aside><p>The infrastructure is defined in OpenTofu, in <a href="https://github.com/sean-reid/relay/tree/main/infra"><code>infra/</code></a>.</p></aside></div>
 <figure id="fig-5">
 <div class="wide"><svg viewBox="0 0 960 500" role="img" aria-label="You submit from the command line and follow along in the dashboard, both through the control API, which records runs in DynamoDB and S3. A starter function looks for work every five minutes and starts the worker machine, or stops it if it hangs. The machine takes tasks from the store, writes results back, asks a token function for a one-hour token for one repository, pushes to GitHub, sends news to your phone, and powers off after ten idle minutes.">
@@ -322,7 +321,7 @@
 
 <section id="follow"><h2><span>6</span>Following along</h2>
 <div class="cols"><div>
-<p>The dashboard shows each run, its tasks and attempts, and what they&rsquo;ve cost. You can pause a run, cancel it or publish it from there. If an agent needs a decision from you, the run waits, your phone gets a message, and you answer from the dashboard or the command line.</p>
+<p>The dashboard shows each run, its tasks and what they&rsquo;ve cost. You can pause, cancel or publish a run from there. If an agent needs a decision from you, your phone gets a message, and you can answer most questions from its link without signing in.</p>
 </div><aside><p>Shown with sample data.</p></aside></div>
 <div class="shots">
 <figure class="shot"><a href="images/runs.png"><picture><source media="(max-width: 860px)" srcset="images/runs-phone.png" width="900" height="1850"><img src="images/runs.png" width="1600" height="2456" alt="The runs list: one run has a question, one is ready to publish, one is running and three have pull requests." loading="lazy"></picture></a><figcaption>Every run, with the ones that need you first.</figcaption></figure>
@@ -333,11 +332,11 @@
 <section id="languages"><h2><span>7</span>Languages</h2>
 <div class="cols"><div>
 <table><thead><tr><th>Environment</th><th>What it checks</th></tr></thead><tbody>
-<tr><td>Python 3.12</td><td>pytest and the standard library</td></tr>
+<tr><td>Python 3.12</td><td>pytest, with the packages of a committed lock</td></tr>
 <tr><td>Go 1.27</td><td><code>go build</code> and <code>go test</code></td></tr>
 <tr><td>Rust 1.100</td><td><code>cargo build</code> and <code>cargo test</code></td></tr>
 <tr><td>TypeScript on Node 26</td><td>the project&rsquo;s own test scripts</td></tr>
-<tr><td>Lean 4.36 with Mathlib</td><td>proofs against a fixed statement</td></tr>
+<tr><td>Lean 4.36 with Mathlib</td><td>proofs against a fixed statement, and Lean code against its own tests</td></tr>
 <tr><td>Documents</td><td>sections, length, links and quoted sources</td></tr>
 </tbody></table>
 </div></div></section>
