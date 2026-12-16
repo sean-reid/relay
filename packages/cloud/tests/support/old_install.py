@@ -37,6 +37,26 @@ ANSWER_LINK = {
     "aws_ssm_parameter.answer_link_key",
     "random_id.answer_link_key",
 }
+IMAGES = ("generic", "go", "lean", "node", "ops", "python", "rust", "tofu")
+IMAGE_BUILD = "relay-images"
+IMAGE_REGISTRY = {
+    "aws_cloudwatch_event_rule.image_build[0]",
+    "aws_cloudwatch_event_target.image_build[0]",
+    "aws_cloudwatch_log_group.image_build[0]",
+    "aws_cloudwatch_metric_alarm.image_build_failed[0]",
+    "aws_codebuild_project.images[0]",
+    "aws_iam_role.image_build[0]",
+    "aws_iam_role.image_build_start[0]",
+    "aws_iam_role_policy.image_build[0]",
+    "aws_iam_role_policy.image_build_guardrails[0]",
+    "aws_iam_role_policy.image_build_start[0]",
+    "aws_vpc_endpoint.image_layers[0]",
+    *(f'aws_ecr_repository.image["{name}"]' for name in IMAGES),
+    *(f'aws_ecr_lifecycle_policy.image["{name}"]' for name in IMAGES),
+    *(f'aws_ssm_parameter.image["{name}"]' for name in IMAGES),
+}
+NEW_RESOURCES = ANSWER_LINK | IMAGE_REGISTRY
+ROWS_SHOWN = 8
 WRITTEN = {STATE_KEY, f"{STATE_KEY}.tflock"}
 
 
@@ -61,6 +81,16 @@ def infrastructure_rows(screen: str) -> dict[str, str]:
         address, _, changed = line.strip().partition(" (")
         found[address] = changed.removesuffix(")")
     return found
+
+
+def created_rows(created: set[str]) -> dict[str, str]:
+    """The Infrastructure rows the update screen shows for these creates: the first ROWS_SHOWN
+    addresses in order, then a row counting the rest."""
+    ordered = sorted(created)
+    rows = dict.fromkeys(ordered[:ROWS_SHOWN], "")
+    if len(ordered) > ROWS_SHOWN:
+        rows[f"and {len(ordered) - ROWS_SHOWN} more"] = ""
+    return rows
 
 
 def routes(moto: Moto) -> dict[str, list[str]]:
@@ -192,6 +222,77 @@ def install_before_the_module(
     )
 
 
+def image_registry(moto: Moto) -> dict[str, list[str]]:
+    """The registry, build project and the things around them that exist in the account."""
+    iam, events = moto.client("iam"), moto.client("events")
+    endpoints = moto.client("ec2").describe_vpc_endpoints()["VpcEndpoints"]
+    return {
+        "repositories": sorted(
+            r["repositoryName"] for r in moto.client("ecr").describe_repositories()["repositories"]
+        ),
+        "parameters": sorted(
+            p["Name"]
+            for p in moto.client("ssm").describe_parameters()["Parameters"]
+            if p["Name"].startswith("/relay/images/")
+        ),
+        "projects": moto.client("codebuild").list_projects()["projects"],
+        "rules": sorted(
+            r["Name"] for r in events.list_rules()["Rules"] if r["Name"] == IMAGE_BUILD
+        ),
+        "roles": sorted(
+            r["RoleName"]
+            for r in iam.list_roles()["Roles"]
+            if r["RoleName"].startswith(IMAGE_BUILD)
+        ),
+        "groups": [
+            g["logGroupName"]
+            for g in moto.client("logs").describe_log_groups()["logGroups"]
+            if g["logGroupName"].endswith(IMAGE_BUILD)
+        ],
+        "alarms": [
+            a["AlarmName"]
+            for a in moto.client("cloudwatch").describe_alarms()["MetricAlarms"]
+            if a["AlarmName"].startswith(IMAGE_BUILD)
+        ],
+        "endpoints": [
+            e["VpcEndpointId"]
+            for e in endpoints
+            if {"Key": "Name", "Value": "relay-image-layers"} in e.get("Tags", [])
+        ],
+    }
+
+
+def remove_image_registry(moto: Moto) -> None:
+    """What an update has made for the image registry, so the next run creates it again."""
+    events, iam = moto.client("events"), moto.client("iam")
+    ecr, ssm = moto.client("ecr"), moto.client("ssm")
+    for found in image_registry(moto)["repositories"]:
+        ecr.delete_repository(repositoryName=found, force=True)
+    names = image_registry(moto)["parameters"]
+    for start in range(0, len(names), 10):
+        ssm.delete_parameters(Names=names[start : start + 10])
+    for name in image_registry(moto)["projects"]:
+        moto.client("codebuild").delete_project(name=name)
+    for rule in image_registry(moto)["rules"]:
+        targets = [t["Id"] for t in events.list_targets_by_rule(Rule=rule)["Targets"]]
+        if targets:
+            events.remove_targets(Rule=rule, Ids=targets)
+        events.delete_rule(Name=rule)
+    for role in image_registry(moto)["roles"]:
+        for policy in iam.list_role_policies(RoleName=role)["PolicyNames"]:
+            iam.delete_role_policy(RoleName=role, PolicyName=policy)
+        iam.delete_role(RoleName=role)
+    for group in image_registry(moto)["groups"]:
+        moto.client("logs").delete_log_group(logGroupName=group)
+    alarms = image_registry(moto)["alarms"]
+    if alarms:
+        moto.client("cloudwatch").delete_alarms(AlarmNames=alarms)
+    endpoints = image_registry(moto)["endpoints"]
+    if endpoints:
+        moto.client("ec2").delete_vpc_endpoints(VpcEndpointIds=endpoints)
+    assert not any(image_registry(moto).values())
+
+
 def restore(installed: Installed) -> None:
     """The state as the earlier layout left it, with no lock, so a run moves it again, and without
     the answer link key, routes and role policies an update since then has made."""
@@ -202,6 +303,7 @@ def restore(installed: Installed) -> None:
     ssm = installed.moto.client("ssm")
     with contextlib.suppress(ssm.exceptions.ParameterNotFound):
         ssm.delete_parameter(Name=ANSWER_LINK_KEY)
+    remove_image_registry(installed.moto)
     gateway, iam = installed.moto.client("apigatewayv2"), installed.moto.client("iam")
     for api, kept in installed.ids["routes"].items():
         for route in gateway.get_routes(ApiId=api)["Items"]:

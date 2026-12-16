@@ -4,7 +4,7 @@ back. The install is made once per process and put back before each test."""
 import json
 
 import pytest
-from old_install import ANSWER_LINK, infrastructure_rows
+from old_install import NEW_RESOURCES, created_rows, infrastructure_rows
 from update_support import (
     API,
     BASE,
@@ -56,10 +56,10 @@ def test_the_screen_lists_every_change_and_a_no_changes_nothing(installed: Insta
     screen = declined.output.replace("\r", "")
     assert f"I will bring this install to commit {installed.head[:12]} of main." in screen
     assert (
-        f"Infrastructure      {len(UPDATES)} to update, {len(ANSWER_LINK)} to create, 0 to delete"
+        f"Infrastructure      {len(UPDATES)} to update, {len(NEW_RESOURCES)} to create, 0 to delete"
         in screen
     )
-    assert infrastructure_rows(screen) == {**dict.fromkeys(ANSWER_LINK, ""), **UPDATES}
+    assert infrastructure_rows(screen) == {**created_rows(NEW_RESOURCES), **UPDATES}
     for label in ("Token function", "Lifecycle function", "Notify function", "API"):
         assert f"  {label}" in screen
     assert (
@@ -71,7 +71,9 @@ def test_the_screen_lists_every_change_and_a_no_changes_nothing(installed: Insta
         "The worker isn't started, and your keys, GitHub App and answers stay as they are."
         in screen
     )
-    assert "While idle: nothing else in this plan bills by the hour or the month." in screen
+    assert "While idle: a CloudWatch alarm bill by the hour or the month." in screen
+    assert "CodeBuild, per build minute" in screen
+    assert "ECR, per GB stored" in screen
     positions = [
         screen.index(f"  {label:<20}")
         for label in (
