@@ -1,7 +1,8 @@
 """`relay-controller vet DIR`: trace each requirement of a handoff to the checks that cover it,
 evaluate each proof statement on the instances its task lists, and with `--try-proofs` let a cheap
 model try to prove each statement and its negation. With `--wrong-implementations`, a cheap model
-writes wrong implementations of each code task for its checks to reject."""
+writes wrong implementations of each code task for its checks to reject. With `--mutate-reference`,
+a model proposes single edits to a reference solution, and the checks that count run on each."""
 
 import argparse
 import importlib
