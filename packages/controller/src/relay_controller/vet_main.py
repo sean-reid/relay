@@ -28,6 +28,14 @@ from relay_controller.vet_attack import (
     statement_key,
 )
 from relay_controller.vet_lean import Run, statements
+from relay_controller.vet_mutate_main import (
+    StoppedError,
+    add_mutate_options,
+    earlier,
+)
+from relay_controller.vet_mutate_main import drop as drop_mutations
+from relay_controller.vet_mutate_main import reading as mutate_reading
+from relay_controller.vet_mutate_main import run as mutate_run
 from relay_controller.vet_wrong_main import add_wrong_options, carried, drop, reading
 from relay_controller.vet_wrong_main import run as wrong_run
 from relay_controller.workspace import Workspace
@@ -41,6 +49,8 @@ from relay_domain.vetting import (
     flags,
     vet,
 )
+from relay_domain.vetting_mutate import MutatedTask
+from relay_domain.vetting_wrong import WrongTask
 from relay_store.attachment import write_attachment
 
 NOT_READY = 2
@@ -93,6 +103,7 @@ def add_vet_options(parser: argparse.ArgumentParser) -> None:
         "key with them, so only https or http to this machine is accepted; for tests",
     )
     add_wrong_options(parser, _usd, _count)
+    add_mutate_options(parser, _usd, _count)
 
 
 def _evaluator(sandboxes: Sandboxes) -> Run:
@@ -196,7 +207,9 @@ def vet_command(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="relay-vet-") as scratch:
         listed = any(check.instances for check in handoff.acceptance.checks)
         sandboxes = None
-        if (listed or args.try_proofs or args.wrong_implementations) and available():
+        if (
+            listed or args.try_proofs or args.wrong_implementations or args.mutate_reference
+        ) and available():
             sandboxes = container_sandboxes(sandbox_labels(Path(scratch)))
         run = _evaluator(sandboxes) if sandboxes is not None and listed else None
         kept = _carried(handoff, statements(handoff, run))
@@ -220,34 +233,70 @@ def vet_command(args: argparse.Namespace) -> int:
         elif args.try_proofs:
             print("no Lean statements to try")
         kept_wrong = carried(handoff, args)
-        if failure is None:
+        kept_mutated = earlier(handoff)
+
+        def sized(wrong: tuple[WrongTask, ...], mutated: tuple[MutatedTask, ...]) -> int:
             base = vet(
-                handoff.manifest, handoff.acceptance, handoff.acceptance_sha256, kept, kept_wrong
+                handoff.manifest,
+                handoff.acceptance,
+                handoff.acceptance_sha256,
+                kept,
+                wrong,
+                mutated,
             )
-            room = VETTING_MAX_BYTES - len(base.model_dump_json(indent=2))
-            wrote = wrong_run(handoff, sandboxes, Path(scratch), args, kept_wrong, room)
+            return VETTING_MAX_BYTES - len(base.model_dump_json(indent=2))
+
+        mutated = kept_mutated
+        if failure is None:
+            wrote = wrong_run(
+                handoff, sandboxes, Path(scratch), args, kept_wrong, sized(kept_wrong, kept_mutated)
+            )
             if wrote is None:
                 return REFUSED
             wrong, failure = wrote
+            if failure is None:
+                try:
+                    mutated, failure = mutate_run(
+                        handoff,
+                        sandboxes,
+                        Path(scratch),
+                        args,
+                        kept_mutated,
+                        sized(wrong, kept_mutated),
+                    )
+                except StoppedError as stopped:
+                    return stopped.code
         else:
             wrong = kept_wrong
-            if args.wrong_implementations:
-                print(
-                    "--wrong-implementations was skipped: the proof attempts stopped early",
-                    file=sys.stderr,
-                )
-    record = vet(handoff.manifest, handoff.acceptance, handoff.acceptance_sha256, kept, wrong)
+            for flag, wanted in (
+                ("--wrong-implementations", args.wrong_implementations),
+                ("--mutate-reference", args.mutate_reference),
+            ):
+                if wanted:
+                    print(f"{flag} was skipped: the proof attempts stopped early", file=sys.stderr)
+    record = vet(
+        handoff.manifest, handoff.acceptance, handoff.acceptance_sha256, kept, wrong, mutated
+    )
     data = (record.model_dump_json(indent=2) + "\n").encode()
-    while len(data) > VETTING_MAX_BYTES and record.wrong:
-        dropped = record.wrong[-1].task
+    while len(data) > VETTING_MAX_BYTES and (record.mutated or record.wrong):
+        if record.mutated:
+            dropped = record.mutated[-1].task
+            what = "the mutations"
+            drop_mutations(handoff, dropped)
+            mutated = mutated[:-1]
+        else:
+            dropped = record.wrong[-1].task
+            what = "the wrong implementations"
+            drop(handoff, dropped)
+            wrong = wrong[:-1]
         print(
             f"the trace is {len(data)} bytes, over the {VETTING_MAX_BYTES} byte limit: "
-            f"leaving out the wrong implementations of task {dropped}",
+            f"leaving out {what} of task {dropped}",
             file=sys.stderr,
         )
-        drop(handoff, dropped)
-        wrong = wrong[:-1]
-        record = vet(handoff.manifest, handoff.acceptance, handoff.acceptance_sha256, kept, wrong)
+        record = vet(
+            handoff.manifest, handoff.acceptance, handoff.acceptance_sha256, kept, wrong, mutated
+        )
         data = (record.model_dump_json(indent=2) + "\n").encode()
     if len(data) > VETTING_MAX_BYTES:
         print(
@@ -274,6 +323,8 @@ def vet_command(args: argparse.Namespace) -> int:
             print(f"task {item.task}: {_reading(item)}")
     for found in record.wrong:
         print(f"task {found.task}: {reading(found)}")
+    for changed in record.mutated:
+        print(f"task {changed.task}: {mutate_reading(changed)}")
     for line in flags(record):
         print(line)
     print(
