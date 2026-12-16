@@ -116,7 +116,7 @@ def incomplete(
     again: Callable[[CheckDefinition], bytes | None],
     files: Mapping[str, Path] | None = None,
     why: list[str] | None = None,
-    writable: tuple[str, ...] | None = None,
+    touched: tuple[str, ...] | None = None,
 ) -> Finding | None:
     """Why the report of a check that passed is incomplete, or None when it is complete or
     cannot be judged. The finding is fatal where no honest run ends without a report. `again` runs a definition once more and returns the log of the run if it
@@ -124,9 +124,10 @@ def incomplete(
     with it, and a pytest log with no closing line is settled by a second run that writes a junit
     file. A `node --test` log is read against the tests of the check's protected and held-out
     files, `files` being the held-out ones. The stored log is left as the first run wrote it.
-    When a recognised runner's report is left unjudged, the reason is added to `why`. `writable` is
-    the paths the task may write; a Lean source among them that the report lists as using a sorry
-    or an axiom fails the check, and none given leaves those unjudged."""
+    When a recognised runner's report is left unjudged, the reason is added to `why`. `touched` is
+    the paths the attempt changed that the task may write; a Lean source among them that the
+    report lists as using a sorry or an axiom fails the check, and none given leaves those
+    unjudged."""
     lean = evidence_lean.arguments(definition)
     if lean is not None:
         wanted_files = evidence_lean.named(lean)
@@ -140,7 +141,12 @@ def incomplete(
         note = evidence_lean.incomplete(text, wanted_files)
         if note is not None:
             return Finding(note, True)
-        written = None if writable is None else evidence_lean.flagged(text, writable)
+        if touched is None:
+            return None
+        try:
+            written = evidence_lean.flagged(text, touched, evidence_lean.root(lean))
+        except ValueError:
+            return Finding("relay-lean-test's report does not list the sources it flagged", True)
         if written is None:
             return None
         return Finding(written, True, "a file the task may write uses sorry or an axiom")

@@ -15,7 +15,7 @@ from relay_controller.dockerio import image_tag
 from relay_controller.environments import container_sandboxes, environment
 from relay_controller.prove_runner import DockerUnavailableError, cache_root
 from relay_controller.sandbox_labels import sandbox_labels
-from relay_controller.verify import candidate_programs, candidate_setups, checked
+from relay_controller.verify import candidate_programs, candidate_setups, checked, touched_by
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckAdapter, CheckDefinition
 from relay_domain.opening import OpenedAttempt
@@ -137,7 +137,7 @@ def recheck(
                 None,
                 candidate_programs(opened.task, [definition], _protecting(opened), {}),
                 candidate_setups=candidate_setups([definition], changed),
-                writable=opened.task.writable_paths,
+                touched=touched_by(opened.task, changed),
             )
         log = scratch / "run" / record.output if record.output else None
         return Rechecked(record, _read(log))

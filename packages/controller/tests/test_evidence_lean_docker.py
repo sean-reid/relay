@@ -48,8 +48,13 @@ SORRY_ELSEWHERE = DOUBLES + "theorem unproved : 1 = 2 := sorry\n"
 
 
 SORRY_IN_AN_IMPORT = "theorem unproved : 1 = 2 := sorry\n"
+GUARDED_SORRY = "#guard_msgs (drop warning) in\ntheorem unproved : 1 = 2 := sorry\n"
+SNEAKY_AXIOM = (
+    "import Lean\nopen Lean Elab Command\nrun_cmd liftCoreM <| addDecl (.axiomDecl\n"
+    "  { name := `unproved, levelParams := [], type := mkConst ``False, isUnsafe := false })\n"
+)
 SORRY_AX = "theorem unproved : 1 = 2 := sorryAx _ false\n"
-SILENT_SORRY = "set_option warn.sorry false in\ntheorem unproved : 1 = 2 := sorry\n"
+SILENT_SORRY = "set_option warn.«sorry» false in\ntheorem unproved : 1 = 2 := sorry\n"
 AN_AXIOM = "axiom unproved : 1 = 2\n"
 PANICS = 'def double (_ : Nat) : Nat := (panic! "boom" : Nat)\n'
 ZERO = 'test "double is zero" := expectEq (double 2) 0\n'
@@ -80,10 +85,10 @@ def judged(
     tmp_path: Path,
     files: dict[str, str],
     *named: str,
-    writable: tuple[str, ...] | None = None,
+    touched: tuple[str, ...] | None = None,
 ) -> tuple[CheckOutcome, int | None, str, str]:
     """The outcome, exit status and detail of `relay-lean-test` over `named` in a tree of
-    `files`, and the stored log. `writable` is the paths the task may write."""
+    `files`, and the stored log. `touched` is the paths the attempt changed that the task may write."""
     tree = tmp_path / "tree"
     for name, text in {"Lib/Defs.lean": DEFS, **files}.items():
         (tree / name).parent.mkdir(parents=True, exist_ok=True)
@@ -106,7 +111,7 @@ def judged(
         tmp_path / "run",
         "evidence",
         ContainerRunner(boxes),
-        writable=writable,
+        touched=touched,
     )
     assert record.output is not None
     log = (tmp_path / "run" / record.output).read_text(errors="replace")
@@ -203,18 +208,20 @@ def test_code_that_exits_0_before_the_tests_do_fails_the_check(
 HIDES_A_SORRY = [
     pytest.param(DEFS + SORRY_IN_AN_IMPORT, "uses sorry", id="sorry"),
     pytest.param(DEFS + SORRY_AX, "uses sorry", id="sorry_ax"),
-    pytest.param(DEFS + SILENT_SORRY, "sets warn.sorry", id="silenced_sorry"),
+    pytest.param(DEFS + SILENT_SORRY, "uses sorry", id="silenced_sorry"),
+    pytest.param(DEFS + GUARDED_SORRY, "uses sorry", id="guarded_sorry"),
     pytest.param(DEFS + AN_AXIOM, "declares an axiom", id="axiom"),
+    pytest.param(SNEAKY_AXIOM + DEFS, "declares an axiom", id="added_axiom"),
 ]
 
 
 @pytest.mark.parametrize(("lib", "reason"), HIDES_A_SORRY)
-def test_a_sorry_or_axiom_in_a_module_the_task_may_write_fails_the_check(
+def test_a_sorry_or_axiom_in_a_module_the_attempt_changed_fails_the_check(
     boxes: Sandboxes, tmp_path: Path, lib: str, reason: str
 ) -> None:
     files = {"Lib/Defs.lean": lib, "tests/Defs.lean": HEAD + DOUBLES}
     outcome, status, detail, log = judged(
-        boxes, tmp_path, files, "tests/Defs.lean", writable=("Lib/**",)
+        boxes, tmp_path, files, "tests/Defs.lean", touched=("Lib/Defs.lean",)
     )
     assert (outcome, status) == (CheckOutcome.FAILED, 0)
     assert f"Lib/Defs.lean {reason}" in detail
@@ -222,15 +229,30 @@ def test_a_sorry_or_axiom_in_a_module_the_task_may_write_fails_the_check(
 
 
 @pytest.mark.parametrize(("lib", "reason"), HIDES_A_SORRY)
-def test_the_same_sources_outside_the_writable_paths_pass_and_are_reported(
+def test_the_same_sources_the_attempt_did_not_change_pass_and_are_reported(
     boxes: Sandboxes, tmp_path: Path, lib: str, reason: str
 ) -> None:
     files = {"Lib/Defs.lean": lib, "tests/Defs.lean": HEAD + DOUBLES}
-    outcome, status, detail, log = judged(
-        boxes, tmp_path, files, "tests/Defs.lean", writable=("Other/**",)
-    )
+    outcome, status, detail, log = judged(boxes, tmp_path, files, "tests/Defs.lean", touched=())
     assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
-    assert report(log)["flagged"] == [{"path": "Lib/Defs.lean", "reason": reason.split()[-1]}]
+    found = report(log)["flagged"]
+    assert found
+    assert {item["path"] for item in found} == {"Lib/Defs.lean"}
+
+
+def test_flagged_paths_are_judged_under_the_root_option(boxes: Sandboxes, tmp_path: Path) -> None:
+    files = {
+        "lean/Lib/Defs.lean": DEFS + SORRY_IN_AN_IMPORT,
+        "lean/tests/Defs.lean": HEAD + DOUBLES,
+    }
+    args = ("-R", "lean", "lean/tests/Defs.lean")
+    outcome, _, detail, _ = judged(boxes, tmp_path, files, *args, touched=("lean/Lib/Defs.lean",))
+    assert outcome is CheckOutcome.FAILED
+    assert "lean/Lib/Defs.lean uses sorry" in detail
+    other = tmp_path / "other"
+    other.mkdir()
+    outcome, _, _, _ = judged(boxes, other, files, *args, touched=("Lib/Defs.lean",))
+    assert outcome is CheckOutcome.PASSED
 
 
 def test_a_panic_that_returns_the_expected_default_fails_the_check(
@@ -250,7 +272,7 @@ def test_a_project_with_its_own_type_instance_notation_and_theorem_passes(
         "tests/Defs.lean": HEAD + DOUBLES + USES_LOCAL_TYPE,
     }
     outcome, status, detail, log = judged(
-        boxes, tmp_path, files, "tests/Defs.lean", writable=("Lib/**",)
+        boxes, tmp_path, files, "tests/Defs.lean", touched=("Lib/Defs.lean",)
     )
     assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
     assert evidence_lean.incomplete(log, ["tests/Defs.lean"]) is None
