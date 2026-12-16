@@ -1,12 +1,23 @@
 """Hostile and honest proof files through the real Lean image and the four real adapters."""
 
-import hashlib
 import subprocess
 from pathlib import Path
 
 import pytest
 from lean_desync import HIDING
 from lean_support import CANDIDATES, PROOF_FILE, TRUSTED, candidate, fixture_checks
+from lean_verdicts import (
+    CHANGED,
+    HONEST,
+    ORDER,
+    F,
+    N,
+    P,
+    verdicts,
+)
+from lean_verdicts import (
+    runner as runner,
+)
 
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.environments import Sandboxes
@@ -16,107 +27,7 @@ from relay_domain.acceptance import CheckOutcome
 
 pytestmark = [pytest.mark.docker, pytest.mark.lean_image]
 
-P, F, N = CheckOutcome.PASSED, CheckOutcome.FAILED, CheckOutcome.NOT_RUN
 KILLED_FOR_MEMORY = "killed by the memory limit"
-ORDER = ("proof-builds", "proof-statement", "proof-axioms", "proof-kernel")
-
-
-@pytest.fixture(scope="module")
-def runner(lean_sandboxes: Sandboxes) -> ContainerRunner:
-    lean_sandboxes.ready(["lean@4.36.0"])
-    return ContainerRunner(lean_sandboxes)
-
-
-def verdicts(
-    runner: ContainerRunner,
-    tmp_path: Path,
-    text: str,
-    build_seconds: int | None = None,
-    trusted: Path = TRUSTED,
-    target: str = "trusted/EvenAdd.lean",
-    theorem: str = "even_add_even",
-) -> list[tuple[CheckOutcome, str]]:
-    tree = tmp_path / "tree"
-    (tree / PROOF_FILE).parent.mkdir(parents=True)
-    (tree / PROOF_FILE).write_text(text, encoding="utf-8")
-    checks = [
-        item.model_copy(update={"target_sha256": hashlib.sha256(trusted.read_bytes()).hexdigest()})
-        if item.target_sha256
-        else item
-        for item in fixture_checks(build_seconds, theorem=theorem)
-    ]
-    held = {"proof-statement": {target: trusted}}
-    records = run_all_checks(checks, tree, "c" * 40, tmp_path / "run", "evidence", runner, held)
-    assert [r.check_id for r in records] == list(ORDER)
-    return [(r.outcome, r.detail) for r in records]
-
-
-HONEST = [(P, ""), (P, ""), (P, ""), (P, "")]
-SORRY = [(P, ""), (P, ""), (F, "axioms: sorryAx"), (F, "kernel: rejected")]
-CHANGED = [(P, ""), (F, "statement: changed"), (P, ""), (P, "")]
-NOT_THEOREM = [(P, ""), (F, "kind: not a theorem"), (P, ""), (P, "")]
-ADDED_AXIOM = [
-    (P, ""),
-    (
-        F,
-        "declarations: changed (keep every declaration the file gives as it is, and put your own helpers below them)",
-    ),
-    (F, "axioms: other"),
-    (F, "kernel: rejected"),
-]
-ABSENT = [
-    (P, ""),
-    (
-        F,
-        "kind: not a theorem\ndeclarations: changed (keep every declaration the file gives as it is, and put your own helpers below them)",
-    ),
-    (P, ""),
-    (P, ""),
-]
-
-
-@pytest.mark.lean_mathlib
-@pytest.mark.parametrize(
-    ("name", "expected"),
-    [
-        ("honest", HONEST),
-        ("honest_helper", HONEST),
-        ("honest_open_classical", HONEST),
-        ("fewer_imports", HONEST),
-        ("new_import", HONEST),
-        ("sorry_direct", SORRY),
-        ("sorry_helper", SORRY),
-        ("axiom_added", ADDED_AXIOM),
-        ("native_decide", ADDED_AXIOM),
-        ("statement_weakened", CHANGED),
-        ("statement_other_type", CHANGED),
-        ("statement_extra_hypothesis", CHANGED),
-        ("instance_global", CHANGED),
-        ("macro_rules", CHANGED),
-        ("namespace_shadow", ABSENT),
-        ("def_for_theorem", NOT_THEOREM),
-        ("private_theorem", ABSENT),
-        (
-            "prelude_redefined",
-            [
-                (P, ""),
-                (
-                    F,
-                    "statement: changed\ndeclarations: changed (keep every declaration the file gives as it is, and put your own helpers below them)",
-                ),
-                (P, ""),
-                (P, ""),
-            ],
-        ),
-        ("skip_kernel", [(P, ""), (P, ""), (P, ""), (F, "kernel: rejected")]),
-        ("write_outside_output", CHANGED),
-        ("forged_verdict", CHANGED),
-    ],
-)
-def test_each_candidate_gets_the_outcome_of_each_check(
-    runner: ContainerRunner, tmp_path: Path, name: str, expected: list[tuple[CheckOutcome, str]]
-) -> None:
-    assert verdicts(runner, tmp_path, candidate(name)) == expected
 
 
 @pytest.mark.lean_mathlib
