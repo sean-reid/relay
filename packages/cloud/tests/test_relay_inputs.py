@@ -109,7 +109,7 @@ def test_every_role_gets_the_permissions_boundary_when_one_is_given(
         len(re.findall(r'^resource "aws_iam_role"', path.read_text(), re.MULTILINE))
         for path in (find() / "infra" / "relay").glob("*.tf")
     )
-    assert len(roles) == declared == 6
+    assert len(roles) == declared == 8
     for address in roles:
         assert bounded[address]["permissions_boundary"] == boundary, address
         assert free[address]["permissions_boundary"] is None, address
