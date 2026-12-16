@@ -7,8 +7,6 @@ from pathlib import Path
 
 from relay_controller.checks import CheckRunner
 from relay_controller.deps_types import DependencyError, DependencyOutageError, refused
-from relay_controller.dockerio import SandboxError
-from relay_controller.environments import UnknownEnvironmentError
 from relay_controller.grade import GradeError, grade
 from relay_controller.grade_report import as_json, as_table
 from relay_controller.prove_main import terminating
@@ -20,13 +18,12 @@ from relay_controller.prove_runner import (
     cache_root,
     runner_in,
 )
-from relay_controller.workspace import WorkspaceError
 from relay_domain.testfiles import Language
-from relay_store.gitio import GitError
 
 LOCAL_NOTE = (
     "runner: local; the tests ran on this machine with its tools, not in the worker's image"
 )
+MAX_TIMEOUT = 6 * 3600
 USAGE = 2
 BROKE = 3
 NO_DOCKER = 4
@@ -37,7 +34,38 @@ def _say(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
+HELP = """\
+Runs the test files the head adds or changes over the merge base, then at head, and says for each
+test that was added or edited whether it fails at base and passes at head (meaningful), already
+passes at base, fails at head, fails to import or build at base, or could not be read.
+
+Exit codes:
+  0  at least one test is meaningful, and none passes at base, fails at head or is unreadable
+  1  at least one test passes at base, fails at head or is unreadable
+  2  the request could not be graded (a bad revision, tests in several languages)
+  3  an unexpected error, or the run broke
+  4  Docker is not answering
+  5  the dependency lock could not be used
+  6  nothing could be shown: no changed tests, or only tests that fail to load or are not judged
+
+Results are read from the test report. Task code that forges a whole consistent report, or one
+that kills the run, can still mislead it.
+"""
+
+
+def _timeout(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number of seconds") from None
+    if not 1 <= value <= MAX_TIMEOUT:
+        raise argparse.ArgumentTypeError(f"must be between 1 and {MAX_TIMEOUT} seconds")
+    return value
+
+
 def add_grade_options(parser: argparse.ArgumentParser) -> None:
+    parser.description = HELP
+    parser.formatter_class = argparse.RawDescriptionHelpFormatter
     parser.add_argument("repository", type=Path, help="a git repository; it is only read")
     parser.add_argument("--base", required=True, help="the commit the change is made against")
     parser.add_argument("--head", default="HEAD", help="the commit that has the change")
@@ -53,7 +81,7 @@ def add_grade_options(parser: argparse.ArgumentParser) -> None:
         help="container runs the tests in the worker's image and needs Docker; local runs them "
         "on this machine (default: container)",
     )
-    parser.add_argument("--timeout", type=int, default=900, help="seconds each run may take")
+    parser.add_argument("--timeout", type=_timeout, default=900, help="seconds each run may take")
     parser.add_argument("--json", action="store_true", help="print one JSON document")
     parser.add_argument(
         "test_command",
@@ -97,10 +125,10 @@ def grade_command(args: argparse.Namespace) -> int:
         except DockerUnavailableError as error:
             print(error, file=sys.stderr)
             return NO_DOCKER
-        except (WorkspaceError, GitError, SandboxError, UnknownEnvironmentError, OSError) as error:
-            print(f"grade failed: {error}", file=sys.stderr)
+        except Exception as error:
+            print(f"grade failed: {type(error).__name__}: {error}", file=sys.stderr)
             return BROKE
     if grading.runner == LOCAL_RUNNER:
         print(LOCAL_NOTE, file=sys.stderr)
     print(as_json(grading) if args.json else as_table(grading))
-    return 0 if grading.meaningful else 1
+    return grading.exit_code

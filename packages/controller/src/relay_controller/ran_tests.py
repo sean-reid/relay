@@ -24,6 +24,7 @@ FOUND_IN = {
 
 PYTEST_COLLECTION_ERROR = re.compile(r"ERROR collecting (\S+\.py)|^ERROR (\S+\.py)(?: - |$)", re.M)
 GO_RESULT = re.compile(r"^--- (PASS|FAIL|SKIP): (\w+) ")
+GO_RESULT_ANYWHERE = re.compile(r"--- (?:PASS|FAIL|SKIP): \w+ ")
 GO_UNBUILT = re.compile(r"\[(?:build|setup) failed\]")
 
 Ran = dict[str, set[str]]
@@ -169,6 +170,21 @@ def pytest_collection_errors(log: bytes) -> set[str]:
     }
 
 
+def pytest_report(log: bytes) -> dict[tuple[str, str], str] | None:
+    """The status of each test of a verbose run by file and name, or None when the log cannot be
+    trusted: a test has two statuses, or the result lines and the collection errors do not add up
+    to the count of pytest's closing line, as when a test prints a result line of its own."""
+    found: dict[tuple[str, str], str] = {}
+    outcomes = pytest_outcomes(log)
+    for group, name, status in outcomes:
+        if found.setdefault((group, name), status) != status:
+            return None
+    expected = _summary(list(_lines(log)))
+    if expected is None or expected != len(outcomes) + len(pytest_collection_errors(log)):
+        return None
+    return found
+
+
 def _pytest(log: bytes) -> Ran:
     """The result lines of a verbose run. When their number is not the number pytest's closing
     line accounts for, output such as `-s` hid some, and no name is trusted."""
@@ -179,25 +195,39 @@ def _pytest(log: bytes) -> Ran:
     return ran if _summary(list(_lines(log))) == len(found) else {}
 
 
-def go_outcomes(log: bytes) -> tuple[dict[str, dict[str, str]], set[str]]:
-    """For each package of a `go test -v` run, the status of each top-level test, and the
-    packages that did not build."""
+def go_outcomes(log: bytes) -> tuple[dict[str, dict[str, str]], set[str], set[str]]:
+    """For each package of a `go test -v` run, the status of each top-level test, the packages
+    that did not build, and the packages whose lines disagree: a result with no `=== RUN` line
+    before it, a test run or reported twice, or a result line that does not start its line."""
     results: dict[str, dict[str, str]] = {}
     unbuilt: set[str] = set()
+    garbled: set[str] = set()
     current: dict[str, str] = {}
+    ran: list[str] = []
+    reported: list[str] = []
     for line in _lines(log):
         done = GO_RESULT.match(line)
+        if not done and GO_RESULT_ANYWHERE.search(line):
+            reported.append("")
         if done:
             current[done[2]] = done[1]
+            reported.append(done[2])
+            continue
+        if line.startswith("=== RUN"):
+            name = line[7:].strip()
+            if name and "/" not in name:
+                ran.append(name)
             continue
         head, tab, rest = line.partition("\t")
         if tab and head.strip() in ("ok", "FAIL"):
             package = rest.split("\t")[0].split(" ")[0]
             if GO_UNBUILT.search(rest):
                 unbuilt.add(package)
+            elif sorted(ran) != sorted(reported) or len(set(reported)) != len(reported):
+                garbled.add(package)
             results.setdefault(package, {}).update(current)
-            current = {}
-    return results, unbuilt
+            current, ran, reported = {}, [], []
+    return results, unbuilt, garbled
 
 
 def _vitest(log: bytes) -> Ran:

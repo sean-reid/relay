@@ -4,13 +4,14 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.deps_source import CommitSource
 from relay_controller.deps_types import Prepare
 from relay_controller.grade_judge import Seen, judge
 from relay_controller.grade_report import Finding, Grade, Grading, RunLine
+from relay_controller.grade_select import Selection, select
 from relay_controller.held_out import read_scanned
 from relay_controller.prove_classify import Kind, classify
 from relay_controller.prove_recording import Recording
@@ -24,6 +25,7 @@ from relay_domain.testfiles import (
     ENVIRONMENTS,
     Language,
     Role,
+    config_changes,
     has_inline_rust_tests,
     languages_of,
     role,
@@ -45,6 +47,7 @@ class Changed:
     tests: list[str]
     files: Files
     findings: list[Finding]
+    support: list[str]
 
 
 def _renames(changes: list[Change], language: Language) -> dict[str, str]:
@@ -62,8 +65,12 @@ def _renames(changes: list[Change], language: Language) -> dict[str, str]:
 def _changed(workspace: Workspace, head: str, changes: list[Change], language: Language) -> Changed:
     renamed = _renames(changes, language)
     moved = set(renamed.values())
-    found = Changed([], {}, [])
+    found = Changed([], {}, [], [])
     for change in changes:
+        if not PurePosixPath(change.path).parts or {"..", ".git"} & set(
+            PurePosixPath(change.path).parts
+        ):
+            continue
         kind = role(change.path, language)
         if change.deleted:
             if change.path in renamed:
@@ -74,6 +81,10 @@ def _changed(workspace: Workspace, head: str, changes: list[Change], language: L
                 found.findings.append(Finding(change.path, None, Grade.NOT_JUDGED, reason))
             continue
         if kind is None:
+            for other in Language:
+                if other is not language and role(change.path, other) is Role.TEST:
+                    reason = f"a {other.value} test file, and this run grades {language.value}"
+                    found.findings.append(Finding(change.path, None, Grade.NOT_JUDGED, reason))
             if change.path.endswith(".rs") and language is Language.RUST:
                 text = _text(workspace, head, change.path)
                 if text is not None and has_inline_rust_tests(change.path, text):
@@ -98,6 +109,8 @@ def _changed(workspace: Workspace, head: str, changes: list[Change], language: L
         found.files[change.path] = (data, change.mode)
         if kind is Role.TEST:
             found.tests.append(change.path)
+        else:
+            found.support.append(change.path)
     return found
 
 
@@ -239,22 +252,35 @@ def grade(
     at_base, base_line = observer.observe(merge_base, "base", changed.files)
     at_head, head_line = observer.observe(head_commit, "head")
     grading.runs = [base_line, head_line]
-    sources = {
-        path: text
-        for path in changed.tests
-        if (text := _text(workspace, head_commit, path)) is not None
-    }
     manifest = _text(workspace, head_commit, "go.mod")
     module = MODULE.search(manifest) if manifest else None
-    grading.findings.extend(
-        judge(
-            recognise(definition),
-            changed.tests,
-            sources,
-            module and module[1],
-            at_base,
-            at_head,
-        )
+    selections: dict[str, Selection | None] = {}
+    for path in changed.tests:
+        now = _text(workspace, head_commit, path)
+        then = _text(workspace, merge_base, path)
+        selections[path] = None if now is None else select(chosen, then, now)
+
+    def plain() -> Seen:
+        seen, line = observer.observe(merge_base, "unchanged base")
+        grading.runs.append(line)
+        return seen
+
+    judged = judge(
+        recognise(definition),
+        changed.tests,
+        selections,
+        module and module[1],
+        at_base,
+        at_head,
+        plain,
     )
+    grading.findings.extend(judged.findings)
+    grading.untouched = judged.untouched
+    grading.support = changed.support
+    configs = config_changes([change.path for change in changes])
+    if configs:
+        grading.notes.append(
+            f"the head changed {', '.join(configs[:5])}, which can stop a test loading at base"
+        )
     grading.findings.sort(key=lambda item: (item.path, item.test or ""))
     return grading

@@ -25,7 +25,14 @@ SCRIPT_TEST_FORMS = (
 SNAPSHOT_FORM = (re.compile(r"[^/]+(\.snap(?:shot)?)"), "*{0}")
 TEST_FILE_FORMS = (*SCRIPT_TEST_FORMS, SNAPSHOT_FORM)
 INLINE_RUST_TESTS = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
-GO_TEST_FUNCTION = re.compile(r"^func\s+((?:Test|Fuzz)\w*)\s*\(", re.MULTILINE)
+GO_TEST_FUNCTION = re.compile(
+    r"^func\s+((?:Test|Fuzz)(?:[^a-z\s(]\w*)?)\s*\(.*?(?:^\}|\Z)", re.MULTILINE | re.DOTALL
+)
+CONFIG_FILES = re.compile(
+    r"(?:uv\.lock|poetry\.lock|Pipfile(?:\.lock)?|requirements[^/]*\.txt|pyproject\.toml|setup\.(?:py|cfg)"
+    r"|tox\.ini|pytest\.ini|conftest\.py|go\.(?:mod|sum|work)|Cargo\.(?:toml|lock)|build\.rs"
+    r"|package(?:-lock)?\.json|npm-shrinkwrap\.json|(?:vitest|vite|jest)\.config\..*|tsconfig.*\.json)"
+)
 GO_SUPPORT_DIRECTORIES = ("testdata",)
 VENDORED = ("vendor", "node_modules")
 
@@ -126,6 +133,14 @@ def languages_of(paths: list[str]) -> set[Language]:
     }
 
 
-def go_test_names(source: str) -> list[str]:
-    """The top-level `Test` and `Fuzz` functions of a `_test.go` file."""
-    return GO_TEST_FUNCTION.findall(source)
+def go_test_functions(source: str) -> dict[str, str]:
+    """The text of each top-level `Test` and `Fuzz` function of a `_test.go` file, by name.
+    `TestMain` and a name with a lowercase letter right after the prefix are not tests."""
+    return {
+        match[1]: match[0] for match in GO_TEST_FUNCTION.finditer(source) if match[1] != "TestMain"
+    }
+
+
+def config_changes(paths: list[str]) -> list[str]:
+    """The paths that are a lock file, a manifest or a test configuration."""
+    return [path for path in paths if CONFIG_FILES.fullmatch(path.rsplit("/", 1)[-1])]

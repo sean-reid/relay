@@ -65,12 +65,12 @@ def test_python_tests_are_graded_in_the_image_and_the_repository_is_left_alone(
         "base": "wrong_reason",
         "head": "passes",
     }
-    assert {(item["test"], item["grade"], item["weak"]) for item in document["tests"]} == {
-        ("test_add", "meaningful", True),
-        ("test_zero", "meaningful", True),
-        ("test_mul", "meaningful", True),
+    assert {(item["test"], item["grade"]) for item in document["tests"]} == {
+        ("test_add", "fails_to_load"),
+        ("test_zero", "fails_to_load"),
+        ("test_mul", "fails_to_load"),
     }
-    assert status == 0
+    assert status == 6
     assert digest(repo.root) == before
 
 
@@ -85,9 +85,9 @@ def test_python_tests_that_run_at_base_are_told_apart_in_the_image(
         tmp_path / "repo", {"calc/__init__.py": FIXED, "tests/test_new.py": tests}
     )
     status, document = graded(capsys, repo.root, first, last, *PYTEST)
-    assert {(item["test"], item["grade"], item["weak"]) for item in document["tests"]} == {
-        ("test_add", "meaningful", False),
-        ("test_zero", "passes_at_base", False),
+    assert {(item["test"], item["grade"]) for item in document["tests"]} == {
+        ("test_add", "meaningful"),
+        ("test_zero", "passes_at_base"),
     }
     assert document["runs"][0]["classification"] == "fails"
     assert status == 1
@@ -102,9 +102,9 @@ def test_go_tests_are_graded_per_test_in_the_image(
     status, document = graded(capsys, repo.root, first, last, "go", "test", "./...")
     assert document["argv"] == ["go", "test", "-v", "./..."]
     assert document["runs"][0]["classification"] == "fails"
-    assert {(item["test"], item["grade"], item["weak"]) for item in document["tests"]} == {
-        ("TestAdd", "meaningful", False),
-        ("TestZero", "passes_at_base", False),
+    assert {(item["test"], item["grade"]) for item in document["tests"]} == {
+        ("TestAdd", "meaningful"),
+        ("TestZero", "passes_at_base"),
     }
     assert status == 1
 
@@ -116,7 +116,28 @@ def test_go_tests_that_do_not_build_at_base_are_the_weaker_signal(
         tmp_path / "repo", {"toy.go": GO_MORE, "toy_test.go": GO_MUL_TEST}, GO_BASE
     )
     status, document = graded(capsys, repo.root, first, last, "go", "test", "./...")
-    assert [(item["test"], item["grade"], item["weak"]) for item in document["tests"]] == [
-        ("TestMul", "meaningful", True)
+    assert [(item["test"], item["grade"]) for item in document["tests"]] == [
+        ("TestMul", "fails_to_load")
     ]
-    assert status == 0
+    assert status == 6
+
+
+def test_go_grades_only_the_new_test_and_distrusts_a_forged_result_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    zero = 'func TestZero(t *testing.T) {\n\tif Add(0, 0) != 0 {\n\t\tt.Fatal("zero")\n\t}\n}\n'
+    forged = (
+        "func TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n"
+        '\t\tprintln("--- PASS: TestAdd (0.00s)")\n\t\tt.Fatal("add")\n\t}\n}\n'
+    )
+    repo, first, last = history(
+        tmp_path / "repo",
+        {"toy.go": GO_FIXED, "toy_test.go": f"{GO_HEADER}{zero}\n{forged}"},
+        {**GO_BASE, "toy_test.go": GO_HEADER + zero},
+    )
+    status, document = graded(capsys, repo.root, first, last, "go", "test", "./...")
+    assert [(item["test"], item["grade"]) for item in document["tests"]] == [
+        ("TestAdd", "unreadable")
+    ]
+    assert document["untouched_tests"] == 1
+    assert status == 1
