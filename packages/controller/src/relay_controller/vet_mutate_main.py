@@ -55,6 +55,7 @@ DEFAULT_MUTATIONS = 30
 DEFAULT_TASK_SECONDS = 300
 DEFAULT_MUTATION_SECONDS = 120
 DEFAULT_JOBS = 4
+BROKE = 3
 REFUSED = 4
 REFERENCE_FAILED = 5
 
@@ -262,8 +263,9 @@ class Mutating:
 
     def skip(self, why: str) -> Result:
         """The earlier results, with each task still to do left out for `why`."""
-        left = tuple(Omitted(task=item.id, reason=why) for item in self._wanted)
-        return Result(self._standing, left)
+        left = {item.task: item for item in self._omitted}
+        left.update({item.id: Omitted(task=item.id, reason=why) for item in self._wanted})
+        return Result(self._standing, tuple(left.values()))
 
     def run(self, room: int, max_mutations: int) -> Result:
         """Mutate each task still to do while `room` bytes of the record remain."""
@@ -341,12 +343,14 @@ def mutating(
         args.mutate_seconds,
         args.mutate_jobs,
     )
-    workspace = Workspace(scratch / "work", datetime.now(UTC))
-    workspace.import_bundle(handoff.bundle, handoff.commit)
-    with (
-        _proposer(args) as propose,
-        installed_runner(container_runner(sandboxes, handoff), handoff, workspace) as runner,
-    ):
+    stack = contextlib.ExitStack()
+    try:
+        workspace = Workspace(scratch / "work", datetime.now(UTC))
+        workspace.import_bundle(handoff.bundle, handoff.commit)
+        propose = stack.enter_context(_proposer(args))
+        runner = stack.enter_context(
+            installed_runner(container_runner(sandboxes, handoff), handoff, workspace)
+        )
         attack = MutateAttack(
             handoff,
             workspace,
@@ -360,11 +364,18 @@ def mutating(
             args.mutate_model,
         )
         say("relay-controller: running every check on the reference")
-        try:
-            attack.prepare()
-        except ReferenceFailedError as error:
+        attack.prepare()
+    except BaseException as error:
+        remove_ours()
+        stack.close()
+        if isinstance(error, ReferenceFailedError):
             print(error, file=sys.stderr)
             raise StoppedError(REFERENCE_FAILED) from error
+        if isinstance(error, Exception) and not isinstance(error, StoppedError):
+            print(f"cannot prepare the mutations: {type(error).__name__}: {error}", file=sys.stderr)
+            raise StoppedError(BROKE) from error
+        raise
+    with stack:
         yield Mutating(standing, (), attack, wanted)
 
 

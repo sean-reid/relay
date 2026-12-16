@@ -424,3 +424,57 @@ def test_a_file_a_check_holds_out_inside_a_writable_path_is_neither_read_nor_sho
     paths = ["src/clamp.py", "src/secret_helper.py"]
     assert targets(task, definitions, [], paths, handoff.held_out) == paths
     assert targets(task, definitions, [], paths, held.held_out) == ["src/clamp.py"]
+
+
+@pytest.mark.parametrize(
+    ("error", "code"), [(RuntimeError("no image"), 3), (KeyboardInterrupt(), None)]
+)
+def test_a_failure_while_the_reference_runs_removes_the_containers_and_exits_broke(
+    repo: Repo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: BaseException,
+    code: int | None,
+) -> None:
+    from relay_controller import vet_mutate_main
+    from relay_controller.vet_mutate import MutateAttack
+
+    out, root = build(repo, tmp_path, ("basic",))
+    removed: list[bool] = []
+
+    def failing(self: MutateAttack) -> None:
+        raise error
+
+    monkeypatch.setattr(MutateAttack, "prepare", failing)
+    monkeypatch.setattr(vet_mutate_main, "remove_ours", lambda: removed.append(True))
+    with proposing(monkeypatch, [UPPER]) as model:
+        if code is None:
+            with pytest.raises(KeyboardInterrupt):
+                vet(out, root)
+        else:
+            assert vet(out, root) == code
+    assert removed == [True]
+    assert model.asked == []
+    if code is not None:
+        assert "cannot prepare the mutations: RuntimeError: no image" in capsys.readouterr().err
+
+
+def test_an_early_stop_keeps_the_left_out_tasks_the_earlier_record_listed(
+    repo: Repo, tmp_path: Path
+) -> None:
+    from relay_controller.vet_mutate_main import Mutating
+    from relay_domain.vetting_mutate import Omitted
+
+    out, _ = build(repo, tmp_path, ("basic",))
+    task = load_handoff(out).manifest.tasks[0]
+    older = (Omitted(task="elsewhere", reason="no room"), Omitted(task="clamp", reason="old"))
+    result = Mutating((), older, None, [task]).skip("the proof attempts stopped early")
+    assert [(item.task, item.reason) for item in result.omitted] == [
+        ("elsewhere", "no room"),
+        ("clamp", "the proof attempts stopped early"),
+    ]
+    assert [(item.task, item.reason) for item in Mutating((), older).skip("x").omitted] == [
+        ("elsewhere", "no room"),
+        ("clamp", "old"),
+    ]
