@@ -190,10 +190,18 @@ jobs:
           if-no-files-found: ignore
 
   lean:
+    name: lean (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.lean == 'true'
     runs-on: ubuntu-24.04-arm # like the worker
-    timeout-minutes: 20
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1/3
+          - shard: 2/3
+          - shard: 3/3
     env:
       RELAY_LEAN_IMAGE_TESTS: "1"
       RELAY_REQUIRE_LEAN_IMAGE: "1"
@@ -204,13 +212,28 @@ jobs:
       - run: docker build --build-arg LIBS=bare -t relay-lean-slim:ci images/lean
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
-      - run: uv run pytest -q -rs --durations=20 -m "lean_image and not lean_mathlib" packages/controller
+      - run: uv run pytest -q -rs --durations=20 -m "lean_image and not lean_mathlib" --shard lean:${{ matrix.shard }} --shard-record timings.json packages/controller
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: timings-lean-${{ strategy.job-index }}
+          path: timings.json
+          retention-days: 7
+          if-no-files-found: ignore
 
   lean-mathlib:
+    name: lean-mathlib (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.lean == 'true'
     runs-on: ubuntu-24.04-arm # like the worker
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1/3
+          - shard: 2/3
+          - shard: 3/3
     env:
       RELAY_LEAN_IMAGE_TESTS: "1"
       RELAY_REQUIRE_LEAN_IMAGE: "1"
@@ -248,7 +271,14 @@ jobs:
           df -h / /mnt || df -h /
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
-      - run: uv run pytest -q -rs --durations=20 -m "lean_image and lean_mathlib"
+      - run: uv run pytest -q -rs --durations=20 -m "lean_image and lean_mathlib" --shard lean-mathlib:${{ matrix.shard }} --shard-record timings.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: timings-lean-mathlib-${{ strategy.job-index }}
+          path: timings.json
+          retention-days: 7
+          if-no-files-found: ignore
 
   agent:
     needs: changes

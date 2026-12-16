@@ -8,6 +8,9 @@ from typing import Any
 
 import pytest
 import yaml
+from shard_proof import collect_real, problems
+
+import ci_shards
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
@@ -37,7 +40,10 @@ def lean_job(name: str = "lean") -> dict[str, Any]:
 def pytest_step(name: str = "lean") -> tuple[str, list[str]]:
     """The marker expression and the paths of a job's pytest command."""
     (run,) = [step["run"] for step in lean_job(name)["steps"] if "pytest" in step.get("run", "")]
-    tokens = shlex.split(run)
+    tokens = shlex.split(run.replace("${{ matrix.shard }}", "1/3"))
+    for flag in ("--shard", "--shard-record"):
+        if flag in tokens:
+            del tokens[tokens.index(flag) : tokens.index(flag) + 2]
     marker = tokens[tokens.index("-m") + 1]
     after = tokens[tokens.index("pytest") + 1 :]
     paths = [t for t in after[after.index(marker) + 1 :] if not t.startswith("-")]
@@ -86,7 +92,7 @@ def test_the_job_builds_the_small_image_and_fails_without_it() -> None:
     assert env["RELAY_LEAN_BASE_IMAGE"] == SLIM
     (build,) = [s["run"] for s in job["steps"] if "docker build" in s.get("run", "")]
     assert build == f"docker build --build-arg LIBS=bare -t {SLIM} images/lean"
-    assert 0 < job["timeout-minutes"] <= 30
+    assert 0 < job["timeout-minutes"] <= 12
 
 
 def test_the_mathlib_job_builds_the_production_image_and_runs_the_tests_that_need_it() -> None:
@@ -101,7 +107,7 @@ def test_the_mathlib_job_builds_the_production_image_and_runs_the_tests_that_nee
         line.strip() for run in builds for line in run.splitlines() if "docker build" in line
     ] == [f"docker build -t {FULL} images/lean"]
     assert job["runs-on"] == "ubuntu-24.04-arm"
-    assert 0 < job["timeout-minutes"] <= 45
+    assert 0 < job["timeout-minutes"] <= 30
     runs = [step.get("run", "") for step in job["steps"]]
     built = next(i for i, run in enumerate(runs) if "docker build" in run)
     tested = next(i for i, run in enumerate(runs) if "pytest" in run)
@@ -113,6 +119,44 @@ def test_the_two_lean_jobs_together_run_every_lean_image_test() -> None:
     full = collected(pytest_step("lean-mathlib")[0], [])
     assert small | full == collected("lean_image", [])
     assert not small & full
+
+
+def shard_specs(name: str) -> list[str]:
+    rows = lean_job(name)["strategy"]["matrix"]["include"]
+    assert [row["shard"] for row in rows] == [f"{k}/{len(rows)}" for k in range(1, len(rows) + 1)]
+    return [f"{name}:{row['shard']}" for row in rows]
+
+
+@pytest.mark.parametrize("name", ["lean", "lean-mathlib"])
+def test_each_lean_job_is_sharded_and_uploads_its_times(name: str) -> None:
+    job = lean_job(name)
+    assert job["name"] == f"{name} (${{{{ matrix.shard }}}})"
+    assert job["strategy"]["fail-fast"] is False
+    (run,) = [s["run"] for s in job["steps"] if "pytest" in s.get("run", "")]
+    assert f"--shard {name}:${{{{ matrix.shard }}}} --shard-record timings.json" in run
+    (upload,) = [s for s in job["steps"] if "upload-artifact" in s.get("uses", "")]
+    assert upload["with"]["name"] == f"timings-{name}-${{{{ strategy.job-index }}}}"
+    assert upload["with"]["path"] == "timings.json"
+    assert upload["if"] == "always()"
+
+
+@pytest.mark.parametrize("name", ["lean", "lean-mathlib"])
+def test_every_lean_test_is_in_exactly_one_shard(name: str) -> None:
+    marker, paths = pytest_step(name)
+    report = collect_real(["-m", marker, *paths], shard_specs(name))
+    assert report["all"]
+    assert problems(report) == {"dropped": [], "doubled": [], "empty": []}
+
+
+@pytest.mark.parametrize("name", ["lean", "lean-mathlib"])
+def test_the_timings_cover_every_file_and_the_shards_come_out_even(name: str) -> None:
+    marker, paths = pytest_step(name)
+    files = {n.split("::")[0] for n in collected(marker, paths)}
+    seconds = ci_shards.load(name)
+    assert files <= seconds.keys()
+    loads = sorted(sum(seconds[f] for f in shard) for shard in ci_shards.split(files, seconds, 3))
+    heaviest_file = max(seconds[f] for f in files)
+    assert loads[-1] <= max(1.5 * loads[0], heaviest_file)
 
 
 def stages() -> list[tuple[str, str, list[str]]]:
