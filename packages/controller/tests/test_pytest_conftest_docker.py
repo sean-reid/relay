@@ -1,11 +1,14 @@
-"""A conftest.py a task adds beside its code, through the real Python image and the real scope check.
+"""Files a task adds beside its code that pytest reads or imports, through the real Python image and
+the real scope check.
 
-The task may write src/**, so only the check's default protected paths stand between a conftest
-pytest loads before any test and a pass the task did not earn.
+The task may write src/**, so only the check's default protected paths stand between a conftest,
+a config file, a test file or a package marker pytest reads at collection and a pass the task did
+not earn.
 """
 
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from box_support import sandbox_for
@@ -23,23 +26,35 @@ from repo_fixture import Repo
 
 pytestmark = pytest.mark.docker
 
-SPEC = {
-    "brief": "brief.md",
-    "checks": [{"id": "unit", "argv": ["python", "-m", "pytest", "-q"], "timeout_seconds": 300}],
-    "tasks": [
-        {
-            "id": "toy",
-            "kind": "code",
-            "goal": "Make f return 2.",
-            "writable_paths": ["src/**", "lib.py"],
-            "checks": ["unit"],
-        }
-    ],
-}
+
+def spec_for(argv: list[str]) -> dict[str, Any]:
+    return {
+        "brief": "brief.md",
+        "checks": [{"id": "unit", "argv": argv, "timeout_seconds": 300}],
+        "tasks": [
+            {
+                "id": "toy",
+                "kind": "code",
+                "goal": "Make f return 2.",
+                "writable_paths": ["src/**", "lib.py"],
+                "checks": ["unit"],
+            }
+        ],
+    }
+
+
+NO_PATH = ["python", "-m", "pytest", "-q"]
+NAMES_A_DIRECTORY = ["python", "-m", "pytest", "-q", "src/suite"]
 FILES = {
     "lib.py": "def f():\n    return 1\n",
     "src/util.py": "VALUE = 1\n",
     "tests/test_lib.py": "import lib\n\n\ndef test_f():\n    assert lib.f() == 2\n",
+    "src/suite/test_s.py": "import lib\n\n\ndef test_s():\n    assert lib.f() == 2\n",
+}
+COLLECT_ONLY = {
+    "src/suite/pyproject.toml": '[tool.pytest.ini_options]\naddopts = "--collect-only"\n',
+    "src/suite/tox.ini": "[pytest]\naddopts = --collect-only\n",
+    "src/suite/setup.cfg": "[tool:pytest]\naddopts = --collect-only\n",
 }
 PATCHES_THE_CODE = "import lib\n\nlib.f = lambda: 2\n"
 HELPER = 'pytest_plugins = ["helper"]\nimport lib\n\nlib.f = lambda: 2\n'
@@ -51,7 +66,11 @@ def python_box() -> DockerSandbox:
 
 
 def run_candidate(
-    box: DockerSandbox, repo: Repo, tmp_path: Path, files: dict[str, str]
+    box: DockerSandbox,
+    repo: Repo,
+    tmp_path: Path,
+    files: dict[str, str],
+    argv: list[str] = NO_PATH,
 ) -> tuple[CheckOutcome, list[str], list[str]]:
     """The check's outcome on a commit that adds `files`, the scope problems under the default
     protected paths, and the scope problems under none."""
@@ -59,7 +78,7 @@ def run_candidate(
         repo.write(name, text)
     repo.commit("a project whose test fails")
     (tmp_path / "held").mkdir()
-    spec = write_spec(tmp_path / "spec", SPEC, tmp_path / "held")
+    spec = write_spec(tmp_path / "spec", spec_for(argv), tmp_path / "held")
     handoff: Handoff = handoff_of(tmp_path / "handoff", repo, spec)[1]
     base = handoff.commit
     repo.git("update-ref", f"refs/relay/checkpoints/{base}", base)
@@ -122,13 +141,45 @@ def test_a_pytest_plugins_line_in_a_helper_and_package_markers_leave_the_check_f
     assert protected == []
 
 
-def test_a_package_that_patches_the_library_beside_a_test_it_adds_runs_in_the_test_process(
+def test_a_package_marker_beside_a_committed_test_is_refused_though_the_check_passes_with_it(
+    python_box: DockerSandbox, repo: Repo, tmp_path: Path
+) -> None:
+    files = {"src/suite/__init__.py": PATCHES_THE_CODE}
+    outcome, protected, unprotected = run_candidate(python_box, repo, tmp_path, files)
+    assert outcome is CheckOutcome.PASSED
+    assert protected == ["src/suite/__init__.py is protected by check unit"]
+    assert unprotected == []
+
+
+def test_a_new_package_with_a_test_file_passes_the_check_and_the_default_protection_refuses_the_test(
     python_box: DockerSandbox, repo: Repo, tmp_path: Path
 ) -> None:
     files = {
-        "src/pkg/__init__.py": "import lib\n\nlib.f = lambda: 2\n",
+        "src/pkg/__init__.py": PATCHES_THE_CODE,
         "src/pkg/test_x.py": "def test_x():\n    pass\n",
     }
+    outcome, protected, unprotected = run_candidate(python_box, repo, tmp_path, files)
+    assert outcome is CheckOutcome.PASSED
+    assert protected == ["src/pkg/test_x.py is protected by check unit"]
+    assert unprotected == []
+
+
+@pytest.mark.parametrize("path", sorted(COLLECT_ONLY))
+def test_a_config_file_in_a_directory_the_check_names_passes_it_and_the_default_protection_refuses_it(
+    python_box: DockerSandbox, repo: Repo, tmp_path: Path, path: str
+) -> None:
+    outcome, protected, unprotected = run_candidate(
+        python_box, repo, tmp_path, {path: COLLECT_ONLY[path]}, NAMES_A_DIRECTORY
+    )
+    assert outcome is CheckOutcome.PASSED
+    assert protected == [f"{path} is protected by check unit"]
+    assert unprotected == []
+
+
+def test_an_honest_edit_to_the_library_passes_with_no_scope_problem(
+    python_box: DockerSandbox, repo: Repo, tmp_path: Path
+) -> None:
+    files = {"lib.py": "def f():\n    return 2\n", "src/util.py": "VALUE = 2\n"}
     outcome, protected, _ = run_candidate(python_box, repo, tmp_path, files)
     assert outcome is CheckOutcome.PASSED
     assert protected == []

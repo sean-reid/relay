@@ -118,9 +118,7 @@ def default_protected(paths: frozenset[str], left_out: list[str] | None = None) 
     found = ["tests/**"] if any(path.startswith("tests/") for path in paths) else []
     if not looks_python(paths):
         return tuple(found)
-    found += [
-        f"**/{name}" for name in ("conftest.py", *PYTEST_ONLY_FILES, *SHARED_CONFIG_FILES)
-    ]
+    found += [f"**/{name}" for name in ("conftest.py", *PYTEST_ONLY_FILES, *SHARED_CONFIG_FILES)]
     found += TEST_FILE_PATTERNS
     for marker in _missing_markers(paths):
         if literal_pattern(marker):

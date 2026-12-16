@@ -652,7 +652,8 @@ def test_a_config_file_at_any_depth_is_protected_whether_or_not_the_commit_has_i
     for name in ("pyproject.toml", "tox.ini", "setup.cfg"):
         assert f"**/{name}" in protected
     assert any(
-        w.startswith("task api may write libs/new/**, which can create a path") and "**/tox.ini" in w
+        w.startswith("task api may write libs/new/**, which can create a path")
+        and "**/tox.ini" in w
         for w in result.warnings
     )
 
