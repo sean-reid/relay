@@ -158,7 +158,7 @@ checks:
     covers: [prints-pairs]
 ```
 
-A spec naming a tier other than `small`, `standard` or `top`, an `environment`, or a task kind other than `code`, `lean_proof` or `documentation` is refused with the field named. The spec has no `environment` key. A Go, Rust, TypeScript, shell, tofu or Lean task sets `language: go`, `rust`, `typescript`, `shell`, `tofu` or `lean`, and `agentctl init --help` says what each one protects and needs committed. Sandboxes have no network.
+A spec naming a tier other than `small`, `standard` or `top`, an `environment`, or a task kind other than `code`, `lean_proof` or `documentation` is refused with the field named. The spec has no `environment` key. A Go, Rust, TypeScript, shell, tofu or Lean task sets `language: go`, `rust`, `typescript`, `shell`, `tofu` or `lean`, and `agentctl init --help` says what each one protects and needs committed. `language: rust@1.100` names a version, and a version relay has no environment for is refused with the ones it has. Init also reads the repo's pin at the source commit and refuses one the sandbox does not run for Lean (`lean-toolchain`), Rust (`rust-toolchain[.toml]`) and Go (the `go` and `toolchain` lines of `go.mod`), naming the file, since the sandbox cannot fetch another toolchain. A Node `engines.node` or Python `requires-python` mismatch, or a pin it cannot parse, is a warning. Sandboxes have no network.
 
 Money:
 - Small tier first. Take every figure from the MONEY block of the review screen (`gross ceiling`, the model budget, the reserve). Do not add numbers yourself. The ceiling is the most the run is set up to spend.
