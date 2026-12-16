@@ -5,7 +5,7 @@ Code that runs inside the test process can still write the report file or redefi
 syntax, so the report is only as trustworthy as the checks of the other runners; a held-out check
 is the defence.
 
-The line is `relay-lean-test: ` and a JSON object whose `finished` is true when every file
+The report line is `relay-lean-test: ` and a JSON object whose `finished` is true when every file
 compiled to the end, and whose `files` maps each file named on the command line to its tests.
 """
 
@@ -42,7 +42,7 @@ def named(args: Sequence[str]) -> list[str] | None:
 def incomplete(text: str, files: Sequence[str]) -> str | None:
     """What the report lacks when the check passed: the last report line is missing, is not
     finished, names other files than the arguments, or records a test that did not pass."""
-    lines = [line for line in text.splitlines() if line.startswith(PREFIX)]
+    lines = [line for line in text.splitlines() if line.startswith(PREFIX + "{")]
     if not lines:
         return f"{PROGRAM} passed without printing its report"
     try:

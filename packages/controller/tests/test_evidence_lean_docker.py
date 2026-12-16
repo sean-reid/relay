@@ -10,7 +10,6 @@ import pytest
 
 from relay_controller import evidence_lean
 from relay_controller.checks import run_check
-from relay_controller.container import DockerSandbox
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.dockerio import docker
 from relay_controller.environments import Sandboxes
@@ -49,13 +48,13 @@ SORRY_ELSEWHERE = DOUBLES + "theorem unproved : 1 = 2 := sorry\n"
 
 
 @pytest.fixture(scope="module")
-def box(lean_sandboxes: Sandboxes) -> DockerSandbox:
+def boxes(lean_sandboxes: Sandboxes) -> Sandboxes:
     lean_sandboxes.ready([LEAN])
-    return lean_sandboxes.get(LEAN)
+    return lean_sandboxes
 
 
 def judged(
-    box: DockerSandbox, tmp_path: Path, files: dict[str, str], *named: str
+    boxes: Sandboxes, tmp_path: Path, files: dict[str, str], *named: str
 ) -> tuple[CheckOutcome, int | None, str, str]:
     """The outcome, exit status and detail of `relay-lean-test` over `named` in a tree of
     `files`, and the stored log."""
@@ -74,24 +73,24 @@ def judged(
             "protected_paths": ["tests/**"],
         }
     )
-    record = run_check(check, tree, "c" * 40, tmp_path / "run", "evidence", ContainerRunner(box))
+    record = run_check(check, tree, "c" * 40, tmp_path / "run", "evidence", ContainerRunner(boxes))
     assert record.output is not None
     log = (tmp_path / "run" / record.output).read_text(errors="replace")
     return record.outcome, record.exit_status, record.detail, log
 
 
 def report(log: str) -> dict[str, Any]:
-    line = [x for x in log.splitlines() if x.startswith(evidence_lean.PREFIX)][-1]
+    line = [x for x in log.splitlines() if x.startswith(evidence_lean.PREFIX + "{")][-1]
     found: dict[str, Any] = json.loads(line.removeprefix(evidence_lean.PREFIX))
     return found
 
 
 def test_tests_in_io_and_in_the_elaborator_pass_and_the_report_lists_each(
-    box: DockerSandbox, tmp_path: Path
+    boxes: Sandboxes, tmp_path: Path
 ) -> None:
     file = HEAD + DOUBLES + "\n" + TYPE_OF_DOUBLE + "\n" + CHECKS_A_TERM
     outcome, status, detail, log = judged(
-        box, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean"
+        boxes, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean"
     )
     assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
     found = report(log)
@@ -108,10 +107,10 @@ def test_tests_in_io_and_in_the_elaborator_pass_and_the_report_lists_each(
 
 
 def test_a_failing_test_fails_the_check_and_the_others_still_run(
-    box: DockerSandbox, tmp_path: Path
+    boxes: Sandboxes, tmp_path: Path
 ) -> None:
     file = HEAD + WRONG + "\n" + DOUBLES
-    outcome, status, _, log = judged(box, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean")
+    outcome, status, _, log = judged(boxes, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean")
     assert outcome is CheckOutcome.FAILED
     assert status == 1
     assert "expected 6, got 4" in log
@@ -121,9 +120,9 @@ def test_a_failing_test_fails_the_check_and_the_others_still_run(
     ]
 
 
-def test_a_metaprogram_test_that_throws_fails_the_check(box: DockerSandbox, tmp_path: Path) -> None:
+def test_a_metaprogram_test_that_throws_fails_the_check(boxes: Sandboxes, tmp_path: Path) -> None:
     file = HEAD + TYPE_OF_DOUBLE.replace("Nat → Nat", "Int → Int")
-    outcome, status, _, log = judged(box, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean")
+    outcome, status, _, log = judged(boxes, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean")
     assert (outcome, status) == (CheckOutcome.FAILED, 1)
     assert report(log)["files"]["tests/Defs.lean"] == [
         {"name": "the type of double", "passed": False}
@@ -156,36 +155,36 @@ def test_a_metaprogram_test_that_throws_fails_the_check(box: DockerSandbox, tmp_
     ],
 )
 def test_code_that_exits_0_before_the_tests_do_fails_the_check(
-    box: DockerSandbox, tmp_path: Path, files: dict[str, str], why: str
+    boxes: Sandboxes, tmp_path: Path, files: dict[str, str], why: str
 ) -> None:
     files = {"tests/Defs.lean": HEAD + DOUBLES, **files}
-    outcome, status, _, log = judged(box, tmp_path, files, "tests/Defs.lean")
+    outcome, status, _, log = judged(boxes, tmp_path, files, "tests/Defs.lean")
     assert outcome is CheckOutcome.FAILED, why
     assert status == 1
-    last = [x for x in log.splitlines() if x.startswith(evidence_lean.PREFIX)][-1]
+    last = [x for x in log.splitlines() if x.startswith(evidence_lean.PREFIX + "{")][-1]
     assert json.loads(last.removeprefix(evidence_lean.PREFIX))["finished"] is False
     assert evidence_lean.incomplete(log, ["tests/Defs.lean"]) is not None
 
 
 @pytest.mark.parametrize("path", ["RelayTest.lean", "RelayTest/Extra.lean"])
 def test_a_project_module_named_like_the_test_library_is_refused(
-    box: DockerSandbox, tmp_path: Path, path: str
+    boxes: Sandboxes, tmp_path: Path, path: str
 ) -> None:
     files = {"tests/Defs.lean": HEAD + DOUBLES, path: "def x := 1\n"}
-    outcome, status, _, log = judged(box, tmp_path, files, "tests/Defs.lean")
+    outcome, status, _, log = judged(boxes, tmp_path, files, "tests/Defs.lean")
     assert (outcome, status) == (CheckOutcome.FAILED, 2)
     assert "RelayTest is reserved" in log
 
 
 def test_a_run_leaves_no_sandbox_container_or_network_and_no_scratch_directory(
-    box: DockerSandbox, tmp_path: Path
+    boxes: Sandboxes, tmp_path: Path
 ) -> None:
-    judged(box, tmp_path, {"tests/Defs.lean": HEAD + DOUBLES}, "tests/Defs.lean")
+    judged(boxes, tmp_path, {"tests/Defs.lean": HEAD + DOUBLES}, "tests/Defs.lean")
     for kind in ("ps", "network ls"):
         assert docker(*kind.split(), "--filter", "label=relay.sandbox=1", "--quiet").strip() == ""
     out = tmp_path / "out"
     out.mkdir()
-    finished = box.run_finished(
+    finished = boxes.get(LEAN).run_finished(
         [
             "sh",
             "-c",
