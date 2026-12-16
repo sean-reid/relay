@@ -216,16 +216,18 @@ def recognise(definition: CheckDefinition) -> Runner:
     return invocation(definition).runner
 
 
-def verbose(definition: CheckDefinition) -> tuple[str, ...]:
+def reporting(definition: CheckDefinition) -> tuple[str, ...]:
     """The argv of a direct pytest or `go test` run with `-v` added, which makes the log name each
-    test and its result; any other argv, and one that sets verbosity itself, is returned as it is."""
+    test and its result, and for pytest `--continue-on-collection-errors`, so a file that does not
+    import does not stop the others. Any other argv, and a verbosity the argv sets itself, stays."""
     argv = definition.argv
     call = invocation(definition)
     if call.runner is Runner.PYTEST:
-        if any(a in ("-q", "-qq", "--quiet", "-v", "-vv", "--verbose") for a in call.args):
-            return argv
+        added = ["--continue-on-collection-errors"]
+        if not any(a in ("-q", "-qq", "--quiet", "-v", "-vv", "--verbose") for a in call.args):
+            added.append("-v")
         at = len(argv) - len(call.args)
-        return (*argv[:at], "-v", *argv[at:])
+        return (*argv[:at], *added, *argv[at:])
     if call.runner is Runner.GO and "-v" not in call.args and "-args" not in call.args:
         return (*argv[:2], "-v", *argv[2:])
     return argv

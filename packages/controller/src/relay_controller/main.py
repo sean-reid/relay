@@ -9,6 +9,7 @@ from relay_controller.backfill import backfill
 from relay_controller.candidate_scan import parse_command
 from relay_controller.evidence import HELP
 from relay_controller.evidence import mode as evidence_mode
+from relay_controller.grade_main import add_grade_options, grade_command
 from relay_controller.identity import add_commit_as
 from relay_controller.local import ControllerError, carry
 from relay_controller.loop_main import add_loop_options, loop
@@ -99,8 +100,14 @@ def main(argv: list[str] | None = None) -> int:
         "advisory, free, and offline",
     )
     add_vet_options(vetting)
+    grading = commands.add_parser(
+        "grade",
+        help="run the tests a change adds over the base code and at head, and say which of them "
+        "fail before the change; free and makes no model call",
+    )
+    add_grade_options(grading)
     args = parser.parse_args(argv)
-    if args.command in ("run", "loop", "prove"):
+    if args.command in ("run", "loop", "prove", "grade"):
         try:
             evidence_mode()
         except ValueError as error:
@@ -110,6 +117,8 @@ def main(argv: list[str] | None = None) -> int:
         return prove_command(args)
     if args.command == "vet":
         return vet_command(args)
+    if args.command == "grade":
+        return grade_command(args)
     if args.command == "summarise":
         try:
             return 1 if backfill(open_backend(args.store), args.all) else 0
