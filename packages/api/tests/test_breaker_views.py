@@ -139,7 +139,7 @@ def test_text_the_gate_refuses_is_sent_as_null_and_the_rest_is_clipped(
             ended="finished",
             probes=(
                 Probe(
-                    command="echo Claude",
+                    command="echo Signed-off-by: someone",
                     finding=Finding.SPECIAL_CASED,
                     detail="Generated with a model.",
                 ),
