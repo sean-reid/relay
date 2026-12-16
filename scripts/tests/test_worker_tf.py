@@ -218,6 +218,15 @@ def test_the_first_boot_url_is_the_one_the_updates_use() -> None:
     assert "worker_repo_url" not in ALL
 
 
+def test_the_image_build_installs_the_uv_the_worker_pins() -> None:
+    pinned = re.search(
+        r"^UV_VERSION=(\S+)$", (ROOT / "infra/worker/bootstrap.sh").read_text(), re.M
+    )
+    assert pinned
+    buildspec = (ROOT / "infra/relay/image-buildspec.yml").read_text("utf-8")
+    assert f"pip3 install --quiet uv=={pinned.group(1)}\n" in buildspec
+
+
 def test_the_data_volume_survives_destroy_and_is_encrypted() -> None:
     volume = block("resource", "aws_ebs_volume", "worker_data")
     assert "prevent_destroy = true" in volume
@@ -334,6 +343,12 @@ def test_the_instance_role_has_exactly_these_grants() -> None:
         "SessionManagerAgent": SESSION_MANAGER,
         "InvokeGitHubTokenFunction": {"lambda:InvokeFunction"},
         "ReadRelayParameters": {"ssm:GetParameter"},
+        "LogInToEcr": {"ecr:GetAuthorizationToken"},
+        "PullTheImageRepositories": {
+            "ecr:BatchCheckLayerAvailability",
+            "ecr:BatchGetImage",
+            "ecr:GetDownloadUrlForLayer",
+        },
         "PublishOwnerNotices": {"sns:Publish"},
         "DecryptParametersWithTheDefaultKey": {"kms:Decrypt"},
     }
@@ -438,7 +453,7 @@ def test_the_instance_role_reads_one_secret_by_name_and_no_wildcard_over_it() ->
     lines = re.findall(r'^\s*"\$\{local\.worker_parameters\}/secrets/([\w-]+)",$', arns, re.M)
     assert lines == SECRETS_READ_BY_THE_HOST
     assert "secrets/*" not in TEXT
-    assert 'for prefix in ["config", "host", "lifecycle"]' in arns
+    assert 'for prefix in ["config", "host", "images", "lifecycle"]' in arns
     fetch = (ROOT / "infra" / "worker" / "relay-fetch-secrets").read_text("utf-8")
     read = re.findall(r'^\s*read_parameter "\$SECRETS/\$(\w+)" required$', fetch, re.M)
     names = dict(re.findall(r"^(\w+)=([\w-]+)$", fetch, re.M))

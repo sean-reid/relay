@@ -8,9 +8,11 @@ import pytest
 from module_caller import Caller, created
 
 from aws_sandbox import Sandbox
+from relay_cloud import costs, destroy_plan, screen
 from relay_cloud.checkout import find
 from relay_cloud.standin import StandIn
 from relay_controller.environments import ENVIRONMENTS
+from relay_worker.images_registry import PLACEHOLDER
 from stand_in_world import Moto, require_programs
 
 pytestmark = pytest.mark.tofu
@@ -72,7 +74,7 @@ def test_a_release_change_starts_an_arm_build_of_that_release(
     assert environment["type"] == "ARM_CONTAINER"
     assert environment["privileged_mode"] is True
     (source,) = made["aws_codebuild_project.images[0]"]["source"]
-    assert source["type"] == "GITHUB"
+    assert source["type"] == "NO_SOURCE"
     assert "relay-worker images publish" in source["buildspec"]
     pattern = json.loads(made["aws_cloudwatch_event_rule.image_build[0]"]["event_pattern"])
     assert pattern["detail"]["name"] == ["/relay/host/release"]
@@ -104,7 +106,7 @@ def test_the_worker_pulls_and_the_build_pushes_only_on_the_image_repositories(
     assert [s["actions"] for s in start] == [["codebuild:StartBuild"]]
 
 
-def test_the_worker_reaches_the_registry_through_endpoints_in_the_network_the_module_makes(
+def test_the_worker_reaches_the_registry_over_its_egress_and_the_free_gateway_endpoint(
     world: tuple[Moto, Sandbox], tmp_path: Path
 ) -> None:
     moto, _ = world
@@ -116,13 +118,8 @@ def test_the_worker_reaches_the_registry_through_endpoints_in_the_network_the_mo
 
     own = created(call.plan())
     endpoints = {k: v for k, v in own.items() if k.startswith("aws_vpc_endpoint.")}
-    assert sorted(endpoints) == [
-        'aws_vpc_endpoint.ecr["ecr.api"]',
-        'aws_vpc_endpoint.ecr["ecr.dkr"]',
-        "aws_vpc_endpoint.image_layers[0]",
-    ]
-    assert endpoints['aws_vpc_endpoint.ecr["ecr.dkr"]']["private_dns_enabled"] is True
-    assert endpoints["aws_vpc_endpoint.image_layers[0]"]["vpc_endpoint_type"] == "Gateway"
+    assert sorted(endpoints) == ["aws_vpc_endpoint.image_layers[0]"]
+    assert {v["vpc_endpoint_type"] for v in endpoints.values()} == {"Gateway"}
 
     network = {"subnet_id": subnet, "security_group_id": group}
     given = created(call.plan(worker_network=network))
@@ -133,3 +130,39 @@ def test_the_worker_reaches_the_registry_through_endpoints_in_the_network_the_mo
 def test_without_a_worker_there_is_no_registry(world: tuple[Moto, Sandbox], tmp_path: Path) -> None:
     made = created(caller(world, tmp_path).plan(worker_enabled=False, worker_release=""))
     assert not [k for k in made if "ecr" in k or "codebuild" in k or "image_build" in k]
+
+
+def test_every_image_has_a_parameter_that_tofu_declares_unpublished_and_never_reads_back(
+    world: tuple[Moto, Sandbox], tmp_path: Path
+) -> None:
+    made = created(caller(world, tmp_path).plan())
+    held = {k: v for k, v in made.items() if k.startswith("aws_ssm_parameter.image[")}
+    assert sorted(v["name"] for v in held.values()) == [f"/relay/images/{n}" for n in IMAGES]
+    assert {v["value"] for v in held.values()} == {PLACEHOLDER}
+    text = (find() / "infra" / "relay" / "images.tf").read_text()
+    assert "ignore_changes = [value]" in text.split('resource "aws_ssm_parameter" "image"')[1]
+
+
+def test_a_failed_build_reaches_the_owner_topic_as_an_alarm(
+    world: tuple[Moto, Sandbox], tmp_path: Path
+) -> None:
+    made = created(caller(world, tmp_path).plan())
+    alarm = made["aws_cloudwatch_metric_alarm.image_build_failed[0]"]
+    assert alarm["metric_name"] == "FailedBuilds"
+    assert alarm["namespace"] == "AWS/CodeBuild"
+    assert alarm["comparison_operator"] == "GreaterThanThreshold"
+
+
+def test_the_plan_has_no_interface_endpoint_and_every_type_is_removable_and_grouped(
+    world: tuple[Moto, Sandbox], tmp_path: Path
+) -> None:
+    shown = caller(world, tmp_path).plan()
+    made = created(shown)
+    kinds = {v["type"] for v in shown["resource_changes"] if v["mode"] == "managed"}
+    assert {k for k, v in made.items() if v.get("vpc_endpoint_type") == "Interface"} == set()
+    assert kinds <= destroy_plan.ALLOWED | {"aws_iam_openid_connect_provider"}
+    assert kinds <= costs.KNOWN
+    assert "aws_vpc_endpoint" not in costs.BILLED_WHILE_IDLE
+    assert {"aws_ecr_repository", "aws_codebuild_project"} <= set(costs.PER_USE)
+    for kind in kinds - {"random_id"}:
+        assert any(match(kind, "") for _, _, match in screen.GROUPS) or kind == "aws_vpc_endpoint"

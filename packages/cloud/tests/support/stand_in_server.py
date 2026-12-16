@@ -30,6 +30,7 @@ from moto.awslambda.models import LambdaAlias, LambdaBackend, LambdaFunction
 from moto.budgets.responses import BudgetsResponse
 from moto.cloudfront.models import DefaultCacheBehaviour, ViewerCertificate
 from moto.cloudfront.responses import CloudFrontResponse
+from moto.codebuild import responses as codebuild_responses
 from moto.cognitoidp.exceptions import InvalidParameterException
 from moto.cognitoidp.models import CognitoIdpBackend
 from moto.cognitoidp.responses import CognitoIdpResponse
@@ -340,6 +341,17 @@ PATCHES = (
 
 for _patch in PATCHES:
     setattr(CloudFrontResponse, _patch.__name__, _patch)
+
+_checked_source = codebuild_responses._validate_required_params_source
+
+
+def _source_without_location(source: dict[str, Any]) -> None:
+    """CodeBuild takes a NO_SOURCE project with only a buildspec; moto asks for a location."""
+    if source.get("type") != "NO_SOURCE":
+        _checked_source(source)
+
+
+codebuild_responses._validate_required_params_source = _source_without_location
 
 # moto stores or returns these differently from what it was given, which makes a second plan of
 # an unchanged deployment show updates that AWS would not.

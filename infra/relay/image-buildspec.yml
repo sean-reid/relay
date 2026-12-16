@@ -4,7 +4,7 @@ env:
 phases:
   install:
     commands:
-      - pip3 install --quiet uv
+      - pip3 install --quiet uv==0.13.7
   build:
     commands:
       - |
