@@ -22,9 +22,9 @@ CARGO_FAILED = 101
 CARGO_TEST_FAILED = re.compile(rb"^test result: FAILED|^test .+ \.\.\. FAILED", re.MULTILINE)
 TEST_FILE = r"\S+\.[cm]?[jt]sx?"
 JS_TEST_FAILED = re.compile(
-    rb"^\s*Tests:?\s[^\n]*\b[1-9]\d* failed"
-    + rb"|^\s*[1-9]\d* failing\b"
-    + rb'|"numFailedTests":\s*[1-9]|^\s*"failures":\s*[1-9]'
+    rb"^[ \t]*Tests:?\s[^\n]*\b[1-9]\d* failed"
+    + rb"|^[ \t]*[1-9]\d* failing\b"
+    + rb'|"numFailedTests":\s*[1-9]|^[ \t]*"failures":\s*[1-9]'
     + rb"|^\xe2\x9c\x96 (?!"
     + TEST_FILE.encode()
     + rb" \().+ \([0-9.]+m?s\)$"

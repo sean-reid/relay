@@ -2,6 +2,8 @@
 node@26 sandbox, with no Docker. In the samples @X, @A, @C, @M and @I stand for the cross, arrow,
 tick, times and info marks the runners print."""
 
+import time
+
 import pytest
 from node_runner_samples import SAMPLES
 
@@ -469,3 +471,10 @@ def test_a_held_out_mocha_check_says_no_more_than_its_status_and_match_count() -
         Kind.WRONG_REASON,
         "exit status 1, 0 distinct pattern matches",
     )
+
+
+def test_a_log_of_blank_lines_is_read_in_linear_time() -> None:
+    started = time.process_time()
+    verdict = classify(UNIT_VITEST, FAILED, "", b"\n" * 300_000)
+    assert verdict.reason == DID_NOT_RUN
+    assert time.process_time() - started < 5
