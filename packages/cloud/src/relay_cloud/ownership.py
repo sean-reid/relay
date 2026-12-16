@@ -64,7 +64,7 @@ def _expected(prefix: str) -> list[tuple[str, str, str]]:
     quoted = re.escape(prefix)
     return [
         ("aws_dynamodb_table", "name", f"{quoted}-main"),
-        ("aws_cloudwatch_event_rule", "name", f"{quoted}-lifecycle-schedule"),
+        ("aws_cloudwatch_event_rule", "name", f"{quoted}-(lifecycle-schedule|images)"),
         ("aws_lambda_function", "function_name", f"{quoted}-[a-z0-9-]+"),
         ("aws_iam_role", "name", f"{quoted}-[a-z0-9-]+"),
         ("aws_sns_topic", "name", f"{quoted}-owner(-alarms)?"),
