@@ -138,6 +138,28 @@ export interface RunCarry {
   reopened: ReopenedTask[];
 }
 
+export type BreakerFinding =
+  "broke" | "special_cased" | "weakened_assertion" | "stub_passes" | "nothing_found";
+
+export interface BreakerProbe {
+  finding: BreakerFinding;
+  /** Whether a break failed again when run a second time; null when it was not run again. */
+  reproduced: boolean | null;
+  exit_status: number | null;
+  /** Null when the API held the model's text back. */
+  command: string | null;
+  /** Empty when the probe said nothing; null when the API held the model's text back. */
+  detail: string | null;
+}
+
+/** What a model that tried to break the combined result found; advice, never a gate. */
+export interface RunBreaker {
+  ended: "finished" | "capped" | "unfinished";
+  spent_usd: string | null;
+  spent_up_to: boolean;
+  probes: BreakerProbe[];
+}
+
 /** A task's rung and settled spend on each rung; the API sends it when the manifest has an escalation block. */
 export interface TaskEscalation {
   rung: number;
@@ -223,6 +245,10 @@ export interface RunDetail {
   carry: RunCarry | null;
   /** True when the run has a carry record the API could not read. */
   carry_damaged: boolean;
+  /** Null when the run has no breaker record or the block was not understood. */
+  breaker: RunBreaker | null;
+  /** True when the run has a breaker record the API could not read. */
+  breaker_damaged: boolean;
   publish_request: PublishRequest | null;
   control: RunControl | null;
   control_damaged: boolean;

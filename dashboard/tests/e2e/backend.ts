@@ -307,3 +307,18 @@ export interface Carrying {
  * was then damaged, a task that split and joined, and one left splitting with its first sub-task
  * accepted. */
 export const seedCarrying = (): Promise<Seeded & Carrying> => seeded<Seeded & Carrying>("carrying");
+
+export interface Breaking {
+  carried: string;
+  found: string;
+  capped: string;
+  unfinished: string;
+  waiting: string;
+  damaged: string;
+}
+
+/** The default runs and six with a breaker budget: one carried to a candidate with the controller's
+ * own record, one whose breaker finished with findings of
+ * every kind, one that ran out of budget, one that did not finish, one with no record yet, and one
+ * whose record is damaged. */
+export const seedBreaker = (): Promise<Seeded & Breaking> => seeded<Seeded & Breaking>("breaker");

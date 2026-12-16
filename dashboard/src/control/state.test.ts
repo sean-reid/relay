@@ -54,6 +54,8 @@ function detail(state: RunState, asked: RunControl | null = null, damaged = fals
     estimate: null,
     carry: null,
     carry_damaged: false,
+    breaker: null,
+    breaker_damaged: false,
     damaged: [],
     hints: [],
   };

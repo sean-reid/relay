@@ -138,24 +138,35 @@ def _clipped(text: str, limit: int) -> str:
     return line[:limit].rsplit(" ", 1)[0].rstrip(" ,;:") + "..."
 
 
-def probe_text(
-    probe: Probe, screen: Callable[[str], str] = lambda text: " ".join(text.split())
-) -> str:
+def _squashed(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _gated(line: str, limit: int) -> str | None:
+    return _clipped(line, limit) if usable(line) else None
+
+
+def shown_command(probe: Probe, screen: Callable[[str], str] = _squashed) -> str | None:
+    """The command as it may be shown: screened, held to the gate every model line passes (words,
+    and no vendor name or trailer) and cut short; None when the gate refuses it."""
+    return _gated(screen(cleaned(probe.command)), SHOWN_COMMAND)
+
+
+def shown_detail(probe: Probe, screen: Callable[[str], str] = _squashed) -> str | None:
+    """What the probe said, held to the same gate: "" when it said nothing, None when refused."""
+    said = screen(probe.detail) if probe.detail else ""
+    return _gated(said, SHOWN_DETAIL) if said else ""
+
+
+def probe_text(probe: Probe, screen: Callable[[str], str] = _squashed) -> str:
     """One probe as a line of markdown: its class, whether it held up, the command in a code
     span and what it said in quotes. The text is a model's, written from code it was asked to
-    attack, so each part is screened, held to the gate every model line passes (words, and no
-    vendor name or trailer), cut short and stripped of references and mentions before it is
-    quoted. Nothing is ever run."""
-    command = screen(cleaned(probe.command))
-    command = (
-        plain(_clipped(command, SHOWN_COMMAND)).replace("`", "'") if usable(command) else NOT_SHOWN
-    )
-    said = screen(probe.detail) if probe.detail else ""
-    said = (
-        prose(_clipped(said, SHOWN_DETAIL))
-        if said and usable(said)
-        else (NOT_SHOWN if said else "")
-    )
+    attack, so each part is screened, held to the gate, cut short and stripped of references
+    and mentions before it is quoted. Nothing is ever run."""
+    found = shown_command(probe, screen)
+    command = NOT_SHOWN if found is None else plain(found).replace("`", "'")
+    detail = shown_detail(probe, screen)
+    said = NOT_SHOWN if detail is None else prose(detail) if detail else ""
     held = "claimed, not confirmed"
     if probe.finding is Finding.BROKE and probe.reproduced is not None:
         held = (

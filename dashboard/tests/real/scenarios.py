@@ -3,6 +3,7 @@
 from typing import Any
 
 import advice
+import breaking
 import carrying
 import escalation
 import hinted
@@ -22,6 +23,7 @@ def build(seeder: Seeder, name: str) -> dict[str, Any]:
         "control",
         "escalation",
         "carrying",
+        "breaker",
         "damaged-run",
         "advice",
     ):
@@ -34,6 +36,8 @@ def build(seeder: Seeder, name: str) -> dict[str, Any]:
         ids |= escalation.seed(seeder)
     if name == "carrying":
         ids |= carrying.seed(seeder)
+    if name == "breaker":
+        ids |= breaking.seed(seeder)
     if name == "control":
         ids |= seeder.controlled()
     if name == "paged":

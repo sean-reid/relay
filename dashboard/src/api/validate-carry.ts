@@ -1,7 +1,7 @@
 import { list, MalformedError, obj, strings, type Obj } from "./shape.ts";
 import type { RunCarry, SplitSummary, TaskOrigin } from "./types.ts";
 
-const MONEY = /^\d{1,15}(\.\d{1,12})?$/;
+export const MONEY = /^\d{1,15}(\.\d{1,12})?$/;
 
 function origin(value: unknown): TaskOrigin {
   const record = obj(value, "a carried task");
@@ -35,7 +35,11 @@ function plan(value: unknown): SplitSummary {
   return record as unknown as SplitSummary;
 }
 
-function lenient<T>(value: unknown, read: (value: unknown) => T, what: string): T | undefined {
+export function lenient<T>(
+  value: unknown,
+  read: (value: unknown) => T,
+  what: string,
+): T | undefined {
   if (value === undefined || value === null) return undefined;
   try {
     return read(value);

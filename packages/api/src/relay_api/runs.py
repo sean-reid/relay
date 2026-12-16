@@ -5,6 +5,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, Query, Response
 
+from relay_api.breaker_view import breaker_view
 from relay_api.deps import Stores
 from relay_api.errors import ApiError
 from relay_api.estimate_view import estimate_of
@@ -107,6 +108,7 @@ def get_run(run_id: str, stores: Stores) -> dict[str, Any]:
         carry_view(stores, data),
         estimate_of(stores, run) if stores.pass_chance is not None else None,
         run_hints(stores, known),
+        breaker_view(stores, data),
     )
 
 

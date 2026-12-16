@@ -53,6 +53,8 @@ function detail(tasks: RunTask[], carry: RunDetail["carry"], damaged = false): R
     estimate: null,
     carry,
     carry_damaged: damaged,
+    breaker: null,
+    breaker_damaged: false,
     damaged: [],
     hints: [],
   };
