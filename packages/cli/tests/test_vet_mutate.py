@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import sys
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import pytest
 from mutate_support import (
     BODY,
     HANGS,
+    LINTED,
     LOWER,
     NO_BUILD,
     REFERENCE,
@@ -22,10 +24,13 @@ from mutate_support import (
     edit,
     proposing,
 )
-from vet_wrong_support import HIDDEN, agentctl, prepare
+from vet_wrong_support import HIDDEN, agentctl, prepare, scripting
 
 from relay_controller.main import main as controller
 from relay_controller.mutate_prompt import ProposalError, SpendCapError
+from relay_controller.mutate_reference import read_reference
+from relay_controller.prove_fakes import targets
+from relay_controller.prove_handoff import load_handoff
 from relay_domain.vetting import VETTING_FILE, VettingRecord
 from relay_domain.vetting_mutate import MutatedTask
 from repo_fixture import Repo
@@ -175,9 +180,8 @@ def test_nothing_of_a_held_out_check_reaches_the_model_or_the_record(
     repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     out, root = build(repo, tmp_path, ("basic",), held=True)
-    leak = root / "checks"
-    leak.mkdir()
-    (leak / "boundary.py").write_text(f"# {HIDDEN}\n")
+    (root / "checks").mkdir()
+    (root / "checks/boundary.py").write_text(f"# {HIDDEN}\n")
     with proposing(monkeypatch, [UPPER]) as model:
         assert vet(out, root) == 0
     (asked,) = model.asked
@@ -251,7 +255,10 @@ def test_a_failed_proposal_writes_no_mutations_and_the_exit_says_so(
     out, root = build(repo, tmp_path, ("basic",))
     with proposing(monkeypatch, ProposalError("the provider refused the request")):
         assert vet(out, root) == 3
-    assert "task clamp: no mutations: the provider refused the request" in capsys.readouterr().err
+    assert (
+        "task clamp: mutations left out: the provider refused the request"
+        in capsys.readouterr().err
+    )
     assert VettingRecord.model_validate_json((out / VETTING_FILE).read_text()).mutated == ()
 
 
@@ -294,3 +301,126 @@ def test_without_a_provider_key_it_refuses_and_writes_nothing(
     assert vet(out, root) == 4
     assert "cannot propose mutations" in capsys.readouterr().err
     assert not (out / VETTING_FILE).exists()
+
+
+def test_a_value_above_the_limit_is_refused_before_anything_runs() -> None:
+    with pytest.raises(SystemExit) as stopped:
+        controller(["vet", "somewhere", "--mutate-reference", "ref", "--mutate-max", "51"])
+    assert stopped.value.code == 2
+    with pytest.raises(SystemExit):
+        controller(["vet", "somewhere", "--mutate-reference", "ref", "--mutate-max", "0"])
+
+
+def test_a_check_that_is_no_test_runner_never_counts_though_it_fails_the_stubs(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, root = build(repo, tmp_path, ("basic",), lint=True)
+    with proposing(monkeypatch, [LINTED]):
+        assert vet(out, root) == 0
+    found = recorded(out)
+    assert (found.counted, found.ignored) == (("basic",), ("lint",))
+    assert outcomes(found) == {"mutation-1": "survived"}
+    with proposing(monkeypatch, [LINTED]):
+        assert vet(out, root, "--mutate-also", "lint") == 0
+    assert recorded(out).mutations[0].rejected_by == "lint"
+    text = screen(out, repo)
+    assert "counted: basic, lint" in text
+    assert "ignored: none" in text
+
+
+def test_a_task_with_nothing_that_counts_is_listed_as_left_out(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, root = build(repo, tmp_path, ("basic",))
+    with proposing(monkeypatch, [UPPER]) as model:
+        assert vet(out, root, "--mutate-skip", "basic") == 0
+    assert model.asked == []
+    record = VettingRecord.model_validate_json((out / VETTING_FILE).read_text())
+    assert record.mutated == ()
+    assert [(item.task, item.reason) for item in record.omitted] == [
+        ("clamp", "no check of the task counts: none fails as a test at the pinned commit")
+    ]
+    assert "mutations: left out: no check of the task counts" in screen(out, repo)
+
+
+def test_a_failing_reference_stops_the_command_before_the_wrong_implementations_spend(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, root = build(repo, tmp_path, ("basic", "upper"))
+    (root / "src/clamp.py").write_text(
+        REFERENCE.replace("min(value, high)", "min(value, high - 1)")
+    )
+    with scripting(monkeypatch, [None]) as made, proposing(monkeypatch, [UPPER]) as model:
+        assert vet(out, root, "--wrong-implementations") == 5
+    assert [item.assignments for item in made] == []
+    assert model.asked == []
+
+
+def test_a_wrong_implementation_pass_that_stops_early_says_the_reference_was_skipped(
+    repo: Repo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out, root = build(repo, tmp_path, ("basic",))
+    with (
+        scripting(monkeypatch, [None], interrupt=1),
+        proposing(monkeypatch, [UPPER]) as model,
+        pytest.raises(KeyboardInterrupt),
+    ):
+        vet(out, root, "--wrong-implementations")
+    assert model.asked == []
+    assert (
+        "--mutate-reference was skipped: the wrong-implementation pass stopped early"
+        in capsys.readouterr().err
+    )
+    record = VettingRecord.model_validate_json((out / VETTING_FILE).read_text())
+    assert [item.task for item in record.omitted] == ["clamp"]
+
+
+def test_a_changed_limit_or_context_list_discards_a_finished_result_and_the_review_names_the_reference(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, root = build(repo, tmp_path, ("basic",))
+    with proposing(monkeypatch, [UPPER], [UPPER], [UPPER]) as model:
+        assert vet(out, root) == 0
+        assert vet(out, root, "--mutate-max", "29") == 0
+        assert len(model.asked) == 2
+        assert recorded(out).max_mutations == 29
+        context = out / "context.json"
+        context.write_text(context.read_text() + " ")
+        prepare(out, repo)
+        assert vet(out, root, "--mutate-max", "29") == 0
+        assert len(model.asked) == 3
+    assert f"against: {root}" in screen(out, repo)
+
+
+def test_a_result_is_dropped_on_a_plain_rerun_when_its_reference_has_changed(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, root = build(repo, tmp_path, ("basic",))
+    with proposing(monkeypatch, [UPPER]):
+        assert vet(out, root) == 0
+    assert controller(["vet", str(out)]) == 0
+    assert len(recorded(out).mutations) == 1
+    (root / "src/clamp.py").write_text(REFERENCE + "\n\nVALUE = 1\n")
+    assert controller(["vet", str(out)]) == 0
+    record = VettingRecord.model_validate_json((out / VETTING_FILE).read_text())
+    assert record.mutated == ()
+
+
+def test_a_file_a_check_holds_out_inside_a_writable_path_is_neither_read_nor_shown(
+    repo: Repo, tmp_path: Path
+) -> None:
+    out, root = build(repo, tmp_path, ("basic",), held=True)
+    (root / "src/secret_helper.py").write_text(f"# {HIDDEN}\n")
+    handoff = load_handoff(out)
+    landed = {"boundary": {"src/secret_helper.py": root / "src/secret_helper.py"}}
+    held = replace(handoff, held_out={**handoff.held_out, **landed})
+    assert "src/secret_helper.py" in read_reference(root, handoff).files
+    assert "src/secret_helper.py" not in read_reference(root, held).files
+    task = held.manifest.tasks[0]
+    definitions = [held.acceptance.check(name) for name in task.acceptance_checks]
+    paths = ["src/clamp.py", "src/secret_helper.py"]
+    assert targets(task, definitions, [], paths, handoff.held_out) == paths
+    assert targets(task, definitions, [], paths, held.held_out) == ["src/clamp.py"]

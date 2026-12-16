@@ -11,8 +11,9 @@ from relay_domain.money import Usd
 from relay_domain.vetting_wrong import MAX_CHECKS, MAX_PATH_CHARS, CheckIds, Label, Line
 
 MAX_MUTATIONS = 50
-MUTATION_BYTES = 2200
-TASK_BYTES = 6000
+MUTATION_BYTES = 450
+TASK_BYTES = 1500
+TRIMMED_RULE_CHARS = 100
 Outcome = Literal["rejected", "survived", "did_not_build", "timed_out", "errored"]
 Cut = Literal["none", "spend", "time", "count", "interrupted"]
 CUT_WORDS = {
@@ -33,8 +34,17 @@ DROP_WORDS = (
 
 
 def task_bytes(mutations: int) -> int:
-    """The most the record of one task's mutations may take."""
+    """What the record of one task's mutations usually takes: a mutation with a short file name
+    and a rule of a sentence is about 300 bytes. A record over its cap is trimmed, then loses
+    tasks."""
     return TASK_BYTES + MUTATION_BYTES * mutations
+
+
+class Omitted(Contract):
+    """A code task whose mutations are not in the record, and why."""
+
+    task: Slug
+    reason: Line
 
 
 class Dropped(Contract):
@@ -75,7 +85,8 @@ class Mutation(Contract):
 
 class MutatedTask(Contract):
     """The mutations tried for one task. `key` names what the handoff contributed to them and
-    `inputs` what the flags did, so a later vet can tell the result still stands. `counted` are the checks whose failure counts as a rejection;
+    `inputs` what the flags did, so a later vet can tell the result still stands; `reference` and
+    `reference_sha256` name the directory they were made against and what it held. `counted` are the checks whose failure counts as a rejection;
     `ignored` are the checks that pass the reference and were left out, which a failed format or
     lint check would otherwise have joined. `proposed` is what the model returned, and `not_run`
     the valid ones a limit left unrun."""
@@ -83,6 +94,8 @@ class MutatedTask(Contract):
     task: Slug
     key: str = Field(max_length=64)
     inputs: str = Field(max_length=64)
+    reference: str = Field(default="", max_length=300)
+    reference_sha256: str = Field(default="", max_length=64)
     model: str = Field(min_length=1, max_length=80)
     limit_usd: Usd
     spent_usd: Usd
@@ -116,6 +129,15 @@ class MutatedTask(Contract):
         return tuple(item for item in self.mutations if item.outcome == "survived")
 
 
+def trimmed(found: MutatedTask) -> MutatedTask:
+    """`found` with each mutation's detail cleared and its rule cut, to take less room."""
+    shorter = tuple(
+        item.model_copy(update={"detail": "", "rule": item.rule[:TRIMMED_RULE_CHARS]})
+        for item in found.mutations
+    )
+    return found.model_copy(update={"mutations": shorter})
+
+
 def mutate_reading(found: MutatedTask) -> str:
     """The one line that says what the mutations of a task came to."""
     return (
@@ -124,6 +146,10 @@ def mutate_reading(found: MutatedTask) -> str:
         f"{found.count('timed_out')} timed out"
         + (f", {found.count('errored')} errored" if found.count("errored") else "")
     )
+
+
+def omitted_flags(found: Omitted) -> str:
+    return f"task {found.task}: no mutations in the record: {found.reason}"
 
 
 def mutate_flags(found: MutatedTask, base: str = "") -> list[str]:

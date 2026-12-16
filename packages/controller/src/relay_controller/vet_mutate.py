@@ -2,6 +2,7 @@
 that passes every check is broken one rule at a time; an edit that every check that counts still
 passes shows a rule the checks do not enforce."""
 
+import contextlib
 import hashlib
 import json
 import math
@@ -20,13 +21,16 @@ from relay_controller.mutate_prompt import (
     Proposer,
     SpendCapError,
     prompt,
+    template_digest,
 )
 from relay_controller.mutate_reference import Reference
 from relay_controller.mutate_validate import Proposal, parse, validate
 from relay_controller.prove_classify import Kind, Verdict
 from relay_controller.prove_fakes import Skipped, targets, verdict_overlay
 from relay_controller.prove_handoff import Handoff
+from relay_controller.runners import Runner, is_js_test_run, is_pytest, recognise
 from relay_controller.vet_diffs import MAX_FILE_BYTES, DiffStore, Files, flat, lay_files, unified
+from relay_controller.vet_runner import remove_ours
 from relay_controller.vet_wrong import commands_of
 from relay_controller.workspace import Workspace, WorkspaceError
 from relay_domain.acceptance import CheckDefinition
@@ -95,13 +99,38 @@ def mutate_key(handoff: Handoff, task_id: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def mutate_inputs(reference: str, model: str, named: Named, seconds: int) -> str:
-    """A hash of what the flags contribute: the reference, the model, the checks the owner named
-    and the time a mutation may take."""
+def mutate_inputs(handoff: Handoff, reference: str, model: str, named: Named, seconds: int) -> str:
+    """A hash of what the flags contribute and what the model is given besides the brief: the
+    reference, the model, the checks the owner named, the time a mutation may take, the context
+    list and the prompt."""
+    try:
+        context = hashlib.sha256((handoff.directory / CONTEXT_FILE).read_bytes()).hexdigest()
+    except OSError:
+        context = ""
     text = json.dumps(
-        [reference, model, sorted(named.also), sorted(named.skip), seconds, SYSTEM], sort_keys=True
+        [
+            reference,
+            model,
+            sorted(named.also),
+            sorted(named.skip),
+            seconds,
+            context,
+            template_digest(),
+        ],
+        sort_keys=True,
     )
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _tests(item: CheckDefinition) -> bool:
+    """Whether the check is a held-out check or runs a test runner the classifier knows, so a
+    linter or a type check that fails on the stubs is not taken for one."""
+    return (
+        item.held_out is not None
+        or is_pytest(item.argv)
+        or is_js_test_run(item)
+        or recognise(item) is not Runner.UNKNOWN
+    )
 
 
 def _text(data: bytes | None) -> str | None:
@@ -164,7 +193,8 @@ class MutateAttack:
     def prepare(self) -> None:
         """Run every command check of every code task on the pinned commit with the reference
         laid over, then on the pinned commit alone, and work out for each task the checks that
-        count: those that fail as a test at the pinned commit and are not guards, plus any the
+        count: those that fail as a test at the pinned commit, are not guards and are held out or
+        run a known test runner, plus any the
         owner names, less any the owner skips. Raises ReferenceFailedError at the first check
         that does not pass the reference."""
         unique: dict[str, CheckDefinition] = {}
@@ -191,7 +221,7 @@ class MutateAttack:
             ignored: list[CheckDefinition] = []
             for item in commands_of(self._handoff, task):
                 wanted = item.id in self._named.also or (
-                    item.id in failing and not item.regression_guard
+                    item.id in failing and not item.regression_guard and _tests(item)
                 )
                 (counting if wanted and item.id not in self._named.skip else ignored).append(item)
             self._counted[task.id] = (counting, ignored)
@@ -308,7 +338,10 @@ class MutateAttack:
             {
                 "task": task.id,
                 "key": mutate_key(self._handoff, task.id),
+                "reference": self._reference.path[:300],
+                "reference_sha256": self._reference.digest,
                 "inputs": mutate_inputs(
+                    self._handoff,
                     self._reference.digest,
                     self._model,
                     self._named,
@@ -348,6 +381,8 @@ class MutateAttack:
             return [future.result() for future in futures]
         except BaseException:
             self._stop.set()
+            with contextlib.suppress(Exception):
+                remove_ours()
             for future in futures:
                 future.cancel()
             pool.shutdown(wait=True, cancel_futures=True)
@@ -397,12 +432,20 @@ class MutateAttack:
         before = self._base(item.file)
         text = _text(before)
         if before is None or text is None:
-            return None
+            return Mutation(
+                label=label,
+                file=flat(item.file, MAX_PATH_CHARS),
+                rule=flat(item.rule, MAX_RULE_CHARS),
+                outcome="errored",
+                detail="the file could not be read",
+            )
         after = text.replace(item.old, item.new, 1).encode()
         mode = self._reference.files.get(item.file, (b"", "100644"))[1]
         files = {**self._reference.files, item.file: (after, mode)}
         limit = min(self._limits.mutation_seconds, max(deadline - now, 1))
         outcome, rejected_by, detail = self._outcome(task, counting, label, files, limit)
+        if self._stop.is_set():
+            return None
         kept = self._diffs.keep(task.id, label, "".join(unified(item.file, before, after)))
         return Mutation(
             label=label,

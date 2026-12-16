@@ -5,6 +5,7 @@ writes wrong implementations of each code task for its checks to reject. With `-
 a model proposes single edits to a reference solution, and the checks that count run on each."""
 
 import argparse
+import contextlib
 import importlib
 import sys
 import tempfile
@@ -30,13 +31,14 @@ from relay_controller.vet_attack import (
 )
 from relay_controller.vet_lean import Run, statements
 from relay_controller.vet_mutate_main import (
+    Result,
     StoppedError,
     add_mutate_options,
     earlier,
+    mutating,
 )
 from relay_controller.vet_mutate_main import drop as drop_mutations
 from relay_controller.vet_mutate_main import reading as mutate_reading
-from relay_controller.vet_mutate_main import run as mutate_run
 from relay_controller.vet_wrong_main import add_wrong_options, carried, drop, reading
 from relay_controller.vet_wrong_main import run as wrong_run
 from relay_controller.workspace import Workspace
@@ -50,7 +52,7 @@ from relay_domain.vetting import (
     flags,
     vet,
 )
-from relay_domain.vetting_mutate import MutatedTask
+from relay_domain.vetting_mutate import MutatedTask, Omitted, trimmed
 from relay_domain.vetting_wrong import WrongTask
 from relay_store.attachment import write_attachment
 
@@ -205,13 +207,23 @@ def vet_command(args: argparse.Namespace) -> int:
     except NotReadyError as error:
         print(f"not a ready handoff: {error}", file=sys.stderr)
         return NOT_READY
-    with tempfile.TemporaryDirectory(prefix="relay-vet-") as scratch:
+    with (
+        tempfile.TemporaryDirectory(prefix="relay-vet-") as scratch,
+        contextlib.ExitStack() as stack,
+    ):
         listed = any(check.instances for check in handoff.acceptance.checks)
         sandboxes = None
         if (
             listed or args.try_proofs or args.wrong_implementations or args.mutate_reference
         ) and available():
             sandboxes = container_sandboxes(sandbox_labels(Path(scratch)))
+        kept_mutated, kept_omitted = earlier(handoff)
+        try:
+            mutation = stack.enter_context(
+                mutating(handoff, sandboxes, Path(scratch), args, kept_mutated, kept_omitted)
+            )
+        except StoppedError as stopped:
+            return stopped.code
         run = _evaluator(sandboxes) if sandboxes is not None and listed else None
         kept = _carried(handoff, statements(handoff, run))
         tried: list[VettedStatement] = []
@@ -234,7 +246,6 @@ def vet_command(args: argparse.Namespace) -> int:
         elif args.try_proofs:
             print("no Lean statements to try")
         kept_wrong = carried(handoff, args)
-        kept_mutated = earlier(handoff)
 
         def sized(wrong: tuple[WrongTask, ...], mutated: tuple[MutatedTask, ...]) -> int:
             base = vet(
@@ -247,7 +258,11 @@ def vet_command(args: argparse.Namespace) -> int:
             )
             return VETTING_MAX_BYTES - len(base.model_dump_json(indent=2))
 
-        mutated = kept_mutated
+        wrong = kept_wrong
+        result: Result | None = None
+        why = "the proof attempts stopped early"
+        if failure is not None and args.wrong_implementations:
+            print(f"--wrong-implementations was skipped: {why}", file=sys.stderr)
         if failure is None:
             wrote = wrong_run(
                 handoff, sandboxes, Path(scratch), args, kept_wrong, sized(kept_wrong, kept_mutated)
@@ -256,35 +271,50 @@ def vet_command(args: argparse.Namespace) -> int:
                 return REFUSED
             wrong, failure = wrote
             if failure is None:
-                try:
-                    mutated, failure = mutate_run(
-                        handoff,
-                        sandboxes,
-                        Path(scratch),
-                        args,
-                        kept_mutated,
-                        sized(wrong, kept_mutated),
-                    )
-                except StoppedError as stopped:
-                    return stopped.code
-        else:
-            wrong = kept_wrong
-            for flag, wanted in (
-                ("--wrong-implementations", args.wrong_implementations),
-                ("--mutate-reference", args.mutate_reference),
-            ):
-                if wanted:
-                    print(f"{flag} was skipped: the proof attempts stopped early", file=sys.stderr)
+                result = mutation.run(sized(wrong, kept_mutated), args.mutate_max)
+                failure = result.failure
+            else:
+                why = "the wrong-implementation pass stopped early"
+        if failure is not None and result is None:
+            result = mutation.skip(why)
+            if args.mutate_reference:
+                print(f"--mutate-reference was skipped: {why}", file=sys.stderr)
+    mutated, omitted = (result.mutated, result.omitted) if result else (kept_mutated, kept_omitted)
     record = vet(
-        handoff.manifest, handoff.acceptance, handoff.acceptance_sha256, kept, wrong, mutated
+        handoff.manifest,
+        handoff.acceptance,
+        handoff.acceptance_sha256,
+        kept,
+        wrong,
+        mutated,
+        omitted,
     )
     data = (record.model_dump_json(indent=2) + "\n").encode()
+    if len(data) > VETTING_MAX_BYTES and mutated:
+        shorter = tuple(trimmed(item) for item in mutated)
+        print(
+            f"the trace is {len(data)} bytes, over the {VETTING_MAX_BYTES} byte limit: "
+            "cutting the rule and detail of each mutation",
+            file=sys.stderr,
+        )
+        mutated = shorter
+        record = vet(
+            handoff.manifest,
+            handoff.acceptance,
+            handoff.acceptance_sha256,
+            kept,
+            wrong,
+            mutated,
+            omitted,
+        )
+        data = (record.model_dump_json(indent=2) + "\n").encode()
     while len(data) > VETTING_MAX_BYTES and (record.mutated or record.wrong):
         if record.mutated:
             dropped = record.mutated[-1].task
             what = "the mutations"
             drop_mutations(handoff, dropped)
             mutated = mutated[:-1]
+            omitted = (*omitted, Omitted(task=dropped, reason="left out to keep the trace small"))
         else:
             dropped = record.wrong[-1].task
             what = "the wrong implementations"
@@ -296,7 +326,13 @@ def vet_command(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         record = vet(
-            handoff.manifest, handoff.acceptance, handoff.acceptance_sha256, kept, wrong, mutated
+            handoff.manifest,
+            handoff.acceptance,
+            handoff.acceptance_sha256,
+            kept,
+            wrong,
+            mutated,
+            omitted,
         )
         data = (record.model_dump_json(indent=2) + "\n").encode()
     if len(data) > VETTING_MAX_BYTES:

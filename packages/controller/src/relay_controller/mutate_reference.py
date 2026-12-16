@@ -25,6 +25,7 @@ class Reference:
 
     files: Files
     left_out: int
+    path: str = ""
 
     @property
     def digest(self) -> str:
@@ -72,4 +73,4 @@ def read_reference(root: Path, handoff: Handoff) -> Reference:
             continue
         executable = status.st_mode & stat.S_IXUSR
         taken[name] = (path.read_bytes(), "100755" if executable else "100644")
-    return Reference(taken, left_out)
+    return Reference(taken, left_out, str(root.resolve()))

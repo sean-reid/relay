@@ -10,8 +10,11 @@ from relay_domain.vetting_mutate import (
     Dropped,
     MutatedTask,
     Mutation,
+    Omitted,
     mutate_flags,
     mutate_reading,
+    omitted_flags,
+    trimmed,
 )
 
 
@@ -91,3 +94,26 @@ def test_the_flags_name_each_survivor_a_limit_and_what_was_dropped() -> None:
         "/tmp/x/handoff.vet-mutate/clamp/mutation-1.diff",
     ]
     assert mutate_flags(task(mutation("mutation-1", "rejected", "basic"))) == []
+
+
+def test_a_trimmed_record_keeps_the_outcomes_and_loses_detail_and_the_end_of_a_long_rule() -> None:
+    long = Mutation.model_validate(
+        {
+            "label": "mutation-1",
+            "file": "src/clamp.py",
+            "rule": "x" * 250,
+            "outcome": "errored",
+            "detail": "check basic did not conclude",
+        }
+    )
+    found = task(long)
+    small = trimmed(found)
+    assert [(item.outcome, item.detail, len(item.rule)) for item in small.mutations] == [
+        ("errored", "", 100)
+    ]
+    assert len(small.model_dump_json()) < len(found.model_dump_json())
+
+
+def test_a_task_left_out_is_named_with_its_reason() -> None:
+    line = omitted_flags(Omitted(task="clamp", reason="the vetting record has no room"))
+    assert line == "task clamp: no mutations in the record: the vetting record has no room"

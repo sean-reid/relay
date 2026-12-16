@@ -14,7 +14,7 @@ from relay_domain.identifiers import CommitId, Sha256, Slug
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import RunManifest
 from relay_domain.money import Usd
-from relay_domain.vetting_mutate import MutatedTask, mutate_flags
+from relay_domain.vetting_mutate import MutatedTask, Omitted, mutate_flags, omitted_flags
 from relay_domain.vetting_wrong import WrongTask, wrong_flags
 
 VETTING_SCHEMA_VERSION: Literal["1.0"] = "1.0"
@@ -145,6 +145,7 @@ class VettingRecord(Contract):
     statements: tuple[VettedStatement, ...] = Field(default=(), max_length=MAX_TASKS)
     wrong: tuple[WrongTask, ...] = Field(default=(), max_length=MAX_TASKS)
     mutated: tuple[MutatedTask, ...] = Field(default=(), max_length=MAX_TASKS)
+    omitted: tuple[Omitted, ...] = Field(default=(), max_length=MAX_TASKS)
 
     @model_validator(mode="after")
     def _listed(self) -> Self:
@@ -174,6 +175,7 @@ def vet(
     statements: tuple[VettedStatement, ...] = (),
     wrong: tuple[WrongTask, ...] = (),
     mutated: tuple[MutatedTask, ...] = (),
+    omitted: tuple[Omitted, ...] = (),
 ) -> VettingRecord:
     """Trace each requirement to the checks that cover it, task by task, and keep `statements`,
     `wrong` and `mutated`."""
@@ -214,6 +216,7 @@ def vet(
         statements=statements,
         wrong=wrong,
         mutated=mutated,
+        omitted=omitted,
     )
 
 
@@ -270,7 +273,8 @@ def flags(record: VettingRecord, wrong: bool = True) -> list[str]:
     if not wrong:
         return found
     found += [line for item in record.wrong for line in wrong_flags(item)]
-    return found + [line for item in record.mutated for line in mutate_flags(item)]
+    found += [line for item in record.mutated for line in mutate_flags(item)]
+    return found + [omitted_flags(item) for item in record.omitted]
 
 
 def vetting_problems(data: bytes, manifest: RunManifest, acceptance_sha256: str) -> list[str]:
@@ -294,6 +298,7 @@ def vetting_problems(data: bytes, manifest: RunManifest, acceptance_sha256: str)
         {item.task for item in record.statements}
         | {item.task for item in record.wrong}
         | {item.task for item in record.mutated}
+        | {item.task for item in record.omitted}
     )
     unknown = sorted(named - {t.id for t in manifest.tasks})
     if unknown:

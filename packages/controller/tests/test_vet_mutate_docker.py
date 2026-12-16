@@ -4,7 +4,11 @@ edits; the containers, the toolchains and the checks are real."""
 
 import os
 import shutil
+import signal
+import threading
+import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from box_support import run, sandbox_for
@@ -15,6 +19,7 @@ from mutate_support import (
     NO_BUILD,
     SPACING,
     UPPER,
+    Proposing,
     build,
     edit,
     proposing,
@@ -162,3 +167,24 @@ def test_cleanup_removes_this_processs_containers_and_no_others() -> None:
     finally:
         docker("rm", "--force", "--volumes", made["theirs"], check=False)
         docker("rm", "--force", "--volumes", made["ours"], check=False)
+
+
+def test_an_interrupt_removes_the_running_containers_without_waiting_for_the_check(
+    repo: Repo, tmp_path: Path, net_mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, root = build(repo, tmp_path, ("basic",), python="python3")
+    asking = Proposing.__call__
+
+    def interrupting(self: Proposing, *args: Any, **kwargs: Any) -> Any:
+        threading.Timer(20, os.kill, [os.getpid(), signal.SIGINT]).start()
+        return asking(self, *args, **kwargs)
+
+    monkeypatch.setattr(Proposing, "__call__", interrupting)
+    started = time.monotonic()
+    with proposing(monkeypatch, [HANGS], local=False), pytest.raises(KeyboardInterrupt):
+        controller(["vet", str(out), "--mutate-reference", str(root), "--mutate-seconds", "300"])
+    assert time.monotonic() - started < 20 + 60
+    found = recorded(out)
+    assert (found.cut, found.mutations) == ("interrupted", ())
+    assert leftovers() == []
+    assert named_leftovers() == []

@@ -1,5 +1,6 @@
 """What the model that proposes mutations is asked, and the boundary it answers across."""
 
+import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
@@ -67,3 +68,9 @@ def prompt(
         "edit breaks, copied word for word. Make each edit small, keep the code compiling "
         "where you can, and break one rule at a time. Do not edit tests."
     )
+
+
+def template_digest() -> str:
+    """A hash of the words the model is given besides the task's own files."""
+    text = SYSTEM + prompt("", {}, {}, 0, 0)
+    return hashlib.sha256(text.encode()).hexdigest()

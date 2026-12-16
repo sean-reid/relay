@@ -123,11 +123,16 @@ def _mutated(found: dict[str, Any] | None) -> list[str]:
     """What single edits to the reference solution showed about the task."""
     if found is None:
         return []
+    if found["omitted"]:
+        return _field("mutations", f"left out: {found['omitted']}")
     row = (
         f"{found['made']} run, {found['rejected']} rejected, {found['survived']} survived, "
         f"{found['did_not_build']} did not build, {found['timed_out']} timed out"
     )
     lines = _field("mutations", f"{row} ({found['model']}, spent ${found['spent_usd']})")
+    lines += _field("  against", found["reference"] or "an unrecorded reference")
+    lines += _field("  counted", ", ".join(found["counted"]) or "none")
+    lines += _field("  ignored", ", ".join(found["ignored"]) or "none")
     lines += [line for flag in found["flags"] for line in _wrap(flag, INDENT * 2, INDENT * 3)]
     return lines
 

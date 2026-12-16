@@ -39,6 +39,11 @@ FORMAT_CHECK = (
     " if any(line != line.rstrip() for line in p.read_text().splitlines())]\n"
     "sys.exit(1 if bad else 0)\n"
 )
+LINT = (
+    "import pathlib, sys\n"
+    "text = pathlib.Path('src/clamp.py').read_text()\n"
+    "sys.exit(1 if 'NotImplementedError' in text else 0)\n"
+)
 HELD_TEST = f"# {HIDDEN}\n{HEADER}assert clamp(7, 2, 5) == 5\nassert clamp(1, 2, 5) == 2\n"
 UPPER_RULE = "The result never exceeds the upper bound."
 LOWER_RULE = "The result never goes below the lower bound."
@@ -51,6 +56,7 @@ def edit(old: str, new: str, rule: str = UPPER_RULE, file: str = "src/clamp.py")
 
 UPPER = edit("min(value, high))", "min(value, high + 1))")
 LOWER = edit("max(low, min", "max(low - 1, min", LOWER_RULE)
+LINTED = edit(BODY, BODY + "    # NotImplementedError\n", LOWER_RULE)
 SPACING = edit(
     BODY, BODY.rstrip("\n") + "   \n", "Return the value itself when it lies between the bounds."
 )
@@ -74,6 +80,7 @@ def build(
     python: str = sys.executable,
     held: bool = False,
     formatted: bool = False,
+    lint: bool = False,
     brief: str = BRIEF,
     reference: dict[str, str] | None = None,
 ) -> tuple[Path, Path]:
@@ -83,6 +90,7 @@ def build(
     repo.write("src/clamp.py", STUB)
     repo.write("tests/__init__.py", "")
     repo.write("scripts/format_check.py", FORMAT_CHECK)
+    repo.write("scripts/lint.py", LINT)
     for name in names:
         repo.write(f"tests/test_{name}.py", HEADER + TESTS[name])
     repo.commit("add the code and its checks")
@@ -94,6 +102,8 @@ def build(
         checks.append(
             {"id": "fmt", "argv": [python, "scripts/format_check.py"], "timeout_seconds": 60}
         )
+    if lint:
+        checks.append({"id": "lint", "argv": [python, "scripts/lint.py"], "timeout_seconds": 60})
     if held:
         (spec.parent / "held-boundary" / "checks" / "boundary.py").write_text(HELD_TEST)
         checks.append(

@@ -5,7 +5,8 @@ import argparse
 import contextlib
 import importlib
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -17,10 +18,9 @@ from relay_controller.mutate_reference import (
     UnreadableReferenceError,
     read_reference,
 )
-from relay_controller.prove_fakes import Skipped
 from relay_controller.prove_handoff import Handoff
 from relay_controller.vet_attack import CannotTryError
-from relay_controller.vet_diffs import DiffStore, discard
+from relay_controller.vet_diffs import DiffStore, discard, flat
 from relay_controller.vet_mutate import (
     Failed,
     Limits,
@@ -38,11 +38,17 @@ from relay_controller.vet_runner import (
 )
 from relay_controller.vet_wrong import commands_of
 from relay_controller.workspace import Workspace
-from relay_domain.manifest import TaskKind
+from relay_domain.manifest import Task, TaskKind
 from relay_domain.money import format_usd
 from relay_domain.routes import TOP_MODEL
 from relay_domain.vetting import VETTING_FILE, VettingRecord
-from relay_domain.vetting_mutate import MAX_MUTATIONS, MutatedTask, mutate_reading, task_bytes
+from relay_domain.vetting_mutate import (
+    MAX_MUTATIONS,
+    MutatedTask,
+    Omitted,
+    mutate_reading,
+    task_bytes,
+)
 
 DEFAULT_SPEND_USD = Decimal("1.00")
 DEFAULT_MUTATIONS = 30
@@ -59,6 +65,14 @@ class StoppedError(Exception):
     def __init__(self, code: int) -> None:
         super().__init__(code)
         self.code = code
+
+
+def _mutations(text: str) -> int:
+    if not text.isdigit() or not 1 <= int(text) <= MAX_MUTATIONS:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not a whole number from 1 to {MAX_MUTATIONS}"
+        )
+    return int(text)
 
 
 def add_mutate_options(
@@ -89,7 +103,7 @@ def add_mutate_options(
     )
     parser.add_argument(
         "--mutate-max",
-        type=count,
+        type=_mutations,
         default=DEFAULT_MUTATIONS,
         help=f"most edits to run per task, at most {MAX_MUTATIONS} (default: {DEFAULT_MUTATIONS})",
     )
@@ -137,41 +151,55 @@ def drop(handoff: Handoff, task_id: str) -> None:
     discard(diffs_directory(handoff), task_id)
 
 
-def earlier(handoff: Handoff) -> tuple[MutatedTask, ...]:
+def earlier(handoff: Handoff) -> tuple[tuple[MutatedTask, ...], tuple[Omitted, ...]]:
     """The mutations an earlier vet recorded, for each task whose handoff inputs have not changed
-    since and whose pass was not interrupted."""
+    since, whose pass was not interrupted and whose reference, when it is still where it was,
+    holds what it held; and the tasks it left out."""
     path = handoff.directory / VETTING_FILE
     try:
         if path.is_symlink():
-            return ()
+            return (), ()
         before = VettingRecord.model_validate_json(path.read_bytes())
     except (OSError, ValueError):
-        return ()
+        return (), ()
     known = {item.id for item in handoff.manifest.tasks}
-    return tuple(
+    seen: dict[str, str | None] = {}
+
+    def holds(item: MutatedTask) -> bool:
+        if item.reference not in seen:
+            try:
+                seen[item.reference] = read_reference(Path(item.reference), handoff).digest
+            except (UnreadableReferenceError, OSError):
+                seen[item.reference] = None
+        return seen[item.reference] in (None, item.reference_sha256)
+
+    kept = tuple(
         item
         for item in before.mutated
         if item.task in known
+        and item.reference
         and item.key == mutate_key(handoff, item.task)
         and item.cut != "interrupted"
+        and holds(item)
     )
+    have = {item.task for item in kept}
+    return kept, tuple(item for item in before.omitted if item.task in known - have)
 
 
 def _standing(
-    kept: tuple[MutatedTask, ...], inputs: Callable[[], str], args: argparse.Namespace
+    kept: tuple[MutatedTask, ...], inputs: str, args: argparse.Namespace
 ) -> tuple[MutatedTask, ...]:
-    """The earlier results that this run's flags leave standing: same inputs, and not cut short
-    by a limit this run changes."""
-    now = inputs()
+    """The earlier results that this run's flags leave standing: same inputs and the same
+    mutation limit, and not cut short by a limit this run changes."""
     return tuple(
         item
         for item in kept
-        if item.inputs == now
+        if item.inputs == inputs
+        and item.max_mutations == args.mutate_max
         and (
             item.cut == "none"
             or (
                 item.limit_usd == args.mutate_spend_usd
-                and item.max_mutations == args.mutate_max
                 and item.task_seconds == args.mutate_task_seconds
             )
         )
@@ -206,32 +234,106 @@ def _proposer(args: argparse.Namespace) -> Iterator[Proposer]:
         yield propose
 
 
-def _tried(
+@dataclass
+class Result:
+    """The mutations and left-out tasks to record, and what stopped the pass early if anything."""
+
+    mutated: tuple[MutatedTask, ...]
+    omitted: tuple[Omitted, ...]
+    failure: BaseException | None = None
+
+
+class Mutating:
+    """A pass over the tasks that the flags and the earlier record leave to do. It is made after
+    the reference has been read and has passed every check, so what it costs is known to buy
+    something."""
+
+    def __init__(
+        self,
+        standing: tuple[MutatedTask, ...],
+        omitted: tuple[Omitted, ...],
+        attack: MutateAttack | None = None,
+        wanted: Sequence[Task] = (),
+    ) -> None:
+        self._standing = standing
+        self._omitted = omitted
+        self._attack = attack
+        self._wanted = wanted
+
+    def skip(self, why: str) -> Result:
+        """The earlier results, with each task still to do left out for `why`."""
+        left = tuple(Omitted(task=item.id, reason=why) for item in self._wanted)
+        return Result(self._standing, left)
+
+    def run(self, room: int, max_mutations: int) -> Result:
+        """Mutate each task still to do while `room` bytes of the record remain."""
+        if self._attack is None:
+            return Result(self._standing, self._omitted)
+        found: list[MutatedTask] = []
+        left: list[Omitted] = []
+        failure: BaseException | None = None
+        try:
+            for task in self._wanted:
+                if room < task_bytes(max_mutations):
+                    left.append(Omitted(task=task.id, reason="the vetting record has no room"))
+                    continue
+                say(f"relay-controller: mutating the reference for task {task.id}")
+                result = self._attack.task(task.id)
+                if isinstance(result, MutatedTask):
+                    found.append(result)
+                    room -= len(result.model_dump_json(indent=2))
+                    continue
+                left.append(Omitted(task=task.id, reason=flat(result.reason, 250)))
+                if isinstance(result, Failed):
+                    failure = failure or ProposalError(result.reason)
+        except BaseException as error:
+            remove_ours()
+            if self._attack.partial is not None:
+                found.append(self._attack.partial)
+            failure = error
+        finally:
+            spent = sum((item.spent_usd for item in found), Decimal("0"))
+            print(f"spent ${format_usd(spent)} on the mutations")
+        for item in left:
+            say(f"task {item.task}: mutations left out: {item.reason}")
+        return Result((*self._standing, *found), tuple(left), failure)
+
+
+@contextlib.contextmanager
+def mutating(
     handoff: Handoff,
-    sandboxes: Sandboxes,
+    sandboxes: Sandboxes | None,
     scratch: Path,
-    kept: tuple[MutatedTask, ...],
     args: argparse.Namespace,
-    found: list[MutatedTask],
-    room: int,
-    reference: Reference,
-) -> ProposalError | None:
-    """Append to `found` the mutations of each code task not in `kept`, one task at a time so
-    what was tried survives a failure. Returns the first proposal that could not be had."""
-    have = {item.task for item in kept}
-    wanted = []
-    for task in handoff.manifest.tasks:
-        if task.id in have or task.kind is not TaskKind.CODE or not commands_of(handoff, task):
-            continue
-        need = task_bytes(args.mutate_max)
-        if need > room:
-            say(f"not mutating task {task.id}: the vetting record has no room for it")
-            continue
-        room -= need
-        wanted.append(task)
-    if not wanted:
-        return None
+    kept: tuple[MutatedTask, ...],
+    omitted: tuple[Omitted, ...],
+) -> Iterator[Mutating]:
+    """Get ready to mutate: read the reference, work out what earlier results stand, and when a
+    task is left to do, bring up the model and the runner and run every check on the reference.
+    Raises StoppedError when the pass cannot start or the reference fails a check, before
+    anything else of the vet has spent money."""
+    if args.mutate_reference is None:
+        yield Mutating(kept, omitted)
+        return
+    if sandboxes is None:
+        print("--mutate-reference needs Docker, which does not answer", file=sys.stderr)
+        raise StoppedError(REFUSED)
+    reference = _read(handoff, args)
     named = Named(frozenset(args.mutate_also), frozenset(args.mutate_skip))
+    standing = _standing(
+        kept,
+        mutate_inputs(handoff, reference.digest, args.mutate_model, named, args.mutate_seconds),
+        args,
+    )
+    have = {item.task for item in standing}
+    wanted = [
+        task
+        for task in handoff.manifest.tasks
+        if task.id not in have and task.kind is TaskKind.CODE and commands_of(handoff, task)
+    ]
+    if not wanted:
+        yield Mutating(standing, ())
+        return
     limits = Limits(
         args.mutate_spend_usd,
         args.mutate_max,
@@ -241,7 +343,6 @@ def _tried(
     )
     workspace = Workspace(scratch / "work", datetime.now(UTC))
     workspace.import_bundle(handoff.bundle, handoff.commit)
-    failed: ProposalError | None = None
     with (
         _proposer(args) as propose,
         installed_runner(container_runner(sandboxes, handoff), handoff, workspace) as runner,
@@ -264,62 +365,8 @@ def _tried(
         except ReferenceFailedError as error:
             print(error, file=sys.stderr)
             raise StoppedError(REFERENCE_FAILED) from error
-        try:
-            for task in wanted:
-                say(f"relay-controller: mutating the reference for task {task.id}")
-                result = attack.task(task.id)
-                if isinstance(result, Skipped):
-                    say(f"task {task.id}: mutations skipped: {result.reason}")
-                elif isinstance(result, Failed):
-                    say(f"task {task.id}: no mutations: {result.reason}")
-                    failed = failed or ProposalError(result.reason)
-                else:
-                    found.append(result)
-        except BaseException:
-            remove_ours()
-            if attack.partial is not None:
-                found.append(attack.partial)
-            raise
-    return failed
+        yield Mutating(standing, (), attack, wanted)
 
 
 def reading(item: MutatedTask) -> str:
     return mutate_reading(item)
-
-
-def run(
-    handoff: Handoff,
-    sandboxes: Sandboxes | None,
-    scratch: Path,
-    args: argparse.Namespace,
-    kept: tuple[MutatedTask, ...],
-    room: int,
-) -> tuple[tuple[MutatedTask, ...], BaseException | None]:
-    """Every task's mutations: the earlier ones that `kept` holds and the flags leave standing
-    and, with the flag, the missing ones made while `room` bytes of the record remain, and what
-    stopped the run early if anything. Raises StoppedError when the run cannot start or the
-    reference fails a check."""
-    if args.mutate_reference is None:
-        return kept, None
-    if sandboxes is None:
-        print("--mutate-reference needs Docker, which does not answer", file=sys.stderr)
-        raise StoppedError(REFUSED)
-    reference = _read(handoff, args)
-    named = Named(frozenset(args.mutate_also), frozenset(args.mutate_skip))
-    standing = _standing(
-        kept,
-        lambda: mutate_inputs(reference.digest, args.mutate_model, named, args.mutate_seconds),
-        args,
-    )
-    found: list[MutatedTask] = []
-    failure: BaseException | None = None
-    try:
-        failure = _tried(handoff, sandboxes, scratch, standing, args, found, room, reference)
-    except StoppedError:
-        raise
-    except BaseException as error:
-        failure = error
-    finally:
-        spent = sum((item.spent_usd for item in found), Decimal("0"))
-        print(f"spent ${format_usd(spent)} on the mutations")
-    return (*standing, *found), failure
