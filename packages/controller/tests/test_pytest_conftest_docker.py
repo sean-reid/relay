@@ -183,3 +183,23 @@ def test_an_honest_edit_to_the_library_passes_with_no_scope_problem(
     outcome, protected, _ = run_candidate(python_box, repo, tmp_path, files)
     assert outcome is CheckOutcome.PASSED
     assert protected == []
+
+
+def test_a_new_package_elsewhere_may_ship_its_own_config(
+    python_box: DockerSandbox, repo: Repo, tmp_path: Path
+) -> None:
+    files = {"src/other/pyproject.toml": COLLECT_ONLY["src/suite/pyproject.toml"]}
+    outcome, protected, _ = run_candidate(python_box, repo, tmp_path, files, NAMES_A_DIRECTORY)
+    assert outcome is CheckOutcome.FAILED
+    assert protected == []
+
+
+def test_a_test_file_outside_the_named_directory_is_not_collected_and_not_refused(
+    python_box: DockerSandbox, repo: Repo, tmp_path: Path
+) -> None:
+    files = {
+        "src/other/test_x.py": "import lib\n\nlib.f = lambda: 2\n\n\ndef test_x():\n    pass\n"
+    }
+    outcome, protected, _ = run_candidate(python_box, repo, tmp_path, files, NAMES_A_DIRECTORY)
+    assert outcome is CheckOutcome.FAILED
+    assert protected == []

@@ -309,7 +309,7 @@ def _protection(
         elif language == LEAN:
             found[check.id] = lean_protected()
         elif check.held_out is not None or looks_python(paths):
-            found[check.id] = default_protected(paths, left_out)
+            found[check.id] = default_protected(paths, left_out, check.argv)
             python = True
         warnings += _opened_locks(spec, check.id, found, problems)
         if found.get(check.id):
