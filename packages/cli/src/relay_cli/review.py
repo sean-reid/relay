@@ -333,6 +333,17 @@ def _carry(record: CarryRecord | None, state: dict[str, Any]) -> dict[str, Any]:
             }
             for item in (record.every_carried() if record else ())
         ],
+        "splits": [
+            {
+                "task": split.parent,
+                "summary": shown(split.plan.summary),
+                "sub_tasks": [
+                    {"id": split.plan.task_id(sub), "goal": shown(sub.goal)}
+                    for sub in split.plan.tasks
+                ],
+            }
+            for split in (record.splits if record else ())
+        ],
         "changed": [
             {"id": item.id, "reason": shown(item.reason)}
             for item in (record.every_open() if record else ())
