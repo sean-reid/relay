@@ -55,6 +55,9 @@ def test_pytest_statuses_two_to_five_mean_the_run_broke(status: int, kind: Kind)
         b"ERROR collecting t.py\n1 error in 0.1s",
         b"Interrupted: 1 error during collection",
         b"ModuleNotFoundError: No module named 'x'",
+        b"ImportError while loading conftest '/w/conftest.py'.\nE   ModuleNotFoundError: x",
+        b"ERROR: Error importing plugin \"x\": No module named 'x'",
+        b"FAILED t.py::a - ModuleNotFoundError: x\nERROR t.py\n1 failed, 1 error in 0.1s",
         b"collected 3 items\n3 passed in 0.1s",
         b"",
     ],
@@ -175,3 +178,72 @@ def test_a_held_out_reason_never_carries_output_or_detail() -> None:
 def test_a_reason_is_one_line_of_at_most_200_characters() -> None:
     assert len(clipped("word " * 100)) == 200
     assert "\n" not in clipped("a\nb")
+
+
+PYTEST_BODY_IMPORT = b"""\
+collecting ... collected 1 item
+
+test_body.py::test_a FAILED                                              [100%]
+
+=================================== FAILURES ===================================
+____________________________________ test_a ____________________________________
+
+    def test_a():
+>       from newmod import thing
+E       ModuleNotFoundError: No module named 'newmod'
+
+test_body.py:2: ModuleNotFoundError
+=========================== short test summary info ============================
+FAILED test_body.py::test_a - ModuleNotFoundError: No module named 'newmod'
+============================== 1 failed in 0.02s ===============================
+"""
+PYTEST_TOP_IMPORT = b"""\
+collecting ... collected 0 items / 1 error
+
+==================================== ERRORS ====================================
+_________________________ ERROR collecting test_top.py _________________________
+ImportError while importing test module '/work/test_top.py'.
+Traceback:
+test_top.py:1: in <module>
+    from newmod import thing
+E   ModuleNotFoundError: No module named 'newmod'
+=========================== short test summary info ============================
+ERROR test_top.py
+=============================== 1 error in 0.02s ===============================
+"""
+PYTEST_BOTH = b"""\
+collecting ... collected 1 item / 1 error
+
+test_body.py::test_a FAILED                                              [100%]
+
+==================================== ERRORS ====================================
+_________________________ ERROR collecting test_top.py _________________________
+E   ModuleNotFoundError: No module named 'newmod'
+=================================== FAILURES ===================================
+E       ModuleNotFoundError: No module named 'newmod'
+=========================== short test summary info ============================
+FAILED test_body.py::test_a - ModuleNotFoundError: No module named 'newmod'
+ERROR test_top.py
+===================== 1 failed, 1 error in 0.03s =====================
+"""
+PYTEST_BOTH_QUIET = b"FAILED test_body.py::test_a - ModuleNotFoundError: x\nERROR ../test_top.py\n"
+PYTEST_CONFTEST = (
+    b"ImportError while loading conftest '/work/conftest.py'.\n"
+    b"conftest.py:1: in <module>\nE   ModuleNotFoundError: No module named 'nothere'\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("output", "kind"),
+    [
+        (PYTEST_BODY_IMPORT, Kind.FAILS),
+        (PYTEST_TOP_IMPORT, Kind.WRONG_REASON),
+        (PYTEST_BOTH, Kind.WRONG_REASON),
+        (PYTEST_BOTH_QUIET, Kind.WRONG_REASON),
+        (PYTEST_CONFTEST, Kind.WRONG_REASON),
+    ],
+    ids=["body", "top", "both", "both-quiet", "conftest"],
+)
+def test_a_missing_module_fails_a_test_only_when_the_test_ran(output: bytes, kind: Kind) -> None:
+    check = definition("pytest", "--continue-on-collection-errors", "-v")
+    assert classify(check, FAILED, "", output).kind is kind

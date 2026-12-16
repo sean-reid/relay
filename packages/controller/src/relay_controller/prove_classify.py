@@ -37,7 +37,9 @@ NPM_NO_PACKAGE = re.compile(
 PYTEST_SHAPED = re.compile(rb"collected \d+ items?|\b\d+ (?:passed|failed|errors?)\b")
 PYTEST_FAILURE = re.compile(rb"^FAILED |\b[1-9]\d* failed\b", re.MULTILINE)
 PYTEST_BROKEN = re.compile(
-    rb"ERROR collecting|errors? during collection|No module named '?pytest|ModuleNotFoundError"
+    rb"ERROR collecting|errors? during collection|No module named '?pytest"
+    rb"|ImportError while loading conftest|Error importing plugin|^ERROR [^\s:]+\.py(?: - |$)",
+    re.MULTILINE,
 )
 
 

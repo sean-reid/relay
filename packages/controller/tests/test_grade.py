@@ -76,6 +76,20 @@ def test_a_test_that_cannot_import_code_that_does_not_exist_yet_is_the_weaker_si
     assert grading.runs[0].reason == "pytest broke before or while collecting tests"
 
 
+def test_a_test_that_imports_a_module_that_does_not_exist_yet_in_its_body_means_something(
+    tmp_path: Path,
+) -> None:
+    test = "def test_mul():\n    from calc.more import mul\n\n    assert mul(2, 3) == 6\n"
+    head: dict[str, str | None] = {
+        "calc/__init__.py": FIXED,
+        "calc/more.py": "def mul(a, b):\n    return a * b\n",
+        "tests/test_mul.py": test,
+    }
+    grading = graded(tmp_path, tmp_path / "s", head)
+    assert one(grading, "test_mul") == Grade.MEANINGFUL
+    assert [run.classification for run in grading.runs] == [Kind.FAILS, Kind.PASSES]
+
+
 def test_each_file_is_judged_on_its_own_when_one_of_them_does_not_import(tmp_path: Path) -> None:
     code = FIXED + "\n\ndef mul(a, b):\n    return a * b\n"
     grading = graded(
