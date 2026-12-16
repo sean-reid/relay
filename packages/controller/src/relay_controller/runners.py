@@ -68,10 +68,23 @@ def _pytest_starts(argv: tuple[str, ...]) -> list[int | None]:
     return starts
 
 
+def _env_offset(argv: tuple[str, ...]) -> int:
+    """Where the command starts after `env` and its NAME=VALUE words, or 0 when `argv` is not an
+    `env` command."""
+    if not argv or os.path.basename(argv[0]) != "env":
+        return 0
+    at = 1
+    while at < len(argv) and (ASSIGNMENT.match(argv[at]) or argv[at].startswith("-")):
+        at += 1
+    return at
+
+
 def _pytest_args(argv: tuple[str, ...]) -> tuple[str, ...] | None:
     """What follows pytest on a command line that starts it, or None."""
-    start = _pytest_starts(argv)[0] if argv else None
-    return None if start is None else argv[start:]
+    offset = _env_offset(argv)
+    rest = argv[offset:]
+    start = _pytest_starts(rest)[0] if rest else None
+    return None if start is None else argv[offset + start :]
 
 
 def is_pytest(argv: tuple[str, ...]) -> bool:
@@ -214,3 +227,20 @@ def invocation(definition: CheckDefinition) -> Invocation:
 
 def recognise(definition: CheckDefinition) -> Runner:
     return invocation(definition).runner
+
+
+def reporting(definition: CheckDefinition) -> tuple[str, ...]:
+    """The argv of a direct pytest or `go test` run with `-v` added, which makes the log name each
+    test and its result, and for pytest `--continue-on-collection-errors`, so a file that does not
+    import does not stop the others. Any other argv, and a verbosity the argv sets itself, stays."""
+    argv = definition.argv
+    call = invocation(definition)
+    if call.runner is Runner.PYTEST:
+        added = ["--continue-on-collection-errors"]
+        if not any(a in ("-q", "-qq", "--quiet", "-v", "-vv", "--verbose") for a in call.args):
+            added.append("-v")
+        at = len(argv) - len(call.args)
+        return (*argv[:at], *added, *argv[at:])
+    if call.runner is Runner.GO and "-v" not in call.args and "-args" not in call.args:
+        return (*argv[:2], "-v", *argv[2:])
+    return argv

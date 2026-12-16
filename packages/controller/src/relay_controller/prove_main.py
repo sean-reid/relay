@@ -73,7 +73,7 @@ def add_prove_options(parser: argparse.ArgumentParser) -> None:
 
 
 @contextlib.contextmanager
-def _terminating() -> Iterator[None]:
+def terminating() -> Iterator[None]:
     """Turn SIGTERM and SIGHUP into an exit that unwinds, so temporary trees are removed."""
 
     def stop(signum: int, frame: FrameType | None) -> None:
@@ -88,7 +88,7 @@ def _terminating() -> Iterator[None]:
 
 
 def prove_command(args: argparse.Namespace) -> int:
-    with _terminating():
+    with terminating():
         try:
             handoff = load_handoff(args.directory)
         except NotReadyError as error:

@@ -41,6 +41,12 @@ PYTEST_BROKEN = re.compile(
 )
 
 
+BROKE_COLLECTING = "pytest broke before or while collecting tests"
+BUILD_FAILED = "the build did not get as far as running a test"
+RUNNER_NOT_REACHED = "the runner did not get as far as running a test"
+UNRUN = (BROKE_COLLECTING, BUILD_FAILED, RUNNER_NOT_REACHED)
+
+
 class Kind(StrEnum):
     FAILS = "fails"
     PASSES = "passes"
@@ -57,6 +63,7 @@ class Verdict:
     note: str | None = None
     environment: bool = False
     timed_out: bool = False
+    unrun: bool = False
 
 
 def clipped(reason: str) -> str:
@@ -82,6 +89,7 @@ def _verdict(
     reproduced: bool | None = None,
     environment: bool = False,
     timed_out: bool = False,
+    unrun: bool = False,
 ) -> Verdict:
     """`reason` for an ordinary check; for a held-out one only the status, the match count and
     whether the reported failure was matched. `environment` says the sandbox, not the check, is
@@ -90,7 +98,7 @@ def _verdict(
         reason = _held_out_reason(status, found)
         if reproduced is not None:
             reason += f", matches the reported failure: {'yes' if reproduced else 'no'}"
-    return Verdict(kind, status, clipped(reason), caution, note, environment, timed_out)
+    return Verdict(kind, status, clipped(reason), caution, note, environment, timed_out, unrun)
 
 
 def _reproduces(pattern: str, output: bytes) -> bool | None:
@@ -116,7 +124,7 @@ def _wrong_status(status: int | None) -> str | None:
 
 def _pytest_problem(status: int | None, output: bytes) -> str | None:
     if PYTEST_BROKEN.search(output):
-        return "pytest broke before or while collecting tests"
+        return BROKE_COLLECTING
     if status != PYTEST_FAILED:
         return f"pytest exited with status {status}, which is not a test failure"
     if not PYTEST_FAILURE.search(output):
@@ -199,11 +207,19 @@ def classify(
         if found == 0:
             wrong = "the output never matches the feedback pattern"
     if wrong is None and cargo and not CARGO_TEST_FAILED.search(output):
-        wrong = "the build did not get as far as running a test"
+        wrong = BUILD_FAILED
     if wrong is None and js and not JS_TEST_FAILED.search(output):
-        wrong = "the runner did not get as far as running a test"
+        wrong = RUNNER_NOT_REACHED
     if wrong is not None:
-        return _verdict(Kind.WRONG_REASON, definition, status, wrong, found, environment=broken)
+        return _verdict(
+            Kind.WRONG_REASON,
+            definition,
+            status,
+            wrong,
+            found,
+            environment=broken,
+            unrun=wrong in UNRUN,
+        )
     reproduced = None
     if definition.expected_failure is not None:
         reproduced = _reproduces(definition.expected_failure, output)

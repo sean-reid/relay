@@ -52,8 +52,13 @@ def runner_for(kind: str, handoff: Handoff, scratch: Path) -> tuple[CheckRunner,
     names = command_environments(handoff)
     if not names:
         return LOCAL, None
+    return runner_in(kind, names, scratch), (LOCAL_RUNNER if kind == LOCAL_RUNNER else CONTAINER)
+
+
+def runner_in(kind: str, names: list[str], scratch: Path) -> CheckRunner:
+    """The runner named `kind` for checks in the environments `names`, with their images built."""
     if kind == LOCAL_RUNNER:
-        return LOCAL, LOCAL_RUNNER
+        return LOCAL
     if not available():
         raise DockerUnavailableError(
             "Docker is not answering, so the checks cannot run in the worker's image; "
@@ -63,4 +68,4 @@ def runner_for(kind: str, handoff: Handoff, scratch: Path) -> tuple[CheckRunner,
     for name in names:
         print(f"relay-controller: preparing the {name} image", file=sys.stderr, flush=True)
         sandboxes.get(name)
-    return ContainerRunner(sandboxes), CONTAINER
+    return ContainerRunner(sandboxes)

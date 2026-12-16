@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -33,6 +33,8 @@ class Change:
     path: str
     mode: str
     deleted: bool
+    before: str = field(default="", compare=False)
+    after: str = field(default="", compare=False)
 
 
 def _tidy(name: str) -> str:
@@ -41,7 +43,12 @@ def _tidy(name: str) -> str:
 
 def _safe(tree: Path, path: str) -> Path:
     parts = Path(path).parts
-    if not parts or ".." in parts or ".git" in parts or Path(path).is_absolute():
+    if (
+        not parts
+        or ".." in parts
+        or ".git" in {p.lower() for p in parts}
+        or Path(path).is_absolute()
+    ):
         raise ValueError(f"{path} is not a path a tree may hold")
     return tree.joinpath(*parts)
 
@@ -97,6 +104,41 @@ class Workspace:
             raise WorkspaceError(f"cannot read bundle {bundle}: {lines[-1]}") from error
         if not self.has_commit(commit):
             raise WorkspaceError(f"bundle {bundle} does not contain commit {commit}")
+
+    def borrow(self, repository: Path) -> None:
+        """Read the objects of the repository at `repository` in place, writing nothing to it."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        if not (self.repo / "HEAD").exists():
+            self._git(self.root, "init", "--quiet", "--bare", str(self.repo))
+        found = git(
+            repository, "rev-parse", "--path-format=absolute", "--git-path", "objects", check=False
+        )
+        objects = found.stdout.decode(errors="surrogateescape").strip()
+        if found.returncode != 0 or not objects:
+            raise WorkspaceError(f"{repository} is not a git repository")
+        info = self.repo / "objects" / "info"
+        info.mkdir(parents=True, exist_ok=True)
+        (info / "alternates").write_text(f"{objects}\n", encoding="utf-8")
+
+    def resolve(self, repository: Path, revision: str) -> str:
+        """The commit id `revision` names in the repository at `repository`."""
+        if revision.startswith("-"):
+            raise WorkspaceError(f"{revision} is not a revision")
+        found = git(
+            repository, "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}", check=False
+        )
+        commit = found.stdout.decode().strip()
+        if found.returncode != 0 or not self.has_commit(commit):
+            raise WorkspaceError(f"{revision} is not a commit in {repository}")
+        return commit
+
+    def merge_base(self, first: str, second: str) -> str | None:
+        done = git(self.repo, "merge-base", first, second, env=self._env, check=False)
+        if done.returncode == 1:
+            return None
+        if done.returncode != 0:
+            raise GitError(f"git merge-base failed: {done.stderr.decode(errors='replace').strip()}")
+        return done.stdout.decode().strip()
 
     def write_bundle(self, name: str, commit: str, base: str, target: Path) -> None:
         """Write `target` as a bundle of `commit` and the objects it needs beyond `base`."""
@@ -263,9 +305,9 @@ class Workspace:
         ).split(b"\0")
         found: list[Change] = []
         for header, path in zip(listing[0::2], listing[1::2], strict=False):
-            _, new_mode, _, _, status = header.decode().lstrip(":").split(" ")
+            _, new_mode, before, after, status = header.decode().lstrip(":").split(" ")
             name = path.decode(errors="surrogateescape")
-            found.append(Change(name, new_mode, status == "D"))
+            found.append(Change(name, new_mode, status == "D", before, after))
         return tuple(sorted(found, key=lambda change: change.path))
 
     def changed_paths(self, base: str, commit: str) -> tuple[str, ...]:
