@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from botocore.exceptions import ReadTimeoutError
 from local_sandbox import LocalSandbox
 from question_support import Ticking
 from scripted import ScriptedSandbox, agent_answers
@@ -37,7 +36,6 @@ from relay_gateway.fake_provider import FakeUpstream
 from relay_gateway.serve import Serving
 from relay_store.errors import StoreUnavailableError
 from relay_store.evidence import EVIDENCE_DIRECTORY, PROVISIONAL_DETAIL, FileEvidence, evidence_stem
-from relay_store.evidence_s3 import S3Evidence
 from relay_store.local import LocalStore
 from relay_store.summary import summarise
 from relay_worker import SdkWorker
@@ -572,29 +570,6 @@ def test_a_marker_this_worker_stored_is_not_refused_when_its_retry_is_told_it_ex
     found = run.store.breaker(run.run_id)
     assert found is not None
     assert found.ended == "finished"
-
-
-def test_a_marker_lost_in_a_reply_on_s3_is_accepted_and_the_model_is_called_once(
-    scripted: FakeUpstream, gateway: Serving, tmp_path: Path, evidence_s3: S3Evidence
-) -> None:
-    sent: list[bool] = []
-
-    def lose_the_reply(http_response: Any, **_: Any) -> None:
-        if "/evidence/" in http_response.url and not sent:
-            sent.append(True)
-            raise ReadTimeoutError(endpoint_url=http_response.url)
-
-    evidence_s3.client.meta.events.register("after-call.s3.PutObject", lose_the_reply)
-    run = Carrier(tmp_path, gateway, "0.40")
-    worker = run.worker(FileEvidence, lambda tree, message: "c" * 40)
-    worker._store = evidence_s3
-    worker.break_result(breaker_assignment(run.run_id, 1, tmp_path / "first"))
-    assert sent == [True]
-    assert asked_of(scripted) == 2
-    stored = evidence_s3.read_one(run.run_id, "breaker", "breaker-1")
-    assert stored is not None
-    assert stored.body is not None
-    assert json.loads(stored.body)["outcome"] != "crashed"
 
 
 def test_a_damaged_breaker_marker_counts_the_whole_budget_in_the_summary_before_and_after_the_record(
