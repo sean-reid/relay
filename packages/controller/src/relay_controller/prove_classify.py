@@ -132,6 +132,8 @@ def _pytest_problem(status: int | None, output: bytes) -> str | None:
     if status != PYTEST_FAILED:
         return f"pytest exited with status {status}, which is not a test failure"
     if not PYTEST_FAILURE.search(output):
+        if b"ModuleNotFoundError" in output:
+            return BROKE_COLLECTING
         return "pytest exited 1 but no test is shown failing"
     return None
 

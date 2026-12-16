@@ -471,6 +471,10 @@ def test_a_held_out_mocha_check_says_no_more_than_its_status_and_match_count() -
         Kind.WRONG_REASON,
         "exit status 1, 0 distinct pattern matches",
     )
+    loud = definition(*MOCHA, held_out="held", feedback_pattern="Error")
+    unread = classify(loud, FAILED, "", SAMPLES["mocha-syntax"])
+    assert (unread.kind, unread.unrun) == (Kind.WRONG_REASON, True)
+    assert unread.reason.startswith("exit status 1, ")
 
 
 def test_a_log_of_blank_lines_is_read_in_linear_time() -> None:

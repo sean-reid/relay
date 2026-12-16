@@ -247,3 +247,9 @@ PYTEST_CONFTEST = (
 def test_a_missing_module_fails_a_test_only_when_the_test_ran(output: bytes, kind: Kind) -> None:
     check = definition("pytest", "--continue-on-collection-errors", "-v")
     assert classify(check, FAILED, "", output).kind is kind
+
+
+def test_a_missing_module_in_a_fixture_means_no_test_ran() -> None:
+    output = b"ERROR t.py::test_a - ModuleNotFoundError: No module named 'x'\n1 error in 0.1s"
+    verdict = classify(definition("pytest"), FAILED, "", output)
+    assert (verdict.kind, verdict.unrun) == (Kind.WRONG_REASON, True)
