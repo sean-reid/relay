@@ -133,12 +133,11 @@ resource "aws_iam_role_policy" "image_build_guardrails" {
 resource "aws_codebuild_project" "images" {
   count = local.worker_count
 
-  name                   = local.image_build_name
-  description            = "Builds every sandbox image of the release in /relay/host/release and pushes each by digest"
-  service_role           = aws_iam_role.image_build[0].arn
-  build_timeout          = 180
-  queued_timeout         = 480
-  concurrent_build_limit = 1
+  name           = local.image_build_name
+  description    = "Builds every sandbox image of the release in /relay/host/release and pushes each by digest"
+  service_role   = aws_iam_role.image_build[0].arn
+  build_timeout  = 180
+  queued_timeout = 480
 
   artifacts {
     type = "NO_ARTIFACTS"

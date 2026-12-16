@@ -71,7 +71,6 @@ def test_a_release_change_starts_an_arm_build_of_that_release(
     (environment,) = made["aws_codebuild_project.images[0]"]["environment"]
     assert environment["type"] == "ARM_CONTAINER"
     assert environment["privileged_mode"] is True
-    assert made["aws_codebuild_project.images[0]"]["concurrent_build_limit"] == 1
     (source,) = made["aws_codebuild_project.images[0]"]["source"]
     assert source["type"] == "GITHUB"
     assert "relay-worker images publish" in source["buildspec"]

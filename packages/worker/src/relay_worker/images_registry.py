@@ -17,6 +17,8 @@ from relay_worker.images_space import make_room, space_note
 
 PARAMETER_PREFIX = "/relay/images"
 REPOSITORIES_ENV = "RELAY_IMAGE_REPOSITORIES"
+RELEASE_ENV = "RELAY_RELEASE"
+RELEASE_PARAMETER = "/relay/host/release"
 NOT_PUBLISHED = 3
 AWS_SECONDS = 60
 PULL_SECONDS = 1800
@@ -190,6 +192,17 @@ def _digest(repository: str, content: str, run: Aws) -> str:
     )  # fmt: skip
 
 
+def _superseded(run: Aws) -> bool:
+    """Whether the release this build started from is no longer the parameter's value, so that
+    the build the newer value started owns the digests."""
+    started = os.environ.get(RELEASE_ENV)
+    if not started:
+        return False
+    now = run("ssm", "get-parameter", "--name", RELEASE_PARAMETER, "--query", "Parameter.Value",
+              "--output", "text")  # fmt: skip
+    return now != started
+
+
 def publish_images(
     out: Callable[[str], None] = _out,
     err: Callable[[str], None] = _err,
@@ -198,7 +211,8 @@ def publish_images(
 ) -> int:
     """For each environment: reuse the digest ECR already holds for its content tag, or build the
     image through the loop's own path and push it, then write the digest to the image's
-    parameter. Returns 1 when Docker does not answer or an image fails; the others still go."""
+    parameter, unless /relay/host/release has changed from the value in RELAY_RELEASE. Returns
+    1 when Docker does not answer or an image fails; the others still go."""
     if not available():
         err("Docker is not answering, so no image was published")
         return 1
@@ -221,10 +235,17 @@ def publish_images(
                     registry = uri.split("/", 1)[0]
                     _login(registry, run)
                     dockerio.docker("tag", tag, f"{uri}:{content}")
-                    dockerio.docker("push", "--quiet", f"{uri}:{content}", timeout=PULL_SECONDS)
+                    try:
+                        dockerio.docker("push", "--quiet", f"{uri}:{content}", timeout=PULL_SECONDS)
+                    except SandboxError:
+                        if not _digest(uri, content, run):
+                            raise
                     digest = _digest(uri, content, run)
                 if not digest or digest == "None":
                     raise RegistryError("ECR holds no digest for the pushed image")
+                if _superseded(run):
+                    out("the release moved on, so the build it started publishes the digests")
+                    return status
                 run(
                     "ssm", "put-parameter", "--name", parameter_name(spec), "--type", "String",
                     "--overwrite", "--value", Published(tag, f"{uri}@{digest}").encode(),

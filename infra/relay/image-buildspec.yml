@@ -10,6 +10,7 @@ phases:
       - |
         set -euo pipefail
         release=$(aws ssm get-parameter --name /relay/host/release --query Parameter.Value --output text)
+        export RELAY_RELEASE=$release
         git init --quiet release
         cd release
         git fetch --quiet --depth 1 -- "$RELAY_REPO_URL" "$release"

@@ -119,6 +119,34 @@ def test_an_image_ecr_already_holds_is_not_built_again(cloud: Cloud) -> None:
     assert cloud.local == set()
 
 
+def test_a_build_for_a_release_that_has_moved_on_writes_nothing(
+    cloud: Cloud, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cloud.parameters["/relay/host/release"] = "b" * 40
+    monkeypatch.setenv(images_registry.RELEASE_ENV, "a" * 40)
+    assert publish_images(quiet, quiet, cloud.aws) == 0
+    assert list(cloud.parameters) == ["/relay/host/release"]
+    monkeypatch.setenv(images_registry.RELEASE_ENV, "b" * 40)
+    assert publish_images(quiet, quiet, cloud.aws) == 0
+    assert len(cloud.parameters) == len(dirs()) + 1
+
+
+def test_a_push_that_loses_a_race_for_the_tag_is_taken_as_pushed(
+    cloud: Cloud, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain = cloud.docker
+
+    def racing(*args: str, check: bool = True, timeout: float | None = 120) -> str:
+        if args[0] == "push":
+            plain(*args)
+            raise SandboxError("docker push failed: tag invalid: already exists")
+        return plain(*args, check=check, timeout=timeout)
+
+    monkeypatch.setattr(dockerio, "docker", racing)
+    assert publish_images(quiet, quiet, cloud.aws) == 0
+    assert len(cloud.parameters) == len(dirs())
+
+
 def test_one_failed_build_fails_the_run_and_the_others_are_published(cloud: Cloud) -> None:
     cloud.failing = {"relay-lean-sandbox"}
     assert publish_images(quiet, quiet, cloud.aws) == 1
