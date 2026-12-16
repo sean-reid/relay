@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 from evidence_support import noted, refused
-from go_handoff import SPEC, go_repo
+from go_handoff import ASSERTION_STUB, SPEC, go_repo
 from go_support import GO, HELD_OUT, toy_tree
 from go_support import go_box as go_box
 from handoff_support import handoff_of
@@ -348,7 +348,7 @@ def test_prove_shows_a_guard_that_fails_for_want_of_a_complete_report(
         "checks": [*base_spec["checks"], guard],
         "tasks": [{**base_spec["tasks"][0], "checks": ["unit", "held", "guard"]}],
     }
-    base = go_repo(repo)
+    base = go_repo(repo, ASSERTION_STUB)
     base.write("cmd/shout/exit.go", EXIT_IN_COMMAND)
     base.commit("exit early in the command")
     written = write_spec_in(tmp_path / "spec", spec, HELD_OUT)
