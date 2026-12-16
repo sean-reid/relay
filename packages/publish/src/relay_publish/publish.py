@@ -22,7 +22,7 @@ from relay_domain.publishing import late_problem
 from relay_domain.runs import RunRecord
 from relay_domain.stacking import run_prefix
 from relay_domain.states import RunState, is_terminal
-from relay_publish import pulltext
+from relay_publish import checkevidence, pulltext
 from relay_publish.refusals import refused_push
 from relay_store import report as reports
 from relay_store.control import ControlRecords
@@ -418,7 +418,8 @@ def _page(
             f"`{target_head[:12]}` since this run started. The combined checks ran on the old base."
         )
     closing = bool(manifest.closes) and run.target_branch == _default_branch(repo, remote, env)
-    return pulltext.title(data, manifest), pulltext.body(data, manifest, moved, closing)
+    shown = checkevidence.lines(checkevidence.read(inputs, run.input_revision, manifest))
+    return pulltext.title(data, manifest), pulltext.body(data, manifest, moved, closing, shown)
 
 
 def _has_commit(repo: Path, commit: str) -> bool:
