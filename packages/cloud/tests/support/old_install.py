@@ -232,7 +232,8 @@ def image_registry(moto: Moto) -> dict[str, list[str]]:
         ),
         "parameters": sorted(
             p["Name"]
-            for p in moto.client("ssm").describe_parameters()["Parameters"]
+            for page in moto.client("ssm").get_paginator("describe_parameters").paginate()
+            for p in page["Parameters"]
             if p["Name"].startswith("/relay/images/")
         ),
         "projects": moto.client("codebuild").list_projects()["projects"],
@@ -246,18 +247,21 @@ def image_registry(moto: Moto) -> dict[str, list[str]]:
         ),
         "groups": [
             g["logGroupName"]
-            for g in moto.client("logs").describe_log_groups()["logGroups"]
+            for page in moto.client("logs").get_paginator("describe_log_groups").paginate()
+            for g in page["logGroups"]
             if g["logGroupName"].endswith(IMAGE_BUILD)
         ],
         "alarms": [
             a["AlarmName"]
-            for a in moto.client("cloudwatch").describe_alarms()["MetricAlarms"]
+            for page in moto.client("cloudwatch").get_paginator("describe_alarms").paginate()
+            for a in page["MetricAlarms"]
             if a["AlarmName"].startswith(IMAGE_BUILD)
         ],
         "endpoints": [
             e["VpcEndpointId"]
             for e in endpoints
-            if {"Key": "Name", "Value": "relay-image-layers"} in e.get("Tags", [])
+            if e["State"].lower() != "deleted"
+            and {"Key": "Name", "Value": "relay-image-layers"} in e.get("Tags", [])
         ],
     }
 
