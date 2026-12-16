@@ -1,5 +1,6 @@
 """Grade the tests a change adds: run them over the base code, then at head, and compare."""
 
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -32,6 +33,7 @@ from relay_domain.testfiles import (
 )
 
 MakeRunner = Callable[[list[str]], CheckRunner]
+TAIL_BYTES = 64 << 10
 MAX_SOURCE_BYTES = 1 << 20
 MODULE = re.compile(r"^module\s+(\S+)", re.MULTILINE)
 
@@ -68,9 +70,12 @@ def _changed(workspace: Workspace, head: str, changes: list[Change], language: L
     found = Changed([], {}, [], [])
     for change in changes:
         parts = {part.lower() for part in PurePosixPath(change.path).parts}
-        if ".." in parts or ".git" in parts:
-            continue
         kind = role(change.path, language)
+        if ".." in parts or ".git" in parts:
+            if kind is Role.TEST:
+                reason = "its path has a .. or .git part, so it is not a path a tree may hold"
+                found.findings.append(Finding(change.path, None, Grade.NOT_JUDGED, reason))
+            continue
         if change.deleted:
             if change.path in renamed:
                 reason = f"renamed to {renamed[change.path]}"
@@ -129,6 +134,14 @@ def _language(changes: list[Change], asked: Language | None) -> Language | None:
         names = ", ".join(language.value for language in found)
         raise GradeError(f"the head changes tests in {names}; pass --language to choose one")
     return found[0] if found else None
+
+
+def _last(path: Path) -> bytes:
+    """The last TAIL_BYTES of a log too long to read whole."""
+    with path.open("rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        handle.seek(max(0, handle.tell() - TAIL_BYTES))
+        return handle.read()
 
 
 class Observer:
@@ -191,9 +204,12 @@ class Observer:
             said,
             0.0 if seen is None else round(seen[1], 2),
         )
-        log = (read_log(path) if path else None) or b""
-        if verdict.kind is Kind.WRONG_REASON:
-            line = replace(line, log_tail=log_tail(log) or None)
+        whole = read_log(path) if path else None
+        log = whole or b""
+        if verdict.kind is Kind.WRONG_REASON and path:
+            line = replace(
+                line, log_tail=log_tail(log if whole is not None else _last(path)) or None
+            )
         return Seen(verdict, log), line
 
 
@@ -247,6 +263,11 @@ def grade(
     )
     definition = definition.model_copy(update={"argv": reporting(definition)})
     grading.argv = definition.argv
+    if definition.environment != ENVIRONMENTS[chosen] and chosen is not Language.PYTHON:
+        grading.notes.append(
+            f"{definition.environment} is not {ENVIRONMENTS[chosen]}, so {chosen.value} test "
+            "names are not read and each file is graded by its run"
+        )
     grading.environment = definition.environment
     runner = (make_runner or (lambda _: LOCAL))([definition.environment])
     grading.runner = "container" if getattr(runner, "isolated", False) else "local"

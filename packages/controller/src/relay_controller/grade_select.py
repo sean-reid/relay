@@ -26,9 +26,71 @@ class Selection:
 
 
 @dataclass(frozen=True)
+class PythonTest:
+    """A test's text with its decorators and class header, its text from the `def`, the header, and
+    its decorators."""
+
+    text: str
+    body: str
+    header: str
+    decorators: tuple[ast.expr, ...]
+
+
+@dataclass(frozen=True)
 class PythonTests:
-    tests: dict[str, tuple[str, str]]
+    tests: dict[str, PythonTest]
     shell: str
+
+
+def _elements(call: ast.Call) -> tuple[list[ast.expr], list[ast.expr], list[ast.keyword]] | None:
+    """The arguments before the values of a parametrize call, its list of values, and the rest."""
+    values = None
+    others = list(call.keywords)
+    for keyword in call.keywords:
+        if keyword.arg == "argvalues":
+            values = keyword.value
+            others = [item for item in others if item is not keyword]
+    before = list(call.args[:1])
+    if values is None and len(call.args) >= 2:
+        values = call.args[1]
+        before = list(call.args[:1]) + list(call.args[2:])
+    if not isinstance(values, ast.List | ast.Tuple):
+        return None
+    return before, list(values.elts), others
+
+
+def _dumps(nodes: list[ast.expr] | list[ast.keyword]) -> list[str]:
+    return [ast.dump(node) for node in nodes]
+
+
+def _grown(old: ast.expr, new: ast.expr) -> bool:
+    """Whether `new` is `old` with only elements added to a parametrize list."""
+    if ast.dump(old) == ast.dump(new):
+        return True
+    if not (isinstance(old, ast.Call) and isinstance(new, ast.Call)):
+        return False
+    if ast.dump(old.func) != ast.dump(new.func) or not ast.dump(old.func).endswith(
+        "'parametrize', ctx=Load())"
+    ):
+        return False
+    first, second = _elements(old), _elements(new)
+    if first is None or second is None:
+        return False
+    if _dumps(first[0]) != _dumps(second[0]) or _dumps(first[2]) != _dumps(second[2]):
+        return False
+    remaining = iter(_dumps(second[1]))
+    return all(item in remaining for item in _dumps(first[1]))
+
+
+def additive(old: PythonTest, new: PythonTest) -> bool:
+    """Whether the only change to a test is elements added to a parametrize list, so every id it
+    had is the same test as before."""
+    return (
+        old.header == new.header
+        and old.body == new.body
+        and len(old.decorators) == len(new.decorators)
+        and all(_grown(a, b) for a, b in zip(old.decorators, new.decorators, strict=True))
+    )
 
 
 def _start(node: Function | ast.ClassDef) -> int:
@@ -59,13 +121,15 @@ def python_tests(source: str) -> PythonTests | None:
     def text(first: int, last: int | None) -> str:
         return "\n".join(lines[first - 1 : last])
 
-    tests: dict[str, tuple[str, str]] = {}
+    tests: dict[str, PythonTest] = {}
     shell: list[str] = []
     for node in tree.body:
         if isinstance(node, Function) and node.name.startswith("test"):
-            tests[node.name] = (
+            tests[node.name] = PythonTest(
                 text(_start(node), node.end_lineno),
                 text(node.lineno, node.end_lineno),
+                "",
+                tuple(node.decorator_list),
             )
         elif isinstance(node, ast.ClassDef) and (node.bases or node.keywords):
             return None
@@ -76,9 +140,11 @@ def python_tests(source: str) -> PythonTests | None:
             for item in node.body:
                 if isinstance(item, Function) and item.name.startswith("test"):
                     whole = text(_start(item), item.end_lineno)
-                    tests[f"{node.name}::{item.name}"] = (
+                    tests[f"{node.name}::{item.name}"] = PythonTest(
                         f"{header}\n{whole}",
                         text(item.lineno, item.end_lineno),
+                        header,
+                        tuple(item.decorator_list),
                     )
                 else:
                     shell.append(text(item.lineno, item.end_lineno))
@@ -98,10 +164,12 @@ def select(language: Language, before: str | None, after: str) -> Selection | No
         then = python_tests(before) if before is not None else None
         old = then.tests if then else {}
         changed = frozenset(
-            name for name, (text, _) in now.tests.items() if name not in old or old[name][0] != text
+            name
+            for name, test in now.tests.items()
+            if name not in old or old[name].text != test.text
         )
         decorated = frozenset(
-            name for name in changed if name in old and old[name][1] == now.tests[name][1]
+            name for name in changed if name in old and additive(old[name], now.tests[name])
         )
         return Selection(
             changed, len(now.tests), decorated, then is not None and then.shell != now.shell

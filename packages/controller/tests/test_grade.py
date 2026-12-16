@@ -2,18 +2,20 @@
 
 import json
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from grade_support import BUGGY, FIXED, OLD_TEST, PYTEST, history
 from prove_support import digest
 
-from relay_controller.grade import GradeError, grade
+from relay_controller.grade import GradeError, _changed, grade
 from relay_controller.grade_report import Grade, Grading
 from relay_controller.grade_select import python_tests, select
 from relay_controller.main import main
 from relay_controller.prove_classify import Kind
 from relay_controller.runners import reporting
+from relay_controller.workspace import Change, Workspace
 from relay_domain.acceptance import CheckAdapter, CheckDefinition
 from relay_domain.environments import GO, SHELL
 from relay_domain.testfiles import Language, Role, go_test_functions, role
@@ -618,3 +620,72 @@ def test_env_assignments_before_pytest_still_name_the_tests() -> None:
         "env", "PYTHONPATH=src", "python3", "-m", "pytest",
         "--continue-on-collection-errors", "-v", "tests",
     )  # fmt: skip
+
+
+PARAM_BODY = "def test_p(want):\n    assert add(1, 2) == want\n"
+PARAM_HEAD = ADD + "import pytest\n\n\n"
+
+
+def test_a_changed_parameter_under_the_same_id_is_graded(tmp_path: Path) -> None:
+    mark = "@pytest.mark.parametrize('want', [pytest.param({}, id='a')])\n"
+    base = {"tests/test_p.py": PARAM_HEAD + mark.format(-1) + PARAM_BODY}
+    head = {"calc/__init__.py": FIXED, "tests/test_p.py": PARAM_HEAD + mark.format(3) + PARAM_BODY}
+    grading = run(tmp_path, head, base)
+    assert grades(grading) == {"tests/test_p.py::test_p[a]": Grade.MEANINGFUL}
+
+
+def test_a_dropped_skip_keeps_its_ids_and_is_graded(tmp_path: Path) -> None:
+    mark = "@pytest.mark.parametrize('want', [3])\n"
+    base = {"tests/test_p.py": PARAM_HEAD + "@pytest.mark.skip\n" + mark + PARAM_BODY}
+    head = {"calc/__init__.py": FIXED, "tests/test_p.py": PARAM_HEAD + mark + PARAM_BODY}
+    grading = run(tmp_path, head, base)
+    assert grades(grading) == {"tests/test_p.py::test_p[3]": Grade.MEANINGFUL}
+
+
+def test_a_changed_class_decorator_grades_every_id_of_its_tests(tmp_path: Path) -> None:
+    mark = "@pytest.mark.parametrize('want', [pytest.param({}, id='x')])\n"
+    body = "class TestG:\n    def test_m(self, want):\n        assert add(1, 2) == want\n"
+    base = {"tests/test_g.py": PARAM_HEAD + mark.format(-1) + body}
+    head = {"calc/__init__.py": FIXED, "tests/test_g.py": PARAM_HEAD + mark.format(3) + body}
+    grading = run(tmp_path, head, base)
+    assert grades(grading) == {"tests/test_g.py::TestG::test_m[x]": Grade.MEANINGFUL}
+
+
+def test_an_oversized_log_still_gives_a_tail(tmp_path: Path) -> None:
+    script = "head -c 9000000 /dev/zero | tr '\\0' x; echo; echo tailmarker; exit 127"
+    head = {
+        "calc/__init__.py": FIXED,
+        "tests/test_n.py": ADD + "def test_n():\n    assert add(1, 2) == 3\n",
+    }
+    grading = run(tmp_path, head, None, "sh", "-c", script)
+    assert grading.runs[0].classification is Kind.WRONG_REASON
+    assert grading.runs[0].log_tail is not None
+    assert "tailmarker" in grading.runs[0].log_tail
+
+
+def test_a_test_file_under_a_git_like_component_is_reported_not_judged(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path / "w", datetime.now(UTC))
+    changes = [
+        Change(".GIT/tests/test_x.py", "100644", False),
+        Change("a/../test_y.py", "100644", False),
+    ]
+    found = _changed(workspace, "0" * 40, changes, Language.PYTHON)
+    assert [(item.path, item.grade) for item in found.findings] == [
+        (".GIT/tests/test_x.py", Grade.NOT_JUDGED),
+        ("a/../test_y.py", Grade.NOT_JUDGED),
+    ]
+    assert "not a path a tree may hold" in found.findings[0].reason
+
+
+def test_choosing_an_image_for_go_says_that_test_names_are_not_read(tmp_path: Path) -> None:
+    repo, first, last = history(tmp_path / "repo", {"x_test.go": "package x\n"})
+    grading = grade(
+        repo.root,
+        first,
+        last,
+        ("true",),
+        tmp_path / "s",
+        language=Language.GO,
+        environment="generic@1",
+    )
+    assert any("generic@1" in note and "go" in note for note in grading.notes)
