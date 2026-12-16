@@ -17,7 +17,7 @@ from relay_controller.prove_fakes import (
     EMPTY,
     FAKES,
     IDENTITY,
-    _tally,
+    _verdicts,
     overlay,
     rewritten,
     targets,
@@ -517,4 +517,6 @@ def test_a_run_that_was_not_completed_or_concluded_is_not_counted(tmp_path: Path
     ]
     seen = Recording(None)  # type: ignore[arg-type]
     seen.seen["failed"] = (Executed(CheckOutcome.FAILED, 1, "exited with status 1"), 0.1)
-    assert _tally(items, records, tmp_path, seen) == {"failed": Kind.FAILS}
+    assert {
+        name: found.kind for name, found in _verdicts(items, records, tmp_path, seen).items()
+    } == {"failed": Kind.FAILS}
