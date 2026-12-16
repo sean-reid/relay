@@ -267,7 +267,14 @@ class SdkWorker:
         if breaking:
             marker = self._encode(assignment, route, facts)
             self._mark(assignment, route, facts, marker)
-            self._keep_file(stem, marker)
+            try:
+                self._keep_file(stem, marker)
+            except BaseException as error:
+                ids = (assignment.run_id, assignment.task.id, assignment.attempt_id)
+                self._unmark(
+                    ids, assignment, route, facts, marker, f"{type(error).__name__}: {error}"
+                )
+                raise
         else:
             marker = self._write(assignment, route, stem, facts)
             self._hand_off(assignment, marker, facts, PROVISIONAL_SECONDS)
@@ -621,7 +628,9 @@ class SdkWorker:
         """Store the breaker attempt's provisional evidence before any model call, so a restart
         counts the funds it held even if the final evidence never lands. Refuses when it cannot,
         or when another writer holds the attempt. A marker that may have landed on a failed call
-        is replaced by one that held nothing, only if it is still the one this call sent."""
+        is replaced by one that held nothing, only if it is still the one this call sent. A
+        refused write whose object holds the bytes sent is this call's own marker, retried after
+        a lost reply."""
         if self._store is None:
             raise WorkerCrashError("the breaker needs an evidence store to record its budget")
         ids = (assignment.run_id, assignment.task.id, assignment.attempt_id)
@@ -631,7 +640,13 @@ class SdkWorker:
             message = f"{type(error).__name__}: {error}"
             self._unmark(ids, assignment, route, facts, data, message)
             raise OutageError(f"the breaker's budget was not recorded: {message}") from error
-        if not placed:
+        if placed:
+            return
+        try:
+            stored = self._store.read_one(*ids, within=UNMARK_SECONDS)
+        except Exception as error:
+            raise OutageError(f"the breaker's marker could not be read back: {error}") from error
+        if stored is None or stored.body != data:
             raise AttemptHeldError(f"{assignment.attempt_id} is held by another writer")
 
     def _unmark(

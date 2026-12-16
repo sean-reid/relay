@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from botocore.exceptions import ReadTimeoutError
 from local_sandbox import LocalSandbox
 from question_support import Ticking
 from scripted import ScriptedSandbox, agent_answers
@@ -35,7 +36,8 @@ from relay_gateway.admission import run_scope, task_scope
 from relay_gateway.fake_provider import FakeUpstream
 from relay_gateway.serve import Serving
 from relay_store.errors import StoreUnavailableError
-from relay_store.evidence import EVIDENCE_DIRECTORY, FileEvidence
+from relay_store.evidence import EVIDENCE_DIRECTORY, FileEvidence, evidence_stem
+from relay_store.evidence_s3 import S3Evidence
 from relay_store.local import LocalStore
 from relay_store.summary import summarise
 from relay_worker import SdkWorker
@@ -159,6 +161,15 @@ class Taken(FileEvidence):
     def replace(self, *args: Any, **kwargs: Any) -> bool:
         super().write(args[0], args[1], args[2], FOREIGN)
         return False
+
+
+class RepliesTwice(FileEvidence):
+    """Takes the marker, loses the reply, and refuses the retry, as a bucket does when a put that
+    landed is sent again."""
+
+    def replace(self, *args: Any, **kwargs: Any) -> bool:
+        super().replace(*args, **kwargs)
+        return super().replace(*args, **kwargs)
 
 
 class Carrier:
@@ -530,3 +541,57 @@ def test_an_attempt_another_writer_already_holds_is_refused_and_left_as_it_was(
     assert held is not None
     assert held.body == FOREIGN
     assert asked_of(scripted) == 0
+
+
+def test_a_marker_that_stored_but_whose_local_file_cannot_be_written_does_not_use_up_the_budget(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path
+) -> None:
+    run = Carrier(tmp_path, gateway, "0.40")
+    worker = run.worker(FileEvidence, lambda tree, message: "c" * 40)
+    stem = evidence_stem(worker._evidence, run.run_id, "breaker", "breaker-1")
+    stem.parent.mkdir(parents=True)
+    (stem.parent / f"{stem.name}.json.tmp").mkdir()
+    with pytest.raises(OSError, match="Is a directory"):
+        worker.break_result(breaker_assignment(run.run_id, 1, tmp_path / "first"))
+    assert asked_of(scripted) == 0
+    idle = run.evidence.read_one(run.run_id, "breaker", "breaker-1")
+    assert idle is not None
+    assert idle.body is not None
+    assert (json.loads(idle.body)["held_nanos"], json.loads(idle.body)["outcome"]) == (
+        0,
+        "not_started",
+    )
+
+
+def test_a_marker_this_worker_stored_is_not_refused_when_its_retry_is_told_it_exists(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path
+) -> None:
+    run = Carrier(tmp_path, gateway, "0.40")
+    assert run.carry(RepliesTwice).state is RunState.PUBLISHING
+    assert asked_of(scripted) == 2
+    found = run.store.breaker(run.run_id)
+    assert found is not None
+    assert found.ended == "finished"
+
+
+def test_a_marker_lost_in_a_reply_on_s3_is_accepted_and_the_model_is_called_once(
+    scripted: FakeUpstream, gateway: Serving, tmp_path: Path, evidence_s3: S3Evidence
+) -> None:
+    sent: list[bool] = []
+
+    def lose_the_reply(http_response: Any, **_: Any) -> None:
+        if "/evidence/" in http_response.url and not sent:
+            sent.append(True)
+            raise ReadTimeoutError(endpoint_url=http_response.url)
+
+    evidence_s3.client.meta.events.register("after-call.s3.PutObject", lose_the_reply)
+    run = Carrier(tmp_path, gateway, "0.40")
+    worker = run.worker(FileEvidence, lambda tree, message: "c" * 40)
+    worker._store = evidence_s3
+    worker.break_result(breaker_assignment(run.run_id, 1, tmp_path / "first"))
+    assert sent == [True]
+    assert asked_of(scripted) == 2
+    stored = evidence_s3.read_one(run.run_id, "breaker", "breaker-1")
+    assert stored is not None
+    assert stored.body is not None
+    assert json.loads(stored.body)["outcome"] != "crashed"
