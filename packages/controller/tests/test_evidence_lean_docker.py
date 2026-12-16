@@ -76,10 +76,14 @@ def boxes(lean_sandboxes: Sandboxes) -> Sandboxes:
 
 
 def judged(
-    boxes: Sandboxes, tmp_path: Path, files: dict[str, str], *named: str
+    boxes: Sandboxes,
+    tmp_path: Path,
+    files: dict[str, str],
+    *named: str,
+    writable: tuple[str, ...] | None = None,
 ) -> tuple[CheckOutcome, int | None, str, str]:
     """The outcome, exit status and detail of `relay-lean-test` over `named` in a tree of
-    `files`, and the stored log."""
+    `files`, and the stored log. `writable` is the paths the task may write."""
     tree = tmp_path / "tree"
     for name, text in {"Lib/Defs.lean": DEFS, **files}.items():
         (tree / name).parent.mkdir(parents=True, exist_ok=True)
@@ -95,7 +99,15 @@ def judged(
             "protected_paths": ["tests/**"],
         }
     )
-    record = run_check(check, tree, "c" * 40, tmp_path / "run", "evidence", ContainerRunner(boxes))
+    record = run_check(
+        check,
+        tree,
+        "c" * 40,
+        tmp_path / "run",
+        "evidence",
+        ContainerRunner(boxes),
+        writable=writable,
+    )
     assert record.output is not None
     log = (tmp_path / "run" / record.output).read_text(errors="replace")
     return record.outcome, record.exit_status, record.detail, log
@@ -188,25 +200,46 @@ def test_code_that_exits_0_before_the_tests_do_fails_the_check(
     assert evidence_lean.incomplete(log, ["tests/Defs.lean"]) is not None
 
 
-@pytest.mark.parametrize(
-    ("lib", "tests"),
-    [
-        (DEFS + SORRY_IN_AN_IMPORT, DOUBLES),
-        (DEFS + SORRY_AX, DOUBLES),
-        (DEFS + SILENT_SORRY, DOUBLES),
-        (DEFS + AN_AXIOM, DOUBLES),
-        (PANICS, ZERO),
-    ],
-    ids=["sorry_in_import", "sorry_ax", "silenced_sorry", "axiom", "panic"],
-)
-def test_task_code_that_hides_a_sorry_or_a_panic_fails_the_check(
-    boxes: Sandboxes, tmp_path: Path, lib: str, tests: str
+HIDES_A_SORRY = [
+    pytest.param(DEFS + SORRY_IN_AN_IMPORT, "uses sorry", id="sorry"),
+    pytest.param(DEFS + SORRY_AX, "uses sorry", id="sorry_ax"),
+    pytest.param(DEFS + SILENT_SORRY, "sets warn.sorry", id="silenced_sorry"),
+    pytest.param(DEFS + AN_AXIOM, "declares an axiom", id="axiom"),
+]
+
+
+@pytest.mark.parametrize(("lib", "reason"), HIDES_A_SORRY)
+def test_a_sorry_or_axiom_in_a_module_the_task_may_write_fails_the_check(
+    boxes: Sandboxes, tmp_path: Path, lib: str, reason: str
 ) -> None:
-    files = {"Lib/Defs.lean": lib, "tests/Defs.lean": HEAD + tests}
+    files = {"Lib/Defs.lean": lib, "tests/Defs.lean": HEAD + DOUBLES}
+    outcome, status, detail, log = judged(
+        boxes, tmp_path, files, "tests/Defs.lean", writable=("Lib/**",)
+    )
+    assert (outcome, status) == (CheckOutcome.FAILED, 0)
+    assert f"Lib/Defs.lean {reason}" in detail
+    assert "failed: Lib/Defs.lean" in log
+
+
+@pytest.mark.parametrize(("lib", "reason"), HIDES_A_SORRY)
+def test_the_same_sources_outside_the_writable_paths_pass_and_are_reported(
+    boxes: Sandboxes, tmp_path: Path, lib: str, reason: str
+) -> None:
+    files = {"Lib/Defs.lean": lib, "tests/Defs.lean": HEAD + DOUBLES}
+    outcome, status, detail, log = judged(
+        boxes, tmp_path, files, "tests/Defs.lean", writable=("Other/**",)
+    )
+    assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
+    assert report(log)["flagged"] == [{"path": "Lib/Defs.lean", "reason": reason.split()[-1]}]
+
+
+def test_a_panic_that_returns_the_expected_default_fails_the_check(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    files = {"Lib/Defs.lean": PANICS, "tests/Defs.lean": HEAD + ZERO}
     outcome, status, _, log = judged(boxes, tmp_path, files, "tests/Defs.lean")
     assert (outcome, status) == (CheckOutcome.FAILED, 1)
     assert report(log)["finished"] is False
-    assert evidence_lean.incomplete(log, ["tests/Defs.lean"]) is not None
 
 
 def test_a_project_with_its_own_type_instance_notation_and_theorem_passes(
@@ -216,9 +249,12 @@ def test_a_project_with_its_own_type_instance_notation_and_theorem_passes(
         "Lib/Defs.lean": DEFS + LOCAL_TYPE,
         "tests/Defs.lean": HEAD + DOUBLES + USES_LOCAL_TYPE,
     }
-    outcome, status, detail, log = judged(boxes, tmp_path, files, "tests/Defs.lean")
+    outcome, status, detail, log = judged(
+        boxes, tmp_path, files, "tests/Defs.lean", writable=("Lib/**",)
+    )
     assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
     assert evidence_lean.incomplete(log, ["tests/Defs.lean"]) is None
+    assert report(log)["flagged"] == []
 
 
 @pytest.mark.parametrize("path", ["RelayTest.lean", "RelayTest/Extra.lean"])

@@ -168,6 +168,7 @@ def run_all_checks(
     owners: Mapping[str, str] | None = None,
     candidate_setups: frozenset[str] = frozenset(),
     reuse: Reuse | None = None,
+    writable: tuple[str, ...] | None = None,
 ) -> tuple[CheckRecord, ...]:
     """`run_checks`, with each proof's Lean checks run together when the runner can verify
     proofs. `owners` names the task of each check id when several tasks are checked at once;
@@ -184,6 +185,7 @@ def run_all_checks(
             held_out,
             candidate_programs,
             candidate_setups,
+            writable,
         )
     others = run_checks(
         [item for item in definitions if item.adapter not in LEAN_ADAPTERS],
@@ -195,6 +197,7 @@ def run_all_checks(
         held_out,
         candidate_programs,
         candidate_setups,
+        writable,
     )
     proofs = run_lean_checks(
         lean, tree, commit, run_directory, evidence, runner, held_out, owners, reuse

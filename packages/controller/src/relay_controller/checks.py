@@ -234,6 +234,7 @@ def run_check(
     candidate_program: bool = False,
     candidate_signals: bool = True,
     candidate_setup: bool = False,
+    writable: tuple[str, ...] | None = None,
 ) -> CheckRecord:
     """Run one check and record it.
 
@@ -302,7 +303,7 @@ def run_check(
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
     outcome, status, detail, fault = executed[:4]
     if outcome is CheckOutcome.PASSED:
-        refused = _note_evidence(definition, tree, log, runner, held_out)
+        refused = _note_evidence(definition, tree, log, runner, held_out, writable)
         if refused is not None:
             return record(CheckOutcome.FAILED, refused, status, relative, _sha256(log))
     blame = blamed(
@@ -365,6 +366,7 @@ def _note_evidence(
     log: Path,
     runner: CheckRunner,
     held_out: HeldOutFiles | None,
+    writable: tuple[str, ...] | None = None,
 ) -> str | None:
     """Note an incomplete test report in the stored log. Where no honest run ends without a
     report the check fails, and the line to record as its detail is returned; elsewhere the note
@@ -381,6 +383,7 @@ def _note_evidence(
             lambda repeat: _passing_log(repeat, tree, runner, held_out),
             (held_out or {}).get(definition.id),
             why,
+            writable,
         )
         if note is None:
             if why:
@@ -404,11 +407,14 @@ def _note_evidence(
 def _refusal(definition: CheckDefinition, note: str) -> str:
     """What the next attempt is told when a check passed without a complete test report. A
     held-out check names nothing of its tests."""
+    why = getattr(note, "held_out", None)
     if definition.held_out is not None:
         return (
             f"held-out check {definition.id} failed: "
-            "the test process exited 0 without a complete test report"
+            f"{why or 'the test process exited 0 without a complete test report'}"
         )
+    if why:
+        return f"check {definition.id} failed: {why}, in {note[:MAX_ERROR_CHARS]}"
     return (
         f"check {definition.id} failed: its test report is incomplete, {note[:MAX_ERROR_CHARS]}; "
         "code it runs may have exited 0 before the tests did"
@@ -440,6 +446,7 @@ def run_checks(
     held_out: HeldOutFiles | None = None,
     candidate_programs: frozenset[str] = frozenset(),
     candidate_setups: frozenset[str] = frozenset(),
+    writable: tuple[str, ...] | None = None,
 ) -> tuple[CheckRecord, ...]:
     return tuple(
         run_check(
@@ -452,6 +459,7 @@ def run_checks(
             held_out,
             candidate_program=item.id in candidate_programs,
             candidate_setup=item.id in candidate_setups,
+            writable=writable,
         )
         for item in definitions
     )

@@ -3,8 +3,8 @@ started has ended, so code that ran inside one cannot print what follows it.
 
 Code that runs inside the test process can still write the report file, exit 0 with a forged
 report, or redefine the test syntax or an instance, so the report is only as trustworthy as the
-checks of the other runners; a held-out check is the defence. The runner refuses a sorry, an axiom
-or a panic in the project.
+checks of the other runners; a held-out check is the defence. The runner refuses a panic and a sorry in the test file, and
+lists the project sources that use a sorry or an axiom for `flagged`.
 
 The report line is `relay-lean-test: ` and a JSON object whose `finished` is true when every file
 compiled to the end, and whose `files` maps each file named on the command line to its tests.
@@ -17,6 +17,7 @@ from collections.abc import Sequence
 
 from relay_domain.acceptance import CheckDefinition
 from relay_domain.environments import LEAN
+from relay_domain.identifiers import may_write
 
 PROGRAM = "relay-lean-test"
 PREFIX = f"{PROGRAM}: "
@@ -63,3 +64,26 @@ def incomplete(text: str, files: Sequence[str]) -> str | None:
         if not all(counts[name]):
             return f"{PROGRAM} passed with a failed test in {name}"
     return None
+
+
+REASONS = {
+    "sorry": "uses sorry",
+    "axiom": "declares an axiom",
+    "warn.sorry": "sets warn.sorry",
+}
+
+
+def flagged(text: str, writable: Sequence[str]) -> str | None:
+    """The sources the report lists as using a sorry or an axiom that the task may write, or
+    None when there are none. Sources the task cannot write are the handoff's and are ignored."""
+    lines = [line for line in text.splitlines() if line.startswith(PREFIX + "{")]
+    try:
+        listed = json.loads(lines[-1][len(PREFIX) :]).get("flagged", [])
+        found = sorted(
+            f"{item['path']} {REASONS[item['reason']]}"
+            for item in listed
+            if may_write(tuple(writable), item["path"])
+        )
+    except (IndexError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return ", ".join(found) if found else None
