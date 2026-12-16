@@ -124,9 +124,10 @@ def init_handoff(
     when it holds out files, or when the commit has a root pyproject.toml, setup.py, setup.cfg,
     pytest.ini, .pytest.ini, pytest.toml, .pytest.toml or tox.ini, or any .py file. The defaults
     are tests/** when the commit has a tests directory, and in a Python commit, whether or not
-    it has them: conftest.py, pytest.ini, .pytest.ini, pytest.toml and .pytest.toml at any depth;
-    pyproject.toml, tox.ini and setup.cfg at the root and in each directory that has one; and
-    uv.lock and requirements.txt at the root. init
+    it has them: conftest.py, pytest.ini, .pytest.ini, pytest.toml, .pytest.toml, pyproject.toml,
+    tox.ini and setup.cfg at any depth; test_*.py and *_test.py files at any depth; the
+    __init__.py a commit lacks beside or above a committed test file; and uv.lock and
+    requirements.txt at the root. init
     prints a warning for a task that may write one of them or has a writable path that could create
     one, and refuses a task whose every
     writable path is covered; give the check protected_paths to change that.

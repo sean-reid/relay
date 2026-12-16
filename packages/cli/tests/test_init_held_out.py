@@ -439,7 +439,8 @@ def test_a_task_that_can_create_a_nested_conftest_is_warned_before_it_is_paid_fo
     assert len(said) == 1
     assert said[0].startswith(
         "task api may write src/**, which can create a path the default protected paths "
-        "**/conftest.py, **/pytest.ini, **/.pytest.ini, **/pytest.toml, **/.pytest.toml of check "
+        "**/conftest.py, **/pytest.ini, **/.pytest.ini, **/pytest.toml, **/.pytest.toml, "
+        "**/pyproject.toml, **/tox.ini, **/setup.cfg, **/test_*.py, **/*_test.py of check "
         "has-reach cover, and an attempt that does is refused; give check has-reach "
         "protected_paths in the spec, without the paths the task must write, to let it write them"
     )
@@ -461,7 +462,8 @@ def test_a_task_is_warned_about_the_defaults_of_a_check_that_belongs_to_another_
     assert len(said) == 1
     assert said[0].startswith(
         "task api may write api/**, which can create a path the default protected paths "
-        "**/conftest.py, **/pytest.ini, **/.pytest.ini, **/pytest.toml, **/.pytest.toml of check "
+        "**/conftest.py, **/pytest.ini, **/.pytest.ini, **/pytest.toml, **/.pytest.toml, "
+        "**/pyproject.toml, **/tox.ini, **/setup.cfg, **/test_*.py, **/*_test.py of check "
         "other cover, and an attempt that does is refused; give check other protected_paths"
     )
     assert len([w for w in result.warnings if w.startswith("task web may write ")]) == 1
@@ -544,9 +546,11 @@ PYTEST_DEFAULTS = [
     "**/.pytest.ini",
     "**/pytest.toml",
     "**/.pytest.toml",
-    "pyproject.toml",
-    "tox.ini",
-    "setup.cfg",
+    "**/pyproject.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/test_*.py",
+    "**/*_test.py",
     "uv.lock",
     "requirements.txt",
 ]
@@ -638,18 +642,19 @@ def test_a_task_with_other_writable_paths_is_warned_and_the_spec_can_change_it(
     assert not any("may write conftest.py" in warning for warning in result.warnings)
 
 
-def test_a_new_subpackage_may_have_its_own_config_but_an_existing_one_is_protected(
+def test_a_config_file_at_any_depth_is_protected_whether_or_not_the_commit_has_it(
     origin: Repo, tmp_path: Path
 ) -> None:
-    python_repo(origin, "pyproject.toml", "libs/old/pyproject.toml", "libs/old/tox.ini")
+    python_repo(origin, "pyproject.toml", "libs/old/pyproject.toml")
     out, result = run_init(tmp_path, origin, tasks=[task(writable_paths=["libs/new/**"])])
     assert result.problems == []
     protected = acceptance_of(out)["has-reach"]["protected_paths"]
-    assert "libs/old/pyproject.toml" in protected
-    assert "libs/old/tox.ini" in protected
-    assert "libs/old/setup.cfg" not in protected
-    assert not any("libs/new/pyproject.toml" in warning for warning in result.warnings)
-    assert not any("libs/new/tox.ini" in warning for warning in result.warnings)
+    for name in ("pyproject.toml", "tox.ini", "setup.cfg"):
+        assert f"**/{name}" in protected
+    assert any(
+        w.startswith("task api may write libs/new/**, which can create a path") and "**/tox.ini" in w
+        for w in result.warnings
+    )
 
 
 def test_a_python_file_alone_starts_the_defaults(origin: Repo, tmp_path: Path) -> None:
@@ -703,8 +708,9 @@ def test_the_help_text_names_when_the_defaults_apply_and_which_paths_they_are() 
     for wanted in (
         "any .py file",
         "tests/** when the commit has a tests directory",
-        "conftest.py, pytest.ini, .pytest.ini, pytest.toml and .pytest.toml at any depth",
-        "pyproject.toml, tox.ini and setup.cfg at the root and in each directory that has one",
+        "pytest.toml, .pytest.toml, pyproject.toml, tox.ini and setup.cfg at any depth",
+        "test_*.py and *_test.py files at any depth",
+        "the __init__.py a commit lacks beside or above a committed test file",
         "a writable path that could create one",
         "refuses a task whose every writable path is covered",
     ):
@@ -743,47 +749,48 @@ def test_a_task_id_equal_to_a_held_out_check_id_is_refused(origin: Repo, tmp_pat
     assert not out.exists()
 
 
-@pytest.mark.parametrize("name", ["app/[id]/setup.cfg", "we?rd/tox.ini", "a{b}/pyproject.toml"])
-def test_a_committed_config_path_that_cannot_be_a_pattern_is_left_out_and_named(
-    origin: Repo, tmp_path: Path, name: str
-) -> None:
-    python_repo(origin, "pyproject.toml", name)
-    out, result = run_init(tmp_path, origin)
-    assert result.problems == []
-    assert name not in acceptance_of(out)["has-reach"]["protected_paths"]
-    assert (
-        f"check has-reach: {name} is left out of the default protected paths because its name "
-        "cannot stand as a pattern; list it in protected_paths to protect it"
-    ) in result.warnings
-    assert prepare(out, origin.root).ready
-
-
-def test_nested_config_files_in_vendored_directories_are_covered_by_one_pattern_each(
+def test_a_missing_package_marker_beside_a_committed_test_is_protected(
     origin: Repo, tmp_path: Path
 ) -> None:
     python_repo(
         origin,
         "pyproject.toml",
-        "vendor/a/setup.cfg",
-        "vendor/b/tox.ini",
-        "web/node_modules/c/pyproject.toml",
-        "libs/old/tox.ini",
+        "src/pkg/test_a.py",
+        "src/deep/__init__.py",
+        "src/deep/sub/__init__.py",
+        "src/deep/sub/test_b.py",
+        "tests/test_c.py",
+        "tests/pkg/test_d.py",
     )
     out, result = run_init(tmp_path, origin)
     assert result.problems == []
     protected = acceptance_of(out)["has-reach"]["protected_paths"]
-    assert protected == [
-        *PYTEST_DEFAULTS[:5],
-        "pyproject.toml",
-        "tox.ini",
-        "libs/old/tox.ini",
-        "setup.cfg",
-        "uv.lock",
-        "requirements.txt",
-        "**/vendor/**",
-        "**/node_modules/**",
-    ]
-    assert [w for w in result.warnings if "left out" in w] == []
+    markers = [p for p in protected if p.endswith("__init__.py")]
+    assert markers == ["src/__init__.py", "src/pkg/__init__.py"]
+
+
+def test_a_marker_chain_runs_up_to_the_first_directory_without_one(
+    origin: Repo, tmp_path: Path
+) -> None:
+    python_repo(origin, "pyproject.toml", "src/deep/sub/__init__.py", "src/deep/sub/test_b.py")
+    out, _ = run_init(tmp_path, origin)
+    protected = acceptance_of(out)["has-reach"]["protected_paths"]
+    assert [p for p in protected if p.endswith("__init__.py")] == ["src/deep/__init__.py"]
+
+
+@pytest.mark.parametrize("name", ["app/[id]", "we?rd", "a{b}"])
+def test_a_marker_path_that_cannot_be_a_pattern_is_left_out_and_named(
+    origin: Repo, tmp_path: Path, name: str
+) -> None:
+    python_repo(origin, "pyproject.toml", f"{name}/test_a.py")
+    out, result = run_init(tmp_path, origin)
+    assert result.problems == []
+    assert f"{name}/__init__.py" not in acceptance_of(out)["has-reach"]["protected_paths"]
+    assert (
+        f"check has-reach: {name}/__init__.py is left out of the default protected paths because "
+        "its name cannot stand as a pattern; list it in protected_paths to protect it"
+    ) in result.warnings
+    assert prepare(out, origin.root).ready
 
 
 def test_a_go_repo_with_one_script_and_a_task_without_a_language_gets_the_python_defaults(
