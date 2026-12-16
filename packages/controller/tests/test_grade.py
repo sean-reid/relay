@@ -11,7 +11,10 @@ from relay_controller.grade import GradeError, grade
 from relay_controller.grade_report import Grade, Grading
 from relay_controller.main import main
 from relay_controller.prove_classify import Kind
-from relay_controller.testfiles import Language
+from relay_controller.runners import reporting
+from relay_controller.testfiles import Language, Role, role
+from relay_domain.acceptance import CheckAdapter, CheckDefinition
+from relay_domain.environments import GO, SHELL
 
 
 def graded(root: Path, scratch: Path, head: dict[str, str | None], **more: object) -> Grading:
@@ -236,3 +239,55 @@ def test_the_json_names_each_test_and_each_run(
         }
     ]
     assert BUGGY not in json.dumps(document)
+
+
+@pytest.mark.parametrize(
+    ("language", "path", "found"),
+    [
+        (Language.PYTHON, "tests/test_a.py", Role.TEST),
+        (Language.PYTHON, "pkg/b_test.py", Role.TEST),
+        (Language.PYTHON, "tests/conftest.py", Role.SUPPORT),
+        (Language.PYTHON, "conftest.py", Role.SUPPORT),
+        (Language.PYTHON, "tests/data/case.json", Role.SUPPORT),
+        (Language.PYTHON, "pkg/helpers.py", None),
+        (Language.PYTHON, "node_modules/x/test_a.py", None),
+        (Language.GO, "pkg/a_test.go", Role.TEST),
+        (Language.GO, "pkg/testdata/in.txt", Role.SUPPORT),
+        (Language.GO, "pkg/a.go", None),
+        (Language.RUST, "crates/x/tests/api.rs", Role.TEST),
+        (Language.RUST, "crates/x/tests/common/mod.rs", Role.SUPPORT),
+        (Language.RUST, "crates/x/src/lib.rs", None),
+        (Language.NODE, "src/a.test.ts", Role.TEST),
+        (Language.NODE, "src/__snapshots__/a.snap", Role.SUPPORT),
+        (Language.NODE, "src/a.ts", None),
+    ],
+)
+def test_test_files_and_their_support_files_are_told_from_source(
+    language: Language, path: str, found: Role | None
+) -> None:
+    assert role(path, language) is found
+
+
+@pytest.mark.parametrize(
+    ("argv", "wanted"),
+    [
+        (("pytest", "tests"), ("pytest", "--continue-on-collection-errors", "-v", "tests")),
+        (("pytest", "-q"), ("pytest", "--continue-on-collection-errors", "-q")),
+        (("go", "test", "./..."), ("go", "test", "-v", "./...")),
+        (("go", "test", "-v"), ("go", "test", "-v")),
+        (("sh", "-c", "pytest"), ("sh", "-c", "pytest")),
+    ],
+)
+def test_the_command_is_made_to_name_each_test_only_where_it_can_be_done_safely(
+    argv: tuple[str, ...], wanted: tuple[str, ...]
+) -> None:
+    environment = GO if argv[0] == "go" else SHELL
+    definition = CheckDefinition(
+        id="grade",
+        adapter=CheckAdapter.COMMAND,
+        version=1,
+        environment=environment,
+        argv=argv,
+        timeout_seconds=30,
+    )
+    assert reporting(definition) == wanted

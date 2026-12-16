@@ -1,4 +1,5 @@
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 from repo_fixture import Repo
@@ -12,13 +13,15 @@ BASE = {"calc/__init__.py": BUGGY, "tests/test_old.py": OLD_TEST}
 Files = dict[str, str | None]
 
 
-def history(root: Path, head: Files, base: Files | None = None) -> tuple[Repo, str, str]:
+def history(
+    root: Path, head: Mapping[str, str | None], base: Mapping[str, str | None] | None = None
+) -> tuple[Repo, str, str]:
     """A repository whose `main` holds `base` and whose `feat` branch applies `head` to it, where
     None deletes a file, as two real commits. Returns the repository, `main` and `feat`."""
     repo = Repo(root)
     root.mkdir(parents=True)
     repo.git("init", "--quiet", "--initial-branch", "main")
-    for path, text in (BASE | (base or {})).items():
+    for path, text in {**BASE, **(base or {})}.items():
         repo.write(path, text or "")
     first = repo.commit("base")
     repo.git("checkout", "--quiet", "-b", "feat")
