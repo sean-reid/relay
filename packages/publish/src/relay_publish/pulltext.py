@@ -326,7 +326,13 @@ def _named(present: Sequence[_Standing], total: int) -> list[str]:
     return [head, *lines]
 
 
-def body(data: dict[str, Any], manifest: RunManifest, moved: str, closing: bool = True) -> str:
+def body(
+    data: dict[str, Any],
+    manifest: RunManifest,
+    moved: str,
+    closing: bool = True,
+    evidence: Sequence[str] = (),
+) -> str:
     """What the owner has to read first, then what the run did, then where the record is.
 
     The sentences about a moved base, a task that is not here, a check that did not pass and a
@@ -335,7 +341,8 @@ def body(data: dict[str, Any], manifest: RunManifest, moved: str, closing: bool 
     the records say it: every task is here, every check a task or the run names has a passed
     record, on the commit that is in the pull request. The source line follows, then a "Closes #N"
     line for each issue the owner named, only when `closing` is set (the pull request targets the
-    default branch), every task is here and every check passed. At most `flagging.MAX_LISTED` sentences
+    default branch), every task is here and every check passed. `evidence` is the paragraph on
+    what the checks prove, written by `checkevidence`, and follows the task lines. At most `flagging.MAX_LISTED` sentences
     are written for each kind, so the body stays far under GitHub's size limit.
     """
     standing = _standing(data, manifest.tasks)
@@ -364,6 +371,7 @@ def body(data: dict[str, Any], manifest: RunManifest, moved: str, closing: bool 
     if not missing and not problems:
         each = "the task" if len(standing) == 1 else "each task"
         blocks.append([ALL_PASSED.format(each=each), *_not_run_again(data)])
+    blocks.append(list(evidence))
     blocks.append(_probes(data))
     run_id = data["run"]["run_id"]
     blocks.append([f"The full record is in `agentctl report {run_id}`."])
