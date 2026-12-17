@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from relay_cloud import status_screen
-from relay_cloud.status_read import Machine, Notice, Ran, SignedOut, Unread
+from relay_cloud.status_read import ImageBuildFailed, Machine, Notice, Ran, SignedOut, Unread
 from relay_cloud.status_screen import Facts
 
 ACCOUNT = "123456789012"
@@ -565,3 +565,27 @@ def test_the_machine_s_type_and_data_volume_are_named() -> None:
     assert "It's a t4g.large (2 vCPU, 8 GB)." in only_type
     only_volume, _ = screen(machine=Machine("stopped", NOW, volume_gb=64))
     assert "It has a 64 GB data volume." in only_volume
+
+
+def test_a_failed_image_build_is_one_line_and_a_good_one_adds_nothing() -> None:
+    plain, _ = screen()
+    assert screen(image_build=None)[0] == plain
+    failed = ImageBuildFailed(
+        "build relay-images:abc failed, see its log", NOW - timedelta(minutes=9)
+    )
+    text, attention = screen(image_build=failed)
+    assert attention
+    assert (
+        text.splitlines().count(
+            "Images      The last image build failed at 18:43 UTC today: build relay-images:abc "
+            "failed, see its log. The worker gets no images until the next update."
+        )
+        == 1
+    )
+    assert len(text.splitlines()) == len(plain.splitlines()) + 1
+
+
+def test_an_image_build_record_that_could_not_be_read_says_so() -> None:
+    text, attention = screen(image_build=Unread("access denied"))
+    assert attention
+    assert "Couldn't read whether the last image build failed (access denied)." in text

@@ -42,6 +42,7 @@ from relay_cloud.standin import StandIn
 APP_PARAMETERS = ("/relay/secrets/github-app-id", "/relay/secrets/github-app-key")
 PENDING = "PendingConfirmation"
 RELEASE_PARAMETER = "/relay/host/release"
+IMAGE_BUILD_PARAMETER = "/relay/images/build-failed"
 REPOSITORIES_PARAMETER = "/relay/config/broker_repositories"
 TOTAL_SECONDS = 45
 API_SECONDS = 20
@@ -84,6 +85,14 @@ class Ran:
     release: str
     slept_at: datetime
     set_at: datetime | None
+
+
+@dataclass(frozen=True)
+class ImageBuildFailed:
+    """The record a failed image build left for the release that is set, and when it was written."""
+
+    reason: str
+    at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -169,6 +178,29 @@ def worker_ran(connection: Connection, inventory: Inventory, ssm: Any) -> Ran | 
     if sleep is None:
         return None
     return Ran(sleep.release, sleep.slept_at, _set_at(ssm))
+
+
+def image_build(ssm: Any, release: str) -> ImageBuildFailed | Unread | None:
+    """None when the last image build did not fail, or failed for a release that is no longer the
+    one set."""
+    try:
+        found = ssm.get_parameter(Name=IMAGE_BUILD_PARAMETER)["Parameter"]
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == "ParameterNotFound":
+            return None
+        return Unread(_why(error))
+    except (BotoCoreError, KeyError) as error:
+        return Unread(_why(error))
+    try:
+        loaded = json.loads(str(found["Value"]))
+    except ValueError:
+        return None
+    if not isinstance(loaded, dict) or loaded.get("release") != release or "failed" not in loaded:
+        return None
+    at = found.get("LastModifiedDate")
+    return ImageBuildFailed(
+        str(loaded["failed"]), at if isinstance(at, datetime) and at.tzinfo else None
+    )
 
 
 def _set_at(ssm: Any) -> datetime | None:

@@ -599,6 +599,27 @@ def test_githubs_hourly_limit_is_named(
     assert done.output.count("GitHub's hourly limit for requests without a sign-in is used up") == 2
 
 
+def test_a_failed_image_build_for_the_release_in_force_is_said_and_a_stale_one_is_not(
+    installed: Installed, api: Api
+) -> None:
+    complete(installed, api)
+    ssm = installed.moto.client("ssm")
+    name = "/relay/images/build-failed"
+    release = ssm.get_parameter(Name="/relay/host/release")["Parameter"]["Value"]
+    failure = {"tag": "", "release": release, "failed": "build relay-images:abc failed"}
+    try:
+        ssm.put_parameter(Name=name, Value=json.dumps(failure), Type="String", Overwrite=True)
+        done = status(installed, api)
+        assert done.code == 3, done.output
+        assert "The last image build failed at " in done.output
+        assert "build relay-images:abc failed. The worker gets no images" in done.output
+        failure["release"] = "f" * 40
+        ssm.put_parameter(Name=name, Value=json.dumps(failure), Type="String", Overwrite=True)
+        assert "image build" not in status(installed, api).output
+    finally:
+        ssm.delete_parameter(Name=name)
+
+
 def test_the_release_is_asked_for_by_its_quoted_name(
     installed: Installed, api: Api, github: GitHub
 ) -> None:

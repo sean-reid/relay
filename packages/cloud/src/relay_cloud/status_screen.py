@@ -7,7 +7,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from relay_cloud import dns_check
-from relay_cloud.status_read import Machine, Notice, Ran, SignedOut, Unread
+from relay_cloud.status_read import ImageBuildFailed, Machine, Notice, Ran, SignedOut, Unread
 from relay_cloud.status_read import when as when_of
 from relay_cloud.worker_size import describe
 
@@ -50,6 +50,7 @@ class Facts:
     repositories: str | Unread | None
     spend: Any
     ran: Ran | Unread | None = None
+    image_build: ImageBuildFailed | Unread | None = None
     domain: str = ""
     domain_live: bool = False
     cname_target: str = ""
@@ -474,10 +475,30 @@ def spend_line(facts: Facts) -> Line:
     return Line("Spend", [text], bool(unusable))
 
 
+def images_line(facts: Facts) -> Line | None:
+    failed = facts.image_build
+    if failed is None:
+        return None
+    if isinstance(failed, Unread):
+        return Line(
+            "Images", [f"Couldn't read whether the last image build failed ({failed.why})."], True
+        )
+    at = f" at {when(failed.at, facts.now)}" if failed.at else ""
+    return Line(
+        "Images",
+        [
+            f"The last image build failed{at}: {failed.reason}. The worker gets no images "
+            "until the next update."
+        ],
+        True,
+    )
+
+
 def lines(facts: Facts) -> list[Line]:
     return [
         worker_line(facts),
         versions_line(facts),
+        *filter(None, [images_line(facts)]),
         dashboard_line(facts),
         notices_line(facts),
         app_line(facts),
