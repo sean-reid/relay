@@ -179,7 +179,7 @@ def pull_images(
     computes, unless that tag exists, and drop the digest reference so that removing the tag
     removes the image. A digest the registry does not hold counts as not published. Returns 3
     when an image is not published for this release yet and nothing else failed, 1 when Docker
-    does not answer, a pull fails or the build of this release failed to publish an image, 0
+    does not answer, a tag cannot be computed, a pull fails or the build of this release failed to publish an image, 0
     otherwise."""
     if not available():
         err("Docker is not answering, so no image was pulled")

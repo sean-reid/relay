@@ -42,7 +42,7 @@ def read_build_args(directory: Path) -> dict[str, str]:
     path = directory / "build-args"
     args: dict[str, str] = {}
     for line in path.read_text(encoding="utf-8").splitlines():
-        if not line.strip() or line.startswith("#"):
+        if not line.strip() or line.lstrip().startswith("#"):
             continue
         key, separator, value = line.partition("=")
         if not separator or not key:

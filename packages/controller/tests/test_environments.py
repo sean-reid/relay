@@ -491,7 +491,7 @@ def test_every_image_makes_the_bundled_cli_unreadable_to_the_sandbox_user() -> N
 
 
 def test_build_args_skip_blank_lines_and_comments(tmp_path: Path) -> None:
-    (tmp_path / "build-args").write_text("# pinned\n\nA=1\nB=x=y\n")
+    (tmp_path / "build-args").write_text("# pinned\n\nA=1\n  # indented\nB=x=y\n")
     assert read_build_args(tmp_path) == {"A": "1", "B": "x=y"}
 
 
