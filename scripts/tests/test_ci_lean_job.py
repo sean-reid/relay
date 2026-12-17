@@ -177,7 +177,7 @@ def test_the_production_image_is_the_last_stage_and_takes_its_libraries_from_fet
     assert text.startswith("ARG LIBS=full\n")
     name, base, lines = stages()[-1]
     assert name == ""
-    assert base.startswith("python:3.12-slim@sha256:")
+    assert base.startswith("public.ecr.aws/docker/library/python:3.12-slim@sha256:")
     copied = re.findall(r"COPY --from=(\S+) ", "\n".join(lines))
     assert copied == ["fetch", "fetch", "fetch"]
 
