@@ -12,7 +12,7 @@ authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
 dependencies = [
   "relay-domain",
   "pydantic>=2.14.4",
-  "litellm[proxy]==1.112.2",
+  "litellm[proxy]==1.113.4",
   "anthropic==2.14.0",
 ]
 
