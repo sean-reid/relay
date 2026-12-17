@@ -1,8 +1,10 @@
 """publish writes what pull reads: one parameter and one repository per image directory, through
 the same Aws and Docker the real commands use."""
 
+import dataclasses
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -181,6 +183,56 @@ def test_one_failed_build_fails_the_run_and_the_others_are_published(fake: FakeA
     assert publish_images(quiet, quiet, fake.aws) == 1
     assert "/relay/images/lean" not in fake.parameters
     assert len(fake.parameters) == len(dirs()) - 1
+
+
+def break_build_args(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
+    """Points the lean-core environment at a build-args file with a bad line; returns its name."""
+    args = tmp_path / "lean-core"
+    args.mkdir()
+    (args / "build-args").write_text("not a pair\n")
+    (tmp_path / "lean").mkdir()
+    (tmp_path / "lean" / "Dockerfile").write_text("FROM scratch\n")
+    table = dict(ENVIRONMENTS)
+    table["lean@4.37.0"] = dataclasses.replace(
+        table["lean@4.37.0"], image_dir=tmp_path / "lean", args_dir=args
+    )
+    monkeypatch.setattr(images_registry, "ENVIRONMENTS", table)
+    return "lean@4.37.0"
+
+
+def test_a_tag_that_cannot_be_computed_fails_its_publish_and_the_others_go(
+    fake: FakeAws, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    name = break_build_args(monkeypatch, tmp_path)
+    errors: list[str] = []
+    assert publish_images(quiet, errors.append, fake.aws) == 1
+    assert len(fake.parameters) == len(dirs()) - 1
+    assert any(line.startswith(f"{name} failed") and "not a pair" in line for line in errors)
+    assert not [value for value in fake.parameters.values() if "failed" in value]
+
+
+def test_a_tag_that_cannot_be_computed_fails_its_pull_and_the_others_come(
+    fake: FakeAws, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    publish_images(quiet, quiet, fake.aws)
+    fake.local.clear()
+    name = break_build_args(monkeypatch, tmp_path)
+    errors: list[str] = []
+    assert pull_images(quiet, errors.append, fake.aws) == 1
+    assert any(line.startswith(f"{name} failed") and "not a pair" in line for line in errors)
+    assert len({tag for tag in fake.local if tag in tags().values()}) == len(dirs()) - 1
+
+
+def test_a_tag_that_cannot_be_computed_fails_a_pull_that_has_nothing_else_to_fetch(
+    fake: FakeAws, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    publish_images(quiet, quiet, fake.aws)
+    fake.local.clear()
+    assert pull_images(quiet, quiet, fake.aws) == 0
+    name = break_build_args(monkeypatch, tmp_path)
+    errors: list[str] = []
+    assert pull_images(quiet, errors.append, fake.aws) == 1
+    assert any(line.startswith(f"{name} failed") for line in errors)
 
 
 def test_pull_waits_when_a_parameter_is_missing_or_is_for_another_release(fake: FakeAws) -> None:

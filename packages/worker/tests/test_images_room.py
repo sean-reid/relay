@@ -279,3 +279,33 @@ def test_the_worker_unit_state_comes_from_systemctl(
     script.unlink()
     monkeypatch.setenv("PATH", str(bin_dir))
     assert images_space.worker_may_run() is True
+
+
+def test_a_live_release_without_the_args_directory_keeps_every_image_of_that_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    live = make_tree(tmp_path, "live", host=True)
+    new = make_tree(tmp_path, "new", host=True)
+    older = make_tree(tmp_path, "older", host=True)
+    (tmp_path / "current").symlink_to(live)
+    (new / "images" / "room-core").mkdir()
+    (new / "images" / "room-core" / "build-args").write_text("VERSION=2\n")
+    docker, _ = setup(monkeypatch, new, LOW)
+    room = Environment(new / "images" / "room", NAME, "1g", "1m", "1m")
+    core = Environment(
+        new / "images" / "room",
+        "relay-room-core",
+        "1g",
+        "1m",
+        "1m",
+        args_dir=new / "images" / "room-core",
+    )
+    for module in (images_main, images_hygiene, images_space, environments):
+        monkeypatch.setattr(module, "ENVIRONMENTS", {"room@1": room, "room-core@1": core})
+    kept = f"relay-room-core:{'a' * 16}"
+    docker.tags[kept] = kept
+    docker.tags[tag_in(older)] = tag_in(older)
+    monkeypatch.setattr(images_space, "free_gb", lambda path: LOW)
+    assert main(["images", "build"]) == 0
+    assert [call[2] for call in docker.removed()] == [tag_in(older)]
+    assert kept in docker.tags

@@ -16,6 +16,7 @@ from relay_controller.environments import (
     UnknownEnvironmentError,
     environment,
     names_in,
+    read_build_args,
 )
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.environments import ENVIRONMENT_NAMES, environment_problem
@@ -487,3 +488,14 @@ def test_every_image_makes_the_bundled_cli_unreadable_to_the_sandbox_user() -> N
         text = dockerfile.read_text()
         assert re.search(r"chmod 0711 [^\n]*_bundled", text), dockerfile
         assert text.index("chmod 0711") < text.index("USER sandbox"), dockerfile
+
+
+def test_build_args_skip_blank_lines_and_comments(tmp_path: Path) -> None:
+    (tmp_path / "build-args").write_text("# pinned\n\nA=1\n  # indented\nB=x=y\n")
+    assert read_build_args(tmp_path) == {"A": "1", "B": "x=y"}
+
+
+def test_a_bad_build_args_line_is_refused_with_the_file_and_the_line(tmp_path: Path) -> None:
+    (tmp_path / "build-args").write_text("A=1\nnot a pair\n")
+    with pytest.raises(ValueError, match=r"build-args.*'not a pair'"):
+        read_build_args(tmp_path)
