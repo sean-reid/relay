@@ -82,7 +82,7 @@ def test_a_sandbox_without_labels_is_created_as_before(monkeypatch: pytest.Monke
 def test_the_environments_give_the_sandboxes_they_build_the_labels(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    boxes = Sandboxes(build=lambda dockerfile, name, seconds: f"{name}:test", labels=LABELS)
+    boxes = Sandboxes(build=lambda dockerfile, name, seconds, args: f"{name}:test", labels=LABELS)
     assert labelled(create_args(monkeypatch, boxes.get("lean@4.36.0"))) == ALL
 
 

@@ -18,11 +18,11 @@ from stand_in_world import Moto, require_programs
 
 pytestmark = pytest.mark.tofu
 
-IMAGES = ["generic", "go", "lean", "node", "ops", "python", "rust", "tofu"]
+IMAGES = ["generic", "go", "lean", "lean-core", "node", "ops", "python", "rust", "tofu"]
 
 
-def test_the_module_has_a_repository_for_each_environment_image_directory() -> None:
-    assert sorted({spec.image_dir.name for spec in ENVIRONMENTS.values()}) == IMAGES
+def test_the_module_has_a_repository_for_each_environment_image() -> None:
+    assert sorted({spec.repository for spec in ENVIRONMENTS.values()}) == IMAGES
     on_disk = sorted(p.name for p in (find() / "images").iterdir() if p.is_dir())
     assert on_disk == IMAGES
 

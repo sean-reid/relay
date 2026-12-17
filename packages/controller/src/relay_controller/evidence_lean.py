@@ -16,7 +16,7 @@ import posixpath
 from collections.abc import Collection, Sequence
 
 from relay_domain.acceptance import CheckDefinition
-from relay_domain.environments import LEAN
+from relay_domain.environments import LEAN_ENVIRONMENTS
 
 PROGRAM = "relay-lean-test"
 PREFIX = f"{PROGRAM}: "
@@ -26,7 +26,7 @@ TREE = "/work"
 def arguments(definition: CheckDefinition) -> tuple[str, ...] | None:
     """What follows the program when the check starts it directly in the Lean environment."""
     argv = definition.argv
-    if definition.environment != LEAN or os.path.basename(argv[0]) != PROGRAM:
+    if definition.environment not in LEAN_ENVIRONMENTS or os.path.basename(argv[0]) != PROGRAM:
         return None
     return tuple(argv[1:])
 

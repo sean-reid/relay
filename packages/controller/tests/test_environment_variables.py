@@ -153,7 +153,7 @@ def docker(monkeypatch: pytest.MonkeyPatch) -> Docker:
 
 
 def boxes() -> Sandboxes:
-    return Sandboxes(build=lambda dockerfile, name, seconds: f"{name}:test")
+    return Sandboxes(build=lambda dockerfile, name, seconds, args: f"{name}:test")
 
 
 def test_every_start_in_an_environment_carries_its_variables(

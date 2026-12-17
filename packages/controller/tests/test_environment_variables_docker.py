@@ -53,7 +53,7 @@ def test_a_variable_in_the_table_reaches_a_container_built_from_it(
 ) -> None:
     shell = ENVIRONMENTS["shell@project"]
     monkeypatch.setitem(ENVIRONMENTS, "shell@project", replace(shell, env=DECLARED))
-    box = Sandboxes(build=lambda dockerfile, name, seconds: docker_image).get("shell@project")
+    box = Sandboxes(build=lambda dockerfile, name, seconds, args: docker_image).get("shell@project")
     tree, run_dir = tmp_path / "tree", tmp_path / "run"
     tree.mkdir()
     run_dir.mkdir()

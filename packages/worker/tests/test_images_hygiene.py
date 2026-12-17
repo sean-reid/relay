@@ -1,6 +1,7 @@
 """relay-worker images list and images prune: which images go, and what is printed."""
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -72,10 +73,7 @@ class Docker:
 
 @pytest.fixture
 def current() -> dict[str, str]:
-    return {
-        spec.image_name: dockerio.image_tag(spec.image_dir / "Dockerfile", spec.image_name)
-        for spec in ENVIRONMENTS.values()
-    }
+    return {spec.image_name: spec.tag for spec in ENVIRONMENTS.values()}
 
 
 def install(monkeypatch: pytest.MonkeyPatch, fake: Docker) -> Docker:
@@ -119,10 +117,10 @@ def test_prune_removes_nothing_for_a_name_whose_tag_fails(
     failing, other = list(current)[:2]
     real = dockerio.image_tag
 
-    def broken(dockerfile: Path, name: str) -> str:
+    def broken(dockerfile: Path, name: str, args: Mapping[str, str] | None = None) -> str:
         if name == failing:
             raise OSError("the Dockerfile is gone")
-        return real(dockerfile, name)
+        return real(dockerfile, name, args)
 
     monkeypatch.setattr("relay_worker.images_hygiene.image_tag", broken)
     fake = install(monkeypatch, Docker([(failing, "aaaa", "1"), (other, "bbbb", "2")]))
@@ -172,7 +170,7 @@ def test_list_calls_every_image_unknown_when_its_current_tag_cannot_be_computed(
 ) -> None:
     name = next(iter(current))
 
-    def broken(dockerfile: Path, name: str) -> str:
+    def broken(dockerfile: Path, name: str, args: Mapping[str, str] | None = None) -> str:
         raise OSError("the Dockerfile is gone")
 
     monkeypatch.setattr("relay_worker.images_hygiene.image_tag", broken)

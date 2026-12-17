@@ -1,5 +1,6 @@
 """The checks of a proof against a scripted sandbox: what each ending means for the verdict."""
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -139,7 +140,7 @@ def test_two_proofs_are_each_built_and_verified_and_the_second_is_not_given_the_
 def test_an_image_that_cannot_be_built_is_an_environment_error_for_every_check(
     tmp_path: Path, tree: Path
 ) -> None:
-    def refuse(dockerfile: Path, name: str, seconds: float) -> str:
+    def refuse(dockerfile: Path, name: str, seconds: float, args: Mapping[str, str]) -> str:
         raise SandboxError("docker build failed")
 
     checks, files = proof_checks(tmp_path, "a", "Proofs/A.lean")

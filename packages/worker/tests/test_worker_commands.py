@@ -123,11 +123,7 @@ def built_lines(out: list[str]) -> list[str]:
 
 
 def tags_of(*names: str) -> list[str]:
-    return sorted(
-        dockerio.image_tag(spec.image_dir / "Dockerfile", spec.image_name)
-        for key, spec in ENVIRONMENTS.items()
-        if key in names or not names
-    )
+    return sorted(spec.tag for key, spec in ENVIRONMENTS.items() if key in names or not names)
 
 
 def test_every_missing_image_is_built_and_a_second_run_finds_them_present(
@@ -151,7 +147,14 @@ def test_a_failed_build_is_a_nonzero_exit_and_the_others_are_still_built(
     assert main(["images", "build"]) == 1
     out, err = lines(capsys)
     built = tags_of(
-        "shell@project", "generic@1", "go@1.27", "rust@1.100", "node@26", "ops@1", "tofu@1"
+        "shell@project",
+        "generic@1",
+        "go@1.27",
+        "rust@1.100",
+        "node@26",
+        "ops@1",
+        "tofu@1",
+        "lean@4.37.0",
     )
     (lean,) = tags_of("lean@4.36.0")
     assert sorted(built_lines(out)) == sorted(built)
@@ -212,7 +215,14 @@ def test_an_image_that_fails_with_any_error_is_reported_and_the_others_still_bui
     assert main(["images", "build"]) == 1
     out, err = lines(capsys)
     built = tags_of(
-        "shell@project", "generic@1", "go@1.27", "rust@1.100", "node@26", "ops@1", "tofu@1"
+        "shell@project",
+        "generic@1",
+        "go@1.27",
+        "rust@1.100",
+        "node@26",
+        "ops@1",
+        "tofu@1",
+        "lean@4.37.0",
     )
     assert sorted(built_lines(out)) == sorted(built)
     assert len(err) == 1

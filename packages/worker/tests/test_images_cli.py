@@ -36,6 +36,7 @@ NAMES = [
     "ops@1",
     "tofu@1",
     "lean@4.36.0",
+    "lean@4.37.0",
 ]
 
 
@@ -46,10 +47,11 @@ def built(name: str) -> str:
     dockerfile = spec.image_dir / "Dockerfile"
     if not name.startswith("lean"):
         return build_image(dockerfile, spec.image_name, spec.build_seconds)
-    tag = image_tag(dockerfile, "relay-lean-bare")
+    args = {**spec.build_args, "LIBS": "bare"}
+    tag = image_tag(dockerfile, "relay-lean-bare", args)
     if not image_exists(tag):
         docker(
-            *("build", "--quiet", "--build-arg", "LIBS=bare", "--tag", tag),
+            *("build", "--quiet", *(f"--build-arg={k}={v}" for k, v in args.items()), "--tag", tag),
             *("--file", str(dockerfile), str(dockerfile.parent)),
             timeout=spec.build_seconds,
         )

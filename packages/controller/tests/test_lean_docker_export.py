@@ -72,7 +72,7 @@ def small() -> ContainerRunner:
         },
     )
     sandboxes()
-    boxes = Sandboxes(build=lambda dockerfile, name, seconds: SMALL_TAG)
+    boxes = Sandboxes(build=lambda dockerfile, name, seconds, args: SMALL_TAG)
     boxes.ready([LEAN])
     return ContainerRunner(boxes)
 

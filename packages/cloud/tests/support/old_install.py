@@ -37,7 +37,7 @@ ANSWER_LINK = {
     "aws_ssm_parameter.answer_link_key",
     "random_id.answer_link_key",
 }
-IMAGES = ("generic", "go", "lean", "node", "ops", "python", "rust", "tofu")
+IMAGES = ("generic", "go", "lean", "lean-core", "node", "ops", "python", "rust", "tofu")
 IMAGE_BUILD = "relay-images"
 IMAGE_REGISTRY = {
     "aws_cloudwatch_event_rule.image_build[0]",

@@ -39,7 +39,7 @@ def current_tags() -> dict[str, set[str] | None]:
         if name in found and found[name] is None:
             continue
         try:
-            tag = image_tag(spec.image_dir / "Dockerfile", name)
+            tag = image_tag(spec.image_dir / "Dockerfile", name, spec.build_args)
         except Exception:
             found[name] = None
             continue

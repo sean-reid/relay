@@ -4,15 +4,16 @@ import contextlib
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from relay_controller.container import available, build_image
-from relay_controller.dockerio import image_exists, image_tag
+from relay_controller.dockerio import image_exists
 from relay_controller.environments import ENVIRONMENTS, Sandboxes
+from relay_domain.environments import LEAN
 from relay_worker.images_space import make_room, space_note
 
-Build = Callable[[Path, str, float], str]
+Build = Callable[[Path, str, float, Mapping[str, str]], str]
 
 
 def _out(line: str) -> None:
@@ -31,7 +32,7 @@ def _duration(seconds: float) -> str:
 def _anything_to_build() -> bool:
     for spec in ENVIRONMENTS.values():
         try:
-            if not image_exists(image_tag(spec.image_dir / "Dockerfile", spec.image_name)):
+            if not image_exists(spec.tag):
                 return True
         except Exception:
             continue
@@ -41,7 +42,9 @@ def _anything_to_build() -> bool:
 def _with_ticks(build: Build, label: str, out: Callable[[str], None], interval: float) -> Build:
     """`build`, saying through `out` every `interval` seconds how long it has run."""
 
-    def run(dockerfile: Path, name: str, timeout_seconds: float) -> str:
+    def run(
+        dockerfile: Path, name: str, timeout_seconds: float, build_args: Mapping[str, str]
+    ) -> str:
         done = threading.Event()
         started = time.monotonic()
 
@@ -54,7 +57,7 @@ def _with_ticks(build: Build, label: str, out: Callable[[str], None], interval: 
         ticker = threading.Thread(target=tick, daemon=True)
         ticker.start()
         try:
-            return build(dockerfile, name, timeout_seconds)
+            return build(dockerfile, name, timeout_seconds, build_args)
         finally:
             done.set()
             ticker.join()
@@ -98,15 +101,15 @@ def _build_all(
     status = 0
     for name, spec in sorted(ENVIRONMENTS.items()):
         tag = name
-        label = spec.image_dir.name.capitalize()
+        label = spec.repository.replace("-", " ").capitalize()
         try:
-            tag = image_tag(spec.image_dir / "Dockerfile", spec.image_name)
+            tag = spec.tag
             present = image_exists(tag)
             started = time.monotonic()
             if not present:
                 slow = " It includes all of Mathlib, so it can take 20 minutes or more."
                 with contextlib.suppress(OSError):
-                    out(f"Building the {label} image.{slow if name.startswith('lean@') else ''}")
+                    out(f"Building the {label} image.{slow if name == LEAN else ''}")
                 step = _with_ticks(build, label, out, interval) if interactive else build
                 Sandboxes(build=step).get(name)
         except Exception as error:

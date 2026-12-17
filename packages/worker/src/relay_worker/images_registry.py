@@ -11,7 +11,7 @@ from pathlib import Path
 
 from relay_controller import dockerio
 from relay_controller.container import available, build_image
-from relay_controller.dockerio import SandboxError, image_exists, image_tag
+from relay_controller.dockerio import SandboxError, image_exists
 from relay_controller.environments import ENVIRONMENTS, Environment
 from relay_worker.images_space import make_room, space_note
 
@@ -81,7 +81,7 @@ def parse(text: str) -> Published | Failure | None:
 
 
 def parameter_name(spec: Environment) -> str:
-    return f"{PARAMETER_PREFIX}/{spec.image_dir.name}"
+    return f"{PARAMETER_PREFIX}/{spec.repository}"
 
 
 def aws(*args: str, check: bool = True) -> str:
@@ -186,7 +186,7 @@ def pull_images(
         return 1
     wanted: list[tuple[str, Environment]] = []
     for _, spec in sorted(ENVIRONMENTS.items()):
-        tag = image_tag(spec.image_dir / "Dockerfile", spec.image_name)
+        tag = spec.tag
         if image_exists(tag):
             out(f"{tag} present")
         else:
@@ -301,7 +301,7 @@ def publish_images(
     out: Callable[[str], None] = _out,
     err: Callable[[str], None] = _err,
     run: Aws = aws,
-    build: Callable[[Path, str, float], str] = build_image,
+    build: Callable[[Path, str, float, Mapping[str, str]], str] = build_image,
 ) -> int:
     """For each environment: reuse the digest ECR already holds for its content tag, or build the
     image through the loop's own path and push it, then write the digest to the image's
@@ -320,13 +320,18 @@ def publish_images(
     _clear_failures(run)
     try:
         for _, spec in sorted(ENVIRONMENTS.items()):
-            tag = image_tag(spec.image_dir / "Dockerfile", spec.image_name)
+            tag = spec.tag
             try:
-                uri = uris[spec.image_dir.name]
+                uri = uris[spec.repository]
                 content = tag.split(":", 1)[1]
                 digest = _digest(uri, content, run)
                 if not digest:
-                    build(spec.image_dir / "Dockerfile", spec.image_name, spec.build_seconds)
+                    build(
+                        spec.image_dir / "Dockerfile",
+                        spec.image_name,
+                        spec.build_seconds,
+                        spec.build_args,
+                    )
                     registry = uri.split("/", 1)[0]
                     _login(registry, run)
                     dockerio.docker("tag", tag, f"{uri}:{content}")
@@ -343,7 +348,7 @@ def publish_images(
                     return status
                 _put(spec, Published(tag, f"{uri}@{digest}").encode(), run)
             except KeyError:
-                err(f"{tag} failed: no repository for {spec.image_dir.name}")
+                err(f"{tag} failed: no repository for {spec.repository}")
                 _record_failure(spec, tag, RegistryError("no repository for the image"), run)
                 status = 1
                 continue

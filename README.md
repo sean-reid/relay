@@ -32,7 +32,7 @@ mkdir -p ~/.claude/skills
 ln -s "$PWD/skills/handoff" ~/.claude/skills/
 ```
 
-The last line links the skill to this checkout, so keep the folder where it is. The Lean image is the slow one to build, because it includes all of Mathlib.
+The last line links the skill to this checkout, so keep the folder where it is. The Lean image with Mathlib is the slow one to build.
 
 ## Work the run
 
