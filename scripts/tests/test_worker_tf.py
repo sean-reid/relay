@@ -224,7 +224,7 @@ def test_the_image_build_installs_the_uv_the_worker_pins() -> None:
     )
     assert pinned
     buildspec = (ROOT / "infra/relay/image-buildspec.yml").read_text("utf-8")
-    assert f"pip3 install --quiet uv=={pinned.group(1)}\n" in buildspec
+    assert f"pip install --quiet uv=={pinned.group(1)}\n" in buildspec
 
 
 def test_the_data_volume_survives_destroy_and_is_encrypted() -> None:
