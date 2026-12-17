@@ -1,6 +1,7 @@
 """infra/relay's image build project, repositories and the permissions around them, planned on empty state."""
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -76,6 +77,9 @@ def test_a_release_change_starts_an_arm_build_of_that_release(
     (source,) = made["aws_codebuild_project.images[0]"]["source"]
     assert source["type"] == "NO_SOURCE"
     assert "relay-worker images publish" in source["buildspec"]
+    calls = re.findall(r"(\S*)\buv (?:sync|run)", source["buildspec"])
+    assert "/opt/uv/bin/pip install" in source["buildspec"]
+    assert set(calls) == {"/opt/uv/bin/"}
     pattern = json.loads(made["aws_cloudwatch_event_rule.image_build[0]"]["event_pattern"])
     assert pattern["detail"]["name"] == ["/relay/host/release"]
     assert pattern["source"] == ["aws.ssm"]
