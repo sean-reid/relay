@@ -3,6 +3,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tf_text import (
     ALL,
@@ -227,16 +228,27 @@ def test_the_image_build_installs_the_uv_the_worker_pins() -> None:
     assert f"pip install --quiet uv=={pinned.group(1)}\n" in buildspec
 
 
-def test_every_image_pulls_its_base_by_digest_from_a_registry_without_docker_hub_limits() -> None:
+def test_every_image_takes_one_pinned_base_from_a_registry_the_build_can_choose() -> None:
     files = sorted((ROOT / "images").glob("*/Dockerfile"))
     assert files
+    pinned = set()
     for file in files:
         text = file.read_text("utf-8")
+        assert "\nARG RELAY_BASE_REGISTRY=public.ecr.aws/docker/library\n" in "\n" + text, file
+        assert text.index("ARG RELAY_BASE_REGISTRY") < text.index("FROM ")
         stages = set(re.findall(r"^FROM \S+ AS (\S+)$", text, re.M)) | {"${LIBS}"}
         bases = set(re.findall(r"^FROM (\S+)", text, re.M)) - stages
         assert bases, file
-        for base in bases:
-            assert re.fullmatch(r"public\.ecr\.aws/\S+@sha256:[0-9a-f]{64}", base), (file, base)
+        pinned |= bases
+    (base,) = pinned
+    assert re.fullmatch(r"\$\{RELAY_BASE_REGISTRY\}/python:3\.12-slim@sha256:[0-9a-f]{64}", base)
+
+
+def test_ci_takes_the_base_from_docker_hub_and_the_aws_build_does_not() -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text("utf-8"))
+    assert workflow["env"]["RELAY_BASE_REGISTRY"] == "docker.io/library"
+    buildspec = (ROOT / "infra/relay/image-buildspec.yml").read_text("utf-8")
+    assert "RELAY_BASE_REGISTRY" not in buildspec
 
 
 def test_the_data_volume_survives_destroy_and_is_encrypted() -> None:

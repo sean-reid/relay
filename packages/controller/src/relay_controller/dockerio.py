@@ -10,6 +10,8 @@ from enum import Enum
 from pathlib import Path
 
 IMAGES = Path(__file__).resolve().parents[4] / "images"
+# Docker passes this one from the environment when it is set; the Dockerfiles default it.
+BASE_REGISTRY = "RELAY_BASE_REGISTRY"
 DOCKERFILE = IMAGES / "python" / "Dockerfile"
 IMAGE_NAME = "relay-python"
 COPY = re.compile(r"^\s*COPY\s+(.+)$", re.MULTILINE)
@@ -192,6 +194,7 @@ def build_image(
         "build",
         "--quiet",
         *(f"--build-arg={key}={value}" for key, value in sorted((build_args or {}).items())),
+        f"--build-arg={BASE_REGISTRY}",
         "--tag",
         tag,
         "--file",

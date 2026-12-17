@@ -51,7 +51,8 @@ def built(name: str) -> str:
     tag = image_tag(dockerfile, "relay-lean-bare", args)
     if not image_exists(tag):
         docker(
-            *("build", "--quiet", *(f"--build-arg={k}={v}" for k, v in args.items()), "--tag", tag),
+            *("build", "--quiet", *(f"--build-arg={k}={v}" for k, v in args.items())),
+            *("--build-arg=RELAY_BASE_REGISTRY", "--tag", tag),
             *("--file", str(dockerfile), str(dockerfile.parent)),
             timeout=spec.build_seconds,
         )
