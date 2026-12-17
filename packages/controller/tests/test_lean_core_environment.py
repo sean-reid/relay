@@ -111,6 +111,29 @@ def test_the_build_passes_each_argument_to_docker(monkeypatch: pytest.MonkeyPatc
     assert build[build.index("--tag") + 1] == tag
 
 
+@pytest.mark.parametrize(
+    ("value", "passed"), [("docker.io/library", True), ("", False), (None, False)]
+)
+def test_the_build_takes_the_base_registry_from_the_environment_only_when_it_names_one(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, passed: bool
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def fake(*args: str, check: bool = True, timeout: float | None = None) -> str:
+        calls.append(args)
+        return ""
+
+    monkeypatch.setattr(dockerio, "docker", fake)
+    if value is None:
+        monkeypatch.delenv("RELAY_BASE_REGISTRY", raising=False)
+    else:
+        monkeypatch.setenv("RELAY_BASE_REGISTRY", value)
+    build_image(DOCKERFILE, "relay-x", 5, {"LIBS": "bare"})
+    (build,) = [call for call in calls if call[0] == "build"]
+    assert ("--build-arg=RELAY_BASE_REGISTRY" in build) is passed
+    assert not [word for word in build if word.startswith("--build-arg=RELAY_BASE_REGISTRY=")]
+
+
 def test_the_note_says_which_lean_and_whether_mathlib_is_there() -> None:
     old, new = environment(LEAN).note, environment(LEAN_CORE).note
     assert old.startswith("Lean 4.36.0 with Mathlib.")

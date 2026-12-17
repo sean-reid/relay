@@ -1,6 +1,7 @@
 """The docker command line as the trusted side uses it, and the image the sandboxes run."""
 
 import hashlib
+import os
 import re
 import shlex
 import subprocess
@@ -10,7 +11,7 @@ from enum import Enum
 from pathlib import Path
 
 IMAGES = Path(__file__).resolve().parents[4] / "images"
-# Docker passes this one from the environment when it is set; the Dockerfiles default it.
+# Docker reads this one from the environment; unset or empty, the Dockerfiles default it.
 BASE_REGISTRY = "RELAY_BASE_REGISTRY"
 DOCKERFILE = IMAGES / "python" / "Dockerfile"
 IMAGE_NAME = "relay-python"
@@ -194,7 +195,7 @@ def build_image(
         "build",
         "--quiet",
         *(f"--build-arg={key}={value}" for key, value in sorted((build_args or {}).items())),
-        f"--build-arg={BASE_REGISTRY}",
+        *([f"--build-arg={BASE_REGISTRY}"] if os.environ.get(BASE_REGISTRY) else []),
         "--tag",
         tag,
         "--file",

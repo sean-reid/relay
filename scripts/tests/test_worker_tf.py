@@ -247,8 +247,12 @@ def test_every_image_takes_one_pinned_base_from_a_registry_the_build_can_choose(
 def test_ci_takes_the_base_from_docker_hub_and_the_aws_build_does_not() -> None:
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text("utf-8"))
     assert workflow["env"]["RELAY_BASE_REGISTRY"] == "docker.io/library"
-    buildspec = (ROOT / "infra/relay/image-buildspec.yml").read_text("utf-8")
-    assert "RELAY_BASE_REGISTRY" not in buildspec
+    builds = re.findall(r"docker build .*", (ROOT / ".github/workflows/ci.yml").read_text("utf-8"))
+    assert builds
+    assert all("--build-arg RELAY_BASE_REGISTRY " in line for line in builds), builds
+    for path in (ROOT / "infra").rglob("*"):
+        if path.is_file() and path.suffix in {".tf", ".yml", ".sh", ""}:
+            assert "RELAY_BASE_REGISTRY" not in path.read_text("utf-8", "replace"), path
 
 
 def test_the_data_volume_survives_destroy_and_is_encrypted() -> None:
