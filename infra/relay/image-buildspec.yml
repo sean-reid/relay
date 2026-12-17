@@ -6,10 +6,11 @@ phases:
     commands:
       - |
         set -euo pipefail
-        # The checkout's .python-version changes which Python's commands the image's pyenv can find.
-        python3 -m venv /opt/uv && /opt/uv/bin/pip install --quiet uv==0.13.7
         release=$(aws ssm get-parameter --name /relay/host/release --query Parameter.Value --output text)
         echo "$release" >/tmp/relay-release
+        aws ssm put-parameter --name /relay/images/build-failed --type String --overwrite --value unpublished >/dev/null
+        # The checkout's .python-version changes which Python's commands the image's pyenv can find.
+        python3 -m venv /opt/uv && /opt/uv/bin/pip install --quiet uv==0.13.7
         export RELAY_RELEASE=$release
         git init --quiet release
         cd release

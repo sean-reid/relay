@@ -282,6 +282,18 @@ def test_the_failure_is_not_recorded_for_a_success_a_moved_release_or_no_release
     assert _finally_script(tmp_path, succeeding, current, started) == ""
 
 
+def test_the_build_names_its_release_and_clears_an_old_failure_before_anything_can_fail() -> None:
+    spec = yaml.safe_load((ROOT / "infra/relay/image-buildspec.yml").read_text("utf-8"))
+    lines = [line.strip() for line in spec["phases"]["build"]["commands"][0].splitlines()]
+    lines = [line for line in lines if line and not line.startswith("#")]
+    assert lines[0] == "set -euo pipefail"
+    assert lines[1].startswith("release=$(aws ssm get-parameter --name /relay/host/release ")
+    assert lines[2] == 'echo "$release" >/tmp/relay-release'
+    assert lines[3].startswith("aws ssm put-parameter --name /relay/images/build-failed ")
+    assert "--value unpublished " in lines[3]
+    assert set(spec["phases"]) == {"build"}
+
+
 def test_every_image_takes_one_pinned_base_from_a_registry_the_build_can_choose() -> None:
     files = sorted((ROOT / "images").glob("*/Dockerfile"))
     assert files

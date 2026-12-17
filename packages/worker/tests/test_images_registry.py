@@ -237,6 +237,10 @@ def test_a_tag_that_cannot_be_computed_fails_a_pull_that_has_nothing_else_to_fet
     assert any(line.startswith(f"{name} failed") for line in errors)
 
 
+def test_no_image_parameter_is_the_whole_build_record() -> None:
+    assert BUILD_PARAMETER not in {parameter_name(spec) for spec in ENVIRONMENTS.values()}
+
+
 def test_pull_waits_when_a_parameter_is_missing_or_is_for_another_release(fake: FakeAws) -> None:
     assert pull_images(quiet, quiet, fake.aws) == NOT_PUBLISHED
     publish_images(quiet, quiet, fake.aws)
