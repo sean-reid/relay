@@ -153,7 +153,7 @@ resource "aws_codebuild_project" "images" {
   name           = local.image_build_name
   description    = "Builds every sandbox image of the release in /relay/host/release and pushes each by digest"
   service_role   = aws_iam_role.image_build[0].arn
-  build_timeout  = 180
+  build_timeout  = 300
   queued_timeout = 480
 
   artifacts {
