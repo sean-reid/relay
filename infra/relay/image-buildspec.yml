@@ -2,15 +2,14 @@ version: 0.2
 env:
   shell: bash
 phases:
-  install:
-    commands:
-      # The checkout's .python-version changes which Python's commands the image's pyenv can find.
-      - python3 -m venv /opt/uv && /opt/uv/bin/pip install --quiet uv==0.13.7
   build:
     commands:
       - |
         set -euo pipefail
+        # The checkout's .python-version changes which Python's commands the image's pyenv can find.
+        python3 -m venv /opt/uv && /opt/uv/bin/pip install --quiet uv==0.13.7
         release=$(aws ssm get-parameter --name /relay/host/release --query Parameter.Value --output text)
+        echo "$release" >/tmp/relay-release
         export RELAY_RELEASE=$release
         git init --quiet release
         cd release
@@ -18,3 +17,12 @@ phases:
         git checkout --quiet FETCH_HEAD
         /opt/uv/bin/uv sync --frozen --no-dev
         .venv/bin/relay-worker images publish
+    finally:
+      - |
+        set -euo pipefail
+        [ "$CODEBUILD_BUILD_SUCCEEDING" = 0 ] && [ -s /tmp/relay-release ] || exit 0
+        release=$(cat /tmp/relay-release)
+        now=$(aws ssm get-parameter --name /relay/host/release --query Parameter.Value --output text)
+        [ "$now" = "$release" ] || exit 0
+        value=$(RELEASE=$release python3 -c 'import json, os; print(json.dumps({"tag": "", "release": os.environ["RELEASE"], "failed": "build " + os.environ["CODEBUILD_BUILD_ID"] + " failed, see its log"}, sort_keys=True))')
+        aws ssm put-parameter --name /relay/images/build-failed --type String --overwrite --value "$value"

@@ -228,6 +228,60 @@ def test_the_image_build_installs_the_uv_the_worker_pins() -> None:
     assert f"pip install --quiet uv=={pinned.group(1)}\n" in buildspec
 
 
+def _finally_script(tmp_path: Path, succeeding: str, current: str, started: str | None) -> str:
+    spec = yaml.safe_load((ROOT / "infra/relay/image-buildspec.yml").read_text("utf-8"))
+    script = spec["phases"]["build"]["finally"][0].replace(
+        "/tmp/relay-release", f"{tmp_path}/started"
+    )
+    if started is not None:
+        (tmp_path / "started").write_text(started + "\n")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "aws"
+    fake.write_text(
+        '#!/bin/bash\n[ "$2" = get-parameter ] && { echo "$CURRENT"; exit 0; }\n'
+        'printf "%s\\n" "$@" >"$WRITTEN"\n'
+    )
+    fake.chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "CODEBUILD_BUILD_SUCCEEDING": succeeding,
+        "CODEBUILD_BUILD_ID": "relay-images:abc",
+        "CURRENT": current,
+        "WRITTEN": str(tmp_path / "written"),
+    }
+    subprocess.run(["bash", "-c", script], env=env, check=True)
+    written = tmp_path / "written"
+    return written.read_text() if written.exists() else ""
+
+
+def test_a_failed_image_build_records_a_failure_the_worker_reads(tmp_path: Path) -> None:
+    from relay_worker.images_registry import Failure, parse
+
+    wrote = _finally_script(tmp_path, "0", "a" * 40, "a" * 40)
+    args = wrote.split("\n")
+    assert args[:6] == [
+        "ssm",
+        "put-parameter",
+        "--name",
+        "/relay/images/build-failed",
+        "--type",
+        "String",
+    ]
+    failure = parse(args[args.index("--value") + 1])
+    assert failure == Failure("", "build relay-images:abc failed, see its log", "a" * 40)
+
+
+@pytest.mark.parametrize(
+    ("succeeding", "current", "started"),
+    [("1", "a" * 40, "a" * 40), ("0", "b" * 40, "a" * 40), ("0", "a" * 40, None)],
+)
+def test_the_failure_is_not_recorded_for_a_success_a_moved_release_or_no_release(
+    tmp_path: Path, succeeding: str, current: str, started: str | None
+) -> None:
+    assert _finally_script(tmp_path, succeeding, current, started) == ""
+
+
 def test_every_image_takes_one_pinned_base_from_a_registry_the_build_can_choose() -> None:
     files = sorted((ROOT / "images").glob("*/Dockerfile"))
     assert files

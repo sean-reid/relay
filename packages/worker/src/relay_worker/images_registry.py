@@ -16,6 +16,7 @@ from relay_controller.environments import ENVIRONMENTS, Environment
 from relay_worker.images_space import make_room, space_note
 
 PARAMETER_PREFIX = "/relay/images"
+BUILD_PARAMETER = f"{PARAMETER_PREFIX}/build-failed"
 REPOSITORIES_ENV = "RELAY_IMAGE_REPOSITORIES"
 RELEASE_ENV = "RELAY_RELEASE"
 RELEASE_PARAMETER = "/relay/host/release"
@@ -55,7 +56,8 @@ class Published:
 
 @dataclass(frozen=True)
 class Failure:
-    """What a parameter holds after the build of `release` failed to publish the image of `tag`."""
+    """What a parameter holds after the build of `release` failed to publish the image of `tag`.
+    An empty tag means the whole build failed, and BUILD_PARAMETER holds it."""
 
     tag: str
     reason: str
@@ -160,9 +162,22 @@ def _missing(error: SandboxError) -> bool:
     return text.endswith(": not found") or any(phrase in text for phrase in MISSING_FROM_REGISTRY)
 
 
+def _read_build(run: Aws) -> Failure | None:
+    try:
+        text = run("ssm", "get-parameter", "--name", BUILD_PARAMETER, "--query",
+                   "Parameter.Value", "--output", "text")  # fmt: skip
+    except RegistryError as error:
+        if "ParameterNotFound" in str(error):
+            return None
+        raise
+    found = parse(text)
+    return found if isinstance(found, Failure) else None
+
+
 def _ends_the_wait(failure: Failure, tag: str, run: Aws) -> bool:
-    """Whether `failure` is for this tag and for the release the worker is waiting on."""
-    if failure.tag != tag:
+    """Whether `failure` is for this tag, or for the whole build, and for the release the worker
+    is waiting on."""
+    if failure.tag not in (tag, ""):
         return False
     current = run("ssm", "get-parameter", "--name", RELEASE_PARAMETER, "--query",
                   "Parameter.Value", "--output", "text")  # fmt: skip
@@ -204,6 +219,7 @@ def pull_images(
     status = 1 if unknown else 0
     waiting = 0
     logged_in = ""
+    built: list[Failure | None] = []
     try:
         for tag, spec in wanted:
             try:
@@ -211,6 +227,11 @@ def pull_images(
                 if isinstance(published, Failure) and _ends_the_wait(published, tag, run):
                     raise RegistryError(f"the build failed to publish it: {published.reason}")
                 if not isinstance(published, Published) or published.tag != tag:
+                    if not built:
+                        built.append(_read_build(run))
+                    whole = built[0]
+                    if whole and _ends_the_wait(whole, tag, run):
+                        raise RegistryError(f"the image build failed: {whole.reason}")
                     err(f"{tag} is not published yet")
                     waiting += 1
                     continue
@@ -299,6 +320,9 @@ def _clear_failures(run: Aws) -> None:
         for _, spec in sorted(ENVIRONMENTS.items()):
             if isinstance(_read(spec, run), Failure):
                 _put(spec, PLACEHOLDER, run)
+        if _read_build(run):
+            run("ssm", "put-parameter", "--name", BUILD_PARAMETER, "--type", "String",
+                "--overwrite", "--value", PLACEHOLDER)  # fmt: skip
     except RegistryError as error:
         _err(f"earlier failures not cleared: {error}")
 
