@@ -165,12 +165,8 @@ def test_a_scripted_loop_that_runs_out_of_work_exits_10_and_leaves_its_sleep(
 def test_the_images_command_finds_the_python_and_generic_images_present(
     docker_image: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.delitem(ENVIRONMENTS, "lean@4.36.0")
-    monkeypatch.delitem(ENVIRONMENTS, "go@1.27")
-    monkeypatch.delitem(ENVIRONMENTS, "rust@1.100")
-    monkeypatch.delitem(ENVIRONMENTS, "node@26")
-    monkeypatch.delitem(ENVIRONMENTS, "ops@1")
-    monkeypatch.delitem(ENVIRONMENTS, "tofu@1")
+    for name in set(ENVIRONMENTS) - {"shell@project", "generic@1"}:
+        monkeypatch.delitem(ENVIRONMENTS, name)
     generic = ENVIRONMENTS["generic@1"]
     built = build_image(generic.image_dir / "Dockerfile", generic.image_name, generic.build_seconds)
     assert main(["images", "build"]) == 0
