@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from relay_controller import dockerio
-from relay_controller.dockerio import SandboxError, image_tag
+from relay_controller.dockerio import SandboxError
 from relay_controller.environments import ENVIRONMENTS
 from relay_worker.images_hygiene import current_tags, ids_in_use, local_images, select
 
@@ -73,9 +73,7 @@ def _tags_in(tree: Path) -> dict[str, set[str] | None]:
         if name in found and found[name] is None:
             continue
         try:
-            tag = image_tag(
-                tree / "images" / spec.image_dir.name / "Dockerfile", name, spec.build_args
-            )
+            tag = spec.tag_in(tree / "images")
         except Exception:
             found[name] = None
             continue

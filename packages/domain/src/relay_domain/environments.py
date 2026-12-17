@@ -26,4 +26,6 @@ def environment_problem(name: str, what: str, lean: bool = False) -> str | None:
         return f"{what} names the environment {name}, which does not exist"
     if lean and name not in LEAN_ENVIRONMENTS:
         return f"{what} needs a Lean environment, not {name}"
+    if lean and name != LEAN:
+        return f"{what} is for a proof, which runs in {LEAN}, not {name}"
     return None

@@ -24,7 +24,7 @@ IMAGES = ["generic", "go", "lean", "lean-core", "node", "ops", "python", "rust",
 def test_the_module_has_a_repository_for_each_environment_image() -> None:
     assert sorted({spec.repository for spec in ENVIRONMENTS.values()}) == IMAGES
     on_disk = sorted(p.name for p in (find() / "images").iterdir() if p.is_dir())
-    assert on_disk == sorted({spec.image_dir.name for spec in ENVIRONMENTS.values()})
+    assert on_disk == IMAGES
 
 
 def caller(world: tuple[Moto, Sandbox], tmp_path: Path) -> Caller:

@@ -351,7 +351,10 @@ class TaskSpec(Contract):
             raise ValueError(f"task {self.id}: dependencies: change belongs to a code task")
         if self.language is not None and (self.kind is not TaskKind.CODE or self.document):
             at = f"@{self.language_version}" if self.language_version else ""
-            raise ValueError(f"task {self.id}: language {self.language}{at} belongs to a code task")
+            proof = f"; a proof runs in {LEAN}" if self.kind is TaskKind.LEAN_PROOF else ""
+            raise ValueError(
+                f"task {self.id}: language {self.language}{at} belongs to a code task{proof}"
+            )
         if (
             self.language is not None
             and language_environment(self.language, self.language_version) is None

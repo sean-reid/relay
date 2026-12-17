@@ -2,6 +2,8 @@
 
 import argparse
 import re
+import shutil
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -25,12 +27,16 @@ DOCKERFILE = IMAGES / "lean" / "Dockerfile"
 HEX = re.compile(r"[0-9a-f]{64}")
 
 
-def test_both_lean_environments_are_lean_environments_and_every_other_is_not() -> None:
+def test_both_are_lean_environments_and_only_the_one_with_mathlib_runs_proofs() -> None:
     assert LEAN_ENVIRONMENTS == (LEAN, LEAN_CORE)
     assert (f"lean@{LEAN_VERSION}", f"lean@{LEAN_CORE_VERSION}") == (LEAN, LEAN_CORE)
     for name in ENVIRONMENT_NAMES:
         found = environment_problem(name, "check c", lean=True)
-        assert (found is None) is (name in LEAN_ENVIRONMENTS)
+        assert (found is None) is (name == LEAN)
+    assert environment_problem(LEAN_CORE, "check c") is None
+    assert environment_problem(LEAN_CORE, "check c", lean=True) == (
+        "check c is for a proof, which runs in lean@4.36.0, not lean@4.37.0"
+    )
 
 
 def test_the_new_environment_is_the_lean_directory_with_its_own_arguments() -> None:
@@ -67,6 +73,16 @@ def test_the_old_lean_tag_is_still_the_hash_of_the_files_alone() -> None:
     spec = environment(LEAN)
     assert spec.tag == image_tag(DOCKERFILE, spec.image_name)
     assert spec.tag == image_tag(DOCKERFILE, spec.image_name, {})
+
+
+def test_the_tag_of_another_tree_is_computed_from_that_trees_arguments(tmp_path: Path) -> None:
+    spec = environment(LEAN_CORE)
+    shutil.copytree(IMAGES / "lean", tmp_path / "lean")
+    shutil.copytree(IMAGES / "lean-core", tmp_path / "lean-core")
+    assert spec.tag_in(tmp_path) == spec.tag
+    held = tmp_path / "lean-core" / "build-args"
+    held.write_text(held.read_text().replace("4.37.0", "4.36.9"))
+    assert spec.tag_in(tmp_path) != spec.tag
 
 
 def test_a_build_argument_changes_the_tag_and_so_does_each_value_of_it() -> None:

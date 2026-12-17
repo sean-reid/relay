@@ -31,6 +31,7 @@ NONE = dict.fromkeys(ALL, False)
         (["images/python/Dockerfile"], NONE | {"python": True}),
         (["images/lean/Dockerfile"], NONE | {"python": True, "lean": True}),
         (["images/lean/relay-lean/driver.py"], NONE | {"python": True, "lean": True}),
+        (["images/lean-core/build-args"], NONE | {"python": True, "lean": True}),
         (
             ["packages/controller/src/relay_controller/lean_steps.py"],
             NONE | {"python": True, "lean": True},

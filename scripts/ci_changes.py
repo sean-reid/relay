@@ -55,6 +55,7 @@ PREFIXES = {
     "pages": ("site/", "skills/", "tests/pages/"),
     "lean": (
         "images/lean/",
+        "images/lean-core/",
         "fixtures/handoffs/lean-proof/",
         "packages/controller/src/relay_controller/lean_",
         "packages/controller/src/relay_controller/container",

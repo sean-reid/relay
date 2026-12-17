@@ -37,6 +37,12 @@ class UnknownEnvironmentError(ValueError):
     pass
 
 
+def read_build_args(directory: Path) -> dict[str, str]:
+    """The KEY=VALUE lines of the directory's build-args file."""
+    lines = (directory / "build-args").read_text(encoding="utf-8").splitlines()
+    return dict(line.split("=", 1) for line in lines)
+
+
 @dataclass(frozen=True)
 class Environment:
     image_dir: Path
@@ -52,23 +58,30 @@ class Environment:
     setup_reads: tuple[str, ...] = ()
     setup_seconds: int = 600
     discard: tuple[str, ...] = ()
-    build_args: Mapping[str, str] = field(default_factory=dict)
-    registry: str = ""
+    args_dir: Path | None = None
 
     def __post_init__(self) -> None:
         check_variables(self.env)
         object.__setattr__(self, "env", MappingProxyType(dict(self.env)))
-        object.__setattr__(self, "build_args", MappingProxyType(dict(self.build_args)))
 
     @property
     def repository(self) -> str:
         """The name of the registry repository and the parameter that hold this image."""
-        return self.registry or self.image_dir.name
+        return (self.args_dir or self.image_dir).name
+
+    @property
+    def build_args(self) -> Mapping[str, str]:
+        return read_build_args(self.args_dir) if self.args_dir else {}
 
     @property
     def tag(self) -> str:
         """The tag this environment's image has on this machine."""
-        return image_tag(self.image_dir / "Dockerfile", self.image_name, self.build_args)
+        return self.tag_in(self.image_dir.parent)
+
+    def tag_in(self, images: Path) -> str:
+        """The tag this environment's image has for the files under `images`."""
+        args = read_build_args(images / self.args_dir.name) if self.args_dir else {}
+        return image_tag(images / self.image_dir.name / "Dockerfile", self.image_name, args)
 
 
 def declare(name: str, *args: Any, **options: Any) -> Environment:
@@ -323,13 +336,7 @@ ENVIRONMENTS: dict[str, Environment] = {
         "256m",
         max_output_bytes=LEAN_OUTPUT_BYTES,
         note=LEAN_CORE_NOTE,
-        build_args={
-            "LEAN_VERSION": "4.37.0",
-            "LEAN_SHA256_X86_64": "7b808df6098591a7f3ce1d473e7a6d55043683fc9fb35242db744ce871f25a43",
-            "LEAN_SHA256_AARCH64": "fa099aaa5180a3fe5ee9765eacab0db88f4c7c510b39fe01d03095643fef0483",
-            "LIBS": "bare",
-        },
-        registry="lean-core",
+        args_dir=IMAGES / "lean-core",
     ),
 }
 

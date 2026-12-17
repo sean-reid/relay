@@ -99,7 +99,7 @@ def test_a_proof_task_cannot_name_the_new_version(origin: Repo, tmp_path: Path) 
     spec = write_spec(tmp_path / "spec", tasks=[proof], checks=[])
     parsed, problems = read_spec(spec)
     assert parsed is None
-    assert "language lean@4.37.0 belongs to a code task" in problems[0]
+    assert "language lean@4.37.0 belongs to a code task; a proof runs in lean@4.36.0" in problems[0]
 
 
 def test_the_versions_relay_has_are_named_when_one_is_missing(lean: Repo, tmp_path: Path) -> None:

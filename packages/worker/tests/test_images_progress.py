@@ -53,7 +53,7 @@ def test_each_build_is_announced_and_the_lean_image_warns_about_its_time(run: Ru
     assert "Building the Python image." in run.out
     assert "Building the Ops image." in run.out
     assert "Building the Tofu image." in run.out
-    assert "Building the Lean image." in run.out
+    assert "Building the Lean core image." in run.out
     assert sum(line.startswith("Building the ") for line in run.out) == len(ENVIRONMENTS)
     assert len([line for line in run.out if re.search(r" built in \d+ s$", line)]) == len(
         ENVIRONMENTS
@@ -82,7 +82,7 @@ def test_a_terminal_gets_a_line_while_a_build_runs(run: Run) -> None:
                 twice.set()
 
     def slow(dockerfile: Path, name: str, seconds: float, args: Mapping[str, str]) -> str:
-        if "lean" in name:
+        if name == ENVIRONMENTS["lean@4.36.0"].image_name:
             assert twice.wait(10)
         return run.build(dockerfile, name, seconds, args)
 
@@ -93,9 +93,9 @@ def test_a_terminal_gets_a_line_while_a_build_runs(run: Run) -> None:
     assert all(re.fullmatch(r"Still building the Lean image, \d+ s so far\.", x) for x in lean), (
         lean
     )
-    assert all(re.fullmatch(r"Still building the \w+ image, \d+ s so far\.", x) for x in lines), (
-        lines
-    )
+    assert all(
+        re.fullmatch(r"Still building the [\w ]+ image, \d+ s so far\.", x) for x in lines
+    ), lines
 
 
 def test_no_line_is_periodic_without_a_terminal(run: Run) -> None:

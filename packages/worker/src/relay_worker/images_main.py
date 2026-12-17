@@ -101,7 +101,7 @@ def _build_all(
     status = 0
     for name, spec in sorted(ENVIRONMENTS.items()):
         tag = name
-        label = spec.image_dir.name.capitalize()
+        label = spec.repository.replace("-", " ").capitalize()
         try:
             tag = spec.tag
             present = image_exists(tag)

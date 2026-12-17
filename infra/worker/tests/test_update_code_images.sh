@@ -94,12 +94,11 @@ import json
 import os
 from pathlib import Path
 
-from relay_controller.dockerio import image_tag
 from relay_controller.environments import ENVIRONMENTS
 
 for spec in ENVIRONMENTS.values():
-    tag = image_tag(spec.image_dir / "Dockerfile", spec.image_name)
-    name = spec.image_dir.name
+    tag = spec.tag
+    name = spec.repository
     image = f"123456789012.dkr.ecr.eu-west-2.amazonaws.com/relay-{name}@sha256:{tag.split(':')[1]}"
     parameter = Path(os.environ["SSM"]) / f"_relay_images_{name}"
     parameter.write_text(json.dumps({"tag": tag, "image": image}))
@@ -131,7 +130,7 @@ check "a release that changes no image pulls nothing" test "$(count "$PULL")" -e
 check "a release that changes no image does not prune" test "$(count "$PRUNE")" -eq 0
 
 : >"$CALLS"
-printf '# two\n' >>"$SRC/images/lean/Dockerfile"
+printf '# two\n' >>"$SRC/images/ops/Dockerfile"
 release v1.2.0
 param /relay/host/release v1.2.0
 export RELAY_IMAGE_BUILD_GB=0
@@ -142,7 +141,17 @@ check "enough free space pulls the changed image" test "$(count "$PULL")" -eq 1
 check "enough free space does not prune" test "$(count "$PRUNE")" -eq 0
 
 : >"$CALLS"
-printf '# three\n' >>"$SRC/images/lean/Dockerfile"
+sed 's/^LEAN_VERSION=.*/LEAN_VERSION=4.37.9/' "$SRC/images/lean-core/build-args" >"$T/args"
+cp "$T/args" "$SRC/images/lean-core/build-args"
+release v1.2.1
+param /relay/host/release v1.2.1
+publish
+run
+check "a release that changes only a build argument succeeds" test $? -eq 0
+check "a changed build argument pulls that image alone" test "$(count "$PULL")" -eq 1
+
+: >"$CALLS"
+printf '# three\n' >>"$SRC/images/ops/Dockerfile"
 release v1.3.0
 param /relay/host/release v1.3.0
 export RELAY_IMAGE_BUILD_GB=$LOW
@@ -163,7 +172,7 @@ check "a checkout builds the missing images" test "$(count "$BUILD")" -ge 1
 check "a checkout never prunes" test "$(count "$PRUNE")" -eq 0
 
 : >"$CALLS"
-printf '# four\n' >>"$SRC/images/lean/Dockerfile"
+printf '# four\n' >>"$SRC/images/ops/Dockerfile"
 release v1.4.0
 param /relay/host/release v1.4.0
 touch "$T/nospace"
