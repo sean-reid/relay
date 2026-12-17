@@ -50,6 +50,7 @@ IMAGE_REGISTRY = {
     "aws_iam_role_policy.image_build[0]",
     "aws_iam_role_policy.image_build_guardrails[0]",
     "aws_iam_role_policy.image_build_start[0]",
+    "aws_ssm_parameter.image_build_failed[0]",
     "aws_vpc_endpoint.image_layers[0]",
     *(f'aws_ecr_repository.image["{name}"]' for name in IMAGES),
     *(f'aws_ecr_lifecycle_policy.image["{name}"]' for name in IMAGES),
