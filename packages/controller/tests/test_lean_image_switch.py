@@ -85,7 +85,7 @@ def test_a_derived_image_never_takes_the_production_tag(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(lean_image, "derive", derive)
     boxes = sandboxes()
-    given = boxes._build(dockerfile, spec.image_name, 1)
+    given = boxes._build(dockerfile, spec.image_name, 1, {})
     assert given != production
     assert given.split(":")[0] != spec.image_name
     assert made == [given]

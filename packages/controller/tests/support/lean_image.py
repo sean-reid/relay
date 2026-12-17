@@ -50,7 +50,7 @@ def derive(base: str, tag: str, replacements: Mapping[str, str] | None = None) -
     return tag
 
 
-def builder() -> Callable[[Path, str, float], str]:
+def builder() -> Callable[[Path, str, float, Mapping[str, str]], str]:
     """The image build for tests, or a skip unless the switch is set. With a base image named,
     the Lean image is the base with this checkout's scripts copied in; every other environment
     builds normally. With RELAY_REQUIRE_LEAN_IMAGE=1 a missing switch or base image fails."""
@@ -68,9 +68,9 @@ def builder() -> Callable[[Path, str, float], str]:
     derived = image_tag(spec.image_dir / "Dockerfile", DERIVED)
     tag = f"{DERIVED}:{hashlib.sha256((base + derived).encode()).hexdigest()[:16]}"
 
-    def build(dockerfile: Path, name: str, seconds: float) -> str:
+    def build(dockerfile: Path, name: str, seconds: float, args: Mapping[str, str]) -> str:
         if name != spec.image_name:
-            return build_image(dockerfile, name, seconds)
+            return build_image(dockerfile, name, seconds, args)
         if not image_exists(tag):
             derive(base, tag)
         return tag

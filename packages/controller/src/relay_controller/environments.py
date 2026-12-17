@@ -13,6 +13,7 @@ from relay_controller.container import (
     DockerSandbox,
     build_image,
     check_variables,
+    image_tag,
 )
 from relay_controller.deps_types import Installed
 from relay_controller.dockerio import IMAGES, docker
@@ -51,10 +52,23 @@ class Environment:
     setup_reads: tuple[str, ...] = ()
     setup_seconds: int = 600
     discard: tuple[str, ...] = ()
+    build_args: Mapping[str, str] = field(default_factory=dict)
+    registry: str = ""
 
     def __post_init__(self) -> None:
         check_variables(self.env)
         object.__setattr__(self, "env", MappingProxyType(dict(self.env)))
+        object.__setattr__(self, "build_args", MappingProxyType(dict(self.build_args)))
+
+    @property
+    def repository(self) -> str:
+        """The name of the registry repository and the parameter that hold this image."""
+        return self.registry or self.image_dir.name
+
+    @property
+    def tag(self) -> str:
+        """The tag this environment's image has on this machine."""
+        return image_tag(self.image_dir / "Dockerfile", self.image_name, self.build_args)
 
 
 def declare(name: str, *args: Any, **options: Any) -> Environment:
@@ -135,18 +149,27 @@ NODE_SETUP = (
     'cp -R .npm-cache "$NPM_CONFIG_CACHE" && npm ci --offline --ignore-scripts',
 )
 
+LEAN_TOOLS = (
+    "lake is not on PATH. Test code with relay-lean-test FILE...: FILE has import RelayTest, open "
+    'RelayTest and test "name" := body (IO), or test "name" in MetaM := body; expect and '
+    "expectEq throw. A file that exits early or has no test fails; test-process code can forge a "
+    "pass. Python 3.12 and pytest are on PATH; there is no C compiler, make, git, pandoc or "
+    "network. The root filesystem is read-only. You can write in the tree, where your task "
+    "allows, and in /tmp (3 GB) and /home/sandbox (256 MB), which start empty and are discarded "
+    "when the attempt ends. Memory, counting what you put in /tmp and home, is limited to 10 GB. "
+    "The tree has no .git."
+) + tree_limits(LEAN_OUTPUT_BYTES)
+
 LEAN_NOTE = (
     "Lean 4.36.0 with Mathlib. lean knows where Mathlib is: compile a file with lean "
-    "-DautoImplicit=false FILE, or relay-lean-compile FILE for project imports. lake is not on "
-    "PATH. Test code with relay-lean-test FILE...: FILE has import RelayTest, open RelayTest "
-    'and test "name" := body (IO), or test "name" in MetaM := body; expect and expectEq throw. '
-    "A file that exits early or has no test fails; test-process code can forge a pass. Python "
-    "3.12 and pytest are on PATH; there is no C compiler, make, git, pandoc or network. The root "
-    "filesystem is read-only. You can write in the tree, where your task allows, and in /tmp "
-    "(3 GB) and /home/sandbox (256 MB), which start empty and are discarded when the attempt "
-    "ends. Memory, counting what you put in /tmp and home, is limited to 10 GB. The tree has no "
-    ".git."
-) + tree_limits(LEAN_OUTPUT_BYTES)
+    "-DautoImplicit=false FILE, or relay-lean-compile FILE for project imports. " + LEAN_TOOLS
+)
+
+LEAN_CORE_NOTE = (
+    "Lean 4.37.0 with no Mathlib: only core Lean and LeanExport import. Compile "
+    "a file with lean -DautoImplicit=false FILE, or relay-lean-compile FILE for project "
+    "imports. " + LEAN_TOOLS
+)
 
 OPS_NOTE = (
     "bash, coreutils, shellcheck 0.12.0, shfmt 3.15.0, bats 1.14.0, actionlint 1.7.12, zizmor "
@@ -291,6 +314,23 @@ ENVIRONMENTS: dict[str, Environment] = {
         build_seconds=3 * 3600,
         note=LEAN_NOTE,
     ),
+    "lean@4.37.0": declare(
+        "lean@4.37.0",
+        IMAGES / "lean",
+        "relay-lean-core-sandbox",
+        "10g",
+        "3g",
+        "256m",
+        max_output_bytes=LEAN_OUTPUT_BYTES,
+        note=LEAN_CORE_NOTE,
+        build_args={
+            "LEAN_VERSION": "4.37.0",
+            "LEAN_SHA256_X86_64": "7b808df6098591a7f3ce1d473e7a6d55043683fc9fb35242db744ce871f25a43",
+            "LEAN_SHA256_AARCH64": "fa099aaa5180a3fe5ee9765eacab0db88f4c7c510b39fe01d03095643fef0483",
+            "LIBS": "bare",
+        },
+        registry="lean-core",
+    ),
 }
 
 
@@ -339,7 +379,7 @@ class Sandboxes:
     def __init__(
         self,
         default: Any = _UNSET,
-        build: Callable[[Path, str, float], str] = build_image,
+        build: Callable[[Path, str, float, Mapping[str, str]], str] = build_image,
         labels: Mapping[str, str] | None = None,
     ) -> None:
         self._built: dict[str, Any] = {} if default is _UNSET else {"shell@project": default}
@@ -349,7 +389,9 @@ class Sandboxes:
     def get(self, name: str) -> DockerSandbox:
         if name not in self._built:
             spec = environment(name)
-            tag = self._build(spec.image_dir / "Dockerfile", spec.image_name, spec.build_seconds)
+            tag = self._build(
+                spec.image_dir / "Dockerfile", spec.image_name, spec.build_seconds, spec.build_args
+            )
             self._built[name] = DockerSandbox(
                 tag,
                 memory=spec.memory,
@@ -398,7 +440,7 @@ class BoundSandboxes(Sandboxes):
 
 def container_sandboxes(
     labels: Mapping[str, str] | None = None,
-    build: Callable[[Path, str, float], str] = build_image,
+    build: Callable[[Path, str, float, Mapping[str, str]], str] = build_image,
 ) -> Sandboxes:
     """The sandboxes the worker and `prove` both run checks in: each environment's own spec
     and limits, its image built through `build` the first time it is asked for, `labels` on

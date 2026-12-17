@@ -73,7 +73,9 @@ def _tags_in(tree: Path) -> dict[str, set[str] | None]:
         if name in found and found[name] is None:
             continue
         try:
-            tag = image_tag(tree / "images" / spec.image_dir.name / "Dockerfile", name)
+            tag = image_tag(
+                tree / "images" / spec.image_dir.name / "Dockerfile", name, spec.build_args
+            )
         except Exception:
             found[name] = None
             continue

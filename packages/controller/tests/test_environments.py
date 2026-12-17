@@ -2,6 +2,7 @@ import hashlib
 import json
 import re
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -95,7 +96,7 @@ def test_the_table_names_exactly_the_environments_a_handoff_may_name() -> None:
 
 
 def test_a_falsy_default_sandbox_is_kept_and_never_replaced_by_a_build() -> None:
-    def build(dockerfile: Path, name: str, seconds: float) -> str:
+    def build(dockerfile: Path, name: str, seconds: float, args: Mapping[str, str]) -> str:
         raise AssertionError("an image was built")
 
     boxes = Sandboxes(None, build)
@@ -361,7 +362,7 @@ def test_sandboxes_use_the_default_for_shell_and_build_each_other_image_once() -
     default = DockerSandbox("relay-python:test")
     built: list[tuple[Path, str, float]] = []
 
-    def build(dockerfile: Path, name: str, seconds: float) -> str:
+    def build(dockerfile: Path, name: str, seconds: float, args: Mapping[str, str]) -> str:
         built.append((dockerfile, name, seconds))
         return f"{name}:fake"
 
@@ -376,7 +377,7 @@ def test_sandboxes_use_the_default_for_shell_and_build_each_other_image_once() -
 def test_ready_builds_every_named_environment_and_refuses_an_unknown_one() -> None:
     built: list[str] = []
 
-    def build(dockerfile: Path, name: str, seconds: float) -> str:
+    def build(dockerfile: Path, name: str, seconds: float, args: Mapping[str, str]) -> str:
         built.append(name)
         return name
 

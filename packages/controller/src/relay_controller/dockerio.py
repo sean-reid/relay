@@ -5,7 +5,7 @@ import re
 import shlex
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from enum import Enum
 from pathlib import Path
 
@@ -157,9 +157,16 @@ def _build_inputs(dockerfile: Path) -> list[Path]:
     return sorted(found)
 
 
-def image_tag(dockerfile: Path = DOCKERFILE, name: str = IMAGE_NAME) -> str:
-    """The tag for an image: a hash of its Dockerfile and the files the build copies in."""
+def image_tag(
+    dockerfile: Path = DOCKERFILE,
+    name: str = IMAGE_NAME,
+    build_args: Mapping[str, str] | None = None,
+) -> str:
+    """The tag for an image: a hash of its Dockerfile, its build arguments and the files the
+    build copies in."""
     digest = hashlib.sha256(dockerfile.read_bytes())
+    for key, value in sorted((build_args or {}).items()):
+        digest.update(f"\0arg {key}={value}\0".encode())
     for path in _build_inputs(dockerfile):
         digest.update(path.relative_to(dockerfile.parent).as_posix().encode())
         digest.update(path.read_bytes())
@@ -174,14 +181,17 @@ def build_image(
     dockerfile: Path = DOCKERFILE,
     name: str = IMAGE_NAME,
     timeout_seconds: float = BUILD_TIMEOUT_SECONDS,
+    build_args: Mapping[str, str] | None = None,
 ) -> str:
-    """Build the sandbox image unless its tag, derived from the directory's content, exists."""
-    tag = image_tag(dockerfile, name)
+    """Build the sandbox image unless its tag, derived from the directory's content and the
+    build arguments, exists."""
+    tag = image_tag(dockerfile, name, build_args)
     if image_exists(tag):
         return tag
     docker(
         "build",
         "--quiet",
+        *(f"--build-arg={key}={value}" for key, value in sorted((build_args or {}).items())),
         "--tag",
         tag,
         "--file",

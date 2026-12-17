@@ -11,7 +11,7 @@ from relay_controller import evidence_lean
 from relay_controller.check_result import Executed
 from relay_controller.checks import run_check
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
-from relay_domain.environments import LEAN, SHELL
+from relay_domain.environments import LEAN, LEAN_ENVIRONMENTS, SHELL
 from relay_domain.tasks import CheckRecord
 
 LOGS = Path(__file__).parent / "evidence_logs"
@@ -261,3 +261,10 @@ def test_a_passed_check_whose_report_has_no_flagged_list_fails_once_flagged_sour
     )
     assert record.outcome is CheckOutcome.FAILED
     assert "does not list the sources it flagged" in record.detail
+
+
+@pytest.mark.parametrize("name", LEAN_ENVIRONMENTS)
+def test_the_runner_is_recognised_in_every_lean_environment(name: str) -> None:
+    check = definition("relay-lean-test", "tests/A.lean", environment=name)
+    assert evidence_lean.arguments(check) == ("tests/A.lean",)
+    assert evidence_lean.arguments(definition("relay-lean-test", environment=SHELL)) is None

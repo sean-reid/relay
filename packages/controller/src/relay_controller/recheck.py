@@ -11,7 +11,6 @@ from pathlib import Path
 from relay_controller.container import HOME, PATH, available
 from relay_controller.container_checks import ENVIRONMENT, ContainerRunner
 from relay_controller.deps_source import CommitSource
-from relay_controller.dockerio import image_tag
 from relay_controller.environments import container_sandboxes, environment
 from relay_controller.prove_runner import DockerUnavailableError, cache_root
 from relay_controller.sandbox_labels import sandbox_labels
@@ -61,7 +60,7 @@ def image_reference(name: str) -> str | None:
     None when the environment or its build files are not on this machine."""
     try:
         spec = environment(name)
-        return image_tag(spec.image_dir / "Dockerfile", spec.image_name)
+        return spec.tag
     except (ValueError, OSError):
         return None
 

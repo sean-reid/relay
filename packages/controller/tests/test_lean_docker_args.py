@@ -45,7 +45,7 @@ def created(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str]]:
     monkeypatch.setattr(sandbox_memory, "MEMINFO", tmp_path / "no-meminfo")
     monkeypatch.setattr(container, "docker", docker)
     monkeypatch.setattr(container, "start", start)
-    boxes = Sandboxes(build=lambda dockerfile, name, seconds: f"{name}:test")
+    boxes = Sandboxes(build=lambda dockerfile, name, seconds, args: f"{name}:test")
     tree = tmp_path / "tree"
     (tree / "Proofs").mkdir(parents=True)
     (tree / "Proofs/A.lean").write_text("theorem t : True := trivial\n")

@@ -56,6 +56,7 @@
   "packages/controller/tests/test_lean_attacks.py": 99.5,
   "packages/controller/tests/test_lean_attacks_names.py": 64.8,
   "packages/controller/tests/test_lean_attacks_unsafe.py": 26.0,
+  "packages/controller/tests/test_lean_core_docker.py": 5.5,
   "packages/controller/tests/test_lean_docker.py": 56.1,
   "packages/controller/tests/test_lean_flagged_docker.py": 6.9,
   "packages/controller/tests/test_lean_forged.py": 10.7,

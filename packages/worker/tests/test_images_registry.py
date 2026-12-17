@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from relay_controller import dockerio
-from relay_controller.dockerio import SandboxError, image_tag
+from relay_controller.dockerio import SandboxError
 from relay_controller.environments import ENVIRONMENTS
 from relay_worker import images_registry
 from relay_worker.images_registry import (
@@ -27,7 +27,7 @@ REGISTRY = "123456789012.dkr.ecr.eu-west-2.amazonaws.com"
 
 
 def dirs() -> list[str]:
-    return sorted({spec.image_dir.name for spec in ENVIRONMENTS.values()})
+    return sorted({spec.repository for spec in ENVIRONMENTS.values()})
 
 
 class FakeAws:
@@ -38,6 +38,7 @@ class FakeAws:
         self.pushed: dict[str, str] = {}
         self.local: set[str] = set()
         self.calls: list[tuple[str, ...]] = []
+        self.builds: list[tuple[str, ...]] = []
         self.failing: set[str] = set()
         self.unpublished: set[str] = set()
 
@@ -63,6 +64,7 @@ class FakeAws:
         if args[:2] == ("image", "inspect"):
             return "sha256:1\n" if args[-1] in self.local else ""
         if args[0] == "build":
+            self.builds.append(args)
             tag = args[args.index("--tag") + 1]
             if tag.split(":")[0] in self.failing:
                 raise SandboxError("docker build failed: step 3 returned 1")
@@ -97,10 +99,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeAws:
 
 
 def tags() -> dict[str, str]:
-    return {
-        name: image_tag(spec.image_dir / "Dockerfile", spec.image_name)
-        for name, spec in ENVIRONMENTS.items()
-    }
+    return {name: spec.tag for name, spec in ENVIRONMENTS.items()}
 
 
 def quiet(line: str) -> None:
@@ -113,11 +112,32 @@ def test_publish_pushes_each_image_and_pull_takes_it_back_under_its_tag(fake: Fa
     for name, spec in ENVIRONMENTS.items():
         held = Published.decode(fake.parameters[parameter_name(spec)])
         assert held.tag == tags()[name]
-        assert held.image.startswith(f"{REGISTRY}/relay-{spec.image_dir.name}@sha256:")
+        assert held.image.startswith(f"{REGISTRY}/relay-{spec.repository}@sha256:")
 
     fake.local.clear()
     assert pull_images(quiet, quiet, fake.aws) == 0
     assert set(tags().values()) <= fake.local
+
+
+def test_the_two_lean_images_have_their_own_repositories_parameters_and_tags(
+    fake: FakeAws,
+) -> None:
+    old, new = ENVIRONMENTS["lean@4.36.0"], ENVIRONMENTS["lean@4.37.0"]
+    assert publish_images(quiet, quiet, fake.aws) == 0
+    assert parameter_name(old) != parameter_name(new)
+    held_old = Published.decode(fake.parameters[parameter_name(old)])
+    held_new = Published.decode(fake.parameters[parameter_name(new)])
+    assert held_old.tag == old.tag
+    assert held_new.tag == new.tag
+    assert held_old.image.startswith(f"{REGISTRY}/relay-lean@")
+    assert held_new.image.startswith(f"{REGISTRY}/relay-lean-core@")
+    (core,) = [call for call in fake.builds if new.image_name in call[call.index("--tag") + 1]]
+    assert {"--build-arg=LIBS=bare", "--build-arg=LEAN_VERSION=4.37.0"} <= set(core)
+    (full,) = [call for call in fake.builds if old.image_name in call[call.index("--tag") + 1]]
+    assert not [word for word in full if word.startswith("--build-arg")]
+    fake.local.clear()
+    assert pull_images(quiet, quiet, fake.aws) == 0
+    assert {old.tag, new.tag} <= fake.local
 
 
 def test_an_image_ecr_already_holds_is_not_built_again(fake: FakeAws) -> None:
