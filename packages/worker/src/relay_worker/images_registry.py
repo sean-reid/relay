@@ -185,17 +185,23 @@ def pull_images(
         err("Docker is not answering, so no image was pulled")
         return 1
     wanted: list[tuple[str, Environment]] = []
-    for _, spec in sorted(ENVIRONMENTS.items()):
-        tag = spec.tag
+    unknown = 0
+    for name, spec in sorted(ENVIRONMENTS.items()):
+        try:
+            tag = spec.tag
+        except Exception as error:
+            err(f"{name} failed: its tag cannot be computed: {error}")
+            unknown += 1
+            continue
         if image_exists(tag):
             out(f"{tag} present")
         else:
             wanted.append((tag, spec))
     if not wanted:
-        return 0
+        return 1 if unknown else 0
     if room:
         make_room(out, err)
-    status = 0
+    status = 1 if unknown else 0
     waiting = 0
     logged_in = ""
     try:
@@ -319,8 +325,13 @@ def publish_images(
     registry = ""
     _clear_failures(run)
     try:
-        for _, spec in sorted(ENVIRONMENTS.items()):
-            tag = spec.tag
+        for name, spec in sorted(ENVIRONMENTS.items()):
+            try:
+                tag = spec.tag
+            except Exception as error:
+                err(f"{name} failed: its tag cannot be computed: {error}")
+                status = 1
+                continue
             try:
                 uri = uris[spec.repository]
                 content = tag.split(":", 1)[1]
