@@ -3,7 +3,7 @@
 import json
 import re
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,6 +13,8 @@ from relay_domain.environments import (
     GO,
     GO_VERSION,
     LEAN,
+    LEAN_CORE,
+    LEAN_CORE_VERSION,
     LEAN_VERSION,
     NODE,
     NODE_VERSION,
@@ -278,7 +280,7 @@ class Rule:
     files: tuple[str, ...]
     pin: Callable[[str], str | None]
     admits: Callable[[str, str], bool]
-    sandbox: str
+    sandboxes: Mapping[str, str]
     refuses: bool
 
 
@@ -287,16 +289,40 @@ def _family(environment: str) -> str:
 
 
 RULES = {
-    _family(LEAN): Rule("Lean", ("lean-toolchain",), lean_pin, lean_admits, LEAN_VERSION, True),
-    _family(RUST): Rule(
-        "Rust", ("rust-toolchain", "rust-toolchain.toml"), rust_pin, rust_admits, RUST_VERSION, True
+    _family(LEAN): Rule(
+        "Lean",
+        ("lean-toolchain",),
+        lean_pin,
+        lean_admits,
+        {LEAN: LEAN_VERSION, LEAN_CORE: LEAN_CORE_VERSION},
+        True,
     ),
-    _family(GO): Rule("Go", ("go.mod",), go_pin, go_admits, GO_VERSION, True),
-    _family(NODE): Rule("Node", ("package.json",), node_pin, node_admits, NODE_VERSION, False),
+    _family(RUST): Rule(
+        "Rust",
+        ("rust-toolchain", "rust-toolchain.toml"),
+        rust_pin,
+        rust_admits,
+        {RUST: RUST_VERSION},
+        True,
+    ),
+    _family(GO): Rule("Go", ("go.mod",), go_pin, go_admits, {GO: GO_VERSION}, True),
+    _family(NODE): Rule(
+        "Node", ("package.json",), node_pin, node_admits, {NODE: NODE_VERSION}, False
+    ),
     _family(SHELL): Rule(
-        "Python", ("pyproject.toml",), python_pin, python_admits, PYTHON_VERSION, False
+        "Python", ("pyproject.toml",), python_pin, python_admits, {SHELL: PYTHON_VERSION}, False
     ),
 }
+
+
+def _elsewhere(rule: Rule, environment: str, pinned: str) -> str:
+    """The other environments of the family whose version the pin admits, as a sentence tail."""
+    found = [
+        f"{name} has {rule.tool} {version}"
+        for name, version in rule.sandboxes.items()
+        if name != environment and rule.admits(pinned, version)
+    ]
+    return f"; {', '.join(found)}" if found else ""
 
 
 def runs_python(spec: HandoffSpec, task: TaskSpec) -> bool:
@@ -326,8 +352,9 @@ def pin_findings(repo: Path, spec: HandoffSpec) -> tuple[list[str], list[str]]:
     warnings: list[str] = []
     for environment, ids in tasks.items():
         rule = RULES.get(_family(environment))
-        if rule is None:
+        if rule is None or environment not in rule.sandboxes:
             continue
+        sandbox = rule.sandboxes[environment]
         who = f"{'tasks' if len(ids) > 1 else 'task'} {', '.join(ids)}"
         for name in rule.files:
             raw = tracked_file(repo, name)
@@ -336,10 +363,10 @@ def pin_findings(repo: Path, spec: HandoffSpec) -> tuple[list[str], list[str]]:
             pinned = None
             try:
                 pinned = rule.pin(raw.decode())
-                if pinned is not None and not rule.admits(pinned, rule.sandbox):
+                if pinned is not None and not rule.admits(pinned, sandbox):
                     found = (
                         f"{who}: {name} pins {rule.tool} {pinned}, but {environment} "
-                        f"has {rule.tool} {rule.sandbox}"
+                        f"has {rule.tool} {sandbox}{_elsewhere(rule, environment, pinned)}"
                     )
                     if rule.refuses:
                         problems.append(found)

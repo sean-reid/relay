@@ -221,7 +221,8 @@ def init_handoff(
     instead. Run tofu init -backend=false -input=false first in the check.
 
     A code task with language: lean runs in lean@4.36.0 the same way, with Lean and Mathlib but no
-    lake. Tests are Lean files that import RelayTest and declare each test as test "name" :=
+    lake; language: lean@4.37.0 runs Lean 4.37.0 with no Mathlib, and a lean_proof task stays on
+    lean@4.36.0. Tests are Lean files that import RelayTest and declare each test as test "name" :=
     body, or test "name" in MetaM := body for a metaprogram; the check is relay-lean-test
     FILE..., which compiles the project modules a file imports, runs its tests, and fails on a
     test that throws. A check of such a task without protected_paths gets *Test.lean and

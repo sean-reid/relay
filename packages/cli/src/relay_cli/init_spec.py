@@ -350,7 +350,8 @@ class TaskSpec(Contract):
         if self.dependencies is not None and (self.kind is not TaskKind.CODE or self.document):
             raise ValueError(f"task {self.id}: dependencies: change belongs to a code task")
         if self.language is not None and (self.kind is not TaskKind.CODE or self.document):
-            raise ValueError(f"task {self.id}: language {self.language} belongs to a code task")
+            at = f"@{self.language_version}" if self.language_version else ""
+            raise ValueError(f"task {self.id}: language {self.language}{at} belongs to a code task")
         if (
             self.language is not None
             and language_environment(self.language, self.language_version) is None
@@ -549,7 +550,11 @@ def _spec_problems(spec: HandoffSpec) -> list[str]:
     tasks = {task.id for task in spec.tasks}
     checks = {check.id for check in spec.checks}
     for check in spec.checks:
-        users = {task.language for task in spec.tasks if check.id in task.checks}
+        users = {
+            task_environment(task) if task.language else None
+            for task in spec.tasks
+            if check.id in task.checks
+        }
         if len(users) > 1:
             problems.append(f"check {check.id} is named by tasks of different languages")
     for task in spec.tasks:
