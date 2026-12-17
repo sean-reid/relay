@@ -4,7 +4,8 @@ env:
 phases:
   install:
     commands:
-      - pip3 install --quiet uv==0.13.7
+      # The checkout's .python-version changes which Python's commands the image's pyenv can find.
+      - python3 -m venv /opt/uv && /opt/uv/bin/pip install --quiet uv==0.13.7
   build:
     commands:
       - |
@@ -15,5 +16,5 @@ phases:
         cd release
         git fetch --quiet --depth 1 -- "$RELAY_REPO_URL" "$release"
         git checkout --quiet FETCH_HEAD
-        uv sync --frozen --no-dev
+        /opt/uv/bin/uv sync --frozen --no-dev
         .venv/bin/relay-worker images publish
