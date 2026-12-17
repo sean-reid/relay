@@ -39,8 +39,16 @@ class UnknownEnvironmentError(ValueError):
 
 def read_build_args(directory: Path) -> dict[str, str]:
     """The KEY=VALUE lines of the directory's build-args file."""
-    lines = (directory / "build-args").read_text(encoding="utf-8").splitlines()
-    return dict(line.split("=", 1) for line in lines)
+    path = directory / "build-args"
+    args: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        key, separator, value = line.partition("=")
+        if not separator or not key:
+            raise ValueError(f"{path} has a line that is not KEY=VALUE: {line!r}")
+        args[key] = value
+    return args
 
 
 @dataclass(frozen=True)
