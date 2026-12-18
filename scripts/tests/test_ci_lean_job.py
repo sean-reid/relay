@@ -92,7 +92,9 @@ def test_the_job_builds_the_small_image_and_fails_without_it() -> None:
     assert env["RELAY_REQUIRE_LEAN_IMAGE"] == "1"
     assert env["RELAY_LEAN_BASE_IMAGE"] == SLIM
     (build,) = [s["run"] for s in job["steps"] if "docker build" in s.get("run", "")]
-    assert build == f"docker build --build-arg LIBS=bare -t {SLIM} images/lean"
+    assert build == (
+        f"docker build --build-arg LIBS=bare --build-arg RELAY_BASE_REGISTRY -t {SLIM} images/lean"
+    )
     assert 0 < job["timeout-minutes"] <= 12
 
 
@@ -106,7 +108,7 @@ def test_the_mathlib_job_builds_the_production_image_and_runs_the_tests_that_nee
     builds = [s["run"] for s in job["steps"] if "docker build" in s.get("run", "")]
     assert [
         line.strip() for run in builds for line in run.splitlines() if "docker build" in line
-    ] == [f"docker build -t {FULL} images/lean"]
+    ] == [f"docker build --build-arg RELAY_BASE_REGISTRY -t {FULL} images/lean"]
     assert job["runs-on"] == "ubuntu-24.04-arm"
     assert 0 < job["timeout-minutes"] <= 26
     runs = [step.get("run", "") for step in job["steps"]]
@@ -177,7 +179,7 @@ def test_the_production_image_is_the_last_stage_and_takes_its_libraries_from_fet
     assert text.startswith("ARG LIBS=full\n")
     name, base, lines = stages()[-1]
     assert name == ""
-    assert base.startswith("public.ecr.aws/docker/library/python:3.12-slim@sha256:")
+    assert base.startswith("${RELAY_BASE_REGISTRY}/python:3.12-slim@sha256:")
     copied = re.findall(r"COPY --from=(\S+) ", "\n".join(lines))
     assert copied == ["fetch", "fetch", "fetch"]
 

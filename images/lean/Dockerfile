@@ -1,6 +1,7 @@
 ARG LIBS=full
+ARG RELAY_BASE_REGISTRY=public.ecr.aws/docker/library
 
-FROM public.ecr.aws/docker/library/python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b AS toolchain
+FROM ${RELAY_BASE_REGISTRY}/python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b AS toolchain
 
 ARG LEAN_VERSION=4.36.0
 ARG LEAN_SHA256_X86_64=2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb
@@ -68,7 +69,7 @@ RUN mkdir /opt/lean-libs
 
 FROM ${LIBS} AS fetch
 
-FROM public.ecr.aws/docker/library/python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
+FROM ${RELAY_BASE_REGISTRY}/python:3.12-slim@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b
 
 RUN pip install --no-cache-dir pytest==9.2.0 claude-agent-sdk==0.2.189 \
     && chmod 0711 /usr/local/lib/python3.12/site-packages/claude_agent_sdk/_bundled/claude \

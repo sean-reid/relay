@@ -136,7 +136,8 @@ def test_the_two_lean_images_have_their_own_repositories_parameters_and_tags(
     (core,) = [call for call in fake.builds if new.image_name in call[call.index("--tag") + 1]]
     assert {"--build-arg=LIBS=bare", "--build-arg=LEAN_VERSION=4.37.0"} <= set(core)
     (full,) = [call for call in fake.builds if old.image_name in call[call.index("--tag") + 1]]
-    assert not [word for word in full if word.startswith("--build-arg")]
+    args = [word for word in full if word.startswith("--build-arg")]
+    assert set(args) <= {"--build-arg=RELAY_BASE_REGISTRY"}
     fake.local.clear()
     assert pull_images(quiet, quiet, fake.aws) == 0
     assert {old.tag, new.tag} <= fake.local

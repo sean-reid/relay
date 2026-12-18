@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+# Docker Hub serves GitHub's runners; the AWS build keeps the Dockerfiles' default.
+env:
+  RELAY_BASE_REGISTRY: docker.io/library
+
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -209,7 +213,7 @@ jobs:
       RELAY_LEAN_BASE_IMAGE: relay-lean-slim:ci
     steps:
       - uses: actions/checkout@v7
-      - run: docker build --build-arg LIBS=bare -t relay-lean-slim:ci images/lean
+      - run: docker build --build-arg LIBS=bare --build-arg RELAY_BASE_REGISTRY -t relay-lean-slim:ci images/lean
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
       - run: uv run pytest -q -rs --durations=20 -m "lean_image and not lean_mathlib" --shard lean:${{ matrix.shard }} --shard-record timings.json packages/controller
@@ -265,7 +269,7 @@ jobs:
       - name: Build the Lean image with Mathlib
         run: |
           start=$(date +%s)
-          docker build -t relay-lean-mathlib:ci images/lean
+          docker build --build-arg RELAY_BASE_REGISTRY -t relay-lean-mathlib:ci images/lean
           echo "build seconds: $(( $(date +%s) - start ))"
           docker image inspect relay-lean-mathlib:ci --format 'image bytes: {{.Size}}'
           df -h / /mnt || df -h /
