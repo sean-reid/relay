@@ -16,6 +16,7 @@ from relay_domain.lifecycle import (
     Stopped,
     Why,
 )
+from relay_domain.running_slots import RunningSlot, RunningSlots, SlotWait
 
 PARKED_RUN = "1" * 64
 
@@ -36,9 +37,10 @@ def write(seeder: Seeder, body: dict[str, Any]) -> None:
     earlier test never shows through. "asleep" takes a `reason` of idle, month or owner, and an
     optional `wakeInMinutes` and `sleptMinutesAgo`, and with `lateBeat` the beat the beat timer
     writes just after the sleep; "starting" takes `requestedMinutesAgo`; "working" takes a `step`;
-    any state takes an `alert` kind.
+    with `slots`, each a `run`, `minutesAgo` and `limitMinutes`, and `waiting`, each a `run` and a
+    `reason`, a working worker also has the slots item; any state takes an `alert` kind.
     """
-    for sort_key in ("LIFECYCLE", "START"):
+    for sort_key in ("LIFECYCLE", "START", "SLOTS"):
         seeder.dynamodb.delete_item(
             TableName=seeder.table, Key={"pk": {"S": "LIFECYCLE"}, "sk": {"S": sort_key}}
         )
@@ -47,6 +49,8 @@ def write(seeder: Seeder, body: dict[str, Any]) -> None:
     state = str(body["state"])
     if state == "working":
         lifecycle.beat(beat(now, body.get("step"), None))
+        if body.get("slots") or body.get("waiting"):
+            lifecycle.running_slots(listed(now, body))
     elif state == "silent":
         stopped = Stopped.REQUEST if body.get("stopped") else None
         ago = timedelta(minutes=float(body.get("silentMinutes", 10)))
@@ -100,4 +104,25 @@ def sleep(slept_at: datetime, wake_at: datetime | None, reason: str) -> Sleep:
         limit_usd="40.00",
         status=0,
         host_update=HostUpdate.OK,
+    )
+
+
+def listed(now: datetime, body: dict[str, Any]) -> RunningSlots:
+    return RunningSlots(
+        schema_version="1.0",
+        at=now,
+        host="e2e-machine",
+        slots=tuple(
+            RunningSlot(
+                run_id=slot["run"],
+                step="carry",
+                started_at=now - timedelta(minutes=slot["minutesAgo"]),
+                limit_seconds=slot["limitMinutes"] * 60.0,
+            )
+            for slot in body.get("slots", [])
+        ),
+        waiting=tuple(
+            SlotWait(run_id=wait["run"], reason=wait["reason"], since=now - timedelta(minutes=1))
+            for wait in body.get("waiting", [])
+        ),
     )

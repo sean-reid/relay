@@ -1,5 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import { seedEmpty, seedPublish, workerIs, type WorkerSetting } from "./backend.ts";
+import { seedDefault, seedEmpty, seedPublish, workerIs, type WorkerSetting } from "./backend.ts";
 import { expectNoSideScroll } from "./control-parts.ts";
 import {
   advanceUntil,
@@ -255,5 +255,49 @@ test.describe("with runs waiting", () => {
     await workerIs({ state: "asleep", reason: "month", sleptMinutesAgo: 60 });
     await signIn(page);
     await expect(note(page)).toHaveText("Worker is asleep until the month turns");
+  });
+});
+
+test.describe("with slots running", () => {
+  test("two steps in slots and a run waiting for a slot are listed and link to their runs @layout", async ({
+    page,
+  }, info) => {
+    const ids = await seedDefault();
+    await workerIs({
+      state: "working",
+      step: "carry",
+      slots: [
+        { run: ids.running, minutesAgo: 12, limitMinutes: 60 },
+        { run: ids.publishing, minutesAgo: 90, limitMinutes: 30 },
+      ],
+      waiting: [{ run: ids.question, reason: "waiting for a slot: 2 running, none ahead" }],
+    });
+    await signIn(page);
+    const rows = page.locator("a.slot");
+    await expect(rows).toHaveCount(3);
+    await expect(rows.nth(0)).toContainText(ids.running.slice(0, 8));
+    await expect(rows.nth(0)).toContainText("attempt running 12 min of 1 h");
+    await expect(rows.nth(1)).toContainText("past its 30 min limit");
+    await expect(rows.nth(1)).toHaveClass(/warn/);
+    await expect(rows.nth(2)).toContainText("waiting for a slot: 2 running, none ahead");
+    for (let index = 0; index < 3; index += 1) {
+      expect((await box(rows.nth(index))).height).toBeGreaterThanOrEqual(44);
+    }
+    await expectNoSideScroll(page);
+    await expectAccessible(page);
+    await shot(page, info, "worker-slots-light");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expectAccessible(page);
+    await shot(page, info, "worker-slots-dark");
+    await rows.nth(0).click();
+    await expect(page).toHaveURL(new RegExp(`/runs/${ids.running}$`));
+  });
+
+  test("a worker with no slots lists nothing", async ({ page }) => {
+    await seedDefault();
+    await workerIs({ state: "working", step: "carry" });
+    await signIn(page);
+    await expect(note(page)).toHaveText("Worker is running: working on a run");
+    await expect(page.locator("a.slot")).toHaveCount(0);
   });
 });

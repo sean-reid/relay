@@ -212,7 +212,28 @@ describe("the worker status call", () => {
     );
   });
 
+  it("reads the slots and the waits when the API sends them, and without them", async () => {
+    const working = { ...status, state: "working", reason: null, alert: null };
+    const slot = {
+      run_id: "r",
+      step: "carry",
+      started_at: "2026-12-01T10:00:00Z",
+      limit_seconds: 60,
+    };
+    const wait = { run_id: "w", reason: "waiting for a slot: 1 running, none ahead", since: "x" };
+    const read = await recording({ ...working, slots: [slot], waiting: [wait] }, 200).api.worker();
+    expect(read.slots).toEqual([slot]);
+    expect(read.waiting).toEqual([wait]);
+    expect((await recording(working, 200).api.worker()).slots).toBeUndefined();
+  });
+
   it.each([
+    [
+      "a slot without a limit",
+      { ...status, state: "working", slots: [{ run_id: "r", step: "carry", started_at: "x" }] },
+    ],
+    ["slots that are not a list", { ...status, slots: "none" }],
+    ["a wait without a reason", { ...status, waiting: [{ run_id: "w", since: "x" }] }],
     ["a late flag that is not a boolean", { ...status, state: "starting", late: "yes" }],
     ["a state it does not know", { ...status, state: "dreaming" }],
     ["a reason it does not know", { ...status, reason: "bored" }],

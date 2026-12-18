@@ -388,6 +388,19 @@ export interface WorkerAlert {
   at: string;
 }
 
+export interface RunningSlot {
+  run_id: string;
+  step: string;
+  started_at: string;
+  limit_seconds: number;
+}
+
+export interface SlotWait {
+  run_id: string;
+  reason: string;
+  since: string;
+}
+
 export interface WorkerStatus {
   state: WorkerState;
   since: string | null;
@@ -398,4 +411,7 @@ export interface WorkerStatus {
   /** Only a starting worker has it; an older API leaves it out. */
   late?: boolean;
   alert: WorkerAlert | null;
+  /** The steps running in slots and the runs waiting for one; an older API leaves them out. */
+  slots?: RunningSlot[];
+  waiting?: SlotWait[];
 }

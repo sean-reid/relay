@@ -120,6 +120,8 @@ export interface WorkerSetting {
   silentMinutes?: number;
   stopped?: boolean;
   alert?: "no_heartbeat" | "start_failed" | "update_failed";
+  slots?: { run: string; minutesAgo: number; limitMinutes: number }[];
+  waiting?: { run: string; reason: string }[];
 }
 
 /** Writes the worker's lifecycle record through the store's API, replacing whatever was there. */
