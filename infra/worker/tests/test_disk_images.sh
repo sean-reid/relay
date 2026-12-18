@@ -31,7 +31,7 @@ mkdir -p "$BIN"
 ln -s "$RELAY_DATA/releases/abc123" "$RELAY_DATA/current"
 cat >"$BIN/relay-worker" <<'EOF'
 #!/bin/bash
-echo "relay-worker $* as=${RUNAS:-root} bytecode=${PYTHONDONTWRITEBYTECODE:-0}" >>"$CALLS"
+echo "relay-worker $* as=${RUNAS:-root} bytecode=${PYTHONDONTWRITEBYTECODE:-0} tmp=${TMPDIR:-unset}" >>"$CALLS"
 if [[ -f $T/no-images-commands ]]; then
   echo "usage: relay-worker images: invalid choice" >&2
   exit 2
@@ -62,6 +62,7 @@ check "the image prune runs after the cache prune" test "$(order 'docker builder
 check "what was removed and its size are logged" grep -q 'images: removed relay-lean-sandbox:0123456789abcdef 13.5GB' "$T/err"
 check "the image prune runs as the relay user" called 'relay-worker images prune as=relay'
 check "the image prune writes no bytecode" called 'images prune as=relay bytecode=1'
+check "the image prune's temp files go on the data volume" called "images prune as=relay bytecode=1 tmp=$RELAY_DATA/tmp"
 check "the image prune is wrapped in runuser for relay" called 'runuser -u relay -- env PYTHONDONTWRITEBYTECODE=1'
 check "the image prune takes the images lock" called "flock -n -E 75 $LOCK"
 check "the worker is never run as root" not called 'as=root'

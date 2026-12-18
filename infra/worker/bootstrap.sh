@@ -115,7 +115,7 @@ make_directories() {
   local relay=$DATA_MOUNT/relay
   install -d -m 0755 -o "$SERVICE_USER" -g "$SERVICE_USER" "$relay" "$relay/releases" "$relay/cache" "$relay/python"
   install -d -m 0750 -o "$SERVICE_USER" -g "$SERVICE_USER" "$relay/home"
-  install -d -m 0700 -o "$SERVICE_USER" -g "$SERVICE_USER" "$relay/work"
+  install -d -m 0700 -o "$SERVICE_USER" -g "$SERVICE_USER" "$relay/work" "$relay/tmp"
   install -d -m 0710 -o root -g root "$DATA_MOUNT/docker"
   install -d -m 0755 /var/lib/relay /usr/local/lib/relay
 }
