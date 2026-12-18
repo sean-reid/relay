@@ -31,6 +31,7 @@ for unit in relay-*.service; do
 done
 
 check "the worker's ExecStopPost runs as root" grep -qx 'ExecStopPost=+/usr/local/sbin/relay-after-stop' relay-worker.service
+check "the worker is stopped with SIGINT, which drains the attempt" grep -qx 'KillSignal=SIGINT' relay-worker.service
 check "only status 10 is a success" grep -qx 'SuccessExitStatus=10' relay-worker.service
 check "only statuses 2 and 10 are never restarted" grep -qx 'RestartPreventExitStatus=2 10' relay-worker.service
 check "statuses 3 and 11 restart the worker even when they count as clean" grep -qx 'RestartForceExitStatus=3 11' relay-worker.service

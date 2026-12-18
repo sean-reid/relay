@@ -25,7 +25,7 @@ from relay_controller.lifebeat import LifeBeats
 from relay_controller.loop import DEFAULT_INTERVAL, run_loop
 from relay_controller.loop_main import stopping
 from relay_controller.notices import FileNotifier
-from relay_controller.orphans import sweep
+from relay_controller.orphans import remove_instance, sweep
 from relay_controller.sandbox_labels import INSTANCE, STORE, sandbox_labels
 from relay_controller.scripted import Script
 from relay_controller.worker import Worker
@@ -44,6 +44,7 @@ from relay_store.scratch import Scratch
 from relay_worker.evidence_sync import Behind, upload_missing
 from relay_worker.host_update import host_update_of
 from relay_worker.idle_exit import flushing, idle_exit, release_of, woke
+from relay_worker.loop_drain import DRAIN_SECONDS, draining
 from relay_worker.loop_holds import BeforeCarry, DockerHold, first_hold
 from relay_worker.loop_start import StartBeats
 from relay_worker.loop_sweep import PeriodicSweep
@@ -204,10 +205,12 @@ def work_loop(
     exit_when_idle: float | None = None,
     min_uptime: float = 0.0,
     monotonic: Callable[[], float] = time.monotonic,
+    drain_seconds: float = DRAIN_SECONDS,
 ) -> int:
     """Work the store's live runs until stopped; returns the exit status.
 
-    Zero after a clean stop (the first Ctrl-C finishes the attempt in progress), 130 after an
+    Zero after a clean stop (the first Ctrl-C finishes the attempt in progress, for at most
+    `drain_seconds`, then removes its containers and sets it aside as held, with its spend kept), 130 after an
     interrupt (SIGTERM, or a second Ctrl-C, interrupts the attempt in progress), and 3 when the
     gateway stopped serving, 4 after another loop took over the store's loop lock, 5 after
     that lock expired without a confirmed renewal, 11 when another loop already holds it at
@@ -246,6 +249,7 @@ def work_loop(
         stopped.wait(seconds)
 
     publisher = AutoPublisher(backend, clock, sleep or time.sleep, remote)
+    cut = threading.Event()
     began = monotonic()
     try:
         with (
@@ -265,6 +269,15 @@ def work_loop(
             host_update = host_update_of(os.environ, warn)
             starting("sweeping leftover containers")
             labels = sandbox_labels(scratch.root)
+            stack.enter_context(
+                draining(
+                    stopped,
+                    drain_seconds,
+                    lambda: remove_instance(labels[STORE], labels[INSTANCE]),
+                    warn,
+                    cut,
+                )
+            )
             swept = True
             try:
                 _sweep(labels, warn)
@@ -356,6 +369,7 @@ def work_loop(
                         (lambda: None) if provider_hold is None else provider_hold.served
                     ),
                     docker_failed=docker_hold.failed,
+                    host_stopped=cut.is_set,
                 )
 
             def stop() -> bool:
