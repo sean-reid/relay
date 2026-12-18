@@ -444,6 +444,7 @@ def test_the_instance_role_has_exactly_these_grants() -> None:
             "ecr:GetDownloadUrlForLayer",
         },
         "PublishOwnerNotices": {"sns:Publish"},
+        "PublishHostMetrics": {"cloudwatch:PutMetricData"},
         "DecryptParametersWithTheDefaultKey": {"kms:Decrypt"},
     }
     controller = block("data", POLICY, "controller", ALL)
@@ -619,6 +620,25 @@ def test_the_schedule_is_off_until_asked_for_and_errors_are_noticed() -> None:
     alarm = block("resource", "aws_cloudwatch_metric_alarm", "lifecycle_errors")
     assert 'metric_name         = "Errors"' in alarm
     assert "alarm_actions       = [local.alarm_topic_arn]" in alarm
+
+
+def test_the_worker_publishes_metrics_to_its_own_namespace_only_and_two_alarms_watch_them() -> None:
+    parts = statements(block("data", POLICY, "worker"))
+    metrics = parts["PublishHostMetrics"]
+    assert 'variable = "cloudwatch:namespace"' in metrics
+    assert "values   = [local.worker_metrics_namespace]" in metrics
+    assert 'worker_metrics_namespace = "relay/Worker"' in TEXT
+    for name, metric, threshold, operator in (
+        ("worker_memory_low", "MemAvailableBytes", "536870912", "LessThanThreshold"),
+        ("worker_data_full", "DataUsedPercent", "80", "GreaterThanThreshold"),
+    ):
+        alarm = block("resource", "aws_cloudwatch_metric_alarm", name)
+        assert f'metric_name         = "{metric}"' in alarm
+        assert "namespace           = local.worker_metrics_namespace" in alarm
+        assert f"threshold           = {threshold}" in alarm
+        assert f'comparison_operator = "{operator}"' in alarm
+        assert 'treat_missing_data  = "notBreaching"' in alarm
+        assert "alarm_actions       = [local.alarm_topic_arn]" in alarm
 
 
 def test_the_api_may_only_invoke_the_lifecycle_function() -> None:

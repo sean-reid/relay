@@ -257,6 +257,18 @@ data "aws_iam_policy_document" "worker" {
   }
 
   statement {
+    sid       = "PublishHostMetrics"
+    actions   = ["cloudwatch:PutMetricData"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "cloudwatch:namespace"
+      values   = [local.worker_metrics_namespace]
+    }
+  }
+
+  statement {
     sid       = "DecryptParametersWithTheDefaultKey"
     actions   = ["kms:Decrypt"]
     resources = [data.aws_kms_alias.worker_ssm[0].target_key_arn]
