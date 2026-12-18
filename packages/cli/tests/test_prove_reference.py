@@ -7,10 +7,15 @@ from pathlib import Path
 
 import pytest
 from mutate_support import REFERENCE, build
+from test_init import origin as origin
+from test_init import run_init
+from test_init_writing import initialized, writing_repo, writing_task
 
+from relay_cli.prepare import prepare
 from relay_controller import prove_main
 from relay_controller.check_result import Executed
 from relay_controller.checks import LOCAL
+from relay_controller.dockerio import SandboxError
 from relay_controller.main import main as controller
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from repo_fixture import Repo
@@ -60,8 +65,7 @@ def test_a_reference_that_passes_every_check_is_proven_with_the_held_out_one(
     on_this_machine(monkeypatch)
     assert prove(out, root) == 0
     shown = capsys.readouterr().out
-    assert shown.count("passed 1/1") == 3
-    assert "FAILED" not in shown
+    assert shown.count("1/1") == 3
 
 
 def test_the_pinned_commit_alone_fails_what_the_reference_passes(
@@ -73,7 +77,7 @@ def test_the_pinned_commit_alone_fails_what_the_reference_passes(
     assert prove(out, root) == 1
 
 
-def test_a_reference_that_a_check_rejects_stops_at_that_check(
+def test_a_reference_that_checks_reject_fails_the_proof_and_every_check_is_still_run(
     repo: Repo,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -84,7 +88,11 @@ def test_a_reference_that_a_check_rejects_stops_at_that_check(
     on_this_machine(monkeypatch)
     assert prove(out, root, "--json") == 1
     found = json.loads(capsys.readouterr().out)
-    assert [item["failed_runs"] for item in found["checks"]] == [[1]]
+    assert found["proven"] is False
+    assert [(item["check"], item["passes"]) for item in found["checks"]] == [
+        ("basic", 0),
+        ("upper", 0),
+    ]
 
 
 def test_a_held_out_check_that_rejects_the_reference_fails_the_proof(
@@ -100,12 +108,12 @@ def test_a_held_out_check_that_rejects_the_reference_fails_the_proof(
     found = json.loads(capsys.readouterr().out)
     assert found["proven"] is False
     by = {item["check"]: item for item in found["checks"]}
-    assert by["basic"]["failed_runs"] == []
-    assert by["boundary"]["failed_runs"] == [1]
+    assert by["basic"]["passes"] == 1
+    assert by["boundary"]["passes"] == 0
     assert by["boundary"]["exit_status"] == 1
 
 
-def test_every_seed_runs_every_check_once(
+def test_every_run_runs_every_check(
     repo: Repo,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -113,26 +121,103 @@ def test_every_seed_runs_every_check_once(
 ) -> None:
     out, root = build(repo, tmp_path, ("basic", "upper"))
     on_this_machine(monkeypatch)
-    assert prove(out, root, "--seeds", "3") == 0
+    assert prove(out, root, "--runs", "3") == 0
     shown = capsys.readouterr()
-    assert shown.out.count("passed 3/3") == 2
-    assert [shown.err.count(f"run {number} of 3") for number in (1, 2, 3)] == [2, 2, 2]
+    assert shown.out.count("3/3") == 2
+    assert [shown.err.count(f"run {number} of 3") for number in (1, 2, 3)] == [1, 1, 1]
 
 
-def test_a_check_that_fails_on_a_later_run_is_reported_and_ends_the_passes(
+def test_a_check_that_fails_on_one_run_in_four_is_three_of_four_and_not_proven(
     repo: Repo,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     out, root = build(repo, tmp_path, ("basic", "upper"))
-    runner = Flaky("upper", 3)
-    on_this_machine(monkeypatch, runner)
-    assert prove(out, root, "--seeds", "4") == 1
-    shown = capsys.readouterr()
-    assert "run 3 of 4" not in shown.err
-    assert "FAILED on run 2 of 4" in shown.out
-    assert "passed 2/4" in shown.out
+    on_this_machine(monkeypatch, Flaky("upper", 3))
+    assert prove(out, root, "--runs", "4", "--json") == 1
+    captured = capsys.readouterr()
+    assert "run 4 of 4" in captured.err
+    found = json.loads(captured.out)
+    assert found["proven"] is False
+    assert [(item["check"], item["passes"], item["runs"]) for item in found["checks"]] == [
+        ("basic", 4, 4),
+        ("upper", 3, 4),
+    ]
+
+
+class Interrupted:
+    def __init__(self, error: BaseException) -> None:
+        self._error = error
+
+    def execute(
+        self, definition: CheckDefinition, tree: Path, log: Path
+    ) -> Executed | tuple[CheckOutcome, int | None, str]:
+        raise self._error
+
+
+@pytest.mark.parametrize(
+    "error", [KeyboardInterrupt(), SandboxError("the daemon stopped")], ids=repr
+)
+def test_a_runner_that_raises_has_this_processs_containers_removed(
+    error: BaseException,
+    repo: Repo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out, root = build(repo, tmp_path, ("basic",))
+    removed: list[str] = []
+    on_this_machine(monkeypatch, Interrupted(error))
+    monkeypatch.setattr(prove_main, "remove_ours", lambda: removed.append("ours"))
+    if isinstance(error, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            prove(out, root)
+    else:
+        assert prove(out, root) == 3
+        assert "the daemon stopped" in capsys.readouterr().err
+    assert removed == ["ours"]
+
+
+def test_a_handoff_with_only_a_documentation_task_has_no_check_to_run(
+    origin: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out, result = initialized(tmp_path, origin)
+    assert result.problems == []
+    assert prepare(out, origin.root).ready
+    (tmp_path / "ref").mkdir()
+    assert prove(out, tmp_path / "ref") == 2
+    assert "no check to run" in capsys.readouterr().err
+
+
+def test_checks_of_a_documentation_task_are_listed_as_not_run_beside_a_code_task(
+    origin: Repo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code = {
+        "id": "code",
+        "kind": "code",
+        "goal": "Write the note.",
+        "writable_paths": ["src/note.txt"],
+        "checks": ["unit"],
+    }
+    check = {"id": "unit", "argv": ["true"], "timeout_seconds": 5}
+    out, result = run_init(
+        tmp_path, writing_repo(origin), tasks=[code, writing_task()], checks=[check]
+    )
+    assert result.problems == []
+    assert prepare(out, origin.root).ready
+    root = tmp_path / "ref"
+    (root / "src").mkdir(parents=True)
+    (root / "src/note.txt").write_text("a note\n")
+    on_this_machine(monkeypatch)
+    assert prove(out, root, "--json") == 0
+    found = json.loads(capsys.readouterr().out)
+    assert [(item["check"], item["passes"]) for item in found["checks"]] == [("unit", 1)]
+    assert {item["check"] for item in found["not_run"]} >= {"guide-sections", "guide-links"}
+    assert all("documentation task" in item["reason"] for item in found["not_run"])
 
 
 def test_a_reference_with_nothing_a_task_may_write_is_refused(
@@ -159,10 +244,8 @@ def test_docker_that_does_not_answer_is_exit_four(
     assert "needs Docker" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(
-    "flags", [["--seeds", "0"], ["--seeds", "51"], ["--seeds", "many"]], ids=str
-)
-def test_a_bad_seed_count_is_a_usage_error(flags: list[str]) -> None:
+@pytest.mark.parametrize("flags", [["--runs", "0"], ["--runs", "51"], ["--runs", "many"]], ids=str)
+def test_a_bad_run_count_is_a_usage_error(flags: list[str]) -> None:
     with pytest.raises(SystemExit) as stopped:
         controller(["prove", "somewhere", "--reference", "ref", *flags])
     assert stopped.value.code == 2
@@ -171,7 +254,7 @@ def test_a_bad_seed_count_is_a_usage_error(flags: list[str]) -> None:
 @pytest.mark.parametrize(
     "flags",
     [
-        ["--seeds", "2"],
+        ["--runs", "2"],
         ["--reference", "ref", "--fakes"],
         ["--reference", "ref", "--runner", "local"],
     ],

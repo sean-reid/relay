@@ -20,9 +20,9 @@ from relay_controller.mutate_reference import UnreadableReferenceError
 from relay_controller.prove import prove
 from relay_controller.prove_handoff import Handoff, NotReadyError, load_handoff
 from relay_controller.prove_notes import propose_all
+from relay_controller.prove_reference import KINDS, plan, prove_reference
 from relay_controller.prove_reference import as_json as reference_json
 from relay_controller.prove_reference import as_table as reference_table
-from relay_controller.prove_reference import prove_reference
 from relay_controller.prove_report import (
     LOCAL_NOTE,
     as_json,
@@ -49,7 +49,7 @@ NOT_READY = 2
 BROKE = 3
 NO_DOCKER = 4
 BAD_LOCK = 5
-MAX_SEEDS = 50
+MAX_RUNS = 50
 STOPPERS = (signal.SIGTERM, signal.SIGHUP)
 
 
@@ -58,8 +58,8 @@ def _say(line: str) -> None:
 
 
 def _runs(text: str) -> int:
-    if not text.isdigit() or not 1 <= int(text) <= MAX_SEEDS:
-        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number from 1 to {MAX_SEEDS}")
+    if not text.isdigit() or not 1 <= int(text) <= MAX_RUNS:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number from 1 to {MAX_RUNS}")
     return int(text)
 
 
@@ -91,18 +91,20 @@ def add_prove_options(parser: argparse.ArgumentParser) -> None:
         "--reference",
         type=Path,
         metavar="REF",
-        help="instead of proving that checks fail, lay the solution in directory REF over each "
-        "code task's tree and run every check, held-out ones included, in the task's image "
-        "with no network and no model. Stops at the first check that rejects it and exits 1. "
-        "Needs Docker",
+        help="instead of proving that checks fail, lay the solution in directory REF over the "
+        "tree of each code and proof task and run every check, held-out ones included, in the "
+        "task's image with no network and no model. Checks that cannot run on a solution, such "
+        "as document and claim-map checks, are listed as not run. Exits 1 unless every check "
+        "passes on every run. Needs Docker",
     )
     parser.add_argument(
-        "--seeds",
+        "--runs",
         type=_runs,
         default=1,
         metavar="N",
-        help="with --reference, run the checks N times and report any check that failed on "
-        "some run (default: 1)",
+        help="with --reference, run every check N times with the same inputs and report how "
+        "many runs each passed, to catch a flaky check or a limit too tight for a correct "
+        "solution (default: 1)",
     )
 
 
@@ -123,7 +125,7 @@ def terminating() -> Iterator[None]:
 
 def _refused(args: argparse.Namespace) -> str | None:
     if args.reference is None:
-        return "--seeds needs --reference" if args.seeds != 1 else None
+        return "--runs needs --reference" if args.runs != 1 else None
     if args.fakes or args.runner != CONTAINER:
         return "--reference runs in the task's image and takes neither --fakes nor --runner local"
     return None
@@ -131,7 +133,10 @@ def _refused(args: argparse.Namespace) -> str | None:
 
 def _reference_command(args: argparse.Namespace, handoff: Handoff) -> int:
     try:
-        reference = load_reference(args.reference, handoff)
+        if not plan(handoff)[0]:
+            print("no check to run", file=sys.stderr)
+            return NOT_READY
+        reference = load_reference(args.reference, handoff, KINDS)
         if not available():
             raise DockerUnavailableError("--reference needs Docker, which does not answer")
         with tempfile.TemporaryDirectory(prefix="relay-prove-") as scratch:
@@ -143,7 +148,7 @@ def _reference_command(args: argparse.Namespace, handoff: Handoff) -> int:
                     container_runner(sandboxes, handoff), handoff, workspace
                 ) as runner:
                     report = prove_reference(
-                        handoff, runner, reference, Path(scratch), args.seeds, _say
+                        handoff, runner, reference, Path(scratch), args.runs, _say
                     )
             except BaseException:
                 remove_ours()

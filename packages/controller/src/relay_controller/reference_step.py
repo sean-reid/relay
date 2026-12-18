@@ -9,9 +9,12 @@ from relay_controller.mutate_reference import Reference, UnreadableReferenceErro
 from relay_controller.prove_classify import Kind, Verdict
 from relay_controller.prove_fakes import verdict_overlay
 from relay_controller.prove_handoff import Handoff
+from relay_controller.verify import checked
 from relay_controller.vet_diffs import Files, lay_files
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckDefinition
+from relay_domain.manifest import TaskKind
+from relay_domain.tasks import CheckRecord
 
 PLAIN = {"expected_failure": None, "feedback_pattern": None}
 
@@ -25,10 +28,12 @@ class ReferenceFailedError(Exception):
         self.reason = reason
 
 
-def load_reference(root: Path, handoff: Handoff) -> Reference:
-    """The files of `root` that some task may write. Raises UnreadableReferenceError when `root`
-    cannot be read or holds none."""
-    reference = read_reference(root, handoff)
+def load_reference(
+    root: Path, handoff: Handoff, kinds: frozenset[TaskKind] = frozenset({TaskKind.CODE})
+) -> Reference:
+    """The files of `root` that some task of one of `kinds` may write. Raises
+    UnreadableReferenceError when `root` cannot be read or holds none."""
+    reference = read_reference(root, handoff, kinds)
     if not reference.files:
         raise UnreadableReferenceError(
             f"the reference holds no file a task may write ({reference.left_out} left out)"
@@ -59,6 +64,32 @@ def verdicts_on(
         evidence,
         lay_files(files),
     )
+
+
+def records_on(
+    handoff: Handoff,
+    workspace: Workspace,
+    runner: CheckRunner,
+    checks: Sequence[CheckDefinition],
+    files: Files,
+    scratch: Path,
+    name: str,
+    evidence: str,
+) -> dict[str, CheckRecord]:
+    """The record of each of `checks` of any adapter, run as the worker runs them, on the pinned
+    commit with `files` laid over."""
+    records = checked(
+        workspace,
+        checks,
+        handoff.commit,
+        name,
+        scratch / "logs",
+        evidence,
+        runner,
+        handoff.held_out,
+        overlay=lay_files(files),
+    )
+    return {item.check_id: item for item in records}
 
 
 def rejection(check: CheckDefinition, verdict: Verdict | None) -> ReferenceFailedError | None:
