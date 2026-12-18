@@ -215,3 +215,29 @@ def test_the_registry_units_are_files_the_cloud_tests_have() -> None:
     assert runner.REGISTRY
     assert set(runner.SECONDS) >= runner.REGISTRY
     assert runner.OWNS_THE_BUILD in runner.REGISTRY
+
+
+def test_every_run_ends_with_one_timing_line_a_file_longest_first_passing_or_not(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    script = (
+        "import sys, time; time.sleep(0.4 if UNIT.endswith('a.py') else 0.1);"
+        " sys.exit(UNIT.endswith('b.py') and 1 or 0)"
+    )
+    units = [T + "test_a.py", T + "test_b.py"]
+    assert runner.run(units, 2, fake(script, []), lambda: None, poll=0.01) == 1
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("timing ")]
+    assert [line.split()[4] for line in lines[:2]] == ["0", "1"]
+    assert lines[0].endswith(T + "test_a.py")
+    assert lines[1].endswith(T + "test_b.py")
+    assert lines[2].endswith("s whole run")
+
+
+def test_timings_lists_seconds_longest_first_then_the_whole_run() -> None:
+    text = runner.timings([("x", 12.4, 0), ("y", 661.0, 0), ("z", 3.0, 1)], 700.2)
+    assert text.splitlines() == [
+        "timing 661 s exit 0 y",
+        "timing 12 s exit 0 x",
+        "timing 3 s exit 1 z",
+        "timing 700 s whole run",
+    ]

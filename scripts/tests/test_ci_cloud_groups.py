@@ -12,7 +12,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 TESTS = ROOT / "packages" / "cloud" / "tests"
-SIZES = (10, 11)
+SIZES = (13, 14)
 
 
 def jobs() -> dict[str, Any]:
@@ -100,15 +100,33 @@ def test_the_groups_are_balanced_by_seconds() -> None:
         assert max(sums) - min(sums) <= max(runner.SECONDS.values())
 
 
-def finish(units: list[str]) -> int:
+CONTENTION = 0.225
+
+
+def slower(lanes: int) -> float:
+    """A file's time on `lanes` at once, against its time on the pinned number of lanes.
+
+    A file takes 1.9 times as long among five as alone, the 661 s against 350 s of
+    test_old_addresses.py, so each added lane costs it about a fifth of its time alone."""
+    return (1 + CONTENTION * (lanes - 1)) / (1 + CONTENTION * (runner.PINNED_SIDE_BY_SIDE - 1))
+
+
+def finish(units: list[str]) -> float:
     """When a group ends if its longest units start first on `SIDE_BY_SIDE` lanes."""
-    lanes = [0] * min(runner.SIDE_BY_SIDE, len(units))
+    count = min(runner.SIDE_BY_SIDE, len(units))
+    lanes = [0.0] * count
     for took in sorted((runner.weight(unit) for unit in units), reverse=True):
-        lanes[lanes.index(min(lanes))] += took
+        lanes[lanes.index(min(lanes))] += took * slower(count)
     return max(lanes)
 
 
-@pytest.mark.parametrize("count", [10, 11])
+def test_the_lanes_never_cost_more_than_the_pinned_five_did() -> None:
+    assert runner.SIDE_BY_SIDE < runner.PINNED_SIDE_BY_SIDE
+    assert slower(runner.PINNED_SIDE_BY_SIDE) == 1
+    assert slower(runner.SIDE_BY_SIDE) < 0.8
+
+
+@pytest.mark.parametrize("count", SIZES)
 def test_every_pinned_group_ends_before_the_deadline_with_room_to_spare(count: int) -> None:
     command = next(
         step["run"]
@@ -148,10 +166,10 @@ def test_seconds_for_a_file_that_is_not_there_are_an_error(tmp_path: Path) -> No
 def test_asking_for_a_matrix_prints_json_and_a_failure_prints_nothing() -> None:
     script = str(ROOT / "scripts" / "ci_cloud_tests.py")
     done = subprocess.run(
-        [sys.executable, script, "--matrix", "11"], capture_output=True, text=True, check=False
+        [sys.executable, script, "--matrix", "14"], capture_output=True, text=True, check=False
     )
     assert done.returncode == 0
-    assert json.loads(done.stdout) == runner.matrix(11)
+    assert json.loads(done.stdout) == runner.matrix(14)
     failed = subprocess.run(
         [sys.executable, script, "--matrix", "99"], capture_output=True, text=True, check=False
     )
@@ -159,21 +177,23 @@ def test_asking_for_a_matrix_prints_json_and_a_failure_prints_nothing() -> None:
     assert failed.stdout == ""
 
 
-def test_the_changes_job_picks_ten_cloud_jobs_for_a_heavy_change_and_eleven_otherwise() -> None:
+def test_the_changes_job_picks_thirteen_cloud_jobs_for_a_heavy_change_and_fourteen_otherwise() -> (
+    None
+):
     steps = jobs()["changes"]["steps"]
     step = next(step for step in steps if step.get("id") == "matrix")
     assert step["env"] == {"HEAVY": "${{ steps.paths.outputs.heavy }}"}
     script = step["run"]
-    assert "jobs=10" in script
-    assert 'if [ "$HEAVY" != true ]; then jobs=11; fi' in script
+    assert "jobs=13" in script
+    assert 'if [ "$HEAVY" != true ]; then jobs=14; fi' in script
     assert 'matrix="$(python3 scripts/ci_cloud_tests.py --matrix "$jobs")"' in script
     assert 'test -n "$matrix"' in script
     assert 'echo "cloud_matrix=$matrix" >> "$GITHUB_OUTPUT"' in script
     assert (
         jobs()["changes"]["outputs"]["cloud_matrix"] == "${{ steps.matrix.outputs.cloud_matrix }}"
     )
-    assert len(runner.matrix(10)["include"]) == 11
-    assert len(runner.matrix(11)["include"]) == 12
+    assert len(runner.matrix(13)["include"]) == 14
+    assert len(runner.matrix(14)["include"]) == 15
 
 
 def test_the_cloud_job_takes_its_matrix_from_the_changes_job_and_runs_one_group() -> None:
