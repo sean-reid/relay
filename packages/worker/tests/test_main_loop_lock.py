@@ -83,6 +83,7 @@ def cli(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> Cli:
                 "warn": machine.said.append,
                 "api_base": machine.api_base,
                 "once": True,
+                "max_concurrent": 1,
             },
         )
 

@@ -367,3 +367,79 @@ def test_a_candidate_that_fails_beside_the_months_limit_counts_as_an_attempt_and
     task = run.task()
     assert (task.state, task.attempts, task.rung) == (TaskState.READY, 1, 1)
     assert run.calls == 1
+
+
+def beside_another_attempt(
+    sandbox_of: Callable[[], ScriptedSandbox], gateway: Serving, report: object
+) -> Callable[[Path, Path], int | None]:
+    """A sandbox whose request is refused for the month's funds while another request holds them."""
+
+    def behave(tree: Path, out: Path) -> int | None:
+        scope = f"month:{T0.strftime('%Y-%m')}"
+        ledger = gateway.gateway.ledger
+        ledger.reserve(f"beside-{id(behave)}", (scope,), ledger.allowance(scope).limit - 1)
+        try:
+            refused(sandbox_of(), 0)
+        finally:
+            ledger.release_unsent(f"beside-{id(behave)}")
+        return writes(report)(tree, out)
+
+    return behave
+
+
+def month_worker(
+    sandbox: Any,
+    gateway: Serving,
+    commit: Callable[[Path, str], str],
+    tmp_path: Path,
+    manifest: RunManifest,
+    told: list[str],
+) -> SdkWorker:
+    return SdkWorker(
+        sandbox,
+        gateway,
+        commit,
+        budget=manifest.budget,
+        execution=manifest.execution,
+        month_limit_usd=Decimal("50.00"),
+        evidence_dir=tmp_path / "evidence",
+        clock=lambda: T0,
+        month_ends_attempt=True,
+        month_closed=told.append,
+    )
+
+
+def test_a_refusal_for_funds_another_attempt_holds_ends_the_attempt_as_a_soft_month_refusal(
+    gateway: Serving,
+    commit: Callable[[Path, str], str],
+    assignment: Assignment,
+    tmp_path: Path,
+    manifest: RunManifest,
+) -> None:
+    told: list[str] = []
+    box: list[ScriptedSandbox] = []
+    report = {**REPORT, "status": "failed", "summary": "could not do it"}
+    sandbox = ScriptedSandbox(beside_another_attempt(lambda: box[0], gateway, report))
+    box.append(sandbox)
+    worker = month_worker(sandbox, gateway, commit, tmp_path, manifest, told)
+    with pytest.raises(MonthClosedError) as closed:
+        worker.work(assignment)
+    assert closed.value.settled_short is False
+    assert told == []
+
+
+def test_a_candidate_beside_a_refusal_for_funds_another_attempt_holds_does_not_close_the_month(
+    gateway: Serving,
+    commit: Callable[[Path, str], str],
+    assignment: Assignment,
+    tmp_path: Path,
+    manifest: RunManifest,
+) -> None:
+    told: list[str] = []
+    box: list[ScriptedSandbox] = []
+    sandbox = ScriptedSandbox(beside_another_attempt(lambda: box[0], gateway, REPORT))
+    box.append(sandbox)
+    worker = month_worker(sandbox, gateway, commit, tmp_path, manifest, told)
+    result = worker.work(assignment)
+    assert result.status is ResultStatus.CANDIDATE
+    assert told == []

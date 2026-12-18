@@ -5,13 +5,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
+from relay_controller.loop_cycle import Cycle
 from relay_controller.parking import parked_runs, wake_after
 from relay_domain.lifecycle import Parked
 from relay_domain.work import Due
 
 if TYPE_CHECKING:
     from relay_controller.loop import _Loop
-    from relay_controller.loop_cycle import Cycle
 
 IDLE = 10
 NOT_RECORDED = 1
@@ -92,6 +92,7 @@ class Idling:
     def leave(self, loop: "_Loop", sleeping: Sleeping) -> int:
         """Flush, mark the heartbeat stopped for idleness, write the sleep record; the exit status."""
         config = self._config
+        loop.carrying.drain(Cycle())
         try:
             config.flush()
         except Exception as error:
@@ -108,7 +109,7 @@ class Idling:
         return IDLE
 
     def _quiet(self, loop: "_Loop", cycle: "Cycle") -> Due | None:
-        if cycle.stale or not cycle.listed:
+        if cycle.stale or not cycle.listed or len(loop.slots):
             return None
         try:
             due = loop.due(cycle)

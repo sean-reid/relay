@@ -36,6 +36,7 @@ class Gateway:
     audit: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=10_000))
     tally: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
     funds_refusals: dict[str, str] = field(default_factory=dict)
+    settled_short: dict[str, bool] = field(default_factory=dict)
     provider_faults: dict[str, str] = field(default_factory=dict)
     last_outcomes: dict[str, str] = field(default_factory=dict)
     denials: dict[str, str] = field(default_factory=dict)
@@ -72,6 +73,9 @@ class Gateway:
             self._count_tokens(attempt, tokens)
         if event == "refused" and fields.get("reason") == "funds":
             self.funds_refusals.setdefault(attempt, str(fields["scope"]))
+            self.settled_short[attempt] = self.settled_short.get(attempt, False) or bool(
+                fields.get("settled_short", True)
+            )
 
     def keep_rate_limits(self, attempt: str, headers: Mapping[str, Any]) -> None:
         """Keep the provider's rate-limit headers from the latest answer to an attempt, and no

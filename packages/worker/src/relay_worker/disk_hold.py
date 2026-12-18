@@ -1,5 +1,6 @@
 """Holding every run while the worker's disk is full."""
 
+import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
@@ -8,6 +9,7 @@ from relay_controller.holds import Hold
 from relay_controller.host_room import ENTER_BELOW, FREE_AGAIN
 from relay_controller.notices import Notice, Notifier
 from relay_domain.runs import RunRecord
+from relay_worker.hold_lock import synchronized
 
 DISK_REASON = "the worker's disk is full, so runs wait until space is freed"
 DISK_DETAIL = DISK_FULL_ATTEMPT
@@ -32,7 +34,9 @@ class DiskHold:
         self._say = say
         self._full = False
         self._told: datetime | None = None
+        self._lock = threading.RLock()
 
+    @synchronized
     def failed(self) -> None:
         """A step ended because the disk was full."""
         self._full = True
@@ -40,6 +44,7 @@ class DiskHold:
     def _low(self) -> bool:
         return self._free() < FREE_AGAIN
 
+    @synchronized
     def attempt_failed(self, error: Exception) -> bool:
         """Whether an attempt's error says the disk is full while a volume is under the release
         threshold, which arms the hold. Any other failure is counted as usual."""
@@ -48,6 +53,7 @@ class DiskHold:
         self.failed()
         return True
 
+    @synchronized
     def step_failed(self, run_id: str, error: Exception) -> bool:
         """Whether a run's step raised because the disk is full, which arms the hold and is
         handled here, so the loop does not back the run off."""
@@ -56,6 +62,7 @@ class DiskHold:
         self._say(f"loop: run {run_id} stopped on a full disk ({type(error).__name__})")
         return True
 
+    @synchronized
     def __call__(self, run: RunRecord, now: datetime) -> Hold | None:
         if not self._full and self._free() < ENTER_BELOW:
             self._full = True

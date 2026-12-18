@@ -66,6 +66,7 @@ def machine(
         clean_up(before, temp)
 
 
+# Funds for exactly one attempt only mean one run publishes when attempts go one after the other.
 def start_loop(
     started: list[subprocess.Popen[bytes]],
     store: LocalStore,
@@ -87,6 +88,8 @@ def start_loop(
         "--provider-base",
         api_base,
         "--interval",
+        "1",
+        "--max-concurrent",
         "1",
     ]
     with log.open("ab") as sink:

@@ -13,7 +13,7 @@ from relay_controller.candidate_scan import parse_command
 from relay_controller.evidence import HELP
 from relay_controller.evidence import mode as evidence_mode
 from relay_controller.identity import add_commit_as
-from relay_controller.loop_main import add_loop_options, channel_from_environment, seconds
+from relay_controller.loop_main import add_loop_options, channel_from_environment, positive, seconds
 from relay_controller.main import ASKED_FOR
 from relay_controller.questions import waiting_lines, workability
 from relay_controller.scripted import Script, load_script
@@ -25,7 +25,7 @@ from relay_worker.images_hygiene import list_images, prune_images
 from relay_worker.images_main import build_images
 from relay_worker.images_registry import publish_images, pull_images
 from relay_worker.lifecycle_main import lifecycle_beat
-from relay_worker.loop_main import work_loop
+from relay_worker.loop_main import DEFAULT_CONCURRENT, work_loop
 from relay_worker.run import Overrides, RefusedError, work_run
 from relay_worker.summary import attempt_lines
 
@@ -126,13 +126,15 @@ def _parser() -> argparse.ArgumentParser:
     loop = commands.add_parser(
         "loop",
         help="work every live run with agent sessions in containers until stopped",
-        description="Work the store's live runs, one attempt at a time, for as long as it is "
-        "left running: attempts and checks run in containers behind one metering gateway, and "
+        description="Work the store's live runs, up to --max-concurrent attempts at a time, for as "
+        "long as it is left running: attempts and checks run in containers behind one metering "
+        "gateway, and "
         "finished runs are published. Needs RELAY_PROVIDER_API_KEY, which --script does not. "
         "Runs wait while Docker is "
-        "away. SIGTERM interrupts the attempt in progress and exits 130; the first Ctrl-C lets "
-        "it finish for up to four minutes, then removes its containers and sets it aside as held, "
-        "and stops; a second interrupts it. Exits 3 when the gateway stops serving, "
+        "away. SIGTERM, or a second Ctrl-C, removes the containers of the attempts in progress "
+        "and holds them as stopped by the host, which takes up to 30 seconds, then exits 130; the "
+        "first Ctrl-C lets them finish for up to four minutes, then does the same and stops. "
+        "Exits 3 when the gateway stops serving, "
         "2 when it refuses to start, 4 when another loop took over the store, 5 when it could not "
         "confirm the store lock, 10 when it stopped for want of work (see --exit-when-idle), "
         "11 when another loop already holds the store lock, 12 when it could not clear the "
@@ -150,6 +152,15 @@ def _parser() -> argparse.ArgumentParser:
         help="exit with status 10 once the loop has had nothing to do for this long, with nothing "
         "due within 20 minutes and every notice settled, after writing a record of why it "
         "stopped to the store",
+    )
+    loop.add_argument(
+        "--max-concurrent",
+        type=positive,
+        default=DEFAULT_CONCURRENT,
+        metavar="COUNT",
+        help="the most runs with an attempt going at once (default: %(default)s); a step starts "
+        "only when the machine's memory, CPUs and free disk have room for it, and one bigger "
+        "than the machine runs alone",
     )
     loop.add_argument(
         "--min-uptime",
@@ -291,6 +302,7 @@ def main(argv: list[str] | None = None) -> int:
                 script=script,
                 exit_when_idle=args.exit_when_idle,
                 min_uptime=args.min_uptime,
+                max_concurrent=args.max_concurrent,
             )
         with contextlib.redirect_stdout(sys.stderr):
             record = work_run(

@@ -53,6 +53,16 @@ def seconds(text: str) -> float:
     return value
 
 
+def positive(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError("the count must be at least one")
+    return value
+
+
 def channel_from_environment() -> Channel | None:
     """The owner's phone as the environment configures it; a bad dashboard address raises `ValueError`.
 

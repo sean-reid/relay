@@ -104,7 +104,13 @@ class MonthClosedError(Exception):
     """The month's limit refused a request of an attempt that `month_ends_attempt` covers, and the
     attempt handed in no candidate. Only the month turning, or a larger limit, ends that, so the
     attempt is the infrastructure's and the owner is not asked. A candidate handed in before the
-    refusal is returned instead, and `month_closed` hears of the month."""
+    refusal is returned instead, and `month_closed` hears of the month. `settled_short` says
+    whether the spend already settled left too little for the refused request, rather than
+    funds that attempts running at the same time held."""
+
+    def __init__(self, message: str, settled_short: bool = True) -> None:
+        super().__init__(message)
+        self.settled_short = settled_short
 
 
 def month_closed_message(month: str) -> str:
@@ -183,8 +189,10 @@ class SdkWorker:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         month: str | None = None,
         month_ends_attempt: bool = False,
-        month_closed: Callable[[str], None] = lambda month: None,
+        month_closed: Callable[[str], object] = lambda month: None,
+        host_stopped: Callable[[], bool] = lambda: False,
     ) -> None:
+        self._host_stopped = host_stopped
         self._month = month
         self._month_closed = month_closed
         self._month_ends_attempt = month_ends_attempt
@@ -295,20 +303,35 @@ class SdkWorker:
         try:
             report = self._run(assignment, route, token, facts, planning, breaking)
         except Exception as error:
+            if self._host_stopped():
+                self._interrupted(assignment, route, stem, binding, facts)
+                raise
             failure = error
             facts["detail"] = f"{type(error).__name__}: {error}"[:500]
         except BaseException:
-            facts |= {"outcome": "interrupted", "detail": "the attempt was interrupted"}
-            with _signals_held(redeliver=False):
-                with suppress(Exception):
-                    self._gateway.revoke(binding)
-                with suppress(Exception):
-                    self._settle(binding, facts, INTERRUPT_DRAIN_SECONDS)
-                with suppress(Exception):
-                    self._record(assignment, route, stem, facts)
+            self._interrupted(assignment, route, stem, binding, facts)
             raise
         with _signals_held(redeliver=True):
             return self._finish(assignment, route, stem, binding, facts, report, failure)
+
+    def _interrupted(
+        self,
+        assignment: Assignment,
+        route: Route,
+        stem: Path,
+        binding: AttemptBinding,
+        facts: dict[str, Any],
+    ) -> None:
+        """Settle and record an attempt that was cut short: by a signal, or by the host removing
+        its containers to stop."""
+        facts |= {"outcome": "interrupted", "detail": "the attempt was interrupted"}
+        with _signals_held(redeliver=False):
+            with suppress(Exception):
+                self._gateway.revoke(binding)
+            with suppress(Exception):
+                self._settle(binding, facts, INTERRUPT_DRAIN_SECONDS)
+            with suppress(Exception):
+                self._record(assignment, route, stem, facts)
 
     def _funds(self, task: Task, rung: int) -> tuple[int, int]:
         """The task's budget and the run's for an attempt on `rung`, in nanodollars. An
@@ -356,7 +379,7 @@ class SdkWorker:
             and refusal is not None
             and refusal.scope == month_scope(binding.month)
         ):
-            closed = MonthClosedError(month_closed_message(binding.month))
+            closed = MonthClosedError(month_closed_message(binding.month), refusal.settled_short)
             facts |= {"outcome": "month_closed", "detail": str(closed), "commit": None}
             self._record(assignment, route, stem, facts)
             raise closed from failure
@@ -420,7 +443,8 @@ class SdkWorker:
             return None
         facts["detail"] = f"{_out_of_funds(refusal, binding).summary} after the candidate was in"
         if self._month_ends_attempt and refusal.scope == month_scope(binding.month):
-            self._month_closed(binding.month)
+            if refusal.settled_short:
+                self._month_closed(binding.month)
             return result
         return result.model_copy(update={"budget_spent": refusal.scope in binding.scopes[1:]})
 

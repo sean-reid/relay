@@ -1,6 +1,7 @@
 """The environments a task or check names: each selects a sandbox image and its limits."""
 
 import re
+import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -405,8 +406,19 @@ class Sandboxes:
         self._built: dict[str, Any] = {} if default is _UNSET else {"shell@project": default}
         self._build = build
         self._labels = labels
+        self._guard = threading.Lock()
+        self._building: dict[str, threading.Lock] = {}
 
     def get(self, name: str) -> DockerSandbox:
+        if name in self._built:
+            return self._built[name]  # type: ignore[no-any-return]
+        with self._guard:
+            building = self._building.setdefault(name, threading.Lock())
+        with building:
+            self._build_once(name)
+        return self._built[name]  # type: ignore[no-any-return]
+
+    def _build_once(self, name: str) -> None:
         if name not in self._built:
             spec = environment(name)
             tag = self._build(
@@ -425,7 +437,6 @@ class Sandboxes:
                 setup_seconds=spec.setup_seconds,
                 discard=spec.discard,
             )
-        return self._built[name]  # type: ignore[no-any-return]
 
     def bound(self, installed: Mapping[str, Installed]) -> "Sandboxes":
         """These sandboxes with `installed` mounted where it names an environment."""

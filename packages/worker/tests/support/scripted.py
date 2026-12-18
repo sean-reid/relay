@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,13 @@ class ScriptedSandbox:
     def __init__(self, behavior: Behavior) -> None:
         self.behavior = behavior
         self.calls: list[dict[str, Any]] = []
+        self._own = threading.local()
+
+    @property
+    def current(self) -> dict[str, Any]:
+        """The call this thread is running, which `calls[-1]` is not once calls overlap."""
+        found: dict[str, Any] = self._own.call
+        return found
 
     def run(
         self,
@@ -43,18 +51,17 @@ class ScriptedSandbox:
         log: Path,
     ) -> int | None:
         token = out / TOKEN_FILE
-        self.calls.append(
-            {
-                "argv": list(argv),
-                "token": token.read_text(),
-                "env": dict(env),
-                "files": {name: path.read_bytes() for name, path in files.items()},
-                "gateway_port": gateway_port,
-                "timeout_seconds": timeout_seconds,
-                "log": log,
-                "empty_out": not any(path != token for path in out.iterdir()),
-            }
-        )
+        self._own.call = call = {
+            "argv": list(argv),
+            "token": token.read_text(),
+            "env": dict(env),
+            "files": {name: path.read_bytes() for name, path in files.items()},
+            "gateway_port": gateway_port,
+            "timeout_seconds": timeout_seconds,
+            "log": log,
+            "empty_out": not any(path != token for path in out.iterdir()),
+        }
+        self.calls.append(call)
         log.write_text("process output\n")
         return self.behavior(tree, out)
 

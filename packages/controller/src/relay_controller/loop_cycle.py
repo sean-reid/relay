@@ -23,6 +23,7 @@ class Cycle:
     views: dict[str, tuple[RunRecord, RunView]] = field(default_factory=dict)
     stale: set[str] = field(default_factory=set)
     parked: set[str] = field(default_factory=set)
+    crowded: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)

@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
 
+from relay_controller.admission import Admission, Capacity, capacity_of_machine
 from relay_controller.autopublish import AUTOMATIC
 from relay_controller.busy import RunBusyError
 from relay_controller.candidate_scan import CandidateScan
@@ -22,7 +23,9 @@ from relay_controller.holds import Hold, deferred_until, stop_pending
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.idling import IdleExit, Idling
 from relay_controller.local import carry
+from relay_controller.loop_carrying import Carrying
 from relay_controller.loop_control import Owner, control_key
+from relay_controller.loop_cost import StepCosts
 from relay_controller.loop_cycle import Cycle, Judged, exclusive, pause_after
 from relay_controller.loop_due import month_of, with_stop_due
 from relay_controller.loop_listing import list_runs
@@ -33,7 +36,9 @@ from relay_controller.notices import Notice, Notifier
 from relay_controller.notifying import Telling
 from relay_controller.publisher import Done, Late, Outcome, Publisher, Retry, RetryAfter, Stuck
 from relay_controller.reclaim import Reclaimer
+from relay_controller.sandbox_labels import attempt_key, attempting
 from relay_controller.session import ControllerError, RetryError
+from relay_controller.slots import Slots
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
 from relay_domain.control import Wanted
@@ -88,11 +93,22 @@ def run_loop(
     release: str = "",
     dependencies: Prepare | None = None,
     on_step_error: Callable[[str, Exception], bool] | None = None,
+    max_concurrent: int = 1,
+    capacity: Callable[[], Capacity] | None = None,
+    on_interrupt: Callable[[], object] | None = None,
+    interrupt_seconds: float = 30.0,
 ) -> int:
     """Work the store's live runs until `stop()` is true, or for one cycle with `once`.
 
     Each cycle gives every run that is not finished at most one step, in submission order:
-    one attempt, or filing or making a publish request. The loop sleeps through `sleep` until
+    one attempt, or filing or making a publish request. An attempt runs in a slot of its own,
+    so the loop goes on while it runs; a run has one step at a time, and a step starts only
+    when `max_concurrent` and `capacity` (by default this machine's memory, CPUs and free disk,
+    against what the run's environments weigh) leave room for it. A run that must wait for room
+    is tried again when a step ends. After a stop, and after a `once` cycle, the steps running
+    are waited for. With `max_concurrent` of one the loop carries each run itself and is
+    blocked while it does, as it was before slots. A `KeyboardInterrupt` calls `on_interrupt`
+    every two seconds for at most `interrupt_seconds`, until no slot runs, before it goes on. The loop sleeps through `sleep` until
     the next thing is due, at most `interval` seconds. A step that raises backs its run off and
     never stops the loop. `before_carry` may hold a run back from its next carry until a time;
     a run a carry would stop for its deadline is carried regardless, and a hook that
@@ -107,6 +123,8 @@ def run_loop(
     """
     if not 0 < interval < float("inf"):
         raise ControllerError("the interval must be more than zero seconds")
+    if max_concurrent < 1:
+        raise ControllerError("max_concurrent must be at least one")
     with exclusive(backend.scratch.loop_lock()):
         state = LoopState.open(
             backend.scratch.root, clock(), lambda: _latest_publishing(backend), say
@@ -131,22 +149,33 @@ def run_loop(
             release,
             dependencies,
             on_step_error,
+            Admission(capacity or capacity_of_machine(max_concurrent, backend.scratch.root)),
+            monotonic,
+            max_concurrent == 1,
         )
         idling = None if idle is None or once else Idling(idle, monotonic, say)
-        while True:
-            cycle = loop.cycle()
-            if idling is not None and not stop():
-                cycle, sleeping = idling.check(loop, cycle)
-                if sleeping is not None:
-                    return idling.leave(loop, sleeping)
-            pause = 0.0 if once else pause_after(cycle, clock(), interval)
-            loop.rest(pause)
-            if once or stop():
-                break
-            if pause > 0:
-                sleep(pause)
-            if stop():
-                break
+        try:
+            while True:
+                cycle = loop.cycle()
+                if once:
+                    loop.carrying.settle(cycle)
+                if idling is not None and not stop():
+                    cycle, sleeping = idling.check(loop, cycle)
+                    if sleeping is not None:
+                        return idling.leave(loop, sleeping)
+                pause = 0.0 if once else pause_after(cycle, clock(), interval)
+                loop.rest(pause)
+                if once or stop():
+                    break
+                if pause > 0:
+                    loop.carrying.wait(pause, sleep)
+                if stop():
+                    break
+            loop.carrying.drain(Cycle())
+        except KeyboardInterrupt:
+            if on_interrupt is not None:
+                loop.carrying.cut(on_interrupt, interrupt_seconds)
+            raise
         loop.beacon.stopped(loop.cycles, loop.last)
         return 0
 
@@ -188,13 +217,22 @@ class _Loop:
         identity: CommitIdentity,
         scripted: bool,
         say: Callable[[str], None],
-        before_carry: Callable[[RunRecord, datetime], Hold | None] | None = None,
-        channel: Channel | None = None,
-        on_beat: Callable[[Heartbeat], None] | None = None,
-        release: str = "",
-        dependencies: Prepare | None = None,
-        on_step_error: Callable[[str, Exception], bool] | None = None,
+        before_carry: Callable[[RunRecord, datetime], Hold | None] | None,
+        channel: Channel | None,
+        on_beat: Callable[[Heartbeat], None] | None,
+        release: str,
+        dependencies: Prepare | None,
+        on_step_error: Callable[[str, Exception], bool] | None,
+        admission: Admission,
+        monotonic: Callable[[], float],
+        serial: bool,
     ) -> None:
+        self.serial = serial
+        self.admission = admission
+        self.monotonic = monotonic
+        self.slots = Slots()
+        self.carrying = Carrying(self)
+        self.costs = StepCosts(backend.inputs)
         self.on_step_error = on_step_error
         self.dependencies = dependencies
         self.backend = backend
@@ -251,7 +289,9 @@ class _Loop:
         self.carry_limits = CarryLimits(backend.inputs)
         self.reclaimer = Reclaimer(say)
 
-    def cycle(self) -> Cycle:
+    def cycle(self, only: set[str] | None = None) -> Cycle:
+        """One pass over the live runs, or over those of `only`; the steps that ended since the
+        last pass are taken first."""
         self.cycles += 1
         done = Cycle(last=self.last)
         self.telling.begin()
@@ -264,11 +304,18 @@ class _Loop:
             self.last = done.last
             return done
         done.live = {run.run_id for run in runs}
+        if only is None:
+            self.admission.begin()
+        self.carrying.reap(done)
         for run in runs:
             if self.stop():
                 break
+            if only is not None and run.run_id not in only:
+                continue
             self._visit(run, done)
             self.telling.visited(run.run_id)
+        if only is None and not self.stop():
+            self.admission.end()
         self._announce()
         self.telling.send()
         self.last = done.last
@@ -305,6 +352,9 @@ class _Loop:
         return runs
 
     def _visit(self, run: RunRecord, done: Cycle) -> None:
+        if run.run_id in self.slots:
+            done.stale.add(run.run_id)
+            return
         controlling = False
         try:
             run = self.backend.records.run(run.run_id)
@@ -332,6 +382,8 @@ class _Loop:
                 return
             if choice.step in (Step.REQUEST, Step.PUBLISH) and self.owner.holding():
                 return
+            if choice.step is Step.CARRY and self.carrying.crowded(run, now, done):
+                return
             controlling = choice.step is Step.CONTROL
             done.stale.add(run.run_id)
             done.last = f"{choice.step.value} {run.run_id}"
@@ -345,11 +397,14 @@ class _Loop:
             done.last = f"skipped {run.run_id}, held by another controller"
         except Exception as error:
             done.stale.add(run.run_id)
-            if self._handled(run, error):
-                return
-            self.damage.failed(run.run_id, run.version, error, self.clock())
-            done.progress |= self._broke(run, error, controlling)
-            self._wake_for_backoff(run, controlling, done)
+            self._failed(run, error, controlling, done)
+
+    def _failed(self, run: RunRecord, error: Exception, controlling: bool, done: Cycle) -> None:
+        if self._handled(run, error):
+            return
+        self.damage.failed(run.run_id, run.version, error, self.clock())
+        done.progress |= self._broke(run, error, controlling)
+        self._wake_for_backoff(run, controlling, done)
 
     def _parked_visit(self, run: RunRecord, now: datetime, done: Cycle) -> None:
         """A parked damaged run is skipped, except that the owner's cancel is applied. A pause or
@@ -445,7 +500,7 @@ class _Loop:
         if step is Step.CONTROL:
             return self._settle(run, done.views[run.run_id][1])
         if step is Step.CARRY:
-            return self._carry(run, done)
+            return self.carrying.carry(run, done)
         if step is Step.REQUEST:
             return self._request(run)
         return self._publish(run, done)
@@ -505,34 +560,30 @@ class _Loop:
             tuple((q.question_id, q.pending) for q in records.questions(run_id)),
         )
 
-    def _carry(self, run: RunRecord, done: Cycle) -> bool:
-        before = self._mark(run.run_id)
-        record = carry(
-            self.backend.records,
-            self.backend.inputs,
-            self.backend.scratch,
-            run.run_id,
-            self.make_worker,
-            self.clock,
-            self.runner,
-            self.identity,
-            self.candidate_scan,
-            self.scripted,
-            self.evidence,
-            enduring=True,
-            notifier=self.notifier,
-            pace=lambda _: True,
-            control=self.backend.control,
-            dependencies=self.dependencies,
-            bundles=self.backend.bundles,
-            notes=self.backend.notes,
-        )
-        self.state.step_ok(run.run_id)
-        moved = self._mark(run.run_id) != before
-        self.idle.pop(run.run_id, None)
-        if not moved and record.state is RunState.RUNNING:
-            self._rest(record, done)
-        return moved
+    def _carry_now(self, run: RunRecord) -> RunRecord:
+        """Carry the run one step, in this thread and under a label that keeps the sweep off
+        every container and network the step makes."""
+        with attempting(attempt_key(run.run_id, "step")):
+            return carry(
+                self.backend.records,
+                self.backend.inputs,
+                self.backend.scratch,
+                run.run_id,
+                self.make_worker,
+                self.clock,
+                self.runner,
+                self.identity,
+                self.candidate_scan,
+                self.scripted,
+                self.evidence,
+                enduring=True,
+                notifier=self.notifier,
+                pace=lambda _: True,
+                control=self.backend.control,
+                dependencies=self.dependencies,
+                bundles=self.backend.bundles,
+                notes=self.backend.notes,
+            )
 
     def _rest(self, run: RunRecord, done: Cycle) -> None:
         """Skip a running run whose tasks all back off until the first can start or it expires."""

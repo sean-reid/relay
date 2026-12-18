@@ -90,7 +90,7 @@ class Machine:
         self.sandbox = ScriptedSandbox(self._behave)
 
     def _behave(self, tree: Path, out: Path) -> int | None:
-        call = self.sandbox.calls[-1]
+        call = self.sandbox.current
         assigned = json.loads(call["files"]["assignment.json"])
         task = assigned["task_id"]
         name, text = FILES[task]
@@ -116,6 +116,7 @@ class Machine:
             "sandboxes": Sandboxes(self.sandbox),
             "runner": LOCAL,
             "warn": self.said.append,
+            "max_concurrent": 1,
             **options,
         }
         return loop_main.work_loop(file_backend(self.store.root), **settings)
