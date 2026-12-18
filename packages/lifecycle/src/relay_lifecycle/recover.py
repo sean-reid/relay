@@ -11,14 +11,23 @@ from datetime import datetime
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from relay_domain.lifecycle import Alert, LifecycleRecord
+from relay_domain.lifecycle import Alert, LifecycleRecord, RunningSlot
 from relay_domain.owed_notices import Owed, OwedNotices
 from relay_domain.recoveries import Action, Recovery
 from relay_lifecycle.aws import Aws, Halted, Ping
 from relay_lifecycle.connection import Store
 from relay_lifecycle.deadline import TickDeadlineError
 from relay_lifecycle.decide import Instance, Raise, State
-from relay_lifecycle.hung import Plan, Silence, due, plan, silence, stopped_again
+from relay_lifecycle.hung import (
+    Plan,
+    Silence,
+    due,
+    hung_slot,
+    plan,
+    plan_slot,
+    silence,
+    stopped_again,
+)
 from relay_store.budget import remaining, request_budget
 from relay_store.errors import LifecycleRaceError, StoreError
 
@@ -64,17 +73,22 @@ def recover(
         return Recovered()
     watched = instance.state in (State.RUNNING, State.STOPPING)
     quiet = silence(launched, record, now) if watched else None
+    stuck = hung_slot(launched, record, now) if watched and quiet is None else None
     held = None if record is None else record.alert
     prefix = f"no_heartbeat:{launched.strftime('%Y%m%dT%H%M%SZ')}:"
-    hold = quiet is not None and held is not None and held.key.startswith(prefix)
+    hold = (
+        (quiet is not None or stuck is not None)
+        and held is not None
+        and held.key.startswith(prefix)
+    )
     left = remaining()
     spare = None if left is None else left - reserve
     if spare is not None and spare < STOP_SECONDS:
-        if quiet is not None:
+        if quiet is not None or stuck is not None:
             LOG.warning(LATE)
         return Recovered(hold=hold)
     with request_budget(float("inf") if spare is None else spare):
-        return _recover(aws, store, instance_id, instance, quiet, held, hold, now, problems)
+        return _recover(aws, store, instance_id, instance, quiet, stuck, held, hold, now, problems)
 
 
 def _recover(
@@ -83,6 +97,7 @@ def _recover(
     instance_id: str,
     instance: Instance,
     quiet: Silence | None,
+    stuck: RunningSlot | None,
     held: Alert | None,
     hold: bool,
     now: datetime,
@@ -91,7 +106,7 @@ def _recover(
     launched = instance.launched_at
     assert launched is not None
     owing = _owing(store)
-    if quiet is None:
+    if quiet is None and stuck is None:
         return _resend(owing, held, now, hold)
     try:
         history = store.recoveries.read()
@@ -100,7 +115,11 @@ def _recover(
         problems.append(error)
         return Recovered(hold=hold)
     ping: Ping | None = None
-    if instance.state is State.RUNNING and not (history and history.of(launched)):
+    if (
+        quiet is not None
+        and instance.state is State.RUNNING
+        and not (history and history.of(launched))
+    ):
         left = remaining()
         if left is not None and left < PING_SECONDS + STOP_SECONDS:
             LOG.warning(LATE)
@@ -112,7 +131,11 @@ def _recover(
             return Recovered(hold=hold)
         if ping is None:
             LOG.warning("recovery: Systems Manager does not list the machine; it is only alerted")
-    step = plan(instance.state, launched, quiet, ping, history, now)
+    if quiet is not None:
+        step = plan(instance.state, launched, quiet, ping, history, now)
+    else:
+        assert stuck is not None
+        step = plan_slot(instance.state, launched, stuck, history, now)
     if step.stop and not _stopped(aws, instance_id, step):
         return Recovered(hold=hold)
     notice = step.notice
