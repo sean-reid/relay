@@ -47,13 +47,15 @@ def _walk(root: Path) -> list[Path]:
     return found
 
 
-def read_reference(root: Path, handoff: Handoff) -> Reference:
-    """The files of `root` that some code task may write: not reserved, not protected by a
+def read_reference(
+    root: Path, handoff: Handoff, kinds: frozenset[TaskKind] = frozenset({TaskKind.CODE})
+) -> Reference:
+    """The files of `root` that some task of one of `kinds` may write: not reserved, not protected by a
     check, and not held out. A link or a file over the size limit is left out; a `root` that is
     not a plain directory raises UnreadableReferenceError."""
     if root.is_symlink() or not root.is_dir():
         raise UnreadableReferenceError(f"{root} is not a directory")
-    tasks = [item for item in handoff.manifest.tasks if item.kind is TaskKind.CODE]
+    tasks = [item for item in handoff.manifest.tasks if item.kind in kinds]
     protected = [pattern for item in handoff.acceptance.checks for pattern in item.protected_paths]
     taken: Files = {}
     left_out = 0

@@ -26,10 +26,11 @@ from relay_controller.mutate_prompt import (
 from relay_controller.mutate_reference import Reference
 from relay_controller.mutate_validate import Proposal, parse, validate
 from relay_controller.prove_classify import Kind, Verdict
-from relay_controller.prove_fakes import Skipped, targets, verdict_overlay
+from relay_controller.prove_fakes import Skipped, targets
 from relay_controller.prove_handoff import Handoff
+from relay_controller.reference_step import rejection, verdicts_on
 from relay_controller.runners import Runner, is_js_test_run, is_pytest, recognise
-from relay_controller.vet_diffs import MAX_FILE_BYTES, Files, flat, lay_files, unified
+from relay_controller.vet_diffs import MAX_FILE_BYTES, Files, flat, unified
 from relay_controller.vet_runner import remove_ours
 from relay_controller.vet_wrong import commands_of
 from relay_controller.workspace import Workspace, WorkspaceError
@@ -48,7 +49,6 @@ from relay_domain.vetting_wrong import MAX_PATH_CHARS
 from relay_store.gitio import GitError
 
 MAX_RULE_CHARS = 300
-PLAIN = {"expected_failure": None, "feedback_pattern": None}
 CONTEXT_FILE = "context.json"
 
 
@@ -77,14 +77,6 @@ class Failed:
     """Why a task's proposal could not be had."""
 
     reason: str
-
-
-class ReferenceFailedError(Exception):
-    """A check does not pass the reference, so the reference or the check is wrong."""
-
-    def __init__(self, check: str, reason: str) -> None:
-        super().__init__(f"check {check} does not pass the reference: {reason}")
-        self.check = check
 
 
 def mutate_key(handoff: Handoff, task_id: str) -> str:
@@ -183,16 +175,15 @@ class MutateAttack:
     def _verdicts(
         self, checks: Sequence[CheckDefinition], name: str, files: Files
     ) -> dict[str, Verdict]:
-        return verdict_overlay(
+        return verdicts_on(
+            self._handoff,
             self._workspace,
-            self._handoff.commit,
-            [item.model_copy(update=PLAIN) for item in checks],
-            self._handoff.held_out,
             self._runner,
-            self._scratch / "logs",
+            checks,
+            files,
+            self._scratch,
             f"vet-{name}",
             f"mutate/{name}",
-            lay_files(files),
         )
 
     def prepare(self) -> None:
@@ -211,11 +202,9 @@ class MutateAttack:
         everything = list(unique.values())
         passed = self._verdicts(everything, "reference", self._reference.files)
         for item in everything:
-            found = passed.get(item.id)
-            if found is None:
-                raise ReferenceFailedError(item.id, "the run did not conclude")
-            if found.kind is not Kind.PASSES:
-                raise ReferenceFailedError(item.id, found.reason)
+            failed = rejection(item, passed.get(item.id))
+            if failed is not None:
+                raise failed
         failing = {
             check
             for check, found in self._verdicts(everything, "pinned", {}).items()
