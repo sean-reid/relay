@@ -8,6 +8,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 
 from relay_controller.admission import Admission, Capacity, capacity_of_machine
+from relay_controller.admission_waits import Waits
 from relay_controller.autopublish import AUTOMATIC
 from relay_controller.busy import RunBusyError
 from relay_controller.candidate_scan import CandidateScan
@@ -233,6 +234,9 @@ class _Loop:
     ) -> None:
         self.serial = serial
         self.admission = admission
+        self.waits = None if serial else Waits(backend.scratch.root, say)
+        if self.waits is not None:
+            admission.restore(self.waits.load(clock()))
         self.monotonic = monotonic
         self.slots = Slots()
         self.carrying = Carrying(self)
@@ -322,10 +326,15 @@ class _Loop:
             self.telling.visited(run.run_id)
         if only is None and not self.stop():
             self.admission.end()
+            self.remember_waits()
         self._announce()
         self.telling.send()
         self.last = done.last
         return done
+
+    def remember_waits(self) -> None:
+        if self.waits is not None:
+            self.waits.sync(self.admission.waiting())
 
     def _announce(self) -> None:
         """Tell the owner once of each run parked as damaged; the memory keeps that across a restart."""
