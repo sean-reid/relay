@@ -35,7 +35,8 @@ class LoopWorker:
     """Works one attempt at a time through an `SdkWorker` built from the run's manifest.
 
     The gateway and its seeding are the loop's, shared by every attempt and created once.
-    `serve` returns them, starting them if they are not up. `month_closed` is told the month
+    `serve` returns them, starting them if they are not up. `month_soft` is told the run of an attempt
+    the month refused only for funds that attempts beside it held. `month_closed` is told the month
     when the month's limit refused a request of an attempt, whether the attempt then ends or
     returns the candidate it had handed in, and `provider_failed` when an
     attempt that produced no candidate met a provider that was away or refused the key, or the
@@ -57,7 +58,8 @@ class LoopWorker:
         evidence: EvidenceStore,
         routes: Mapping[str, Route],
         clock: Callable[[], datetime],
-        month_closed: Callable[[str], bool | None] = lambda month: None,
+        month_closed: Callable[[str], object] = lambda month: None,
+        month_soft: Callable[[str], object] = lambda run_id: None,
         provider_failed: Callable[[], None] = lambda: None,
         provider_limited: Callable[[str], None] = lambda kind: None,
         key_denied: Callable[[str, datetime], bool] = lambda run_id, now: False,
@@ -77,6 +79,7 @@ class LoopWorker:
         self._routes = routes
         self._clock = clock
         self._month_closed = month_closed
+        self._month_soft = month_soft
         self._provider_failed = provider_failed
         self._provider_limited = provider_limited
         self._key_denied = key_denied
@@ -137,7 +140,10 @@ class LoopWorker:
         except MonthClosedError as closed:
             if closed.settled_short:
                 self._month_closed(month)
-            note = "" if closed.settled_short else SHARED_NOTE
+                note = ""
+            else:
+                self._month_soft(assignment.run_id)
+                note = SHARED_NOTE
             raise AttemptHeldError(f"{closed}{note}") from closed
         except Exception as error:
             if self._host_cut():

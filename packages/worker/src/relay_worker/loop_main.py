@@ -386,6 +386,7 @@ def work_loop(
                     routes=routes,
                     clock=clock,
                     month_closed=month_hold.refused,
+                    month_soft=month_hold.soft_refused,
                     provider_failed=(
                         (lambda: None) if provider_hold is None else provider_hold.failed
                     ),

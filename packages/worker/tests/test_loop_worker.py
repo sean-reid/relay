@@ -23,7 +23,7 @@ from relay_gateway.fake_provider import COUNTED_TOKENS, FakeUpstream
 from relay_gateway.serve import Serving, run_app, serving
 from relay_store.evidence import EVIDENCE_DIRECTORY, FileEvidence
 from relay_store.local import LocalStore
-from relay_worker.loop_worker import LoopWorker
+from relay_worker.loop_worker import SHARED_NOTE, LoopWorker
 from relay_worker.request_journal import SUFFIX, AttemptJournals
 from relay_worker.sdk_worker import MonthClosedError, SdkWorker
 from relay_worker.spend import Seeding, tally
@@ -189,3 +189,35 @@ def test_a_month_that_closes_during_a_plan_holds_the_attempt_and_is_told(
     with pytest.raises(AttemptHeldError, match="limit for 2026-11"):
         worker.plan(assign(store, submit_one(), tree))
     assert told == ["2026-11"]
+
+
+@pytest.mark.parametrize("settled_short", [True, False])
+def test_a_month_refusal_the_settled_spend_does_not_explain_is_held_softly_and_not_told_as_closed(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    journaled_gateway: Serving,
+    tmp_path: Path,
+    tree: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    settled_short: bool,
+) -> None:
+    def closed(self: SdkWorker, assignment: Assignment) -> SplitPlan:
+        raise MonthClosedError("the limit for 2026-11 is reached", settled_short)
+
+    monkeypatch.setattr(SdkWorker, "plan", closed)
+    told: list[str] = []
+    soft: list[str] = []
+    worker = worker_for(
+        store,
+        journaled_gateway,
+        Workspace(tmp_path / "w", NOW).commit_all,
+        lambda: NOW,
+        month_closed=told.append,
+        month_soft=soft.append,
+    )
+    run_id = submit_one()
+    with pytest.raises(AttemptHeldError) as held:
+        worker.plan(assign(store, run_id, tree))
+    assert (SHARED_NOTE in str(held.value)) is (not settled_short)
+    assert told == (["2026-11"] if settled_short else [])
+    assert soft == ([] if settled_short else [run_id])

@@ -317,6 +317,35 @@ def test_a_refusal_met_through_funds_another_request_holds_is_not_short_on_settl
         assert refusal.settled_short is False
 
 
+def test_funds_an_unknown_request_keeps_count_as_spent_for_a_refusal(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    _, api_base = upstream
+    binding = _binding("unknown")
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        token = handle.issue(binding, LIMITS, timedelta(minutes=5))
+        ledger = handle.gateway.ledger
+        ledger.reserve("lost", (binding.scopes[0],), LIMITS.month - 1)
+        ledger.mark_unknown("lost", "its usage never arrived")
+        assert _post(handle, token).status_code == 402
+        refusal = handle.funds_refusal(binding)
+        assert refusal is not None
+        assert refusal.settled_short is True
+
+
+def test_a_hard_refusal_outranks_an_earlier_soft_one_of_the_same_attempt(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    _, api_base = upstream
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        gateway = handle.gateway
+        for short in (False, True, False):
+            gateway.record(
+                "refused", "attempt-1", reason="funds", scope="month:x", settled_short=short
+            )
+        assert gateway.settled_short["attempt-1"] is True
+
+
 def test_a_refusal_the_settled_spend_explains_is_short_on_settled_spend(
     upstream: tuple[FakeUpstream, str],
 ) -> None:

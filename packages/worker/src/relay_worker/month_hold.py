@@ -3,7 +3,7 @@
 import json
 import threading
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from relay_controller.held import MONTH_ACTOR, held_for_month
@@ -24,6 +24,11 @@ from relay_worker.models import Route
 __all__ = ["MONTH_ACTOR", "MonthHold", "held_for_month", "least_request", "month_reason"]
 
 HOLD_FILE = "month-hold.json"
+SHARED_WAIT = timedelta(seconds=60)
+SHARED_REASON = (
+    "attempts running beside this one held part of the model spending limit, so this run "
+    "waits before it asks again"
+)
 
 
 def month_reason(month: str) -> str:
@@ -76,6 +81,7 @@ class MonthHold:
         self._least = least
         self._spent = spent
         self._lock = threading.RLock()
+        self._soft: dict[str, datetime | None] = {}
         self._say = say
         self._refused: str | None = None
         self._seen: str | None = None
@@ -89,6 +95,12 @@ class MonthHold:
         self._refused = month
 
     @synchronized
+    def soft_refused(self, run_id: str) -> None:
+        """An attempt of the run was refused only for funds that attempts beside it held: the
+        run waits `SHARED_WAIT` before it is tried again."""
+        self._soft[run_id] = None
+
+    @synchronized
     def closed(self, now: datetime) -> bool:
         month = now.strftime("%Y-%m")
         if self._refused == month or self._limit - self._spent(month) < self._least:
@@ -98,8 +110,10 @@ class MonthHold:
 
     @synchronized
     def __call__(self, run: RunRecord, now: datetime) -> Hold | None:
-        if run.state is RunState.VERIFYING or not self.closed(now):
+        if run.state is RunState.VERIFYING:
             return None
+        if not self.closed(now):
+            return self._softly(run.run_id, now)
         month = now.strftime("%Y-%m")
         decided = self._control.set_store(True, MONTH_ACTOR, now)
         self._remember(month)
@@ -107,6 +121,17 @@ class MonthHold:
             self._say(f"loop: {month_reason(month)}")
         self._announce(run.run_id, month, now)
         return Hold(month_reason(month), month_end(now))
+
+    def _softly(self, run_id: str, now: datetime) -> Hold | None:
+        if run_id not in self._soft:
+            return None
+        until = self._soft[run_id]
+        if until is None:
+            until = self._soft[run_id] = now + SHARED_WAIT
+        if now >= until:
+            del self._soft[run_id]
+            return None
+        return Hold(SHARED_REASON, until)
 
     @synchronized
     def start(self, now: datetime) -> None:
