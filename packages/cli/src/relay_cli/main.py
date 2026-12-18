@@ -244,8 +244,9 @@ def init_handoff(
     task may write can end that process early or print what it likes; hold out a check whose
     result must not depend only on that process. A passed go test, cargo test, pytest,
     node --test or relay-lean-test check with no complete test report fails where no honest run
-    ends without one: in Go only when its protected_paths cover every _test.go file, and in
-    node --test only when it names its test files. A protected TestMain that may skip its package also hides an
+    ends without one: in Go when its protected_paths cover every _test.go file or when a
+    package without a PASS has a TestMain in a file the task may write, and in node --test only
+    when it names its test files. A protected TestMain that may skip its package also hides an
     init() in that package that exits 0, which the check cannot tell from the skip. Each task
     still lists its own checks; init derives none for it.
 
