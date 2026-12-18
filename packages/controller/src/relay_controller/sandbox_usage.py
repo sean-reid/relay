@@ -1,7 +1,9 @@
 """What a sandbox container used: its cgroup's peak memory and CPU time, read from the host.
 
 The kernel removes a container's cgroup when its process ends, so the files are read while the
-container runs and the last reading is kept. A machine without cgroup v2 under /sys/fs/cgroup
+container runs and the last reading is kept. CPU seconds are therefore a lower bound: the CPU
+used after the last reading is lost. memory.peak counts page cache and tmpfs as well as
+anonymous memory. A machine without cgroup v2 under /sys/fs/cgroup
 (Docker Desktop, cgroup v1) gives no reading, and nothing is recorded."""
 
 import contextlib
@@ -16,7 +18,7 @@ from relay_controller.sandbox_cpu import CGROUP_PARENT
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 SYSTEMD_DEFAULT_PARENT = "system.slice"
 FIRST_SAMPLE_SECONDS = 0.1
-LAST_SAMPLE_SECONDS = 2.0
+LAST_SAMPLE_SECONDS = 0.5
 _MICROSECONDS = 1_000_000
 
 
@@ -67,8 +69,8 @@ def read(directory: Path) -> Usage | None:
 class Sampler:
     """Reads a container's cgroup every moment it runs and keeps the highest memory and CPU time."""
 
-    def __init__(self, container_id: str, root: Path = CGROUP_ROOT) -> None:
-        self._where = candidates(container_id, root)
+    def __init__(self, container_id: str, root: Path | None = None) -> None:
+        self._where = candidates(container_id, root or CGROUP_ROOT)
         self._found: Path | None = None
         self.usage: Usage | None = None
         self._stop = threading.Event()
@@ -94,12 +96,10 @@ class Sampler:
     def stop(self) -> None:
         self._stop.set()
         self._thread.join(5)
-        with contextlib.suppress(Exception):
-            self.sample()
 
 
 @contextlib.contextmanager
-def sampling(container_id: str, root: Path = CGROUP_ROOT) -> Iterator[Sampler]:
+def sampling(container_id: str, root: Path | None = None) -> Iterator[Sampler]:
     sampler = Sampler(container_id, root)
     sampler._thread.start()
     try:
@@ -117,7 +117,8 @@ def discard() -> None:
 
 
 def note(usage: Usage | None) -> None:
-    """Add a container's usage to this thread's: the highest peak, the CPU seconds summed."""
+    """Add a container's usage to this thread's: the highest peak, the CPU seconds summed. Only
+    containers launched on the calling thread are counted."""
     if usage is not None:
         earlier = getattr(_kept, "usage", None)
         _kept.usage = usage if earlier is None else earlier + usage

@@ -41,9 +41,10 @@ class Gateway:
     denials: dict[str, str] = field(default_factory=dict)
     limits: dict[str, tuple[str, str]] = field(default_factory=dict)
     served: set[str] = field(default_factory=set)
-    token_times: dict[str, list[tuple[datetime, int]]] = field(
-        default_factory=lambda: defaultdict(list)
+    token_times: dict[str, deque[tuple[datetime, int]]] = field(
+        default_factory=lambda: defaultdict(deque)
     )
+    token_peaks: dict[str, int] = field(default_factory=dict)
     rate_limits: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -67,7 +68,7 @@ class Gateway:
         counts["output_tokens"] += int(fields.get("output_tokens", 0))
         tokens = int(fields.get("input_tokens", 0)) + int(fields.get("output_tokens", 0))
         if event == "settled" and tokens:
-            self.token_times[attempt].append((self.clock(), tokens))
+            self._count_tokens(attempt, tokens)
         if event == "refused" and fields.get("reason") == "funds":
             self.funds_refusals.setdefault(attempt, str(fields["scope"]))
 
@@ -82,18 +83,19 @@ class Gateway:
         if kept:
             self.rate_limits[attempt] = kept
 
+    def _count_tokens(self, attempt: str, tokens: int) -> None:
+        window = self.token_times[attempt]
+        now = self.clock()
+        window.append((now, tokens))
+        while (now - window[0][0]).total_seconds() >= 60:
+            window.popleft()
+        held = sum(each for _, each in window)
+        self.token_peaks[attempt] = max(self.token_peaks.get(attempt, 0), held)
+
     def peak_tokens_per_minute(self, attempt: str) -> int | None:
         """The most tokens, input and output, the provider settled for an attempt in any 60
         seconds; None when it settled none."""
-        times = self.token_times.get(attempt, [])
-        best = held = first = 0
-        for when, tokens in times:
-            held += tokens
-            while (when - times[first][0]).total_seconds() >= 60:
-                held -= times[first][1]
-                first += 1
-            best = max(best, held)
-        return best or None
+        return self.token_peaks.get(attempt) or None
 
     def fault(self, attempt: str, kind: str) -> None:
         """Keep the worst provider fault an attempt met: a refused key outranks an absent provider."""

@@ -6,7 +6,10 @@ from pathlib import Path
 import pytest
 from sandbox_fixtures import Run
 
-from relay_controller import sandbox_usage
+from relay_controller import container, sandbox_usage
+from relay_controller.container import DockerSandbox
+from relay_controller.container_start import Finished
+from relay_controller.dockerio import SandboxError
 from relay_controller.sandbox_cpu import CGROUP_PARENT
 from relay_controller.sandbox_usage import Usage, candidates, read, sampling
 
@@ -112,3 +115,54 @@ def test_a_real_container_that_holds_memory_and_spins_is_measured(
     assert used is not None
     assert used.peak_memory_bytes >= 64 << 20
     assert used.cpu_seconds >= 0.2
+
+
+def launched(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, inspected: object, fails: bool = False
+) -> tuple[int | None, Usage | None]:
+    monkeypatch.setenv(CGROUP_PARENT, "relay-sandboxes.slice")
+    monkeypatch.setattr(sandbox_usage, "CGROUP_ROOT", tmp_path / "cgroup")
+    where = f"cgroup/relay-sandboxes.slice/docker-{ID}.scope"
+
+    def docker(*args: str, **options: object) -> str:
+        if args[0] == "inspect":
+            if isinstance(inspected, Exception):
+                raise inspected
+            return str(inspected)
+        return "x"
+
+    def start(name: str, *args: object, **options: object) -> Finished:
+        cgroup(tmp_path, where, 4096, 1_500_000)
+        threading.Event().wait(0.4)
+        if fails:
+            raise SandboxError("the container did not run to the end")
+        return Finished(0)
+
+    monkeypatch.setattr(container, "docker", docker)
+    monkeypatch.setattr(container, "start", start)
+    monkeypatch.setattr(DockerSandbox, "_create", lambda self, *a, **k: None)
+    monkeypatch.setattr(DockerSandbox, "_image_variables", lambda self: ())
+    sandbox_usage.discard()
+    finished = DockerSandbox("image")._launch(["true"], [], {}, "none", 5, tmp_path / "log")
+    assert isinstance(finished, Finished)
+    return finished.status, sandbox_usage.take()
+
+
+def test_a_launch_notes_what_its_container_used(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    assert launched(monkeypatch, tmp_path, ID) == (0, Usage(4096, 1.5))
+
+
+def test_a_launch_whose_container_id_is_unread_runs_and_records_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    assert launched(monkeypatch, tmp_path, SandboxError("no such container")) == (0, None)
+
+
+def test_a_start_that_raises_still_notes_what_was_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with pytest.raises(SandboxError):
+        launched(monkeypatch, tmp_path, ID, fails=True)
+    assert sandbox_usage.take() == Usage(4096, 1.5)

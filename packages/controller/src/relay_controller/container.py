@@ -32,7 +32,7 @@ from relay_controller.sandbox_labels import label_options
 from relay_controller.sandbox_memory import MEMORY_KILLED, MemoryLimit, limit_now, shown
 from relay_controller.sandbox_net import Gateway, bind_address, gateway
 from relay_controller.sandbox_tree import Limits, RefusedError
-from relay_controller.sandbox_usage import Sampler, note, sampling
+from relay_controller.sandbox_usage import note, sampling
 from relay_domain.acceptance import UNMOUNTABLE
 
 __all__ = [
@@ -486,9 +486,8 @@ class DockerSandbox:
             kept: dict[str, Any] = {"preface": preface} if preface else {}
             if watch is not None:
                 kept["watch"] = watch
-            with self._sampled(name) as sampler:
+            with self._sampled(name):
                 finished = start(name, timeout_seconds, log, self._max_log, **kept)
-            note(sampler.usage if sampler else None)
             return (
                 dataclasses.replace(finished, limit=limit)
                 if isinstance(finished, Finished)
@@ -501,17 +500,21 @@ class DockerSandbox:
             remove("rm", "--force", "--volumes", name, after=failure, creating=creating, run=docker)
 
     @contextlib.contextmanager
-    def _sampled(self, name: str) -> Iterator[Sampler | None]:
-        """Read the container's cgroup while it runs, if docker names the container's id."""
+    def _sampled(self, name: str) -> Iterator[None]:
+        """Read the container's cgroup while it runs, if docker names the container's id, and
+        note what was read however the run ends."""
         try:
-            found = docker("inspect", "--format", "{{.Id}}", name).strip()
+            found = docker("inspect", "--format", "{{.Id}}", name, timeout=10).strip()
         except SandboxError:
             found = ""
         if not re.fullmatch(r"[0-9a-f]{64}", found):
-            yield None
+            yield
             return
         with sampling(found) as sampler:
-            yield sampler
+            try:
+                yield
+            finally:
+                note(sampler.usage)
 
     def _cpu_options(self) -> list[str]:
         """The CPU limit a container started now gets, none when the machine's count is unread."""
