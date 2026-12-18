@@ -315,3 +315,8 @@ def first_api_zip(root: Path, factory: pytest.TempPathFactory) -> Path:
         [str(clone / "scripts" / "package-api.sh")], check=True, capture_output=True, timeout=900
     )
     return clone / "dist" / "relay-api.zip"
+
+
+def limit_applied(i: Installed) -> str:
+    config = i.moto.client("lambda").get_function_configuration(FunctionName=TOKEN)
+    return str(config["Environment"]["Variables"]["RELAY_BROKER_HOURLY_LIMIT"])

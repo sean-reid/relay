@@ -38,6 +38,7 @@ OPTIONS = {
     "dashboard_domain": "relay.example.com",
     "routing_repositories": ["owner/name"],
     "broker_repositories": ["owner/name"],
+    "broker_hourly_limit": 25,
     "budget_usd": 50,
     "month_limit_usd": "250.00",
     "lifecycle_schedule_enabled": True,
