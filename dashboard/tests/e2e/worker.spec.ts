@@ -267,18 +267,20 @@ test.describe("with slots running", () => {
       state: "working",
       step: "carry",
       slots: [
-        { run: ids.running, minutesAgo: 12, limitMinutes: 60 },
         { run: ids.publishing, minutesAgo: 90, limitMinutes: 30 },
+        { run: ids.running, minutesAgo: 12, limitMinutes: 60 },
       ],
       waiting: [{ run: ids.question, reason: "waiting for a slot: 2 running, none ahead" }],
     });
     await signIn(page);
     const rows = page.locator("a.slot");
     await expect(rows).toHaveCount(3);
-    await expect(rows.nth(0)).toContainText(ids.running.slice(0, 8));
-    await expect(rows.nth(0)).toContainText("attempt running 12 min of 1 h");
-    await expect(rows.nth(1)).toContainText("past its 30 min limit");
-    await expect(rows.nth(1)).toHaveClass(/warn/);
+    await expect(note(page)).toHaveText("Worker is running: working on 2 runs");
+    await expect(rows.nth(0)).toContainText(ids.publishing.slice(0, 8));
+    await expect(rows.nth(0)).toContainText("past its 30 min limit");
+    await expect(rows.nth(0)).toHaveClass(/warn/);
+    await expect(rows.nth(1)).toContainText(` \u00b7 ${ids.running.slice(0, 8)}`);
+    await expect(rows.nth(1)).toContainText("attempt running 12 min of 1 h");
     await expect(rows.nth(2)).toContainText("waiting for a slot: 2 running, none ahead");
     for (let index = 0; index < 3; index += 1) {
       expect((await box(rows.nth(index))).height).toBeGreaterThanOrEqual(44);
@@ -289,7 +291,7 @@ test.describe("with slots running", () => {
     await page.emulateMedia({ colorScheme: "dark" });
     await expectAccessible(page);
     await shot(page, info, "worker-slots-dark");
-    await rows.nth(0).click();
+    await rows.nth(1).click();
     await expect(page).toHaveURL(new RegExp(`/runs/${ids.running}$`));
   });
 

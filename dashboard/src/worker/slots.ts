@@ -1,7 +1,10 @@
-import type { WorkerStatus } from "../api/types.ts";
+import type { RunItem, WorkerStatus } from "../api/types.ts";
+import { shortId } from "../format.ts";
 
 export interface SlotRow {
   runId: string;
+  /** The run's project and short id, or the short id alone when the run is not loaded. */
+  title: string;
   /** "carry running 12 min", or the run's reason for waiting. */
   text: string;
   /** A step past its limit, or a run waiting for a slot. */
@@ -27,8 +30,18 @@ export function span(ms: number): string {
   return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
 }
 
-/** The steps running in slots, longest first, then the runs waiting for one; none unless the worker is working. */
-export function slotRows(status: WorkerStatus | null, now: number): SlotRow[] {
+function titled(runId: string, runs: RunItem[] | null): string {
+  const found = (runs ?? []).find((item) => item.run.run_id === runId);
+  return found === undefined ? shortId(runId) : `${found.run.project_id} \u00b7 ${shortId(runId)}`;
+}
+
+/** The steps running in slots in the order the worker lists them, oldest first, then the runs
+ * waiting for one, longest first; none unless the worker is working. */
+export function slotRows(
+  status: WorkerStatus | null,
+  runs: RunItem[] | null,
+  now: number,
+): SlotRow[] {
   if (status === null || status.state !== "working") return [];
   const rows: SlotRow[] = [];
   for (const slot of status.slots ?? []) {
@@ -39,6 +52,7 @@ export function slotRows(status: WorkerStatus | null, now: number): SlotRow[] {
     const name = STEPS[slot.step] ?? slot.step;
     rows.push({
       runId: slot.run_id,
+      title: titled(slot.run_id, runs),
       text: over
         ? `${name} running ${span(ran)}, past its ${span(limit)} limit`
         : `${name} running ${span(ran)} of ${span(limit)}`,
@@ -47,7 +61,13 @@ export function slotRows(status: WorkerStatus | null, now: number): SlotRow[] {
     });
   }
   for (const wait of status.waiting ?? []) {
-    rows.push({ runId: wait.run_id, text: wait.reason, tone: "quiet", waiting: true });
+    rows.push({
+      runId: wait.run_id,
+      title: titled(wait.run_id, runs),
+      text: wait.reason,
+      tone: "quiet",
+      waiting: true,
+    });
   }
   return rows;
 }

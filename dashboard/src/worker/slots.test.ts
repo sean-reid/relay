@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
-import type { WorkerStatus } from "../api/types.ts";
+import type { RunItem, WorkerStatus } from "../api/types.ts";
 import { slotRows, span } from "./slots.ts";
 
 const NOW = Date.parse("2026-12-01T12:00:00Z");
+
+function loadedRun(id: string, project: string): RunItem {
+  return { run: { run_id: id, project_id: project }, summary: null } as RunItem;
+}
+
+const loaded = [loadedRun("run-a", "api")];
 
 const working: WorkerStatus = {
   state: "working",
@@ -41,12 +47,20 @@ describe("slotRows", () => {
           { run_id: "run-b", reason: "waiting for a slot: 1 running, none ahead", since: "x" },
         ],
       },
+      loaded,
       NOW,
     );
     expect(rows).toEqual([
-      { runId: "run-a", text: "attempt running 12 min of 1 h", tone: "quiet", waiting: false },
+      {
+        runId: "run-a",
+        title: "api \u00b7 run-a",
+        text: "attempt running 12 min of 1 h",
+        tone: "quiet",
+        waiting: false,
+      },
       {
         runId: "run-b",
+        title: "run-b",
         text: "waiting for a slot: 1 running, none ahead",
         tone: "quiet",
         waiting: true,
@@ -67,6 +81,7 @@ describe("slotRows", () => {
           },
         ],
       },
+      loaded,
       NOW,
     );
     expect(row?.tone).toBe("warn");
@@ -74,14 +89,14 @@ describe("slotRows", () => {
   });
 
   it("lists nothing for an older API, a missing status, or a worker that is not working", () => {
-    expect(slotRows(working, NOW)).toEqual([]);
-    expect(slotRows(null, NOW)).toEqual([]);
+    expect(slotRows(working, null, NOW)).toEqual([]);
+    expect(slotRows(null, null, NOW)).toEqual([]);
     const slot = {
       run_id: "r",
       step: "carry",
       started_at: "2026-12-01T11:00:00Z",
       limit_seconds: 60,
     };
-    expect(slotRows({ ...working, state: "silent", slots: [slot] }, NOW)).toEqual([]);
+    expect(slotRows({ ...working, state: "silent", slots: [slot] }, null, NOW)).toEqual([]);
   });
 });

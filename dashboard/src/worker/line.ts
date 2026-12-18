@@ -82,7 +82,13 @@ export function workerLine(
       text = `Worker is starting.${asked}`;
     }
   } else if (status.state === "working") {
-    const step = status.step === null ? undefined : STEPS[status.step];
+    const running = status.slots?.length ?? 0;
+    const step =
+      running > 1
+        ? `working on ${running} runs`
+        : status.step === null
+          ? undefined
+          : STEPS[status.step];
     text = step === undefined ? "Worker is running" : `Worker is running: ${step}`;
   } else if (status.state === "asleep") {
     ({ text, tone } = asleep(status, runs, now));

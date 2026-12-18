@@ -264,7 +264,7 @@ export function runsScreen(ctx: Ctx): Screen {
     try {
       renderHold();
       note.show(workerLine(worker, runs, ctx.now()));
-      slots.show(slotRows(worker, ctx.now()));
+      slots.show(slotRows(worker, runs, ctx.now()));
       renderChips();
       renderBody();
     } catch (failure) {

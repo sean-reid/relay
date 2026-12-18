@@ -1,5 +1,4 @@
 import { h } from "../dom.ts";
-import { shortId } from "../format.ts";
 import { runPath } from "../router.ts";
 import type { SlotRow } from "../worker/slots.ts";
 
@@ -16,7 +15,7 @@ export function workerSlots(): WorkerSlots {
   return {
     el,
     show(rows) {
-      const key = rows.map((row) => `${row.runId}|${row.tone}|${row.text}`).join("\n");
+      const key = rows.map((row) => `${row.runId}|${row.title}|${row.tone}|${row.text}`).join("\n");
       if (key === shown) return;
       shown = key;
       el.replaceChildren(
@@ -37,7 +36,7 @@ export function workerSlots(): WorkerSlots {
                         href: runPath(row.runId),
                         "data-link": true,
                       },
-                      h("span", { class: "t" }, shortId(row.runId)),
+                      h("span", { class: "t slot-title" }, row.title),
                       h("span", { class: "m" }, row.text),
                     ),
                   ),

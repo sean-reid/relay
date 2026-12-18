@@ -464,6 +464,7 @@ a.card:hover {
 
 .slot-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   margin: 0 0 12px;
   padding: 0;
@@ -491,6 +492,13 @@ a.slot:hover {
 a.slot.warn {
   border-color: color-mix(in srgb, var(--warn) 45%, var(--surface));
   background: color-mix(in srgb, var(--warn) 16%, var(--surface));
+}
+
+a.slot .slot-title {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 a.slot .m {
