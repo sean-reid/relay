@@ -27,7 +27,7 @@ class Waits:
     def __init__(self, root: Path, say: Callable[[str], None]) -> None:
         self._path = root / WAITING
         self._say = say
-        self._known: dict[str, datetime] = {}
+        self._known: dict[str, datetime] | None = {}
         self._told = False
 
     def load(self, now: datetime) -> dict[str, datetime]:
@@ -38,13 +38,15 @@ class Waits:
             return {}
         except (OSError, ValueError):
             self._say(f"loop: {WAITING.name} cannot be read, so waits are counted from now")
+            self._known = None
             return {}
         self._known = dict(data.waits)
         return {run_id: min(since, now) for run_id, since in data.waits.items()}
 
     def sync(self, waiting: Mapping[str, datetime]) -> None:
-        """Write `waiting` when it differs from what was last written or loaded."""
-        if dict(waiting) == self._known:
+        """Write `waiting` when it differs from what was last written or loaded; a file that could
+        not be read is replaced."""
+        if self._known is not None and dict(waiting) == self._known:
             return
         try:
             write_atomically(

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from loop_support import Shop
+from slice_support import T0
 from slots_support import (
     BIG,
     GIB,
@@ -19,9 +20,11 @@ from slots_support import (
     until,
 )
 
-from relay_controller.admission import Capacity
+from relay_controller.admission import Capacity, Cost
 from relay_controller.heartbeat import Heartbeat
 from relay_controller.loop_cost import StepCosts
+from relay_domain.runs import RunRecord
+from relay_domain.states import RunState
 
 TIGHT = Capacity(13 * GIB, 8.0, 100 * GIB, 4)
 
@@ -41,9 +44,9 @@ def sized(monkeypatch: pytest.MonkeyPatch, **costs: object) -> None:
     monkeypatch.setattr(StepCosts, "of", lambda self, run: costs.get(run.run_id, LIGHT))
 
 
-def refused_first_time(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> tuple[str, datetime]:
-    """Run a loop in which `big` waits beside a held step, then stop it. Returns big and the
-    start of its wait."""
+def refused_first_time(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str, datetime]:
+    """Run a loop in which `big` waits beside a held `small`, then stop it with `small`
+    unfinished. Returns small, big and the start of big's wait."""
     small, big = submit_in_order(shop, "small", "big")
     sized(monkeypatch, **{big: BIG})
     gates = Gates()
@@ -51,7 +54,8 @@ def refused_first_time(shop: Shop, monkeypatch: pytest.MonkeyPatch) -> tuple[str
     with running(shop, gates, max_concurrent=4, capacity=lambda: TIGHT):
         assert gates.inside(small)
         assert until(lambda: waits_file(shop).exists() and big in starts(shop))
-    return big, starts(shop)[big]
+    assert shop.state(small) is RunState.RUNNING
+    return small, big, starts(shop)[big]
 
 
 def restarted(shop: Shop) -> list[str]:
@@ -65,17 +69,16 @@ def restarted(shop: Shop) -> list[str]:
 def test_a_wait_counts_from_the_first_refusal_after_a_restart(
     shop: Shop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    big, _ = refused_first_time(shop, monkeypatch)
-    entered = restarted(shop)
-    assert entered[0] == big
+    small, big, _ = refused_first_time(shop, monkeypatch)
+    assert restarted(shop) == [big, small]
 
 
 def test_a_wait_starts_over_when_the_file_is_not_there(
     shop: Shop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    big, _ = refused_first_time(shop, monkeypatch)
+    small, big, _ = refused_first_time(shop, monkeypatch)
     waits_file(shop).unlink()
-    assert restarted(shop)[0] != big
+    assert restarted(shop) == [small, big]
 
 
 @pytest.mark.parametrize(
@@ -124,7 +127,7 @@ def test_a_wait_whose_run_is_gone_is_dropped_by_the_first_cycle(shop: Shop) -> N
 def test_a_loop_that_is_stopped_at_once_keeps_the_waits_it_did_not_ask_about(
     shop: Shop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    big, first = refused_first_time(shop, monkeypatch)
+    _, big, first = refused_first_time(shop, monkeypatch)
     assert shop.loop(stop=lambda: True, once=False, max_concurrent=4, capacity=lambda: TIGHT) == 0
     assert starts(shop) == {big: first}
 
@@ -184,8 +187,55 @@ def test_nothing_is_written_while_the_waits_stay_the_same(
         assert gates.inside(small)
         assert until(lambda: waits_file(shop).exists() and big in starts(shop))
         before = waits_file(shop).stat()
-        seen = len(beats)
-        assert until(lambda: len(beats) >= seen + 4)
+        seen = {beat.cycle for beat in beats}
+        assert until(lambda: len({beat.cycle for beat in beats} - seen) >= 4)
         after = waits_file(shop).stat()
         assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
         gates.release(small)
+
+
+def test_a_loop_stopped_after_its_first_decision_keeps_the_waits_it_had_not_reached(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    small, first, second = submit_in_order(shop, "small", "first", "second")
+    sizes = {first: BIG, second: BIG}
+    decided: list[str] = []
+
+    def of(self: StepCosts, run: RunRecord) -> Cost:
+        decided.append(run.run_id)
+        return sizes.get(run.run_id, LIGHT)
+
+    monkeypatch.setattr(StepCosts, "of", of)
+    gates = Gates()
+    gates.hold(small)
+    with running(shop, gates, max_concurrent=4, capacity=lambda: TIGHT):
+        assert gates.inside(small)
+        assert until(lambda: waits_file(shop).exists() and {first, second} <= set(starts(shop)))
+    waiting = starts(shop)
+    shop.wall.jump(timedelta(minutes=16))
+    shop.submit("early", at=T0 + timedelta(milliseconds=500))
+    decided.clear()
+    assert (
+        shop.loop(stop=lambda: bool(decided), once=False, max_concurrent=4, capacity=lambda: TIGHT)
+        == 0
+    )
+    assert decided
+    after = starts(shop)
+    assert {run_id: after[run_id] for run_id in (first, second)} == {
+        run_id: waiting[run_id] for run_id in (first, second)
+    }
+
+
+def test_a_file_that_cannot_be_read_is_replaced_so_the_next_start_says_nothing(
+    shop: Shop,
+) -> None:
+    submit_in_order(shop, "one")
+    waits_file(shop).parent.mkdir(parents=True, exist_ok=True)
+    waits_file(shop).write_text("{")
+    said: list[str] = []
+    assert shop.loop(max_concurrent=2, capacity=lambda: ROOM, say=said.append) == 0
+    assert len([line for line in said if "cannot be read" in line]) == 1
+    assert starts(shop) == {}
+    said.clear()
+    assert shop.loop(max_concurrent=2, capacity=lambda: ROOM, say=said.append) == 0
+    assert not [line for line in said if "waiting.json" in line]
