@@ -13,7 +13,7 @@ it, so a big step cannot be starved by a stream of small ones.
 import math
 import shutil
 from collections.abc import Callable, Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -127,7 +127,8 @@ def shortfall(capacity: Capacity, running: Collection[Cost], step: Cost) -> str 
 class Admission:
     """Decides, run by run and oldest run first, which steps start.
 
-    `capacity` is read at each decision. A step refused is waiting from the first refusal; one
+    `capacity` and `ceiling`, a count of slots that may be lower than the capacity's, are read at
+    each decision. A step refused is waiting from the first refusal; one
     that has waited `patience` makes every step that began waiting after it wait too, until it
     starts, whatever would fit beside what runs.
     """
@@ -136,8 +137,10 @@ class Admission:
         self,
         capacity: Callable[[], Capacity],
         patience: timedelta = PATIENCE,
+        ceiling: Callable[[], int] | None = None,
     ) -> None:
         self._capacity = capacity
+        self._ceiling = ceiling
         self._patience = patience
         self._waiting: dict[str, datetime] = {}
         self._decided: set[str] = set()
@@ -159,7 +162,10 @@ class Admission:
     ) -> str | None:
         """None when the step `key` weighing `cost` may start beside `running`, else why not."""
         self._decided.add(key)
-        reason = shortfall(self._capacity(), running.values(), cost)
+        capacity = self._capacity()
+        if self._ceiling is not None:
+            capacity = replace(capacity, count=min(capacity.count, self._ceiling()))
+        reason = shortfall(capacity, running.values(), cost)
         if reason is None:
             ahead = self._starving(key, now)
             if ahead is not None:

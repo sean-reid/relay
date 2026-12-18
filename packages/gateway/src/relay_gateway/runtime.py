@@ -1,5 +1,6 @@
 """The gateway's process-wide state, shared by the proxy's auth handler and callbacks."""
 
+import logging
 from collections import Counter, defaultdict, deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -25,6 +26,9 @@ MAX_VALUE = 100
 TokenCounter = Callable[[Mapping[str, Any], tuple[str, ...]], Awaitable[int]]
 
 
+_log = logging.getLogger(__name__)
+
+
 @dataclass
 class Gateway:
     catalog: PriceCatalog
@@ -48,6 +52,7 @@ class Gateway:
     token_peaks: dict[str, int] = field(default_factory=dict)
     rate_limits: dict[str, dict[str, str]] = field(default_factory=dict)
     rate_limit_waits: Counter[str] = field(default_factory=Counter)
+    on_rate_limit: Callable[[], None] = lambda: None
 
     def __post_init__(self) -> None:
         self.admitter = Admitter(self.ledger, self.catalog)
@@ -87,6 +92,13 @@ class Gateway:
         }
         if kept:
             self.rate_limits[attempt] = kept
+
+    def rate_limited(self) -> None:
+        """Tell the worker the provider rate-limited a request."""
+        try:
+            self.on_rate_limit()
+        except Exception:
+            _log.exception("the rate-limit hook failed")
 
     def rate_limit_waited(self, attempt: str) -> None:
         """Count one wait an attempt's request spent on the provider's rate limit."""
