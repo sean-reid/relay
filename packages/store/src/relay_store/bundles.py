@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 BUNDLES_DIRECTORY = "bundles"
 SUFFIX = ".bundle"
 LOG_SUFFIX = ".log"
+HELD_FILE = "held-out.json"
 # A Lambda response holds 6 MB once base64 encoded, which is 4/3 of the bytes.
 MAX_ATTEMPT_BUNDLE_BYTES = 4 << 20
 MAX_LOG_BYTES = 1 << 20
@@ -86,10 +87,28 @@ class Bundles(Protocol):
     def fetch_log(self, run_id: str, attempt_id: str, check_id: str) -> bytes | None:
         """The stored log of a check of the attempt, or None when there is none."""
 
+    def keep_held(self, run_id: str, attempt_id: str, data: bytes) -> None:
+        """Store what the owner may see of the attempt's failed held-out checks, replacing an
+        earlier copy. At most MAX_LOG_BYTES."""
+
+    def fetch_held(self, run_id: str, attempt_id: str) -> bytes | None:
+        """What `keep_held` stored for the attempt, or None when there is nothing."""
+
 
 def log_name(attempt_id: str, check_id: str) -> str:
     """Where a check's log sits within its run."""
     return f"{BUNDLES_DIRECTORY}/{ATTEMPTS_DIRECTORY}/{attempt_id}/{check_id}{LOG_SUFFIX}"
+
+
+def held_name(attempt_id: str) -> str:
+    """Where the owner-only held-out detail of an attempt sits within its run."""
+    return f"{BUNDLES_DIRECTORY}/{ATTEMPTS_DIRECTORY}/{attempt_id}/{HELD_FILE}"
+
+
+def _check_held(run_id: str, attempt_id: str, data: bytes | None = None) -> None:
+    check_ids(run_id, attempt_id=attempt_id)
+    if data is not None and len(data) > MAX_LOG_BYTES:
+        raise StoreError(f"held-out detail is {len(data)} bytes; the limit is {MAX_LOG_BYTES}")
 
 
 def _check_log(run_id: str, attempt_id: str, check_id: str, data: bytes | None = None) -> None:
@@ -143,6 +162,19 @@ class FileBundles:
     def fetch_log(self, run_id: str, attempt_id: str, check_id: str) -> bytes | None:
         _check_log(run_id, attempt_id, check_id)
         stored = self.scratch.run_directory(run_id) / log_name(attempt_id, check_id)
+        if not stored.is_file() or stored.is_symlink():
+            return None
+        return stored.read_bytes()[:MAX_LOG_BYTES]
+
+    def keep_held(self, run_id: str, attempt_id: str, data: bytes) -> None:
+        _check_held(run_id, attempt_id, data)
+        target = self.scratch.run_directory(run_id) / held_name(attempt_id)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        replace_file(target, data)
+
+    def fetch_held(self, run_id: str, attempt_id: str) -> bytes | None:
+        _check_held(run_id, attempt_id)
+        stored = self.scratch.run_directory(run_id) / held_name(attempt_id)
         if not stored.is_file() or stored.is_symlink():
             return None
         return stored.read_bytes()[:MAX_LOG_BYTES]
@@ -238,6 +270,21 @@ class S3Bundles:
         with self._objects.bounded():
             try:
                 self._objects.measure(_key(run_id, log_name(attempt_id, check_id)), sink)
+            except ObjectMissingError:
+                return None
+        return sink.getvalue()[:MAX_LOG_BYTES]
+
+    def keep_held(self, run_id: str, attempt_id: str, data: bytes) -> None:
+        _check_held(run_id, attempt_id, data)
+        with self._objects.bounded():
+            self._objects.put(_key(run_id, held_name(attempt_id)), data)
+
+    def fetch_held(self, run_id: str, attempt_id: str) -> bytes | None:
+        _check_held(run_id, attempt_id)
+        sink = io.BytesIO()
+        with self._objects.bounded():
+            try:
+                self._objects.measure(_key(run_id, held_name(attempt_id)), sink)
             except ObjectMissingError:
                 return None
         return sink.getvalue()[:MAX_LOG_BYTES]

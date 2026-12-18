@@ -4,7 +4,7 @@ Inputs are the S3 type the app requires with every call handed to the file store
 the same inputs and answers the same questions.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import create_autospec
@@ -16,6 +16,7 @@ from api_server import RESOURCE, serve, silent
 from relay_api.advice import Advisor
 from relay_api.app import create_app
 from relay_api.bearer import BearerAuth
+from relay_api.deps import no_key
 from relay_api.guard import REQUEST_SECONDS
 from relay_api.nudge import Nudge, nothing
 from relay_api.pass_chance import PassChance
@@ -53,6 +54,7 @@ def local_app(
     advisor: Advisor | None = None,
     request_seconds: float = REQUEST_SECONDS,
     pass_chance: PassChance | None = None,
+    answer_key: Callable[[], str | None] = no_key,
 ) -> FastAPI:
     inputs = create_autospec(S3Inputs, instance=True)
     for name in DELEGATED:
@@ -77,6 +79,7 @@ def local_app(
         request_seconds=request_seconds,
         log_line=silent,
         bundles=backend.bundles,
+        answer_key=answer_key,
     )
 
 

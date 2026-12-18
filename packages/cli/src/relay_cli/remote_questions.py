@@ -1,11 +1,13 @@
 """Questions and publish requests as the control API serves them."""
 
+import json
 from typing import Any
 
 from pydantic import ValidationError
 
 from relay_cli.remote import ApiClient, RemoteError, detail, load
 from relay_domain.questions import Question
+from relay_store.held_view import decoded
 from relay_store.records import LIST_LIMIT_MAX
 
 PAGE_SIZE = LIST_LIMIT_MAX
@@ -87,3 +89,12 @@ def request_publish(client: ApiClient, reference: str) -> str:
     load(reply)
     lead = "publish requested" if reply.status == 202 else "publish was already requested"
     return f"{lead} for run {run_id}\nthe request is recorded; the worker machine publishes it"
+
+
+def remote_held(client: ApiClient, question: Question) -> dict[str, list[str]]:
+    """The held-out lines the API keeps for a question, or none when it has none to give."""
+    path = f"/runs/{question.run_id}/questions/{question.question_id}/held-out"
+    try:
+        return decoded(json.dumps(client.json("GET", path)["checks"]).encode())
+    except (RemoteError, KeyError, TypeError):
+        return {}

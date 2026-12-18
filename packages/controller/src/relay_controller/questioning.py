@@ -1,5 +1,6 @@
 """The steps of a session that put questions to the owner and carry their answers back."""
 
+import sys
 from datetime import timedelta
 
 from relay_controller import feedback
@@ -24,7 +25,8 @@ from relay_domain.acceptance import CheckOutcome
 from relay_domain.questions import Question, drops
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CheckRecord, TaskRecord
-from relay_store.errors import AlreadyAnsweredError, DamagedQuestionError
+from relay_store import held_view
+from relay_store.errors import AlreadyAnsweredError, DamagedQuestionError, StoreError
 
 MAX_ASKS = 2
 
@@ -87,11 +89,30 @@ class Questioning(Session):
         pattern = self._checks([check.check_id])[0].feedback_pattern
         if pattern is None or check.output is None:
             return []
+        log = self.directory / check.output
         try:
-            found = try_matches(pattern, read_scanned(self.directory / check.output))
+            if not log.is_file() or log.is_symlink():
+                return []
+            found = try_matches(pattern, read_scanned(log))
         except OSError:
             return []
         return [] if found is None else found[0]
+
+    def _keep_held(self, attempt: AttemptRecord) -> bool:
+        """Store the owner-only detail of the attempt's failed held-out checks, if it has any."""
+        shown = held_view.summarised(self._held_output(attempt))
+        if not shown:
+            return False
+        try:
+            self.bundles.keep_held(self.run_id, attempt.attempt_id, held_view.encoded(shown))
+        except (StoreError, OSError) as error:
+            print(
+                f"run {self.run_id}: the held-out detail of attempt {attempt.attempt_id} "
+                f"was not kept: {error}",
+                file=sys.stderr,
+            )
+            return False
+        return True
 
     def _retry_semantic(self, record: TaskRecord, detail: str) -> None:
         """Ask the owner when an attempt failed what the one before it did, else retry.
@@ -131,7 +152,7 @@ class Questioning(Session):
                         self.clock(),
                         note,
                         self._default_after(),
-                        self._held_output(latest),
+                        self._keep_held(latest),
                     )
                 ]
             )

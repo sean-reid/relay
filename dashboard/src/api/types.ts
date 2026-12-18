@@ -338,6 +338,9 @@ export interface StoreControl {
   version: number;
 }
 
+/** The held-out tests or output lines of a stuck question, by failing check. */
+export type HeldOut = Record<string, string[]>;
+
 export interface Question {
   question_id: string;
   run_id: string;

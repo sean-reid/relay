@@ -1,6 +1,7 @@
 import type { Session } from "../auth/session.ts";
 import type {
   AnswerResult,
+  HeldOut,
   Budget,
   Hint,
   Page,
@@ -24,7 +25,7 @@ import {
   storeControl,
 } from "./validate.ts";
 import { hintResult } from "./validate-hints.ts";
-import { answerResult, questionPage } from "./validate-questions.ts";
+import { answerResult, heldOut, questionPage } from "./validate-questions.ts";
 import { workerStatus } from "./validate-worker.ts";
 
 export type ApiErrorKind =
@@ -220,6 +221,12 @@ export class Api {
     const query = new URLSearchParams({ limit: String(QUESTION_PAGE) });
     if (before !== null) query.set("before", before);
     return this.call(`/questions?${query.toString()}`, questionPage, signal);
+  }
+
+  /** The held-out tests or output lines behind a stuck question, by failing check. */
+  heldOut(runId: string, questionId: string, signal?: AbortSignal): Promise<HeldOut> {
+    const path = `/runs/${encodeURIComponent(runId)}/questions/${encodeURIComponent(questionId)}/held-out`;
+    return this.call(path, heldOut, signal);
   }
 
   /** Answers a question as seen at `version`. Throws a conflict if it moved or was answered. */

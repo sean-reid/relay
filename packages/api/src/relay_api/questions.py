@@ -12,7 +12,9 @@ from relay_api.reports import damaged_list, run_questions
 from relay_api.runs import DEFAULT_LIMIT, Limit, known_run
 from relay_domain.base import Contract
 from relay_domain.events import Actor, ActorKind
+from relay_store import held_view
 from relay_store.answering import BadAnswerError, checked, find, record
+from relay_store.errors import UnknownQuestionError
 from relay_store.question_rules import QUESTION_ID
 
 router = APIRouter()
@@ -56,6 +58,20 @@ def pending(
 @router.get("/runs/{run_id}/questions")
 def of_run(run_id: str, stores: Stores) -> dict[str, Any]:
     return run_questions(stores, known_run(stores, run_id))
+
+
+@router.get("/runs/{run_id}/questions/{question_id}/held-out")
+def held_out(run_id: str, question_id: str, stores: Stores) -> dict[str, Any]:
+    """The held-out tests or output lines behind a stuck question, by failing check. For the
+    owner's session only: the answer link never serves them."""
+    if QUESTION_ID.fullmatch(question_id) is None:
+        raise ApiError(404, "unknown_question", "That run has no such question.")
+    run = known_run(stores, run_id)
+    try:
+        checks = held_view.of_question(stores.records, stores.bundles, run, question_id)
+    except UnknownQuestionError:
+        raise ApiError(404, "unknown_question", "That run has no such question.") from None
+    return {"checks": checks}
 
 
 @router.post("/runs/{run_id}/questions/{question_id}/answer")
