@@ -71,7 +71,7 @@ def parse(text: str) -> list[dict[str, object]]:
     return tests
 
 
-def lines_of_tests(files: dict[str, list]) -> list[str]:
+def lines_of_tests(files: dict[str, list[dict[str, object]]]) -> list[str]:
     """One line for each test that ran, so a report too long for a reader's line cap still names
     every failure."""
     return [
@@ -110,7 +110,7 @@ def audit(root: Path, scratch: Path, modules: dict[str, str]) -> set[tuple[str, 
 
 def run_file(
     root: Path, scratch: Path, source: Path, index: int, flagged: set[tuple[str, str]]
-) -> tuple[bool, list]:
+) -> tuple[bool, list[dict[str, object]]]:
     """Whether one test file compiled to the end with status 0, and its tests. A test that does
     not elaborate records nothing, so the status settles it. A sorry in the test file fails it;
     those of the project modules, and any axiom, are added to `flagged` as (path relative to
@@ -159,7 +159,7 @@ def main(argv: list[str]) -> int:
         return 2
     begun = time.monotonic()
     scratch = Path(tempfile.mkdtemp(prefix="relay-lean-"))
-    files: dict[str, list] = {}
+    files: dict[str, list[dict[str, object]]] = {}
     finished = True
     flagged: set[tuple[str, str]] = set()
     try:
