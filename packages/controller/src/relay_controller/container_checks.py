@@ -20,11 +20,10 @@ from relay_controller.container import (
     SetupLimitError,
     SetupOutageError,
 )
-from relay_controller.crashes import DiskFullError, is_disk_full
+from relay_controller.crashes import DiskFullError, host_disk_full
 from relay_controller.deps import prepare_for
 from relay_controller.deps_types import Installed, Prepare
 from relay_controller.environments import Sandboxes
-from relay_controller.host_room import room_paths, scarce
 from relay_controller.lean_container import Decide, LeanContainers
 from relay_controller.lean_steps import Plan
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
@@ -34,7 +33,7 @@ ENVIRONMENT = {"LANG": "C.UTF-8", "PYTHONPYCACHEPREFIX": "/tmp/pycache"}
 
 def _full(error: Exception) -> None:
     """Raise `DiskFullError` when relay's own call failed because this machine's disk is full."""
-    if is_disk_full(error, lambda: scarce(*room_paths())):
+    if host_disk_full(error):
         raise DiskFullError(str(error)) from error
 
 

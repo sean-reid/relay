@@ -121,6 +121,13 @@ def test_nothing_is_held_until_a_step_fails_for_want_of_space(run: RunRecord) ->
     assert heard.notices == []
 
 
+def test_an_error_while_every_volume_has_room_is_not_a_hold(run: RunRecord) -> None:
+    hold = DiskHold(Heard(), Volume(), lambda line: None)
+    assert not hold.attempt_failed(OSError(errno.ENOSPC, "No space left on device"))
+    assert not hold.step_failed(run.run_id, OSError(errno.ENOSPC, "No space left on device"))
+    assert hold(run, T0) is None
+
+
 def test_the_hold_tells_once_and_ends_when_a_fifth_of_the_volume_is_free(run: RunRecord) -> None:
     volume, heard, said = Volume(FULL), Heard(), list[str]()
     hold = DiskHold(heard, volume, said.append)
@@ -141,6 +148,8 @@ def test_the_hold_tells_once_and_ends_when_a_fifth_of_the_volume_is_free(run: Ru
     hold.failed()
     volume.free = FULL
     assert hold(run, now) is not None
+    assert len(heard.notices) == 1
+    assert hold(run, now + TELL_AGAIN) is not None
     assert len(heard.notices) == 2
 
 
@@ -431,3 +440,52 @@ def test_a_hook_that_raises_leaves_the_run_to_the_loop_s_own_backoff(
     said = capsys.readouterr().err
     assert "the step error hook failed (RuntimeError)" in said
     assert "failed 1 times" in said
+
+
+def test_an_enospc_while_every_volume_has_room_is_counted_as_usual(
+    machine: Machine, tmp_path: Path, store: LocalStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = mid_submitter(tmp_path, store)("one")
+    volume = Volume()
+    volumes(volume, monkeypatch, tmp_path)
+
+    def behave(tree: Path, out: Path) -> int | None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    machine.sandbox = ScriptedSandbox(behave)
+    cycles(machine, 6)
+    assert told(machine) == 0
+    attempts = store.attempts(run_id, "api")
+    assert len(attempts) >= 2
+    assert all(a.detail != DISK_DETAIL for a in attempts)
+    assert all(a.state is AttemptState.CRASHED for a in attempts)
+    (task,) = [t for t in store.tasks(run_id) if t.task_id == "api"]
+    assert (task.disk_holds, task.infrastructure_retries) == (0, len(attempts))
+
+
+def test_a_task_that_fills_the_disk_every_time_is_held_three_times_then_counted(
+    machine: Machine, tmp_path: Path, store: LocalStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = mid_submitter(tmp_path, store)("one")
+    volume = Volume()
+    volumes(volume, monkeypatch, tmp_path)
+
+    def behave(tree: Path, out: Path) -> int | None:
+        volume.fill()
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    machine.sandbox = ScriptedSandbox(behave)
+
+    def each(number: int) -> None:
+        volume.free = ROOM
+
+    cycles(machine, 40, each)
+    attempts = store.attempts(run_id, "api")
+    held = [a for a in attempts if a.detail == DISK_DETAIL]
+    counted = [a for a in attempts if a.state is AttemptState.CRASHED]
+    assert len(held) == 3
+    assert counted
+    assert told(machine) == 1
+    (task,) = [t for t in store.tasks(run_id) if t.task_id == "api"]
+    assert task.disk_holds == 3
+    assert task.infrastructure_retries >= 1

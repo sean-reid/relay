@@ -16,13 +16,13 @@ class Disk:
     """What `shutil.disk_usage` reports. `free` applies to Docker's data root, or to every path
     when `everywhere`; other paths report plenty."""
 
-    def __init__(self, free: float, everywhere: bool = False) -> None:
-        self.free, self.everywhere = free, everywhere
+    def __init__(self, free: float, everywhere: bool = False, total: int = TOTAL) -> None:
+        self.free, self.everywhere, self.total = free, everywhere, total
 
     def usage(self, path: Path | str) -> Usage:
         mine = self.everywhere or str(path).startswith(str(docker_root()))
-        free = int(TOTAL * (self.free if mine else 0.9))
-        return Usage(TOTAL, TOTAL - free, free)
+        free = int(self.total * (self.free if mine else 0.9))
+        return Usage(self.total, self.total - free, free)
 
 
 def install(monkeypatch: pytest.MonkeyPatch, root: Path, disk: Disk) -> Disk:

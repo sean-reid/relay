@@ -65,8 +65,19 @@ def _image(name: str) -> str | None:
     return found if IMAGE_ID.fullmatch(found) else None
 
 
+class LogFailed(threading.Event):
+    """Set when the log cannot be written; `cause` is the first write error."""
+
+    cause: OSError | None = None
+
+    def fail(self, error: OSError) -> None:
+        if self.cause is None:
+            self.cause = error
+        self.set()
+
+
 def _drain(
-    pipe: BinaryIO, sink: BinaryIO, limit: int, cut: threading.Event, failed: threading.Event
+    pipe: BinaryIO, sink: BinaryIO, limit: int, cut: threading.Event, failed: LogFailed
 ) -> None:
     """Copy the head of the stream to `sink` and keep reading so the writer never blocks."""
     written = 0
@@ -75,8 +86,8 @@ def _drain(
         if not failed.is_set():
             try:
                 sink.write(data[:room])
-            except OSError:
-                failed.set()
+            except OSError as error:
+                failed.fail(error)
         written += min(room, len(data))
         if len(data) > room:
             cut.set()
@@ -99,7 +110,7 @@ def _finished(name: str) -> Finished:
 
 
 @contextlib.contextmanager
-def _open_log(log: Path, failed: threading.Event) -> Iterator[BinaryIO]:
+def _open_log(log: Path, failed: LogFailed) -> Iterator[BinaryIO]:
     """The log for writing. An open that fails raises SandboxError; a close that fails, because
     buffered bytes cannot be written, marks `failed` like a write that failed."""
     try:
@@ -111,8 +122,8 @@ def _open_log(log: Path, failed: threading.Event) -> Iterator[BinaryIO]:
     finally:
         try:
             sink.close()
-        except OSError:
-            failed.set()
+        except OSError as error:
+            failed.fail(error)
 
 
 def _kill(client: subprocess.Popen[bytes], name: str) -> None:
@@ -153,12 +164,12 @@ def start(
     preface: bytes = b"",
     watch: Watch | None = None,
 ) -> Finished:
-    failed = threading.Event()
+    failed = LogFailed()
     with _open_log(log, failed) as sink:
         try:
             sink.write(preface)
-        except OSError:
-            failed.set()
+        except OSError as error:
+            failed.fail(error)
         try:
             client = subprocess.Popen(
                 ["docker", "start", "--attach", name],
@@ -191,10 +202,10 @@ def start(
             if cut.is_set() and not failed.is_set():
                 try:
                     sink.write(f"\n[relay: log cut after {max_log_bytes} bytes]\n".encode())
-                except OSError:
-                    failed.set()
+                except OSError as error:
+                    failed.fail(error)
     if failed.is_set():
-        raise SandboxError(f"could not write the log {log}")
+        raise SandboxError(f"could not write the log {log}") from failed.cause
     if timed_out:
         return Finished(None)
     return replace(_finished(name), stopped=stopped)

@@ -12,7 +12,15 @@ from relay_controller.check_result import is_sandbox_failure
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER
 from relay_controller.control import CANCEL_ATTEMPT, Wishes
-from relay_controller.crashes import DISK_FULL_CHECKS, DiskFullError, crash_detail
+from relay_controller.crashes import (
+    CRASHED,
+    DISK_FULL_ATTEMPT,
+    DISK_FULL_CHECKS,
+    MAX_DISK_HOLDS,
+    DiskFullError,
+    crash_detail,
+    host_disk_full,
+)
 from relay_controller.defaults import take_defaults
 from relay_controller.deps_types import DependencyError, DependencyOutageError, Prepare, refused
 from relay_controller.dockerio import SandboxError
@@ -431,6 +439,18 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         try:
             result = self.worker.work(assignment)
         except AttemptHeldError as error:
+            if str(error) == DISK_FULL_ATTEMPT and record.disk_holds >= MAX_DISK_HOLDS:
+                detail = f"{CRASHED}the disk was full {record.disk_holds} times in a row"
+                self._move(
+                    attempt,
+                    AttemptState.CRASHED,
+                    detail,
+                    failure_category=FailureCategory.INFRASTRUCTURE,
+                    detail=detail,
+                )
+                self._after_crash(record, detail)
+                return
+            held = record.disk_holds + (str(error) == DISK_FULL_ATTEMPT)
             self._move(
                 attempt,
                 AttemptState.CANCELLED,
@@ -438,7 +458,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
                 failure_category=FailureCategory.INFRASTRUCTURE,
                 detail=str(error),
             )
-            self._move(record, TaskState.READY, f"waiting: {error}")
+            self._move(record, TaskState.READY, f"waiting: {error}", disk_holds=held)
             return
         except Exception as error:
             detail = crash_detail(error)
@@ -586,24 +606,38 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             self._turn_down(record, attempt, error)
             return
         except (SandboxError, OSError, DependencyOutageError, DiskFullError) as error:
-            if not self._cut():
-                if isinstance(error, DiskFullError):
-                    self._wait_for_disk(record, attempt, error)
-                raise
-            self._hold_for_cut(record)
-            return
+            if self._cut():
+                self._hold_for_cut(record)
+                return
+            if isinstance(error, DiskFullError) or host_disk_full(error, self.directory):
+                held = self._wait_for_disk(record, attempt, error)
+                if held is None:
+                    return
+                raise held from error
+            raise
         self._judge(record, attempt, result.candidate_commit, verdict)
 
     def _wait_for_disk(
-        self, record: TaskRecord, attempt: AttemptRecord, error: DiskFullError
-    ) -> None:
+        self, record: TaskRecord, attempt: AttemptRecord, error: Exception
+    ) -> DiskFullError | None:
         """The checks could not run for want of disk space: the task goes back to ready with
-        nothing counted, a kept candidate stays open to be checked again, and the step ends."""
+        nothing counted, a kept candidate stays open to be checked again, and the step ends.
+        After MAX_DISK_HOLDS holds in a row with no verdict between, the next counts as an
+        infrastructure retry and returns None, so a task that fills the disk itself still ends."""
         detail = f"{DISK_FULL_CHECKS}: {error}"
         if not _spent(attempt):
             self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail)
-        self._move(record, TaskState.READY, f"waiting: {detail}", blocker=detail)
-        raise error
+        if record.disk_holds >= MAX_DISK_HOLDS:
+            self._retry_infrastructure(record.model_copy(update={"blocker": detail}), detail)
+            return None
+        self._move(
+            record,
+            TaskState.READY,
+            f"waiting: {detail}",
+            blocker=detail,
+            disk_holds=record.disk_holds + 1,
+        )
+        return DiskFullError(detail)
 
     def _turn_down(self, record: TaskRecord, attempt: AttemptRecord, error: GitError) -> None:
         detail = self._ran_out(attempt, f"git could not process the candidate: {error}")
@@ -621,6 +655,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
     def _judge(
         self, record: TaskRecord, attempt: AttemptRecord, candidate: str, verdict: Verdict
     ) -> None:
+        record = record.model_copy(update={"disk_holds": 0})
         if not verdict.passed and self._cut():
             self._hold_for_cut(record)
             return

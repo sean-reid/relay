@@ -3,14 +3,14 @@
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from relay_controller.crashes import is_disk_full
+from relay_controller.crashes import DISK_FULL_ATTEMPT, is_disk_full
 from relay_controller.holds import Hold
 from relay_controller.host_room import ENTER_BELOW, FREE_AGAIN
 from relay_controller.notices import Notice, Notifier
 from relay_domain.runs import RunRecord
 
 DISK_REASON = "the worker's disk is full, so runs wait until space is freed"
-DISK_DETAIL = "the worker's disk is full, so the attempt was set aside until space is freed"
+DISK_DETAIL = DISK_FULL_ATTEMPT
 RECHECK = timedelta(minutes=1)
 TELL_AGAIN = timedelta(hours=6)
 
@@ -41,8 +41,9 @@ class DiskHold:
         return self._free() < FREE_AGAIN
 
     def attempt_failed(self, error: Exception) -> bool:
-        """Whether an attempt's error says the disk is full, which arms the hold."""
-        if not is_disk_full(error, lambda: self._free() < ENTER_BELOW):
+        """Whether an attempt's error says the disk is full while a volume is under the release
+        threshold, which arms the hold. Any other failure is counted as usual."""
+        if not self._low() or not is_disk_full(error, lambda: self._free() < ENTER_BELOW):
             return False
         self.failed()
         return True
@@ -61,7 +62,7 @@ class DiskHold:
         if not self._full:
             return None
         if not self._low():
-            self._full, self._told = False, None
+            self._full = False
             self._say("loop: the worker's disk has room again")
             return None
         if self._told is None or now - self._told >= TELL_AGAIN:

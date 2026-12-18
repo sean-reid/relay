@@ -14,6 +14,7 @@ from pathlib import Path
 
 from relay_controller.container import SetupError, SetupOutageError
 from relay_controller.dockerio import Daemon, SandboxError, probe_daemon
+from relay_controller.host_room import below_release, room_paths, scarce
 from relay_controller.sandbox_memory import MemoryUnreadableError
 from relay_controller.scripted import LimitLoweredError, OutageError, ProviderRefusedError
 from relay_domain.states import AttemptState, FailureCategory
@@ -37,6 +38,8 @@ REFUSED = "the provider refused the worker's key: "
 CUT_OFF = "the worker was cut off by an outage: "
 LIMITED = "the machine's memory ended the attempt: "
 DISK_FULL_CHECKS = "the checks could not run because the disk is full"
+DISK_FULL_ATTEMPT = "the worker's disk is full, so the attempt was set aside until space is freed"
+MAX_DISK_HOLDS = 3
 QUOTE_CHARS = 300
 NO_SPACE = re.compile(r"no space left on device", re.IGNORECASE)
 UNITS = r"seconds?|secs?|ms|milliseconds?|minutes?|hours?|bytes|[KMG]i?B|tokens?"
@@ -95,6 +98,13 @@ def is_disk_full(error: BaseException | None, scarce: Callable[[], bool] = lambd
             return True
         error = error.__cause__
     return False
+
+
+def host_disk_full(error: BaseException | None, *extra: Path) -> bool:
+    """Whether `error` says the disk is full while a volume that fills is under the release
+    threshold, which is the only time a failure is held and not counted."""
+    paths = room_paths(*extra)
+    return is_disk_full(error, lambda: scarce(*paths)) and below_release(*paths)
 
 
 def crash_detail(error: Exception) -> str:

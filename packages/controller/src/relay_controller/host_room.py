@@ -33,6 +33,11 @@ def room_paths(*extra: Path) -> tuple[Path, ...]:
     return (*extra, Path(tempfile.gettempdir()), docker_root())
 
 
+def below_release(*paths: Path) -> bool:
+    """Whether a volume under `paths` has less free than a hold waits for."""
+    return free_fraction(*paths) < FREE_AGAIN
+
+
 def scarce(*paths: Path) -> bool:
     """Whether a volume under `paths` has under 5 percent free, the bar for reading a Docker
     error's words as a full disk."""
