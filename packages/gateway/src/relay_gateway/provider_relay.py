@@ -8,12 +8,13 @@ and the proxy sees only the answer that follows.
 import asyncio
 import json
 import random
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 
 import httpx
 from starlette.applications import Starlette
-from starlette.background import BackgroundTask
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
@@ -21,16 +22,20 @@ from starlette.routing import Route
 from relay_gateway.runtime import current
 
 ATTEMPT_HEADER = "x-relay-attempt"
+REQUEST_HEADER = "x-relay-request"
 SPEND_CAP_CODE = "enforced_spend_limit_reached"
 LONGEST_WAIT = 60.0
 TOTAL_WAIT = 120.0
 FIRST_BACKOFF = 1.0
 JITTER = 0.25
+_POLL = 0.25
 _TIMEOUT = httpx.Timeout(600.0, connect=10.0)
 _NOT_FORWARDED = frozenset(
-    {"host", "content-length", "accept-encoding", "connection", ATTEMPT_HEADER}
+    {"host", "content-length", "accept-encoding", "connection", ATTEMPT_HEADER, REQUEST_HEADER}
 )
-_NOT_RETURNED = frozenset({"content-encoding", "content-length", "transfer-encoding", "connection"})
+_NOT_RETURNED = frozenset(
+    {b"content-encoding", b"content-length", b"transfer-encoding", b"connection"}
+)
 
 
 def is_rate_limit(status: int, body: str) -> bool:
@@ -49,18 +54,29 @@ def is_rate_limit(status: int, body: str) -> bool:
     return not (isinstance(details, dict) and details.get("error_code") == SPEND_CAP_CODE)
 
 
-def retry_after(headers: Mapping[str, str]) -> float:
-    """The seconds the provider's `retry-after` asks for, 0 when it is absent or not a number."""
-    try:
-        return max(float(str(headers.get("retry-after", 0))), 0.0)
-    except ValueError:
+def retry_after(headers: Mapping[str, str]) -> float | None:
+    """The seconds the provider's `retry-after` asks for, as a number or an HTTP date, 0 when it
+    is absent and None when it is neither."""
+    said = headers.get("retry-after")
+    if said is None:
         return 0.0
+    try:
+        return max(float(said), 0.0)
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(said)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        return None
+    return max((when - datetime.now(UTC)).total_seconds(), 0.0)
 
 
-def wait_before_retry(headers: Mapping[str, str], retries: int) -> float:
-    """Seconds to wait before the next try: the provider's `retry-after` or a doubling backoff,
+def wait_before_retry(asked: float, retries: int) -> float:
+    """Seconds to wait before the next try: what the provider asked or a doubling backoff,
     whichever is longer, plus jitter that only adds."""
-    base = max(retry_after(headers), FIRST_BACKOFF * 2.0**retries)
+    base = max(asked, FIRST_BACKOFF * 2.0**retries)
     return base + random.uniform(0, JITTER * base)
 
 
@@ -68,9 +84,26 @@ def _too_long(delay: float, waited: float, asked: float) -> bool:
     return asked > LONGEST_WAIT or waited + delay > TOTAL_WAIT
 
 
-def relay_app(
-    upstream: str, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
-) -> Starlette:
+async def _client_left(request: Request, seconds: float) -> bool:
+    """Wait `seconds`, and say whether the client went away before they passed."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + seconds
+    while (left := end - loop.time()) > 0:
+        await asyncio.sleep(min(left, _POLL))
+        if await request.is_disconnected():
+            return True
+    return False
+
+
+def _known(scope: str | None) -> bool:
+    """Whether `scope` is an attempt this gateway admitted and has not revoked."""
+    if scope is None:
+        return False
+    gateway = current()
+    return scope in gateway.tally and not gateway.admitter.is_revoked(scope)
+
+
+def relay_app(upstream: str) -> Starlette:
     """Forward every request to `upstream` and give back its answer, except that a rate-limit 429
     to an attempt's request is waited out and the request sent again."""
     client = httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False, trust_env=False)
@@ -79,9 +112,9 @@ def relay_app(
         url = upstream.rstrip("/") + request.url.path
         if request.url.query:
             url += "?" + request.url.query
-        headers = {
-            name: value for name, value in request.headers.items() if name not in _NOT_FORWARDED
-        }
+        headers = [
+            (name, value) for name, value in request.headers.items() if name not in _NOT_FORWARDED
+        ]
         body = await request.body()
         scope = request.headers.get(ATTEMPT_HEADER)
         retries, waited = 0, 0.0
@@ -92,17 +125,19 @@ def relay_app(
                 return _passed(answer)
             text = (await answer.aread()).decode(errors="replace")
             await answer.aclose()
-            if scope is not None and is_rate_limit(429, text):
-                current().keep_rate_limits(scope, answer.headers)
-                delay = wait_before_retry(answer.headers, retries)
-                if not _too_long(delay, waited, retry_after(answer.headers)):
-                    if await request.is_disconnected():
-                        return _buffered(answer, text)
-                    current().rate_limit_waited(scope)
-                    await sleep(delay)
-                    retries, waited = retries + 1, waited + delay
-                    continue
-            return _buffered(answer, text)
+            asked = retry_after(answer.headers)
+            if asked is None or not _known(scope) or not is_rate_limit(429, text):
+                return _buffered(answer)
+            gateway = current()
+            gateway.keep_rate_limits(str(scope), answer.headers)
+            delay = wait_before_retry(asked, retries)
+            if _too_long(delay, waited, asked):
+                return _buffered(answer)
+            gateway.rate_limit_waited(str(scope))
+            if await _client_left(request, delay):
+                gateway.abandoned(str(scope), request.headers.get(REQUEST_HEADER))
+                return _buffered(answer)
+            retries, waited = retries + 1, waited + delay
 
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
@@ -114,22 +149,29 @@ def relay_app(
     )
 
 
-def _returned(answer: httpx.Response) -> dict[str, str]:
-    return {name: value for name, value in answer.headers.items() if name not in _NOT_RETURNED}
+def _returned(answer: httpx.Response) -> list[tuple[bytes, bytes]]:
+    return [
+        (name, value) for name, value in answer.headers.raw if name.lower() not in _NOT_RETURNED
+    ]
 
 
-def _buffered(answer: httpx.Response, text: str) -> Response:
-    return Response(text, status_code=answer.status_code, headers=_returned(answer))
+def _buffered(answer: httpx.Response) -> Response:
+    response = Response(answer.content, status_code=answer.status_code)
+    response.raw_headers = [
+        *_returned(answer),
+        (b"content-length", str(len(answer.content)).encode()),
+    ]
+    return response
 
 
 def _passed(answer: httpx.Response) -> Response:
     async def body() -> AsyncIterator[bytes]:
-        async for chunk in answer.aiter_bytes():
-            yield chunk
+        try:
+            async for chunk in answer.aiter_bytes():
+                yield chunk
+        finally:
+            await answer.aclose()
 
-    return StreamingResponse(
-        body(),
-        status_code=answer.status_code,
-        headers=_returned(answer),
-        background=BackgroundTask(answer.aclose),
-    )
+    response = StreamingResponse(body(), status_code=answer.status_code)
+    response.raw_headers = _returned(answer)
+    return response

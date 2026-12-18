@@ -14,7 +14,7 @@ from relay_domain.cost import RequestTooLargeError
 from relay_domain.usage import UnpricedUsageError, merged_stream_usage, normalize
 from relay_gateway.admission import AttemptBinding, RefusedError
 from relay_gateway.ledger import InsufficientFundsError, LedgerError, RequestState
-from relay_gateway.provider_relay import ATTEMPT_HEADER, SPEND_CAP_CODE
+from relay_gateway.provider_relay import ATTEMPT_HEADER, REQUEST_HEADER, SPEND_CAP_CODE
 from relay_gateway.proxy_auth import BINDING_KEY
 from relay_gateway.request_policy import (
     ALLOWED_FIELDS,
@@ -104,7 +104,7 @@ class RelayHooks(CustomLogger):
                 gateway.ledger.mark_unknown(request_id, "the gateway failed after marking it sent")
             raise
         data["num_retries"] = 0
-        data["extra_headers"] = {ATTEMPT_HEADER: binding.attempt_scope}
+        data["extra_headers"] = {ATTEMPT_HEADER: binding.attempt_scope, REQUEST_HEADER: request_id}
         data["disable_fallbacks"] = True
         data["drop_params"] = False
         return data
@@ -299,6 +299,7 @@ class RelayHooks(CustomLogger):
         if binding is None:
             return None
         if current().ledger.record(request_id).state is not RequestState.SENT:
+            self._forget(request_id)
             return None
         return binding
 

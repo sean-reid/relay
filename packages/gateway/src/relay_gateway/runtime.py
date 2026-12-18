@@ -9,7 +9,7 @@ from typing import Any
 from relay_domain.pricing import PriceCatalog
 from relay_gateway.admission import Admitter
 from relay_gateway.credentials import CredentialStore
-from relay_gateway.ledger import Ledger
+from relay_gateway.ledger import Ledger, LedgerError, RequestState
 
 REFUSED = "refused"
 AWAY = "away"
@@ -87,6 +87,21 @@ class Gateway:
     def rate_limit_waited(self, attempt: str) -> None:
         """Count one wait an attempt's request spent on the provider's rate limit."""
         self.rate_limit_waits[attempt] += 1
+
+    def abandoned(self, attempt: str, request_id: str | None) -> None:
+        """Settle at nothing a request whose client left while the relay waited out a rate limit:
+        the provider answered it with a 429 and was sent nothing after."""
+        if not request_id:
+            return
+        try:
+            state = self.ledger.record(request_id).state
+            self.ledger.settle(request_id, 0, f"provider-error:{request_id}")
+        except LedgerError:
+            return
+        if state is RequestState.SENT:
+            self.record(
+                "settled", attempt, request_id, settled=0, provider_error="rate_limit_error"
+            )
 
     def _count_tokens(self, attempt: str, tokens: int) -> None:
         window = self.token_times[attempt]
