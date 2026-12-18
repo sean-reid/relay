@@ -246,12 +246,23 @@ def verdict_overlay(
     name: str,
     evidence: str,
     lay: Overlay,
+    touched: tuple[str, ...] | None = None,
 ) -> dict[str, Verdict]:
     """How each of `checks` fared on a tree of `commit` with `lay` applied, in `runner`, sorted
-    by the proof's own classifier. A check that did not conclude is left out."""
+    by the proof's own classifier. A check that did not conclude is left out. `touched` is the
+    paths the task may write that `lay` changed."""
     recording = Recording(runner)
     records = checked(
-        workspace, checks, commit, name, logs, evidence, recording, held_out, overlay=lay
+        workspace,
+        checks,
+        commit,
+        name,
+        logs,
+        evidence,
+        recording,
+        held_out,
+        overlay=lay,
+        touched=touched,
     )
     return _verdicts(checks, records, logs, recording)
 

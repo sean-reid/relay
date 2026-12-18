@@ -13,6 +13,7 @@ from relay_controller.mutate_reference import Reference
 from relay_controller.prove_classify import Verdict, clipped
 from relay_controller.prove_handoff import Handoff
 from relay_controller.reference_step import records_on, rejection, verdicts_on
+from relay_controller.verify import touched_by
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import EXECUTABLE_ADAPTERS, CheckAdapter, CheckDefinition
 from relay_domain.manifest import Task, TaskKind
@@ -104,7 +105,8 @@ def plan(handoff: Handoff) -> tuple[list[tuple[Task, CheckDefinition]], list[Not
                 left.append(NotRun(task.id, item.id, f"{item.adapter.value} checks do not run"))
             else:
                 wanted.append((task, item))
-    return wanted, left
+    ran = {item.id for _, item in wanted}
+    return wanted, [item for item in left if item.check not in ran]
 
 
 def _verdict_line(task: str, item: CheckDefinition, run: int, found: Verdict | None) -> RunLine:
@@ -137,34 +139,44 @@ def prove_reference(
     wanted, left = plan(handoff)
     workspace = Workspace(scratch / "work", datetime.now(UTC))
     workspace.import_bundle(handoff.bundle, handoff.commit)
-    unique = {item.id: item for _, item in wanted}
-    commands = [item for item in unique.values() if item.adapter is CheckAdapter.COMMAND]
-    proofs = [item for item in unique.values() if item.adapter is not CheckAdapter.COMMAND]
     lines: list[RunLine] = []
     for run in range(1, runs + 1):
-        say(f"relay-controller: run {run} of {runs}, {len(unique)} checks")
+        say(f"relay-controller: run {run} of {runs}")
         name, evidence = f"reference-{run}", f"reference/{run}"
-        verdicts = (
-            verdicts_on(
-                handoff, workspace, runner, commands, reference.files, scratch, name, evidence
-            )
-            if commands
-            else {}
-        )
-        records = (
-            records_on(
-                handoff,
-                workspace,
-                runner,
-                proofs,
-                reference.files,
-                scratch,
-                f"{name}-lean",
-                evidence,
-            )
-            if proofs
-            else {}
-        )
+        verdicts: dict[str, Verdict] = {}
+        records: dict[str, CheckRecord] = {}
+        done: set[str] = set()
+        for task in handoff.manifest.tasks:
+            items = [item for owner, item in wanted if owner is task and item.id not in done]
+            done |= {item.id for item in items}
+            touched = touched_by(task, list(reference.files))
+            commands = [item for item in items if item.adapter is CheckAdapter.COMMAND]
+            proofs = [item for item in items if item.adapter is not CheckAdapter.COMMAND]
+            label = f"{name}-{task.id}"
+            if commands:
+                verdicts |= verdicts_on(
+                    handoff,
+                    workspace,
+                    runner,
+                    commands,
+                    reference.files,
+                    scratch,
+                    label,
+                    evidence,
+                    touched,
+                )
+            if proofs:
+                records |= records_on(
+                    handoff,
+                    workspace,
+                    runner,
+                    proofs,
+                    reference.files,
+                    scratch,
+                    f"{label}-lean",
+                    evidence,
+                    touched,
+                )
         for task, item in wanted:
             lines.append(
                 _verdict_line(task.id, item, run, verdicts.get(item.id))

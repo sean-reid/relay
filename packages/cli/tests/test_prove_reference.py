@@ -9,8 +9,11 @@ import pytest
 from mutate_support import REFERENCE, build
 from test_init import origin as origin
 from test_init import run_init
+from test_init_lean_code import lean as lean
+from test_init_lean_code import write_spec as write_lean_spec
 from test_init_writing import initialized, writing_repo, writing_task
 
+from relay_cli.init import initialize
 from relay_cli.prepare import prepare
 from relay_controller import prove_main
 from relay_controller.check_result import Executed
@@ -265,3 +268,80 @@ def test_flags_that_do_not_go_with_each_other_are_refused(
 ) -> None:
     assert controller(["prove", "somewhere", *flags]) == 2
     assert "--" in capsys.readouterr().err
+
+
+LEAN_SPEC_CHECK = {
+    "id": "unit",
+    "argv": ["relay-lean-test", "tests/DefsTest.lean"],
+    "timeout_seconds": 600,
+}
+
+
+def lean_report(flagged: str) -> str:
+    named = '{"name": "doubles", "passed": true}'
+    return (
+        'relay-lean-test: {"finished": true, "files": {"tests/DefsTest.lean": ['
+        + named
+        + f']}}, "flagged": {flagged}}}\n'
+    )
+
+
+class Reporting:
+    """A Lean test run that passes and prints the report `relay-lean-test` prints."""
+
+    def __init__(self, flagged: str) -> None:
+        self._text = lean_report(flagged)
+
+    def execute(self, definition: CheckDefinition, tree: Path, log: Path) -> Executed:
+        log.write_text(self._text)
+        return Executed(CheckOutcome.PASSED, 0, "")
+
+
+@pytest.mark.parametrize(
+    ("flagged", "code"),
+    [("[]", 0), ('[{"path": "Lib/Defs.lean", "reason": "sorry"}]', 1)],
+    ids=["clean", "sorry-in-a-writable-file"],
+)
+def test_a_sorry_in_a_file_the_task_may_write_fails_a_lean_test_as_it_does_for_a_worker(
+    flagged: str,
+    code: int,
+    lean: Repo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = tmp_path / "handoff"
+    assert initialize(write_lean_spec(tmp_path / "spec"), out, lean.root).problems == []
+    assert prepare(out, lean.root).ready
+    root = tmp_path / "ref"
+    (root / "Lib").mkdir(parents=True)
+    (root / "Lib/Defs.lean").write_text("def double (n : Nat) : Nat := n + n\n")
+    on_this_machine(monkeypatch, Reporting(flagged))
+    assert prove(out, root) == code
+
+
+def test_a_check_shared_by_a_code_and_a_documentation_task_is_not_also_listed_as_not_run(
+    origin: Repo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code = {
+        "id": "code",
+        "kind": "code",
+        "goal": "Write the note.",
+        "writable_paths": ["src/note.txt"],
+        "checks": ["unit"],
+    }
+    check = {"id": "unit", "argv": ["true"], "timeout_seconds": 5}
+    out, result = run_init(
+        tmp_path, writing_repo(origin), tasks=[code, writing_task(checks=["unit"])], checks=[check]
+    )
+    assert result.problems == []
+    assert prepare(out, origin.root).ready
+    root = tmp_path / "ref"
+    (root / "src").mkdir(parents=True)
+    (root / "src/note.txt").write_text("a note\n")
+    on_this_machine(monkeypatch)
+    assert prove(out, root, "--json") == 0
+    found = json.loads(capsys.readouterr().out)
+    assert "unit" not in {item["check"] for item in found["not_run"]}

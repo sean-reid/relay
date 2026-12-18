@@ -50,6 +50,7 @@ def verdicts_on(
     scratch: Path,
     name: str,
     evidence: str,
+    touched: tuple[str, ...] | None = None,
 ) -> dict[str, Verdict]:
     """How each of `checks` fared on the pinned commit with `files` laid over, in `runner`, as
     plain checks: a check that did not conclude is left out."""
@@ -63,6 +64,7 @@ def verdicts_on(
         name,
         evidence,
         lay_files(files),
+        touched,
     )
 
 
@@ -75,6 +77,7 @@ def records_on(
     scratch: Path,
     name: str,
     evidence: str,
+    touched: tuple[str, ...] | None = None,
 ) -> dict[str, CheckRecord]:
     """The record of each of `checks` of any adapter, run as the worker runs them, on the pinned
     commit with `files` laid over."""
@@ -88,6 +91,7 @@ def records_on(
         runner,
         handoff.held_out,
         overlay=lay_files(files),
+        touched=touched,
     )
     return {item.check_id: item for item in records}
 
