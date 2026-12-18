@@ -160,10 +160,8 @@ def test_sigterm_interrupts_the_attempt_and_a_restart_finishes_the_run_counting_
         assert wait_for_exit(child, STOP_SECONDS) == 130
         assert sandbox_objects() == before[:2]
         (interrupted,) = evidence_files(store, run_id)
-        assert (interrupted["outcome"], interrupted["detail"]) == (
-            "interrupted",
-            "the attempt was interrupted",
-        )
+        assert interrupted["outcome"] == "interrupted"
+        assert interrupted["detail"].startswith("the attempt was interrupted: SandboxError: ")
         assert interrupted["ledger_nanos"] == interrupted["requests"] * ANSWERED > 0
         assert interrupted["held_nanos"] == 0
 

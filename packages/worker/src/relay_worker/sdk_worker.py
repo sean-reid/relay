@@ -133,6 +133,10 @@ def check_route(catalog: PriceCatalog, policy: str, route: Route) -> None:
         )
 
 
+def _crash_detail(error: Exception) -> str:
+    return f"{type(error).__name__}: {error}"[:500]
+
+
 def _subject(task: Task, report: Report) -> tuple[str, bool]:
     """The commit subject, and whether the worker's own words were refused and replaced."""
     chosen = choose(
@@ -304,10 +308,10 @@ class SdkWorker:
             report = self._run(assignment, route, token, facts, planning, breaking)
         except Exception as error:
             if self._host_stopped():
-                self._interrupted(assignment, route, stem, binding, facts)
+                self._interrupted(assignment, route, stem, binding, facts, error)
                 raise
             failure = error
-            facts["detail"] = f"{type(error).__name__}: {error}"[:500]
+            facts["detail"] = _crash_detail(error)
         except BaseException:
             self._interrupted(assignment, route, stem, binding, facts)
             raise
@@ -321,10 +325,14 @@ class SdkWorker:
         stem: Path,
         binding: AttemptBinding,
         facts: dict[str, Any],
+        error: Exception | None = None,
     ) -> None:
         """Settle and record an attempt that was cut short: by a signal, or by the host removing
-        its containers to stop."""
-        facts |= {"outcome": "interrupted", "detail": "the attempt was interrupted"}
+        its containers to stop. The error that ended it, if any, is kept in the detail."""
+        detail = "the attempt was interrupted"
+        if error is not None:
+            detail = f"{detail}: {_crash_detail(error)}"[:500]
+        facts |= {"outcome": "interrupted", "detail": detail}
         with _signals_held(redeliver=False):
             with suppress(Exception):
                 self._gateway.revoke(binding)
@@ -402,7 +410,7 @@ class SdkWorker:
                 result = self._conclude(assignment, report, facts)
             except Exception as error:
                 failure = error
-                facts["detail"] = f"{type(error).__name__}: {error}"[:500]
+                facts["detail"] = _crash_detail(error)
         self._record(assignment, route, stem, facts)
         if result is None:
             if isinstance(failure, AgentRunError):

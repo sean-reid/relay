@@ -41,6 +41,50 @@ def test_an_attempt_past_the_window_is_cancelled_by_the_host_and_keeps_its_spend
     assert any("containers are removed" in line for line in machine.said)
 
 
+def test_a_crash_during_a_host_stop_keeps_its_error_in_the_evidence(
+    machine: Machine, submit: Callable[..., str], removal: Removal
+) -> None:
+    run_id = submit("one")
+
+    def crash() -> None:
+        raise ValueError("the parser gave up")
+
+    stop_and_hang(machine, removal, crash)
+    assert machine.run(once=False, drain_seconds=WINDOW) == 0
+    (record,) = machine.evidence(run_id)
+    assert record["outcome"] == "interrupted"
+    assert record["detail"] == "the attempt was interrupted: ValueError: the parser gave up"
+
+
+def test_a_long_error_during_a_host_stop_is_cut_to_500_characters(
+    machine: Machine, submit: Callable[..., str], removal: Removal
+) -> None:
+    run_id = submit("one")
+
+    def crash() -> None:
+        raise ValueError("x" * 900)
+
+    stop_and_hang(machine, removal, crash)
+    assert machine.run(once=False, drain_seconds=WINDOW) == 0
+    (record,) = machine.evidence(run_id)
+    assert len(record["detail"]) == 500
+    assert record["detail"].startswith("the attempt was interrupted: ValueError: xxx")
+
+
+def test_a_signal_during_a_host_stop_keeps_the_plain_detail(
+    machine: Machine, submit: Callable[..., str], removal: Removal
+) -> None:
+    run_id = submit("one")
+
+    def signalled() -> None:
+        raise KeyboardInterrupt
+
+    stop_and_hang(machine, removal, signalled)
+    machine.run(once=False, drain_seconds=WINDOW)
+    (record,) = machine.evidence(run_id)
+    assert (record["outcome"], record["detail"]) == ("interrupted", "the attempt was interrupted")
+
+
 def test_a_candidate_that_lands_after_the_cut_is_kept_and_checked(
     machine: Machine, submit: Callable[..., str], removal: Removal
 ) -> None:
