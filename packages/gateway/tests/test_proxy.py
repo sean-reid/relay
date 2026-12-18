@@ -24,7 +24,13 @@ from relay_domain.catalog import load_catalog
 from relay_domain.cost import reservation_nanos, settled_nanos
 from relay_domain.usage import normalize
 from relay_gateway.admission import AttemptBinding
-from relay_gateway.fake_provider import COUNTED_TOKENS, TRICKLE_SECONDS, USAGE, FakeUpstream
+from relay_gateway.fake_provider import (
+    COUNTED_TOKENS,
+    RATE_LIMITS,
+    TRICKLE_SECONDS,
+    USAGE,
+    FakeUpstream,
+)
 from relay_gateway.ledger import MemoryLedger, RequestState
 from relay_gateway.proxy_config import render_config
 from relay_gateway.proxy_hooks import hooks
@@ -229,6 +235,32 @@ def test_streaming_tool_use_passes_through_and_settles_once(proxy: Harness) -> N
     (settled,) = proxy.events("settled")
     assert settled["settled"] == settled_nanos(normalize(USAGE), load_catalog().price(MODEL))
     assert proxy.ledger.allowance(binding.attempt_scope).reserved == 0
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_the_providers_rate_limit_headers_are_kept_for_the_attempt_and_nothing_else(
+    proxy: Harness, stream: bool
+) -> None:
+    binding, token = proxy.attempt()
+    response = proxy.post(token, stream=stream)
+    assert response.status_code == 200, response.text
+    proxy.events("settled")
+    kept = proxy.gateway.rate_limits[binding.attempt_scope]
+    assert kept == RATE_LIMITS
+    assert all(name.startswith("anthropic-ratelimit-") for name in kept)
+    spent = json.dumps(kept)
+    assert "request-id" not in spent
+    assert "req_fake" not in spent
+    assert proxy.gateway.rate_limits.keys() == {binding.attempt_scope}
+
+
+def test_the_tokens_a_request_settled_are_counted_per_minute(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    assert proxy.post(token).status_code == 200
+    (settled,) = proxy.events("settled")
+    tokens = settled["input_tokens"] + settled["output_tokens"]
+    assert tokens > 0
+    assert proxy.gateway.peak_tokens_per_minute(binding.attempt_scope) == tokens
 
 
 def test_token_counting_is_served_and_reserves_nothing(proxy: Harness) -> None:

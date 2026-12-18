@@ -17,7 +17,7 @@ from relay_domain.catalog import load_catalog
 from relay_domain.cost import settled_nanos
 from relay_domain.usage import normalize
 from relay_gateway.admission import AttemptBinding
-from relay_gateway.fake_provider import COUNTED_TOKENS, USAGE, FakeUpstream
+from relay_gateway.fake_provider import COUNTED_TOKENS, RATE_LIMITS, USAGE, FakeUpstream
 from relay_gateway.proxy_config import render_config
 from relay_gateway.proxy_hooks import hooks, registered
 from relay_gateway.serve import (
@@ -99,6 +99,8 @@ def test_a_request_settles_and_a_revoked_credential_is_refused(
             "unresolved": 0,
             "input_tokens": normalize(USAGE).prompt_tokens,
             "output_tokens": USAGE["output_tokens"],
+            "tokens_per_minute": normalize(USAGE).prompt_tokens + USAGE["output_tokens"],
+            "rate_limits": RATE_LIMITS,
         }
         for scope, ceiling in zip(
             binding.scopes, (LIMITS.month, LIMITS.run, LIMITS.task, LIMITS.attempt), strict=True

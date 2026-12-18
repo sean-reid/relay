@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from relay_controller.container import DockerSandbox, MemoryKilledError
 from relay_controller.environments import Sandboxes, sandbox_of
+from relay_controller.sandbox_usage import discard, take
 from relay_controller.scripted import (
     LimitLoweredError,
     ModelDeniedError,
@@ -482,6 +483,7 @@ class SdkWorker:
             if assignment.dependencies and isinstance(sandboxes, Sandboxes):
                 sandboxes = sandboxes.bound(assignment.dependencies)
             sandbox = sandbox_of(sandboxes, task.environment)
+            discard()
             try:
                 status = sandbox.run(
                     [*_runner(assignment), f"{IN_DIR}/agent_main.py"],
@@ -504,6 +506,11 @@ class SdkWorker:
             finally:
                 with suppress(FileNotFoundError):
                     (out / TOKEN_FILE).unlink()
+                if (used := take()) is not None:
+                    facts |= {
+                        "peak_memory_bytes": used.peak_memory_bytes,
+                        "cpu_seconds": used.cpu_seconds,
+                    }
             facts["exit_status"] = status
             facts["timed_out"] = status is None
             session = _session(out)
@@ -565,6 +572,8 @@ class SdkWorker:
                 "unresolved": spent.unresolved,
                 "input_tokens": spent.input_tokens,
                 "output_tokens": spent.output_tokens,
+                "tokens_per_minute": spent.tokens_per_minute,
+                "rate_limits": spent.rate_limits,
                 "ledger_nanos": spent.nanos,
                 "ledger_usd": format_usd(from_nanos(spent.nanos)),
                 "held_nanos": spent.held,
