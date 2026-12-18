@@ -219,7 +219,9 @@ class DockerSandbox:
 
     def settings(self) -> dict[str, object]:
         """Every setting of this sandbox that changes what a container does or what is taken
-        back from it. The image is named by the content id each container reports."""
+        back from it. The image is named by the content id each container reports. The CPU limit
+        and the cgroup parent are left out: they change how fast a container runs, not what it
+        does."""
         found: dict[str, object] = {
             "memory": self._limit().option,
             "tmp_size": self._tmp_size,

@@ -1,5 +1,5 @@
 """How many CPUs a sandbox's container may use: what its environment weighs, or the machine's
-count when that is less, so a candidate that spins threads cannot starve the gateway and the
+count less one core for the loop and gateway when that is less, so a candidate that spins threads cannot starve the gateway and the
 loop's lock renewal beside it. Containers join the cgroup parent the worker names, when it
 names one, so the memory of all of them is bounded together."""
 
@@ -43,9 +43,10 @@ def machine_cpus(ask: Callable[..., str] | None = None) -> int | None:
 
 def limit_cpus(weight: int, ask: Callable[..., str] | None = None) -> int | None:
     """The CPUs for a container whose environment weighs `weight`, never more than the machine
-    has; None when the machine's count is unread, and then the container gets no limit."""
+    has less one core kept for the loop and gateway (on a one-CPU machine, that one); None when
+    the machine's count is unread, and then the container gets no limit."""
     machine = machine_cpus(ask)
-    return None if machine is None else min(weight, machine)
+    return None if machine is None else min(weight, max(1, machine - 1))
 
 
 def cgroup_options() -> list[str]:

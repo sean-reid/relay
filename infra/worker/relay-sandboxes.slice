@@ -4,3 +4,4 @@ Description=relay sandbox containers
 
 [Slice]
 MemorySwapMax=0
+CPUWeight=20

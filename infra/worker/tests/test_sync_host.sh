@@ -12,6 +12,9 @@ mkdir -p "$(dirname "$TREE")"
 cp -R "$WORKER_DIR" "$TREE"
 rm -rf "$TREE/tests"
 fake systemctl <<<'exit 0'
+fake docker <<'EOF2'
+echo "${DRIVER:-systemd}"
+EOF2
 
 run() {
   : >"$CALLS"
@@ -47,6 +50,12 @@ printf 'MemTotal:       4000000 kB\n' >"$T/meminfo"
 run
 check "a smaller machine gets a smaller slice" grep -qx 'MemoryMax=2366M' "$RELAY_SLICE_DROPIN_DIR/memory.conf"
 check "a changed slice limit reloads systemd" called "daemon-reload"
+
+DRIVER=cgroupfs run
+check "a cgroupfs docker fails the sync" test $? -ne 0
+check "a cgroupfs docker is named in the log" grep -q 'cgroupfs cgroup driver' "$T/out"
+run
+check "a systemd docker passes the sync" test $? -eq 0
 
 printf '# changed\n' >>"$TREE/relay-after-stop"
 run

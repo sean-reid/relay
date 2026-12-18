@@ -120,7 +120,7 @@ make_directories() {
   install -d -m 0755 /var/lib/relay /usr/local/lib/relay
 }
 
-# Sets data-root and the systemd cgroup driver in daemon.json, keeping any other keys already there.
+# Sets data-root in daemon.json, keeping any other keys already there.
 write_daemon_json() {
   install -d -m 0755 "$(dirname "$DOCKER_CONFIG")"
   python3 -I -c '
@@ -133,8 +133,6 @@ if os.path.exists(path):
     if not isinstance(config, dict):
         sys.exit("daemon.json is not an object")
 config["data-root"] = root
-options = [o for o in config.get("exec-opts", []) if not o.startswith("native.cgroupdriver=")]
-config["exec-opts"] = options + ["native.cgroupdriver=systemd"]
 with open(path + ".new", "w") as handle:
     json.dump(config, handle, indent=2)
     handle.write("\n")

@@ -68,6 +68,16 @@ place_slice_memory() {
   return "$status"
 }
 
+# Containers under a cgroup parent need Docker's systemd driver; with cgroupfs they run unlimited.
+check_cgroup_driver() {
+  local driver
+  command -v docker >/dev/null 2>&1 || return 0
+  driver=$(docker info --format '{{.CgroupDriver}}' 2>/dev/null) || return 0
+  [[ $driver == systemd ]] && return 0
+  log "docker uses the $driver cgroup driver, so the sandbox slice does not apply"
+  return 1
+}
+
 install_files() {
   local file
   [[ -d $SRC ]] || {
@@ -105,6 +115,7 @@ main() {
     grown=1
   }
   install_files
+  check_cgroup_driver || grown=1
   return "$grown"
 }
 

@@ -59,12 +59,13 @@ def test_a_container_gets_its_environments_weight(monkeypatch: pytest.MonkeyPatc
     assert value(created(monkeypatch, boxes.get("generic@1")), "--cpus") == "1"
 
 
-def test_a_container_never_gets_more_than_the_machine_has(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(("machine", "limit"), [(1, "1"), (2, "1"), (3, "2"), (8, "2")])
+def test_a_container_leaves_the_loop_a_core(
+    monkeypatch: pytest.MonkeyPatch, machine: int, limit: str
 ) -> None:
-    machine_of(monkeypatch, 1)
+    machine_of(monkeypatch, machine)
     args = created(monkeypatch, DockerSandbox("relay-x:y", cpus=2))
-    assert value(args, "--cpus") == "1"
+    assert value(args, "--cpus") == limit
 
 
 def test_the_count_comes_from_docker_where_the_kernel_does_not_say(

@@ -132,11 +132,6 @@ printf '{"log-driver": "local", "data-root": "/var/lib/docker"}\n' >"$RELAY_DOCK
 write_daemon_json
 check "an existing daemon.json keeps its other keys" grep -q '"log-driver": "local"' "$RELAY_DOCKER_CONFIG"
 check "an existing daemon.json gets the new data root" grep -q "\"data-root\": \"$RELAY_DATA_MOUNT/docker\"" "$RELAY_DOCKER_CONFIG"
-check "a new daemon.json uses the systemd cgroup driver" grep -q 'native.cgroupdriver=systemd' "$RELAY_DOCKER_CONFIG"
-printf '{"exec-opts": ["native.cgroupdriver=cgroupfs", "other=1"]}\n' >"$RELAY_DOCKER_CONFIG"
-write_daemon_json
-check "an existing cgroup driver is replaced" not grep -q 'cgroupfs' "$RELAY_DOCKER_CONFIG"
-check "other exec-opts are kept" grep -q 'other=1' "$RELAY_DOCKER_CONFIG"
 printf 'not json\n' >"$RELAY_DOCKER_CONFIG"
 write_daemon_json >/dev/null 2>&1
 check "an unreadable daemon.json is refused" test $? -ne 0
