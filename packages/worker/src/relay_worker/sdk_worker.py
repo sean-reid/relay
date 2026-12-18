@@ -190,7 +190,9 @@ class SdkWorker:
         month: str | None = None,
         month_ends_attempt: bool = False,
         month_closed: Callable[[str], object] = lambda month: None,
+        host_stopped: Callable[[], bool] = lambda: False,
     ) -> None:
+        self._host_stopped = host_stopped
         self._month = month
         self._month_closed = month_closed
         self._month_ends_attempt = month_ends_attempt
@@ -301,20 +303,35 @@ class SdkWorker:
         try:
             report = self._run(assignment, route, token, facts, planning, breaking)
         except Exception as error:
+            if self._host_stopped():
+                self._interrupted(assignment, route, stem, binding, facts)
+                raise
             failure = error
             facts["detail"] = f"{type(error).__name__}: {error}"[:500]
         except BaseException:
-            facts |= {"outcome": "interrupted", "detail": "the attempt was interrupted"}
-            with _signals_held(redeliver=False):
-                with suppress(Exception):
-                    self._gateway.revoke(binding)
-                with suppress(Exception):
-                    self._settle(binding, facts, INTERRUPT_DRAIN_SECONDS)
-                with suppress(Exception):
-                    self._record(assignment, route, stem, facts)
+            self._interrupted(assignment, route, stem, binding, facts)
             raise
         with _signals_held(redeliver=True):
             return self._finish(assignment, route, stem, binding, facts, report, failure)
+
+    def _interrupted(
+        self,
+        assignment: Assignment,
+        route: Route,
+        stem: Path,
+        binding: AttemptBinding,
+        facts: dict[str, Any],
+    ) -> None:
+        """Settle and record an attempt that was cut short: by a signal, or by the host removing
+        its containers to stop."""
+        facts |= {"outcome": "interrupted", "detail": "the attempt was interrupted"}
+        with _signals_held(redeliver=False):
+            with suppress(Exception):
+                self._gateway.revoke(binding)
+            with suppress(Exception):
+                self._settle(binding, facts, INTERRUPT_DRAIN_SECONDS)
+            with suppress(Exception):
+                self._record(assignment, route, stem, facts)
 
     def _funds(self, task: Task, rung: int) -> tuple[int, int]:
         """The task's budget and the run's for an attempt on `rung`, in nanodollars. An

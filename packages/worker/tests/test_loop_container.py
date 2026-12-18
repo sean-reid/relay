@@ -57,6 +57,7 @@ def start_loop(
     temp: Path | None,
     *flags: str,
     month: str = "50",
+    slots: int = 1,
 ) -> subprocess.Popen[bytes]:
     argv = [
         str(CONSOLE_SCRIPT),
@@ -69,6 +70,8 @@ def start_loop(
         "1000",
         "--provider-base",
         api_base,
+        "--max-concurrent",
+        str(slots),
         *flags,
     ]
     with log.open("ab") as sink:
@@ -142,7 +145,15 @@ def test_sigterm_interrupts_the_attempt_and_a_restart_finishes_the_run_counting_
     limit = "0.050615"
     with machine(workers) as (before, temp):
         child = start_loop(
-            workers, store, api_base, tmp_path / "one.log", temp, "--interval", "1", month=limit
+            workers,
+            store,
+            api_base,
+            tmp_path / "one.log",
+            temp,
+            "--interval",
+            "1",
+            month=limit,
+            slots=2,
         )
         wait_until(lambda: quiet(store, run_id), "the agent to wait on its tool")
         child.send_signal(signal.SIGTERM)
@@ -313,6 +324,8 @@ def start_in_own_group(
         "--provider-base",
         api_base,
         "--interval",
+        "1",
+        "--max-concurrent",
         "1",
     ]
     with log.open("ab") as sink:

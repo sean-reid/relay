@@ -85,6 +85,10 @@ def test_a_stop_cuts_every_running_attempt_and_keeps_both_spends(
         assert attempt.detail == HOST_STOPPED
         (record,) = machine.evidence(run_id)
         assert record["ledger_nanos"] > 0
+        assert (record["outcome"], record["detail"]) == (
+            "interrupted",
+            "the attempt was interrupted",
+        )
     assert removal.calls >= 1
 
 
@@ -117,6 +121,11 @@ def test_a_sigterm_cuts_every_running_attempt_as_stopped_by_the_host(
         assert attempt.detail == HOST_STOPPED
         (task,) = [t for t in machine.store.tasks(run_id) if t.task_id == "api"]
         assert task.infrastructure_retries == 0
+        (record,) = machine.evidence(run_id)
+        assert (record["outcome"], record["detail"]) == (
+            "interrupted",
+            "the attempt was interrupted",
+        )
 
 
 @pytest.fixture
