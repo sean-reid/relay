@@ -63,6 +63,13 @@ def mid_submitter(tmp_path: Path, store: LocalStore) -> Callable[..., str]:
     return named
 
 
+MOST_CLOCK_READS = 200_000
+
+
+class Hot(BaseException):
+    """Raised past the loop's own error handling, which would otherwise swallow it."""
+
+
 def cycles(
     machine: Machine,
     count: int,
@@ -70,8 +77,16 @@ def cycles(
     **options: Any,
 ) -> int:
     """Run the loop until it has slept `count` times, which is one cycle that did nothing each,
-    calling `each` with the number of the sleep. A signal ends it the way Ctrl-C does."""
+    calling `each` with the number of the sleep. A signal ends it the way Ctrl-C does, and a loop
+    that reads the clock more than MOST_CLOCK_READS times without sleeping fails the test."""
     naps: list[float] = []
+    reads = [0]
+
+    def clock() -> datetime:
+        reads[0] += 1
+        if reads[0] > MOST_CLOCK_READS:
+            raise Hot(f"the loop read the clock {MOST_CLOCK_READS} times without finishing")
+        return machine.clock()
 
     def sleep(seconds: float) -> None:
         machine.clock.sleep(seconds)
@@ -84,6 +99,7 @@ def cycles(
         "once": False,
         "sleep": sleep,
         "interval": 60,
+        "clock": clock,
         "routes": SMALL_ROUTES,
         **options,
     }

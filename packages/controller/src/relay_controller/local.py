@@ -655,10 +655,11 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
     def _judge(
         self, record: TaskRecord, attempt: AttemptRecord, candidate: str, verdict: Verdict
     ) -> None:
-        record = record.model_copy(update={"disk_holds": 0})
         if not verdict.passed and self._cut():
             self._hold_for_cut(record)
             return
+        if verdict.passed or verdict.refuted:
+            record = record.model_copy(update={"disk_holds": 0})
         if verdict.refuted:
             detail = self._ran_out(attempt, verdict.summary)
             self._reject(attempt, FailureCategory.SEMANTIC, detail, verdict)

@@ -283,3 +283,19 @@ def test_a_log_that_cannot_be_written_keeps_the_error_that_stopped_it() -> None:
     error = SandboxError("could not write the log")
     error.__cause__ = failed.cause
     assert is_disk_full(error)
+
+
+@pytest.mark.parametrize("cutting", [True, False], ids=["cut", "unrunnable"])
+def test_a_verdict_that_is_neither_a_pass_nor_a_failure_keeps_the_disk_hold_count(
+    tmp_path: Path, disk: Disk, cutting: bool
+) -> None:
+    run = scene(tmp_path, retries=5)
+    with pytest.raises(DiskFullError):
+        carry(run, plain(Cut()), Full(Cut(), False), script=MANY)
+    assert run.task().disk_holds == 1
+    disk.free = ROOM
+    run.clock.wait(timedelta(hours=1))
+    cut = Cut()
+    shell = Shell(cut, cutting=True) if cutting else Full(cut, False)
+    carry(run, plain(cut), shell, script=MANY)
+    assert run.task().disk_holds == 1
