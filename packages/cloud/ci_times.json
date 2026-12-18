@@ -88,8 +88,9 @@
    "test_update_advice_added.py": 459,
    "test_update_advice_clear.py": 483,
    "test_update_advice_edges.py": 463,
-   "test_up_hourly_limit.py": 400,
-   "test_update_hourly_limit.py": 460,
+   "test_up_hourly_limit.py": 250,
+   "test_up_hourly_limit_domain.py": 245,
+   "test_update_hourly_limit.py": 442,
    "test_platform_moves_domain.py": 357,
    "test_up_install_runs.py": 532,
    "test_update_edges_checks.py": 548
