@@ -19,6 +19,7 @@ from relay_controller.mutate_reference import (
     read_reference,
 )
 from relay_controller.prove_handoff import Handoff
+from relay_controller.reference_step import ReferenceFailedError, load_reference
 from relay_controller.vet_attack import CannotTryError
 from relay_controller.vet_diffs import flat
 from relay_controller.vet_mutate import (
@@ -26,7 +27,6 @@ from relay_controller.vet_mutate import (
     Limits,
     MutateAttack,
     Named,
-    ReferenceFailedError,
     mutate_inputs,
     mutate_key,
 )
@@ -200,17 +200,10 @@ def _standing(
 
 def _read(handoff: Handoff, args: argparse.Namespace) -> Reference:
     try:
-        reference = read_reference(args.mutate_reference, handoff)
+        return load_reference(args.mutate_reference, handoff)
     except (UnreadableReferenceError, OSError) as error:
         print(f"cannot read the reference: {error}", file=sys.stderr)
         raise StoppedError(REFUSED) from error
-    if not reference.files:
-        print(
-            f"the reference holds no file a task may write ({reference.left_out} left out)",
-            file=sys.stderr,
-        )
-        raise StoppedError(REFUSED)
-    return reference
 
 
 @contextlib.contextmanager

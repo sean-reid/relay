@@ -7,16 +7,22 @@ import sys
 import tempfile
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from types import FrameType
 
 from relay_controller.blind_feedback import blind_checks, blind_warning
+from relay_controller.container import available
 from relay_controller.deps_types import DependencyError, DependencyOutageError, refused
 from relay_controller.dockerio import SandboxError
-from relay_controller.environments import UnknownEnvironmentError
+from relay_controller.environments import UnknownEnvironmentError, container_sandboxes
+from relay_controller.mutate_reference import UnreadableReferenceError
 from relay_controller.prove import prove
-from relay_controller.prove_handoff import NotReadyError, load_handoff
+from relay_controller.prove_handoff import Handoff, NotReadyError, load_handoff
 from relay_controller.prove_notes import propose_all
+from relay_controller.prove_reference import as_json as reference_json
+from relay_controller.prove_reference import as_table as reference_table
+from relay_controller.prove_reference import prove_reference
 from relay_controller.prove_report import (
     LOCAL_NOTE,
     as_json,
@@ -33,18 +39,28 @@ from relay_controller.prove_runner import (
     cache_root,
     runner_for,
 )
-from relay_controller.workspace import WorkspaceError
+from relay_controller.reference_step import load_reference
+from relay_controller.sandbox_labels import sandbox_labels
+from relay_controller.vet_runner import container_runner, installed_runner, remove_ours
+from relay_controller.workspace import Workspace, WorkspaceError
 from relay_store.gitio import GitError
 
 NOT_READY = 2
 BROKE = 3
 NO_DOCKER = 4
 BAD_LOCK = 5
+MAX_SEEDS = 50
 STOPPERS = (signal.SIGTERM, signal.SIGHUP)
 
 
 def _say(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
+
+
+def _runs(text: str) -> int:
+    if not text.isdigit() or not 1 <= int(text) <= MAX_SEEDS:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number from 1 to {MAX_SEEDS}")
+    return int(text)
 
 
 def add_prove_options(parser: argparse.ArgumentParser) -> None:
@@ -71,6 +87,23 @@ def add_prove_options(parser: argparse.ArgumentParser) -> None:
         help="also rerun each failing check against trivial wrong implementations of the files "
         "its task may write (Python only), and grade a check that passes with one as weak",
     )
+    parser.add_argument(
+        "--reference",
+        type=Path,
+        metavar="REF",
+        help="instead of proving that checks fail, lay the solution in directory REF over each "
+        "code task's tree and run every check, held-out ones included, in the task's image "
+        "with no network and no model. Stops at the first check that rejects it and exits 1. "
+        "Needs Docker",
+    )
+    parser.add_argument(
+        "--seeds",
+        type=_runs,
+        default=1,
+        metavar="N",
+        help="with --reference, run the checks N times and report any check that failed on "
+        "some run (default: 1)",
+    )
 
 
 @contextlib.contextmanager
@@ -88,13 +121,65 @@ def terminating() -> Iterator[None]:
             signal.signal(number, handler)
 
 
+def _refused(args: argparse.Namespace) -> str | None:
+    if args.reference is None:
+        return "--seeds needs --reference" if args.seeds != 1 else None
+    if args.fakes or args.runner != CONTAINER:
+        return "--reference runs in the task's image and takes neither --fakes nor --runner local"
+    return None
+
+
+def _reference_command(args: argparse.Namespace, handoff: Handoff) -> int:
+    try:
+        reference = load_reference(args.reference, handoff)
+        if not available():
+            raise DockerUnavailableError("--reference needs Docker, which does not answer")
+        with tempfile.TemporaryDirectory(prefix="relay-prove-") as scratch:
+            workspace = Workspace(Path(scratch) / "install", datetime.now(UTC))
+            workspace.import_bundle(handoff.bundle, handoff.commit)
+            try:
+                sandboxes = container_sandboxes(sandbox_labels(Path(scratch)))
+                with installed_runner(
+                    container_runner(sandboxes, handoff), handoff, workspace
+                ) as runner:
+                    report = prove_reference(
+                        handoff, runner, reference, Path(scratch), args.seeds, _say
+                    )
+            except BaseException:
+                remove_ours()
+                raise
+    except UnreadableReferenceError as error:
+        print(f"cannot read the reference: {error}", file=sys.stderr)
+        return NOT_READY
+    except DependencyError as error:
+        print(refused(error), file=sys.stderr)
+        return BAD_LOCK
+    except DependencyOutageError as error:
+        print(f"dependencies could not be fetched: {error}", file=sys.stderr)
+        return BROKE
+    except DockerUnavailableError as error:
+        print(error, file=sys.stderr)
+        return NO_DOCKER
+    except (WorkspaceError, GitError, SandboxError, UnknownEnvironmentError, OSError) as error:
+        print(f"prove failed on a ready handoff: {error}", file=sys.stderr)
+        return BROKE
+    print(reference_json(report) if args.json else reference_table(report))
+    return 0 if report.proven else 1
+
+
 def prove_command(args: argparse.Namespace) -> int:
+    refused_flags = _refused(args)
+    if refused_flags is not None:
+        print(refused_flags, file=sys.stderr)
+        return NOT_READY
     with terminating():
         try:
             handoff = load_handoff(args.directory)
         except NotReadyError as error:
             print(f"not a ready handoff: {error}", file=sys.stderr)
             return NOT_READY
+        if args.reference is not None:
+            return _reference_command(args, handoff)
         repository = handoff.manifest.source.repository
         problems: list[str] = []
         try:
