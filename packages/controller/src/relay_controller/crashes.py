@@ -9,7 +9,7 @@ import errno
 import re
 import socket
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from relay_controller.container import SetupError, SetupOutageError
@@ -38,6 +38,7 @@ CRASHED = "the worker crashed: "
 REFUSED = "the provider refused the worker's key: "
 CUT_OFF = "the worker was cut off by an outage: "
 LIMITED = "the machine's memory ended the attempt: "
+DISK_FULL_CHECKS = "the checks could not run because the disk is full"
 QUOTE_CHARS = 300
 NO_SPACE = re.compile(r"no space left on device", re.IGNORECASE)
 UNITS = r"seconds?|secs?|ms|milliseconds?|minutes?|hours?|bytes|[KMG]i?B|tokens?"
@@ -77,26 +78,35 @@ class DiskFullError(Exception):
     """A step ended because the disk is full, after the task was set aside with nothing counted."""
 
 
-def is_disk_full(error: BaseException | None) -> bool:
-    """Whether the exception, or the one that caused it, says the disk is out of space or quota:
-    the errno of a write, or the text a Docker build, a container or an install gives."""
+def is_disk_full(error: BaseException | None, host_low: Callable[[], bool] = lambda: True) -> bool:
+    """Whether the exception, or the one that caused it, says this machine's disk is out of space
+    or quota: the errno of a write, which is this machine's, or the text of a Docker build, a
+    container or an install, which counts only while `host_low` says a volume is low. A sandbox
+    that fills its own space, or a setup that prints the words, is not the machine's disk."""
     while error is not None:
         if isinstance(error, DiskFullError):
             return True
         if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):
             return True
-        if isinstance(error, OSError | SandboxError | DependencyOutageError) and NO_SPACE.search(
-            str(error)
+        if (
+            isinstance(error, OSError | SandboxError | DependencyOutageError)
+            and not isinstance(error, SetupError)
+            and NO_SPACE.search(str(error))
+            and host_low()
         ):
             return True
         error = error.__cause__
     return False
 
 
-def disk_full_checks(checks: Iterable[CheckRecord]) -> bool:
-    """Whether a check that could not run says the disk is full."""
-    return any(
-        c.outcome is CheckOutcome.ENVIRONMENT_ERROR and NO_SPACE.search(c.detail) for c in checks
+def disk_full_checks(checks: Iterable[CheckRecord], host_low: Callable[[], bool]) -> bool:
+    """Whether a check that could not run says the disk is full while a volume is low."""
+    return (
+        any(
+            c.outcome is CheckOutcome.ENVIRONMENT_ERROR and NO_SPACE.search(c.detail)
+            for c in checks
+        )
+        and host_low()
     )
 
 

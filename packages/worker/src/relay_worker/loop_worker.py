@@ -5,7 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
-from relay_controller.crashes import is_disk_full, is_network_outage
+from relay_controller.crashes import is_network_outage
 from relay_controller.dockerio import SandboxError
 from relay_controller.environments import Sandboxes
 from relay_controller.scripted import ModelDeniedError, OutageError
@@ -34,7 +34,7 @@ class LoopWorker:
     when the month's limit refused a request of an attempt, whether the attempt then ends or
     returns the candidate it had handed in, and `provider_failed` when an
     attempt that produced no candidate met a provider that was away or refused the key, or the
-    network was. `provider_limited` is told the kind of spend limit an attempt reached. `key_denied` says whether the provider now denies the key itself, which turns a model denial into an outage. `docker_failed` is told when an attempt ends in a Docker error. `host_stopped` says the host cut the attempt off to stop, which ends it as held whatever it returned or raised, and `disk_full` when it ends because the disk is full, which sets the attempt aside.
+    network was. `provider_limited` is told the kind of spend limit an attempt reached. `key_denied` says whether the provider now denies the key itself, which turns a model denial into an outage. `docker_failed` is told when an attempt ends in a Docker error. `host_stopped` says the host cut the attempt off to stop, which ends it as held whatever it returned or raised, and `disk_full` is shown the error of an attempt and says whether the machine's disk is full, which sets the attempt aside.
     """
 
     isolated = True
@@ -59,7 +59,7 @@ class LoopWorker:
         provider_served: Callable[[], None] = lambda: None,
         docker_failed: Callable[[], None] = lambda: None,
         host_stopped: Callable[[], bool] = lambda: False,
-        disk_full: Callable[[], None] = lambda: None,
+        disk_full: Callable[[Exception], bool] = lambda error: False,
     ) -> None:
         self._records = records
         self._inputs = inputs
@@ -135,8 +135,7 @@ class LoopWorker:
         except Exception as error:
             if self._host_cut():
                 raise AttemptHeldError(HOST_STOPPED) from error
-            if is_disk_full(error):
-                self._disk_full()
+            if self._disk_full(error):
                 raise AttemptHeldError(DISK_DETAIL) from error
             if isinstance(error, SandboxError):
                 self._docker_failed()

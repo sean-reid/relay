@@ -4,7 +4,14 @@ from collections.abc import Callable, Hashable, Sequence
 from datetime import datetime
 
 from relay_controller.check_result import is_sandbox_failure
-from relay_controller.crashes import LIMITED, crash_key, crash_rung, passed_over, quoted
+from relay_controller.crashes import (
+    DISK_FULL_CHECKS,
+    LIMITED,
+    crash_key,
+    crash_rung,
+    passed_over,
+    quoted,
+)
 from relay_controller.kept import kept
 from relay_controller.notices import Notice
 from relay_controller.session import Session
@@ -45,6 +52,8 @@ def environment_error(attempt: AttemptRecord) -> bool:
     """
     if attempt.state is AttemptState.CRASHED and attempt.detail.startswith(LIMITED):
         return True
+    if attempt.detail.startswith(DISK_FULL_CHECKS):
+        return False
     return attempt.failure_category is FailureCategory.INFRASTRUCTURE and any(
         check.outcome is CheckOutcome.ENVIRONMENT_ERROR and not is_sandbox_failure(check.detail)
         for check in attempt.checks

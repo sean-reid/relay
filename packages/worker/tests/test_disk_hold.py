@@ -1,4 +1,4 @@
-"""A full disk holds the store with one notice, costs no retry, and ends when space returns."""
+"""A full disk holds the store with a notice, costs no retry, and ends when space returns."""
 
 import contextlib
 import errno
@@ -8,11 +8,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from drain_support import WINDOW, Removal, stop_and_hang
+from drain_support import removal as removal
 from loop_cycles import cycles, mid_machine, mid_submitter, notices
 from loop_harness import Machine, states
 from scripted import ScriptedSandbox
 
 from relay_controller.checks import LOCAL
+from relay_controller.container import SetupError
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.crashes import is_disk_full
 from relay_controller.deps_types import DependencyOutageError
@@ -20,23 +23,33 @@ from relay_controller.dockerio import SandboxError
 from relay_controller.environments import Sandboxes
 from relay_controller.holds import Hold
 from relay_controller.notices import Notice
+from relay_controller.worker import HOST_STOPPED
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, RunState
 from relay_gateway.fake_provider import FakeUpstream
 from relay_store.local import LocalStore
 from relay_worker import loop_main
-from relay_worker.disk_hold import DISK_DETAIL, DISK_REASON, RECHECK, DiskHold
+from relay_worker.disk_hold import DISK_DETAIL, DISK_REASON, RECHECK, TELL_AGAIN, DiskHold
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 DOCKER_FULL = "docker build failed: failed to solve: no space left on device"
+ROOM = 0.5
+FULL = 0.01
 
 
 class Volume:
-    def __init__(self) -> None:
-        self.free = 0.01
+    """The smallest free share of the worker's volumes. `fill` is what an attempt that runs out
+    of room does to it."""
+
+    def __init__(self, free: float = ROOM) -> None:
+        self.free = free
+        self.filled = False
 
     def __call__(self) -> float:
         return self.free
+
+    def fill(self) -> None:
+        self.free, self.filled = FULL, True
 
 
 class Heard:
@@ -58,9 +71,19 @@ def run(store: LocalStore, submit_one: Callable[[], str]) -> RunRecord:
         OSError(errno.ENOSPC, "No space left on device"),
         OSError(errno.EDQUOT, "Disk quota exceeded"),
         SandboxError(DOCKER_FULL),
+        DependencyOutageError("pip install: no space left on device"),
     ],
 )
 def test_a_full_disk_is_told_by_its_errno_or_docker_s_words(error: Exception) -> None:
+    assert is_disk_full(error)
+
+
+def test_the_cause_of_an_error_is_read_too() -> None:
+    try:
+        raise DependencyOutageError(DOCKER_FULL)
+    except DependencyOutageError as cause:
+        error = RuntimeError("wrapped")
+        error.__cause__ = cause
     assert is_disk_full(error)
 
 
@@ -72,15 +95,25 @@ def test_other_errors_are_not_a_full_disk(error: Exception) -> None:
     assert not is_disk_full(error)
 
 
+def test_words_alone_are_not_a_full_disk_while_the_volumes_have_room() -> None:
+    assert not is_disk_full(SandboxError(DOCKER_FULL), lambda: False)
+    assert not is_disk_full(DependencyOutageError(DOCKER_FULL), lambda: False)
+    assert is_disk_full(OSError(errno.ENOSPC, "No space left on device"), lambda: False)
+
+
+def test_a_setup_that_prints_the_words_is_never_a_full_disk() -> None:
+    assert not is_disk_full(SetupError("setup exited 1: no space left on device"))
+
+
 def test_nothing_is_held_until_a_step_fails_for_want_of_space(run: RunRecord) -> None:
-    volume, heard = Volume(), Heard()
-    hold = DiskHold(heard, volume, lambda line: None)
+    heard = Heard()
+    hold = DiskHold(heard, Volume(), lambda line: None)
     assert hold(run, T0) is None
     assert heard.notices == []
 
 
 def test_the_hold_tells_once_and_ends_when_a_fifth_of_the_volume_is_free(run: RunRecord) -> None:
-    volume, heard, said = Volume(), Heard(), list[str]()
+    volume, heard, said = Volume(FULL), Heard(), list[str]()
     hold = DiskHold(heard, volume, said.append)
     hold.failed()
     now = T0
@@ -97,9 +130,41 @@ def test_the_hold_tells_once_and_ends_when_a_fifth_of_the_volume_is_free(run: Ru
     ]
     assert said[-1] == "loop: the worker's disk has room again"
     hold.failed()
-    volume.free = 0.01
+    volume.free = FULL
     assert hold(run, now) is not None
     assert len(heard.notices) == 2
+
+
+def test_the_owner_hears_again_every_six_hours_while_the_hold_lasts(run: RunRecord) -> None:
+    heard = Heard()
+    hold = DiskHold(heard, Volume(FULL), lambda line: None)
+    hold.failed()
+    now = T0
+    while now < T0 + 2 * TELL_AGAIN + timedelta(minutes=5):
+        hold(run, now)
+        now += RECHECK
+    assert [n.at for n in heard.notices] == [T0, T0 + TELL_AGAIN, T0 + 2 * TELL_AGAIN]
+
+
+def test_a_worker_that_restarts_on_a_full_disk_holds_before_any_attempt(run: RunRecord) -> None:
+    heard = Heard()
+    hold = DiskHold(heard, Volume(0.04), lambda line: None)
+    assert hold(run, T0) == Hold(DISK_REASON, T0 + RECHECK)
+    assert len(heard.notices) == 1
+
+
+def test_a_disk_that_is_merely_getting_full_is_not_held(run: RunRecord) -> None:
+    hold = DiskHold(Heard(), Volume(0.1), lambda line: None)
+    assert hold(run, T0) is None
+
+
+def test_a_step_on_a_full_disk_is_said_with_its_run_and_error_type(run: RunRecord) -> None:
+    said = list[str]()
+    hold = DiskHold(Heard(), Volume(FULL), said.append)
+    assert hold.step_failed(run.run_id, OSError(errno.ENOSPC, "No space left on device"))
+    assert said == [f"loop: run {run.run_id} stopped on a full disk (OSError)"]
+    assert not hold.step_failed(run.run_id, ValueError())
+    assert len(said) == 1
 
 
 def test_a_notice_that_cannot_be_delivered_is_said_and_the_hold_stands(run: RunRecord) -> None:
@@ -108,7 +173,7 @@ def test_a_notice_that_cannot_be_delivered_is_said_and_the_hold_stands(run: RunR
             raise OSError("no outbox")
 
     said = list[str]()
-    hold = DiskHold(Broken(), Volume(), said.append)
+    hold = DiskHold(Broken(), Volume(FULL), said.append)
     hold.failed()
     assert hold(run, T0) == Hold(DISK_REASON, T0 + RECHECK)
     assert said[-1] == "loop: the notice was not delivered (OSError)"
@@ -121,18 +186,29 @@ def machine(
     return mid_machine(store, upstream, monkeypatch)
 
 
-def full_disk(machine: Machine, error: Exception, monkeypatch: pytest.MonkeyPatch) -> Volume:
-    """Attempts fail with `error` until the volume reports room again."""
-    volume = Volume()
-    monkeypatch.setattr(loop_main, "free_fraction", lambda path: volume)
+def volumes(volume: Volume, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The loop and the controller both read this volume."""
+    monkeypatch.setattr(loop_main, "free_fraction", lambda *paths: volume.free)
+    monkeypatch.setattr("relay_controller.local.host_low", lambda *paths: volume.free < 0.2)
+
+
+def full_disk(
+    machine: Machine, error: Exception, monkeypatch: pytest.MonkeyPatch, volume: Volume
+) -> None:
+    """The first attempt fills the volume and fails with `error`; later ones work."""
+    volumes(volume, monkeypatch)
 
     def behave(tree: Path, out: Path) -> int | None:
-        if volume.free < 0.2:
+        if not volume.filled:
+            volume.fill()
             raise error
         return machine._behave(tree, out)
 
     machine.sandbox = ScriptedSandbox(behave)
-    return volume
+
+
+def told(machine: Machine) -> int:
+    return len([n for n in notices(machine) if n["reason"] == DISK_REASON])
 
 
 @pytest.mark.parametrize(
@@ -150,18 +226,18 @@ def test_a_full_disk_holds_the_store_costs_no_retry_and_ends_when_space_returns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run_id = mid_submitter(tmp_path, store)("one")
-    volume = full_disk(machine, error, monkeypatch)
+    volume = Volume()
+    full_disk(machine, error, monkeypatch, volume)
     seen: dict[str, int] = {}
 
     def each(number: int) -> None:
         if number == 10:
-            seen["calls"] = len(machine.sandbox.calls)
-            seen["notices"] = len([n for n in notices(machine) if n["reason"] == DISK_REASON])
-            volume.free = 0.5
+            seen["calls"], seen["notices"] = len(machine.sandbox.calls), told(machine)
+            volume.free = ROOM
 
     cycles(machine, 30, each)
     assert seen == {"calls": 1, "notices": 1}
-    assert [n["reason"] for n in notices(machine)].count(DISK_REASON) == 1
+    assert told(machine) == 1
     first, *rest = store.attempts(run_id, "api")
     assert (first.state, first.detail) == (AttemptState.CANCELLED, DISK_DETAIL)
     assert all(a.state is not AttemptState.CRASHED for a in [first, *rest])
@@ -170,13 +246,54 @@ def test_a_full_disk_holds_the_store_costs_no_retry_and_ends_when_space_returns(
     assert states(machine, run_id) == [RunState.PUBLISHING]
 
 
+def test_an_attempt_that_prints_the_words_while_the_host_has_room_is_not_held(
+    machine: Machine, tmp_path: Path, store: LocalStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = mid_submitter(tmp_path, store)("one")
+    volume = Volume()
+    volumes(volume, monkeypatch)
+
+    def behave(tree: Path, out: Path) -> int | None:
+        raise SandboxError(DOCKER_FULL)
+
+    machine.sandbox = ScriptedSandbox(behave)
+    cycles(machine, 3)
+    assert told(machine) == 0
+    attempts = store.attempts(run_id, "api")
+    assert attempts
+    assert all(a.detail != DISK_DETAIL for a in attempts)
+    assert all(a.state is not AttemptState.CANCELLED for a in attempts)
+
+
+def test_a_host_cut_during_a_full_disk_error_is_the_cuts_and_not_the_disks(
+    machine: Machine,
+    tmp_path: Path,
+    store: LocalStore,
+    removal: Removal,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id = mid_submitter(tmp_path, store)("one")
+    volume = Volume()
+    volumes(volume, monkeypatch)
+
+    def full() -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    stop_and_hang(machine, removal, full)
+    assert machine.run(once=False, drain_seconds=WINDOW) == 0
+    (attempt,) = store.attempts(run_id, "api")
+    assert (attempt.state, attempt.detail) == (AttemptState.CANCELLED, HOST_STOPPED)
+    (task,) = [t for t in store.tasks(run_id) if t.task_id == "api"]
+    assert task.infrastructure_retries == 0
+
+
 class NoRoom:
     def set_up(self, tree: Path) -> None:
         raise SandboxError(DOCKER_FULL)
 
 
 class ChecksOnAFullDisk(ContainerRunner):
-    """The container runner against a daemon with no room, until the volume has room again, then
+    """The container runner against a daemon that has no room until the volume is freed, then
     checks run on this machine."""
 
     def __init__(self, volume: Volume) -> None:
@@ -187,13 +304,11 @@ class ChecksOnAFullDisk(ContainerRunner):
         return self
 
     def execute(self, definition: Any, tree: Path, log: Path) -> Any:
+        if not self.volume.filled:
+            self.volume.fill()
         if self.volume.free < 0.2:
             return super().execute(definition, tree, log)
         return LOCAL.execute(definition, tree, log)
-
-
-def told(machine: Machine) -> int:
-    return len([n for n in notices(machine) if n["reason"] == DISK_REASON])
 
 
 def test_checks_that_cannot_run_for_want_of_room_hold_the_store_and_cost_no_retry(
@@ -201,13 +316,13 @@ def test_checks_that_cannot_run_for_want_of_room_hold_the_store_and_cost_no_retr
 ) -> None:
     run_id = mid_submitter(tmp_path, store)("one")
     volume = Volume()
-    monkeypatch.setattr(loop_main, "free_fraction", lambda path: volume)
+    volumes(volume, monkeypatch)
     seen: dict[str, int] = {}
 
     def each(number: int) -> None:
         if number == 10:
             seen["worked"], seen["told"] = len(machine.worked()), told(machine)
-            volume.free = 0.5
+            volume.free = ROOM
 
     cycles(machine, 30, each, runner=ChecksOnAFullDisk(volume))
     assert seen == {"worked": 1, "told": 1}
@@ -223,10 +338,30 @@ def test_checks_that_cannot_run_for_want_of_room_hold_the_store_and_cost_no_retr
     assert states(machine, run_id) == [RunState.PUBLISHING]
 
 
+def test_checks_that_print_the_words_while_the_host_has_room_count_as_before(
+    machine: Machine, tmp_path: Path, store: LocalStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = mid_submitter(tmp_path, store)("one")
+    volume = Volume()
+    volumes(volume, monkeypatch)
+    runner = ChecksOnAFullDisk(volume)
+    volume.filled = True
+    volume.free = ROOM
+    runner.execute = lambda definition, tree, log: ContainerRunner.execute(  # type: ignore[method-assign]
+        runner, definition, tree, log
+    )
+    cycles(machine, 3, runner=runner)
+    assert told(machine) == 0
+    attempts = store.attempts(run_id, "api")
+    assert attempts
+    assert all("disk is full" not in a.detail for a in attempts)
+
+
 @contextlib.contextmanager
 def _installing(volume: Volume, tried: list[int]) -> Iterator[dict[str, Any]]:
     tried.append(1)
-    if volume.free < 0.2:
+    if not volume.filled or volume.free < 0.2:
+        volume.fill()
         raise DependencyOutageError(f"pip install: {DOCKER_FULL}")
     yield {}
 
@@ -237,7 +372,7 @@ def test_an_install_that_cannot_write_for_want_of_room_holds_the_store_with_one_
     run_id = mid_submitter(tmp_path, store)("one")
     volume = Volume()
     tried: list[int] = []
-    monkeypatch.setattr(loop_main, "free_fraction", lambda path: volume)
+    volumes(volume, monkeypatch)
     monkeypatch.setattr(loop_main, "prepare_for", lambda *a: lambda *b: _installing(volume, tried))
     monkeypatch.setattr(loop_main, "ContainerRunner", lambda sandboxes: LOCAL)
     seen: dict[str, int] = {}
@@ -249,7 +384,7 @@ def test_an_install_that_cannot_write_for_want_of_room_holds_the_store_with_one_
                 told(machine),
                 len(tried),
             )
-            volume.free = 0.5
+            volume.free = ROOM
 
     cycles(machine, 30, each, runner=None)
     assert seen == {"worked": 0, "told": 1, "tried": 1}
