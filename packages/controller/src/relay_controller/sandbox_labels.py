@@ -1,17 +1,65 @@
 """The labels every container and network the sandbox creates carries."""
 
+import contextlib
+import contextvars
 import hashlib
 import socket
+import threading
 import uuid
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-__all__ = ["INSTANCE", "SANDBOX", "STORE", "label_options", "sandbox_labels", "store_label"]
+__all__ = [
+    "ATTEMPT",
+    "INSTANCE",
+    "SANDBOX",
+    "STORE",
+    "attempt_key",
+    "attempting",
+    "label_options",
+    "live_attempts",
+    "sandbox_labels",
+    "store_label",
+]
 
 SANDBOX = "relay.sandbox"
 STORE = "relay.store"
 INSTANCE = "relay.instance"
+ATTEMPT = "relay.attempt"
 THIS_PROCESS = uuid.uuid4().hex
+
+_current: contextvars.ContextVar[str | None] = contextvars.ContextVar("attempt", default=None)
+_live: Counter[str] = Counter()
+_guard = threading.Lock()
+
+
+def attempt_key(run_id: str, attempt_id: str) -> str:
+    """The attempt label value: attempt ids repeat from run to run, so the run id is part of it."""
+    return f"{run_id}/{attempt_id}"
+
+
+@contextlib.contextmanager
+def attempting(key: str) -> Iterator[None]:
+    """Mark `key` live in this process; containers and networks created in this thread inside
+    the block carry it as their attempt label."""
+    with _guard:
+        _live[key] += 1
+    token = _current.set(key)
+    try:
+        yield
+    finally:
+        _current.reset(token)
+        with _guard:
+            _live[key] -= 1
+            if not _live[key]:
+                del _live[key]
+
+
+def live_attempts() -> frozenset[str]:
+    """The attempt keys running in this process now."""
+    with _guard:
+        return frozenset(_live)
 
 
 def store_label(root: Path) -> str:
@@ -26,6 +74,8 @@ def sandbox_labels(root: Path) -> dict[str, str]:
 
 
 def label_options(labels: Mapping[str, str] | None) -> list[str]:
-    """The `--label` arguments for a sandbox object: `relay.sandbox=1` and any `labels`."""
-    merged = {**(labels or {}), SANDBOX: "1"}
+    """The `--label` arguments for a sandbox object: `relay.sandbox=1`, the attempt in progress in
+    this thread, and any `labels`."""
+    key = _current.get()
+    merged = {**(labels or {}), **({} if key is None else {ATTEMPT: key}), SANDBOX: "1"}
     return [item for key, value in merged.items() for item in ("--label", f"{key}={value}")]

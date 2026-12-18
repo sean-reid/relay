@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from relay_controller.container import DockerSandbox, MemoryKilledError
 from relay_controller.environments import Sandboxes, sandbox_of
+from relay_controller.sandbox_labels import attempt_key, attempting
 from relay_controller.sandbox_usage import discard, take
 from relay_controller.scripted import (
     LimitLoweredError,
@@ -485,19 +486,20 @@ class SdkWorker:
             sandbox = sandbox_of(sandboxes, task.environment)
             discard()
             try:
-                status = sandbox.run(
-                    [*_runner(assignment), f"{IN_DIR}/agent_main.py"],
-                    assignment.tree,
-                    env={},
-                    files={
-                        "agent_main.py": AGENT_MAIN,
-                        "assignment.json": inbox / "assignment.json",
-                    },
-                    out=out,
-                    gateway_port=self._gateway.port,
-                    timeout_seconds=self._timeout,
-                    log=Path(facts["log"]),
-                )
+                with attempting(attempt_key(assignment.run_id, assignment.attempt_id)):
+                    status = sandbox.run(
+                        [*_runner(assignment), f"{IN_DIR}/agent_main.py"],
+                        assignment.tree,
+                        env={},
+                        files={
+                            "agent_main.py": AGENT_MAIN,
+                            "assignment.json": inbox / "assignment.json",
+                        },
+                        out=out,
+                        gateway_port=self._gateway.port,
+                        timeout_seconds=self._timeout,
+                        log=Path(facts["log"]),
+                    )
             except MemoryKilledError as killed:
                 facts |= {"exit_status": killed.status, "timed_out": False}
                 if killed.lowered:

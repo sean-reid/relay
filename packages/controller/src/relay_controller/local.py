@@ -5,6 +5,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from relay_controller import feedback
+from relay_controller.attempt_cancel import ending_on_cancel
 from relay_controller.bundling import keep_bundle
 from relay_controller.busy import exclusive
 from relay_controller.candidate_scan import CandidateScan
@@ -33,7 +34,9 @@ from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.kept import awaiting_checks
 from relay_controller.lean_reuse import stamped
 from relay_controller.notices import FileNotifier, Notifier
+from relay_controller.orphans import remove_attempt
 from relay_controller.questions import classified, gave_up, heal, workability
+from relay_controller.sandbox_labels import attempt_key
 from relay_controller.session import (
     CARRIED,
     HELD,
@@ -436,8 +439,12 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             protected=protected_reach(task, self._run_definitions(), self.held_out),
             dependencies=self.installed,
         )
+        key = attempt_key(self.run_id, attempt.attempt_id)
         try:
-            result = self.worker.work(assignment)
+            with ending_on_cancel(
+                lambda: self.wishes.cancelling(self.run_id), lambda: remove_attempt(key)
+            ):
+                result = self.worker.work(assignment)
         except AttemptHeldError as error:
             if str(error) == DISK_FULL_ATTEMPT and record.disk_holds >= MAX_DISK_HOLDS:
                 detail = f"{CRASHED}the disk was full {record.disk_holds} times in a row"
@@ -461,6 +468,9 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             self._move(record, TaskState.READY, f"waiting: {error}", disk_holds=held)
             return
         except Exception as error:
+            if self.wishes.cancelling(self.run_id):
+                self._move(attempt, AttemptState.CANCELLED, CANCEL_ATTEMPT)
+                return
             detail = crash_detail(error)
             self._move(
                 attempt,
