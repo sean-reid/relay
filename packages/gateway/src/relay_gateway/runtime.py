@@ -94,13 +94,18 @@ class Gateway:
         if not request_id:
             return
         try:
-            state = self.ledger.record(request_id).state
+            record = self.ledger.record(request_id)
+            if attempt not in record.scopes:
+                return
             self.ledger.settle(request_id, 0, f"provider-error:{request_id}")
         except LedgerError:
             return
-        if state is RequestState.SENT:
-            self.record(
-                "settled", attempt, request_id, settled=0, provider_error="rate_limit_error"
+        fields = {"settled": 0, "provider_error": "rate_limit_error"}
+        if record.state is RequestState.SENT:
+            self.record("settled", attempt, request_id, **fields)
+        elif record.state is RequestState.UNKNOWN:
+            self.audit.append(
+                {"event": "settled", "attempt": attempt, "request_id": request_id} | fields
             )
 
     def _count_tokens(self, attempt: str, tokens: int) -> None:

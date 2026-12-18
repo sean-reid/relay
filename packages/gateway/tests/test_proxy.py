@@ -1288,3 +1288,85 @@ def test_an_attempt_that_ends_while_its_request_waits_stops_the_wait_and_settles
     assert proxy.ledger.allowance(scope).settled == 0
     time.sleep(5)
     assert len(proxy.upstream.sent()) == 1
+
+
+def _sent_request(proxy: Harness, binding: AttemptBinding, name: str) -> str:
+    scopes = binding.scopes
+    proxy.ledger.reserve(name, scopes, 1_000, exclusive_scope=binding.attempt_scope)
+    proxy.ledger.mark_sent(name)
+    return name
+
+
+@pytest.mark.parametrize("request_id", [None, "", "never-admitted"])
+def test_abandoning_without_a_known_request_changes_nothing(
+    proxy: Harness, request_id: str | None
+) -> None:
+    binding, _ = proxy.attempt()
+    held = _sent_request(proxy, binding, "r-held")
+    proxy.gateway.abandoned(binding.attempt_scope, request_id)
+    assert proxy.ledger.record(held).state is RequestState.SENT
+    assert proxy.ledger.allowance(binding.attempt_scope).reserved == 1_000
+
+
+def test_abandoning_a_request_of_another_attempt_changes_nothing(proxy: Harness) -> None:
+    mine, _ = proxy.attempt()
+    other, _ = proxy.attempt()
+    held = _sent_request(proxy, other, "r-other")
+    proxy.gateway.abandoned(mine.attempt_scope, held)
+    assert proxy.ledger.record(held).state is RequestState.SENT
+    assert not proxy.gateway.audit
+
+
+def test_abandoning_settles_at_nothing_once_and_audits_either_order(proxy: Harness) -> None:
+    binding, _ = proxy.attempt()
+    scope = binding.attempt_scope
+    sent = _sent_request(proxy, binding, "r-sent")
+    proxy.gateway.abandoned(scope, sent)
+    proxy.gateway.abandoned(scope, sent)
+    assert proxy.ledger.record(sent).state is RequestState.SETTLED
+    assert [entry["request_id"] for entry in proxy.gateway.audit] == [sent]
+    assert proxy.gateway.tally[scope]["settled"] == 1
+
+    unknown = _sent_request(proxy, binding, "r-unknown")
+    proxy.ledger.mark_unknown(unknown, "the client left")
+    proxy.gateway.abandoned(scope, unknown)
+    proxy.gateway.abandoned(scope, unknown)
+    assert proxy.ledger.record(unknown).state is RequestState.SETTLED
+    assert [entry["request_id"] for entry in proxy.gateway.audit] == [sent, unknown]
+    assert all(entry["event"] == "settled" for entry in proxy.gateway.audit)
+    assert proxy.ledger.allowance(scope).reserved == 0
+
+
+@pytest.mark.parametrize("said", ["nan", "NaN", "inf", "-inf", "Infinity"])
+def test_a_retry_after_that_is_not_finite_is_not_waited(proxy: Harness, said: str) -> None:
+    assert provider_relay.retry_after({"retry-after": said}) is None
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = RATE_LIMIT
+    proxy.upstream.failing_headers = {"retry-after": said}
+    assert proxy.post(token).status_code == 429
+    assert proxy.gateway.rate_limit_waits[binding.attempt_scope] == 0
+    assert len(proxy.upstream.sent()) == 1
+
+
+def test_the_relays_own_headers_never_reach_the_provider_whatever_a_worker_sends(
+    proxy: Harness,
+) -> None:
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = RATE_LIMIT
+    proxy.upstream.failures_left = 1
+    proxy.upstream.failing_headers = {"retry-after": "1"}
+    response = proxy.client.post(
+        "/v1/messages?beta=true",
+        json={"model": MODEL, "max_tokens": 5, "messages": [{"role": "user", "content": "hi"}]},
+        headers=HEADERS
+        | {
+            "Authorization": f"Bearer {token}",
+            provider_relay.ATTEMPT_HEADER: "attempt:r1/lean-proof/a999",
+            provider_relay.REQUEST_HEADER: "forged",
+        },
+    )
+    assert response.status_code == 200, response.text
+    for sent in proxy.upstream.sent():
+        assert provider_relay.ATTEMPT_HEADER not in sent["headers"]
+        assert provider_relay.REQUEST_HEADER not in sent["headers"]
+    assert proxy.gateway.rate_limit_waits.keys() == {binding.attempt_scope}

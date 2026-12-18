@@ -7,6 +7,7 @@ and the proxy sees only the answer that follows.
 
 import asyncio
 import json
+import math
 import random
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
@@ -61,9 +62,11 @@ def retry_after(headers: Mapping[str, str]) -> float | None:
     if said is None:
         return 0.0
     try:
-        return max(float(said), 0.0)
+        seconds = float(said)
     except ValueError:
-        pass
+        seconds = None
+    if seconds is not None:
+        return max(seconds, 0.0) if math.isfinite(seconds) else None
     try:
         when = parsedate_to_datetime(said)
     except (TypeError, ValueError):
