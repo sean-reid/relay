@@ -139,6 +139,7 @@ class RelayHooks(CustomLogger):
                 return
             self._streams.pop(request_id, None)
             current().completed(binding.attempt_scope)
+            current().keep_rate_limits(binding.attempt_scope, _response_headers(request_data))
             try:
                 self._settle(binding, request_id, observer.message, usage, str(provider_id))
             except Exception as error:
@@ -215,6 +216,7 @@ class RelayHooks(CustomLogger):
                 self._unknown(binding, request_id, "the provider's usage object was not available")
                 return
         provider_id = headers.get("request-id") or message.get("id") or ""
+        current().keep_rate_limits(binding.attempt_scope, headers)
         self._settle(binding, request_id, message, usage, provider_id)
 
     def _settle(

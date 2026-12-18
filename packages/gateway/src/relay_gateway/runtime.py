@@ -19,6 +19,9 @@ DENIED = "denied"
 LIMITED = "limited"
 SPEND_CAP = "spend_cap"
 SPEND_LIMIT = "spend_limit"
+RATE_LIMIT_PREFIX = "anthropic-ratelimit-"
+PROVIDER_PREFIX = "llm_provider-"
+MAX_VALUE = 100
 TokenCounter = Callable[[Mapping[str, Any], tuple[str, ...]], Awaitable[int]]
 
 
@@ -38,6 +41,10 @@ class Gateway:
     denials: dict[str, str] = field(default_factory=dict)
     limits: dict[str, tuple[str, str]] = field(default_factory=dict)
     served: set[str] = field(default_factory=set)
+    token_times: dict[str, list[tuple[datetime, int]]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
+    rate_limits: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.admitter = Admitter(self.ledger, self.catalog)
@@ -58,8 +65,35 @@ class Gateway:
         counts[event] += 1
         counts["input_tokens"] += int(fields.get("input_tokens", 0))
         counts["output_tokens"] += int(fields.get("output_tokens", 0))
+        tokens = int(fields.get("input_tokens", 0)) + int(fields.get("output_tokens", 0))
+        if event == "settled" and tokens:
+            self.token_times[attempt].append((self.clock(), tokens))
         if event == "refused" and fields.get("reason") == "funds":
             self.funds_refusals.setdefault(attempt, str(fields["scope"]))
+
+    def keep_rate_limits(self, attempt: str, headers: Mapping[str, Any]) -> None:
+        """Keep the provider's rate-limit headers from the latest answer to an attempt, and no
+        other header."""
+        kept = {
+            name.lower().removeprefix(PROVIDER_PREFIX): str(value)[:MAX_VALUE]
+            for name, value in headers.items()
+            if name.lower().removeprefix(PROVIDER_PREFIX).startswith(RATE_LIMIT_PREFIX)
+        }
+        if kept:
+            self.rate_limits[attempt] = kept
+
+    def peak_tokens_per_minute(self, attempt: str) -> int | None:
+        """The most tokens, input and output, the provider settled for an attempt in any 60
+        seconds; None when it settled none."""
+        times = self.token_times.get(attempt, [])
+        best = held = first = 0
+        for when, tokens in times:
+            held += tokens
+            while (when - times[first][0]).total_seconds() >= 60:
+                held -= times[first][1]
+                first += 1
+            best = max(best, held)
+        return best or None
 
     def fault(self, attempt: str, kind: str) -> None:
         """Keep the worst provider fault an attempt met: a refused key outranks an absent provider."""

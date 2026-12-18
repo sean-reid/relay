@@ -15,6 +15,7 @@ from typing import Any, Literal
 import anthropic
 import uvicorn
 import yaml
+from pydantic import Field
 
 from relay_domain.base import Contract
 from relay_domain.catalog import load_catalog
@@ -75,6 +76,8 @@ class Spent(Contract):
     unresolved: int
     input_tokens: int
     output_tokens: int
+    tokens_per_minute: int | None = None
+    rate_limits: dict[str, str] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -169,6 +172,8 @@ class Serving:
             unresolved=len(self.ledger.unresolved(scope)),
             input_tokens=counts["input_tokens"],
             output_tokens=counts["output_tokens"],
+            tokens_per_minute=self.gateway.peak_tokens_per_minute(scope),
+            rate_limits=dict(self.gateway.rate_limits.get(scope, {})),
         )
 
 

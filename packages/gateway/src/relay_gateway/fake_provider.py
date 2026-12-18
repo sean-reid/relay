@@ -23,6 +23,20 @@ USAGE: dict[str, Any] = {
     "speed": "standard",
     "inference_geo": "global",
 }
+RATE_LIMITS = {
+    "anthropic-ratelimit-requests-limit": "4000",
+    "anthropic-ratelimit-requests-remaining": "3999",
+    "anthropic-ratelimit-requests-reset": "2026-12-01T10:00:30Z",
+    "anthropic-ratelimit-input-tokens-limit": "2000000",
+    "anthropic-ratelimit-input-tokens-remaining": "1995492",
+    "anthropic-ratelimit-input-tokens-reset": "2026-12-01T10:00:31Z",
+    "anthropic-ratelimit-output-tokens-limit": "400000",
+    "anthropic-ratelimit-output-tokens-remaining": "399958",
+    "anthropic-ratelimit-output-tokens-reset": "2026-12-01T10:00:30Z",
+    "anthropic-ratelimit-tokens-limit": "2400000",
+    "anthropic-ratelimit-tokens-remaining": "2395450",
+    "anthropic-ratelimit-tokens-reset": "2026-12-01T10:00:30Z",
+}
 COUNTED_TOKENS = 4524
 TRICKLE_STEP_SECONDS = 0.2
 TRICKLE_WORDS = 40
@@ -104,7 +118,7 @@ class FakeUpstream:
     async def _messages(self, request: Request) -> Response:
         body = await request.json()
         serial = self._record(request, body)
-        headers = {"request-id": f"req_fake{serial}"}
+        headers = {"request-id": f"req_fake{serial}", **RATE_LIMITS}
         if (failure := self._failure(str(body.get("model", "")))) is not None:
             return failure
         scripted = self.responder(body) if self.responder else None
