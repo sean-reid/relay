@@ -90,7 +90,7 @@ def test_two_stops_in_a_day_leave_a_third_to_the_owner() -> None:
     assert gave_up.notice.key.endswith(":gaveup")
 
 
-def test_a_stop_taken_for_this_boot_is_followed_by_the_usual_force_and_failure() -> None:
+def test_a_stop_that_does_not_take_is_forced_after_fifteen_minutes_then_failed() -> None:
     stuck = slot(NOW - 5 * HOUR)
     waiting = history((Action.STOP, NOW - 5 * MIN))
     assert plan_slot(State.RUNNING, LAUNCHED, stuck, waiting, NOW).stop is False
