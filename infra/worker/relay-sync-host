@@ -9,6 +9,9 @@ LIBDIR=${RELAY_LIBDIR:-/usr/local/lib/relay}
 UNIT_DIR=${RELAY_UNIT_DIR:-/etc/systemd/system}
 DROPIN_DIR=${RELAY_DROPIN_DIR:-/etc/systemd/system/docker.service.d}
 SCRIPTS=(relay-after-stop relay-record-update relay-fetch-secrets relay-update-os relay-update-code relay-sync-host relay-notify relay-disk relay-failsafe relay-imds-block)
+MEMINFO=${RELAY_MEMINFO:-/proc/meminfo}
+SLICE_DROPIN_DIR=${RELAY_SLICE_DROPIN_DIR:-$UNIT_DIR/relay-sandboxes.slice.d}
+RESERVE_MIB=1540
 RETIRED_UNITS=(relay-disk-prune.timer)
 
 log() { printf 'relay-sync-host: %s\n' "$*" >&2; }
@@ -47,6 +50,24 @@ grow_data() {
   fi
 }
 
+# Caps the sandbox slice at the machine's memory less what runs beside the containers.
+place_slice_memory() {
+  local kib limit file status
+  kib=$(awk '/^MemTotal:/ { print $2 }' "$MEMINFO" 2>/dev/null)
+  [[ $kib =~ ^[0-9]+$ ]] || {
+    log "no memory total in $MEMINFO, the sandbox slice keeps its last limit"
+    return 1
+  }
+  limit=$((kib / 1024 - RESERVE_MIB))
+  ((limit >= 512)) || limit=512
+  file=$(mktemp)
+  printf '[Slice]\nMemoryMax=%sM\n' "$limit" >"$file"
+  status=0
+  place 0644 "$file" "$SLICE_DROPIN_DIR/memory.conf" || status=$?
+  rm -f "$file"
+  return "$status"
+}
+
 install_files() {
   local file
   [[ -d $SRC ]] || {
@@ -58,7 +79,7 @@ install_files() {
   done
   place 0755 "$SRC/bootstrap.sh" "$SBIN/relay-bootstrap" || true
   place 0644 "$SRC/relay-host-lib.sh" "$LIBDIR/relay-host-lib.sh" || true
-  for file in "$SRC"/relay-*.service "$SRC"/relay-*.timer; do
+  for file in "$SRC"/relay-*.service "$SRC"/relay-*.timer "$SRC"/relay-*.slice; do
     if place 0644 "$file" "$UNIT_DIR/${file##*/}"; then reload=yes; fi
   done
   for file in "${RETIRED_UNITS[@]}"; do
@@ -69,6 +90,7 @@ install_files() {
       reload=yes
     fi
   done
+  if place_slice_memory; then reload=yes; fi
   if place 0644 "$SRC/docker-relay.conf" "$DROPIN_DIR/relay.conf"; then reload=yes; fi
   if [[ $reload == yes ]]; then
     systemctl daemon-reload

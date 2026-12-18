@@ -27,6 +27,7 @@ from relay_controller.dockerio import (
     image_tag,
     remove,
 )
+from relay_controller.sandbox_cpu import cgroup_options, limit_cpus
 from relay_controller.sandbox_labels import label_options
 from relay_controller.sandbox_memory import MEMORY_KILLED, MemoryLimit, limit_now, shown
 from relay_controller.sandbox_net import Gateway, bind_address, gateway
@@ -152,6 +153,7 @@ class DockerSandbox:
         image: str,
         *,
         memory: str = "2g",
+        cpus: int = 1,
         tmp_size: str = "512m",
         home_size: str = "256m",
         pids_limit: int = 512,
@@ -173,6 +175,7 @@ class DockerSandbox:
         self._discard = tuple(discard)
         self._image = image
         self._memory = memory
+        self._cpus = cpus
         self._tmp_size = tmp_size
         self._home_size = home_size
         self._pids = pids_limit
@@ -492,6 +495,11 @@ class DockerSandbox:
         finally:
             remove("rm", "--force", "--volumes", name, after=failure, creating=creating, run=docker)
 
+    def _cpu_options(self) -> list[str]:
+        """The CPU limit a container started now gets, none when the machine's count is unread."""
+        limit = limit_cpus(self._cpus, docker)
+        return [] if limit is None else ["--cpus", str(limit)]
+
     def _create(
         self,
         name: str,
@@ -512,6 +520,8 @@ class DockerSandbox:
             *("--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
             *("--pids-limit", str(self._pids)),
             *("--memory", memory, "--memory-swap", memory),
+            *self._cpu_options(),
+            *cgroup_options(),
             *("--read-only", "--init"),
             *("--tmpfs", f"/tmp:rw,nosuid,nodev,exec,mode=1777,size={self._tmp_size}"),
             *("--tmpfs", f"{HOME}:rw,nosuid,nodev,exec,mode=1777,size={self._home_size}"),

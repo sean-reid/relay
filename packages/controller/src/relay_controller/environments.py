@@ -58,6 +58,7 @@ class Environment:
     memory: str
     tmp_size: str
     home_size: str
+    cpus: int = 1
     max_output_bytes: int = MAX_BYTES
     build_seconds: int = 1800
     env: Mapping[str, str] = field(default_factory=dict)
@@ -234,6 +235,7 @@ ENVIRONMENTS: dict[str, Environment] = {
         "3g",
         "1g",
         "256m",
+        cpus=2,
         env={
             "GOFLAGS": "-mod=vendor",
             "GOPROXY": "off",
@@ -253,6 +255,7 @@ ENVIRONMENTS: dict[str, Environment] = {
         "3g",
         "1g",
         "256m",
+        cpus=2,
         env={
             "CARGO_HOME": "/home/sandbox/.cargo",
             "CARGO_NET_OFFLINE": "true",
@@ -331,6 +334,7 @@ ENVIRONMENTS: dict[str, Environment] = {
         "10g",
         "3g",
         "256m",
+        cpus=2,
         max_output_bytes=LEAN_OUTPUT_BYTES,
         build_seconds=3 * 3600,
         note=LEAN_NOTE,
@@ -342,6 +346,7 @@ ENVIRONMENTS: dict[str, Environment] = {
         "10g",
         "3g",
         "256m",
+        cpus=2,
         max_output_bytes=LEAN_OUTPUT_BYTES,
         note=LEAN_CORE_NOTE,
         args_dir=IMAGES / "lean-core",
@@ -410,6 +415,7 @@ class Sandboxes:
             self._built[name] = DockerSandbox(
                 tag,
                 memory=spec.memory,
+                cpus=spec.cpus,
                 tmp_size=spec.tmp_size,
                 home_size=spec.home_size,
                 max_bytes=spec.max_output_bytes,

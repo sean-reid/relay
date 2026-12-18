@@ -14,6 +14,8 @@ User=relay
 Group=relay
 EnvironmentFile=/run/relay/env
 Environment=TMPDIR=/data/relay/tmp
+Environment=RELAY_SANDBOX_CGROUP_PARENT=relay-sandboxes.slice
+OOMScoreAdjust=-900
 WorkingDirectory=/data/relay/work
 ExecStartPre=+/usr/local/sbin/relay-imds-block
 ExecStartPre=/usr/bin/install -d -m 0700 /data/relay/tmp
