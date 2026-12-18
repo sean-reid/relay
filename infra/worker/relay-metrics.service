@@ -1,0 +1,9 @@
+# Publishes the host's memory, pressure and disk numbers to CloudWatch.
+[Unit]
+Description=relay host metrics
+RequiresMountsFor=/data
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/relay-metrics
+TimeoutStartSec=30

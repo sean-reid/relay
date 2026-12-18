@@ -8,7 +8,7 @@ SBIN=${RELAY_SBIN:-/usr/local/sbin}
 LIBDIR=${RELAY_LIBDIR:-/usr/local/lib/relay}
 UNIT_DIR=${RELAY_UNIT_DIR:-/etc/systemd/system}
 DROPIN_DIR=${RELAY_DROPIN_DIR:-/etc/systemd/system/docker.service.d}
-SCRIPTS=(relay-after-stop relay-record-update relay-fetch-secrets relay-update-os relay-update-code relay-sync-host relay-notify relay-disk relay-failsafe relay-imds-block)
+SCRIPTS=(relay-after-stop relay-record-update relay-fetch-secrets relay-update-os relay-update-code relay-sync-host relay-notify relay-disk relay-metrics relay-failsafe relay-imds-block)
 MEMINFO=${RELAY_MEMINFO:-/proc/meminfo}
 SLICE_DROPIN_DIR=${RELAY_SLICE_DROPIN_DIR:-$UNIT_DIR/relay-sandboxes.slice.d}
 RESERVE_MIB=1540
@@ -105,6 +105,17 @@ install_files() {
   if [[ $reload == yes ]]; then
     systemctl daemon-reload
   fi
+  enable_timers
+}
+
+# A timer a release adds starts on boxes the bootstrap already ran on.
+enable_timers() {
+  local file unit
+  for file in "$SRC"/relay-*.timer; do
+    unit=${file##*/}
+    [[ -f $UNIT_DIR/$unit ]] || continue
+    systemctl is-enabled --quiet "$unit" 2>/dev/null || systemctl enable --now "$unit"
+  done
 }
 
 # A failed grow still installs the files, then fails the unit so its OnFailure notice reaches the owner.

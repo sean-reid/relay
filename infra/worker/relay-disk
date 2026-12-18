@@ -6,15 +6,12 @@ LIB=${RELAY_LIB:-/usr/local/lib/relay}
 # shellcheck source=relay-host-lib.sh
 . "$LIB/relay-host-lib.sh"
 
-DATA_MOUNT=${RELAY_DATA_MOUNT:-/data}
 LIMIT_PERCENT=80
 NOTICE_GAP=${RELAY_NOTICE_GAP:-86400}
 CACHE_LIMIT=25GB
 WORKER_BIN=${RELAY_WORKER_BIN:-$RELAY_DATA/current/.venv/bin/relay-worker}
 BUSY_UNITS=(relay-worker.service relay-update-code.service)
 STAMP=$RELAY_STATE_DIR/disk-notice.stamp
-
-used_percent() { df -P "$DATA_MOUNT" | awk 'NR == 2 { sub("%", "", $5); print $5 }'; }
 
 RUN_USER=relay
 IMAGES_LOCK=$RELAY_DATA/releases/.images.lock

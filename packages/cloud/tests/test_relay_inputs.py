@@ -130,7 +130,11 @@ def test_every_alarm_goes_to_the_topic_given_and_the_modules_alarm_topic_is_not_
     given = created(call.plan(alarm_topic={"arn": topic}))
     assert not own & set(given)
     alarms = [a for a in given if a.startswith("aws_cloudwatch_metric_alarm.")]
-    assert len(alarms) == 7
+    declared_alarms = sum(
+        len(re.findall(r'^resource "aws_cloudwatch_metric_alarm"', path.read_text(), re.MULTILINE))
+        for path in (find() / "infra" / "relay").glob("*.tf")
+    )
+    assert len(alarms) == declared_alarms
     for address in alarms:
         assert given[address]["alarm_actions"] == [topic], address
     assert given["aws_sns_topic.owner"]["name"] == "relay-owner"

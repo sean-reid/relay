@@ -56,7 +56,11 @@ IMAGE_REGISTRY = {
     *(f'aws_ecr_lifecycle_policy.image["{name}"]' for name in IMAGES),
     *(f'aws_ssm_parameter.image["{name}"]' for name in IMAGES),
 }
-NEW_RESOURCES = ANSWER_LINK | IMAGE_REGISTRY
+HOST_ALARMS = {
+    "aws_cloudwatch_metric_alarm.worker_data_full[0]",
+    "aws_cloudwatch_metric_alarm.worker_memory_low[0]",
+}
+NEW_RESOURCES = ANSWER_LINK | IMAGE_REGISTRY | HOST_ALARMS
 ROWS_SHOWN = 8
 WRITTEN = {STATE_KEY, f"{STATE_KEY}.tflock"}
 

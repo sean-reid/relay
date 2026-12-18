@@ -11,7 +11,13 @@ TREE=$RELAY_DATA/current/infra/worker
 mkdir -p "$(dirname "$TREE")"
 cp -R "$WORKER_DIR" "$TREE"
 rm -rf "$TREE/tests"
-fake systemctl <<<'exit 0'
+fake systemctl <<'EOF2'
+case $1 in
+  is-enabled) [[ -f $T/enabled-$3 ]]; exit ;;
+  enable) touch "$T/enabled-$3" ;;
+esac
+exit 0
+EOF2
 fake docker <<'EOF2'
 echo "${DRIVER:-systemd}"
 EOF2
@@ -34,6 +40,10 @@ check "the docker drop-in is installed" test -f "$RELAY_DROPIN_DIR/relay.conf"
 check "a first sync reloads systemd" called "systemctl daemon-reload"
 check "the sandbox slice is installed" test -f "$RELAY_UNIT_DIR/relay-sandboxes.slice"
 check "the slice's memory is the machine's less the reserve" grep -qx 'MemoryMax=6272M' "$RELAY_SLICE_DROPIN_DIR/memory.conf"
+check "a first sync enables and starts the metrics timer" called "systemctl enable --now relay-metrics.timer"
+check "a first sync enables the beat timer too" called "systemctl enable --now relay-beat.timer"
+run
+check "a second sync does not enable the metrics timer again" not called "systemctl enable"
 
 mkdir -p "$RELAY_UNIT_DIR"
 printf '[Timer]\n' >"$RELAY_UNIT_DIR/relay-disk-prune.timer"
