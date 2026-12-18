@@ -1,13 +1,16 @@
 """A run's git workspace is deleted once the run is over, and never before."""
 
+import errno
 import fcntl
 import os
+import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 from loop_support import Shop
 
-from relay_controller.reclaim import reclaim
+from relay_controller.reclaim import Reclaimer
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
 
@@ -29,8 +32,8 @@ def record(shop: Shop, name: str, state: RunState) -> RunRecord:
     return shop.records.run(shop.submit(name)).model_copy(update={"state": state})
 
 
-def sweep(shop: Shop, *runs: RunRecord) -> int:
-    return reclaim(shop.backend.scratch, runs, lambda line: None)
+def sweep(shop: Shop, *runs: RunRecord, limit: int = 50) -> int:
+    return Reclaimer(lambda line: None, limit).sweep(shop.backend.scratch, runs)
 
 
 def test_terminal_states_are_the_ones_the_sweep_removes() -> None:
@@ -102,21 +105,86 @@ def test_a_workspace_that_is_itself_a_symlink_is_unlinked_not_entered(
     assert (outside / "precious.txt").read_text() == "keep\n"
 
 
-def test_a_removal_that_fails_is_reported_and_tried_again(shop: Shop) -> None:
+def test_a_removal_that_fails_is_reported_once_and_tried_again(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
     run = record(shop, "stuck", RunState.FAILED)
     root = plant(shop, run.run_id)
-    stuck = root / "trees" / "one"
-    stuck.chmod(0o500)
+    real = shutil.rmtree
+
+    def refuse(path: Any, *rest: Any, **named: Any) -> None:
+        raise OSError(errno.EBUSY, "Device or resource busy", str(path))
+
+    monkeypatch.setattr(shutil, "rmtree", refuse)
     said: list[str] = []
-    try:
-        assert reclaim(shop.backend.scratch, [run], said.append) == 0
-        assert len(said) == 1
-        assert run.run_id in said[0]
-        assert root.is_dir()
-    finally:
-        stuck.chmod(0o700)
-    assert reclaim(shop.backend.scratch, [run], said.append) == 1
+    reclaimer = Reclaimer(said.append)
+    scratch = shop.backend.scratch
+    assert reclaimer.sweep(scratch, [run]) == 0
+    assert reclaimer.sweep(scratch, [run]) == 0
+    assert len(said) == 1
+    assert run.run_id in said[0]
+    assert str(root) in said[0]
+    assert f"errno {errno.EBUSY}" in said[0]
+    assert "Device or resource busy" in said[0]
+    assert root.is_dir()
+    monkeypatch.setattr(shutil, "rmtree", real)
+    assert reclaimer.sweep(scratch, [run]) == 1
     assert not root.exists()
+
+
+def test_a_permission_error_opens_the_tree_up_and_tries_once_more(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = record(shop, "locked", RunState.FAILED)
+    root = plant(shop, run.run_id)
+    real = shutil.rmtree
+    calls: list[Path] = []
+    opened: list[Path] = []
+
+    def once(path: Any, *rest: Any, **named: Any) -> None:
+        calls.append(path)
+        if len(calls) == 1:
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        real(path, *rest, **named)
+
+    monkeypatch.setattr(shutil, "rmtree", once)
+    monkeypatch.setattr("relay_controller.reclaim.open_up", opened.append)
+    assert sweep(shop, run) == 1
+    assert opened == [root]
+    assert len(calls) == 2
+    assert not root.exists()
+
+
+def test_each_cycle_removes_no_more_than_the_limit_and_the_rest_follow(shop: Shop) -> None:
+    runs = [record(shop, f"old-{n}", RunState.MERGED) for n in range(5)]
+    roots = [plant(shop, run.run_id) for run in runs]
+    reclaimer = Reclaimer(lambda line: None, limit=2)
+    scratch = shop.backend.scratch
+    assert reclaimer.sweep(scratch, runs) == 2
+    assert sum(root.exists() for root in roots) == 3
+    assert reclaimer.sweep(scratch, runs) == 2
+    assert reclaimer.sweep(scratch, runs) == 1
+    assert not any(root.exists() for root in roots)
+
+
+def test_a_cleanup_that_cannot_list_the_workspaces_costs_the_cycle_nothing(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = shop.submit("goes on")
+    said: list[str] = []
+    real = Path.iterdir
+
+    def broken(self: Path) -> Any:
+        if self.name == "work":
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real(self)
+
+    plant(shop, run_id)
+    monkeypatch.setattr(Path, "iterdir", broken)
+    assert shop.loop(say=said.append) == 0
+    assert not any("could not be listed" in line for line in said)
+    assert any("was not removed" in line for line in said)
+    assert any("step" in line or run_id in line for line in said)
 
 
 def test_a_run_a_controller_holds_is_left_for_the_next_cycle(shop: Shop) -> None:
