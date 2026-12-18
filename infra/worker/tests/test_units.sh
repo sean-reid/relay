@@ -42,6 +42,12 @@ check "a lock held for 30 minutes does not exhaust the start limit" test \
   "$(($(sed -n 's/^RestartSec=//p' relay-worker.service) * $(sed -n 's/^StartLimitBurst=//p' relay-worker.service)))" -ge 1800
 check "the failsafe has a timer" test -f relay-failsafe.timer
 check "the prune orders itself after the host sync" grep -qE '^After=.*\brelay-sync-host.service\b' relay-disk-prune.service
+check "the worker's sandboxes join the sandbox slice" grep -qx 'Environment=RELAY_SANDBOX_CGROUP_PARENT=relay-sandboxes.slice' relay-worker.service
+check "the worker is protected from the OOM killer" grep -qx 'OOMScoreAdjust=-900' relay-worker.service
+check "the loop outweighs the sandboxes under CPU contention" test "$(sed -n 's/^CPUWeight=//p' relay-worker.service)" -gt "$(sed -n 's/^CPUWeight=//p' relay-sandboxes.slice)"
+check "the worker starts after the sandbox slice exists" grep -qE '^After=.*\brelay-sandboxes.slice\b' relay-worker.service
+check "the worker wants the sandbox slice" grep -qE '^Wants=.*\brelay-sandboxes.slice\b' relay-worker.service
+check "the sandbox slice is a slice unit that allows no swap" grep -qx 'MemorySwapMax=0' relay-sandboxes.slice
 check "the metadata block runs after Docker and again when it restarts" grep -qx 'PartOf=docker.service' relay-imds-block.service
 check "the metadata block is enabled by bootstrap" grep -q 'relay-imds-block.service' bootstrap.sh
 check "the metadata block is installed by the host sync" grep -q 'relay-imds-block)' relay-sync-host

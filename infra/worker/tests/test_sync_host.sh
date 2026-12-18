@@ -5,12 +5,16 @@ set -uo pipefail
 . "$(dirname "$0")/lib.sh"
 sandbox
 
-export RELAY_DATA_MOUNT=$T/mnt RELAY_SBIN=$T/sbin RELAY_LIBDIR=$T/lib RELAY_UNIT_DIR=$T/units RELAY_DROPIN_DIR=$T/dropin
+export RELAY_DATA_MOUNT=$T/mnt RELAY_SBIN=$T/sbin RELAY_LIBDIR=$T/lib RELAY_UNIT_DIR=$T/units RELAY_DROPIN_DIR=$T/dropin RELAY_SLICE_DROPIN_DIR=$T/slice.d RELAY_MEMINFO=$T/meminfo
+printf 'MemTotal:       8000000 kB\n' >"$T/meminfo"
 TREE=$RELAY_DATA/current/infra/worker
 mkdir -p "$(dirname "$TREE")"
 cp -R "$WORKER_DIR" "$TREE"
 rm -rf "$TREE/tests"
 fake systemctl <<<'exit 0'
+fake docker <<'EOF2'
+echo "${DRIVER:-systemd}"
+EOF2
 
 run() {
   : >"$CALLS"
@@ -28,6 +32,8 @@ check "the library is installed" test -f "$RELAY_LIBDIR/relay-host-lib.sh"
 check "units are installed readable" test "$(mode "$RELAY_UNIT_DIR/relay-worker.service")" = -rw-r--r--
 check "the docker drop-in is installed" test -f "$RELAY_DROPIN_DIR/relay.conf"
 check "a first sync reloads systemd" called "systemctl daemon-reload"
+check "the sandbox slice is installed" test -f "$RELAY_UNIT_DIR/relay-sandboxes.slice"
+check "the slice's memory is the machine's less the reserve" grep -qx 'MemoryMax=6272M' "$RELAY_SLICE_DROPIN_DIR/memory.conf"
 
 mkdir -p "$RELAY_UNIT_DIR"
 printf '[Timer]\n' >"$RELAY_UNIT_DIR/relay-disk-prune.timer"
@@ -39,6 +45,17 @@ check "removing a retired timer reloads systemd" called "systemctl daemon-reload
 run
 check "a second sync installs nothing" not grep -q installed "$T/out"
 check "a second sync does not reload" not called "daemon-reload"
+
+printf 'MemTotal:       4000000 kB\n' >"$T/meminfo"
+run
+check "a smaller machine gets a smaller slice" grep -qx 'MemoryMax=2366M' "$RELAY_SLICE_DROPIN_DIR/memory.conf"
+check "a changed slice limit reloads systemd" called "daemon-reload"
+
+DRIVER=cgroupfs run
+check "a cgroupfs docker fails the sync" test $? -ne 0
+check "a cgroupfs docker is named in the log" grep -q 'cgroupfs cgroup driver' "$T/out"
+run
+check "a systemd docker passes the sync" test $? -eq 0
 
 printf '# changed\n' >>"$TREE/relay-after-stop"
 run

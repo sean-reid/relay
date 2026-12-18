@@ -10,7 +10,7 @@ id -u relay >/dev/null 2>&1 || useradd --system --no-create-home relay
 getent group relay >/dev/null
 
 units=()
-for file in "$SRC"/relay-*.service "$SRC"/relay-*.timer; do
+for file in "$SRC"/relay-*.service "$SRC"/relay-*.timer "$SRC"/relay-*.slice; do
   cp "$file" "$UNIT_DIR/"
   units+=("$UNIT_DIR/${file##*/}")
 done

@@ -1,0 +1,7 @@
+# The cgroup every sandbox container joins; relay-sync-host sets its MemoryMax in a drop-in.
+[Unit]
+Description=relay sandbox containers
+
+[Slice]
+MemorySwapMax=0
+CPUWeight=20
