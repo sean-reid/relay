@@ -8,6 +8,15 @@ from relay_domain.tasks import AttemptRecord, TaskRecord
 SETTLED = "its candidate was not used"
 
 
+def unchecked(attempt: AttemptRecord) -> bool:
+    """Whether the attempt handed in a candidate and has no verdict yet."""
+    return (
+        attempt.state is AttemptState.SUBMITTED
+        and attempt.result is not None
+        and attempt.result.candidate_commit is not None
+    )
+
+
 def kept(attempt: AttemptRecord) -> bool:
     """Whether the attempt handed in a candidate beside a spent budget and has no verdict yet."""
     return (
@@ -24,9 +33,4 @@ def awaiting_checks(record: TaskRecord, attempts: Sequence[AttemptRecord]) -> At
     last = attempts[-1] if attempts else None
     if last is None or last.number != record.attempts:
         return None
-    unchecked = (
-        last.state is AttemptState.SUBMITTED
-        and last.result is not None
-        and last.result.candidate_commit is not None
-    )
-    return last if unchecked else None
+    return last if unchecked(last) else None

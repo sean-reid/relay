@@ -32,7 +32,7 @@ from relay_controller.held import read_store
 from relay_controller.hints import claim_hints, unclaimed
 from relay_controller.holds import owes_stop
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
-from relay_controller.kept import awaiting_checks
+from relay_controller.kept import awaiting_checks, unchecked
 from relay_controller.lean_reuse import stamped
 from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.orphans import remove_attempt
@@ -295,12 +295,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
                 detail = f"the worker needs the owner: {last.result.summary}"
                 self._reject(last, FailureCategory.SEMANTIC, detail)
                 self._put_to_owner(record, last, detail)
-            elif (
-                last.state is AttemptState.SUBMITTED
-                and last.result
-                and last.result.candidate_commit is not None
-                and _spent(last)
-            ):
+            elif unchecked(last) and last.result is not None:
                 self._verify(record, self._task(record.task_id), last, last.result)
             elif (
                 last.state is AttemptState.SUBMITTED
