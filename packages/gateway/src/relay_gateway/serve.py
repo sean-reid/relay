@@ -232,13 +232,15 @@ def serving(
     count_tokens: TokenCounter | None = None,
     catalog: PriceCatalog | None = None,
     journal: Journal | None = None,
+    on_rate_limit: Callable[[], None] | None = None,
 ) -> Iterator[Serving]:
     """Run the metering proxy in this process on a free port.
 
     The provider key is read from `RELAY_PROVIDER_API_KEY` here and by the proxy, never passed on.
     Without `count_tokens`, prompt tokens are counted by the provider at `api_base`. With a
     `journal`, every request is appended to it before it is sent; without one, the ledger
-    lives in memory only.
+    lives in memory only. `on_rate_limit` is called, from the gateway's threads, once for each
+    request the provider rate-limits.
     """
     if not _serving.acquire(blocking=False):
         raise AlreadyServingError("a gateway is already serving in this process")
@@ -246,7 +248,9 @@ def serving(
     try:
         with (
             expected_startup_silenced(),
-            _started(host, api_base, count_tokens, catalog or load_catalog(), journal) as handle,
+            _started(
+                host, api_base, count_tokens, catalog or load_catalog(), journal, on_rate_limit
+            ) as handle,
         ):
             yield handle
     finally:
@@ -265,6 +269,7 @@ def _started(
     count_tokens: TokenCounter | None,
     catalog: PriceCatalog,
     journal: Journal | None,
+    on_rate_limit: Callable[[], None] | None,
 ) -> Iterator[Serving]:
     key = os.environ.get(PROVIDER_KEY_ENV)
     if not key:
@@ -290,6 +295,8 @@ def _started(
         os.environ.pop("DATABASE_URL", None)
         ledger = MemoryLedger({}) if journal is None else JournaledLedger({}, journal)
         gateway = Gateway(catalog=catalog, ledger=ledger, count_tokens=count_tokens)
+        if on_rate_limit is not None:
+            gateway.on_rate_limit = on_rate_limit
         configure(gateway)
         import litellm
         from litellm.proxy import proxy_server

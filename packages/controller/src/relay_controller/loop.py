@@ -95,6 +95,7 @@ def run_loop(
     on_step_error: Callable[[str, Exception], bool] | None = None,
     max_concurrent: int = 1,
     capacity: Callable[[], Capacity] | None = None,
+    slot_ceiling: Callable[[], int] | None = None,
     on_interrupt: Callable[[], object] | None = None,
     interrupt_seconds: float = 30.0,
 ) -> int:
@@ -104,7 +105,7 @@ def run_loop(
     one attempt, or filing or making a publish request. An attempt runs in a slot of its own,
     so the loop goes on while it runs; a run has one step at a time, and a step starts only
     when `max_concurrent` and `capacity` (by default this machine's memory, CPUs and free disk,
-    against what the run's environments weigh) leave room for it. A run that must wait for room
+    against what the run's environments weigh, under `slot_ceiling` slots when given) leave room for it. A run that must wait for room
     is tried again when a step ends. After a stop, and after a `once` cycle, the steps running
     are waited for. With `max_concurrent` of one the loop carries each run itself and is
     blocked while it does, as it was before slots. A `KeyboardInterrupt` calls `on_interrupt`
@@ -149,7 +150,10 @@ def run_loop(
             release,
             dependencies,
             on_step_error,
-            Admission(capacity or capacity_of_machine(max_concurrent, backend.scratch.root)),
+            Admission(
+                capacity or capacity_of_machine(max_concurrent, backend.scratch.root),
+                ceiling=slot_ceiling,
+            ),
             monotonic,
             max_concurrent == 1,
         )

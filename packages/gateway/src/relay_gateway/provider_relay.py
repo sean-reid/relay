@@ -133,6 +133,8 @@ def relay_app(upstream: str) -> Starlette:
                 return _buffered(answer)
             gateway = current()
             gateway.keep_rate_limits(str(scope), answer.headers)
+            if retries == 0:
+                gateway.rate_limited()
             delay = wait_before_retry(asked, retries)
             if _too_long(delay, waited, asked):
                 return _buffered(answer)

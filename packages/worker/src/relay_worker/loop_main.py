@@ -29,6 +29,7 @@ from relay_controller.notices import FileNotifier
 from relay_controller.orphans import Swept, remove_instance, sweep
 from relay_controller.sandbox_labels import INSTANCE, STORE, sandbox_labels
 from relay_controller.scripted import Script
+from relay_controller.slot_ceiling import SlotCeiling
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest
@@ -103,8 +104,10 @@ class _Gateway:
         api_base: str | None,
         start: Callable[[Serving], Seeding],
         before_start: Callable[[], None] | None = None,
+        on_rate_limit: Callable[[], None] | None = None,
     ) -> None:
         self._stack = stack
+        self._on_rate_limit = on_rate_limit
         self._journals = AttemptJournals(
             lambda run_id: scratch.run_directory(run_id) / EVIDENCE_DIRECTORY
         )
@@ -124,7 +127,12 @@ class _Gateway:
                 self._before_start = None
             try:
                 self._handle = self._stack.enter_context(
-                    serving(host=bind_address(), api_base=self._api_base, journal=self._journals)
+                    serving(
+                        host=bind_address(),
+                        api_base=self._api_base,
+                        journal=self._journals,
+                        on_rate_limit=self._on_rate_limit,
+                    )
                 )
                 self._up = (self._handle, self._seed(self._handle))
             except Exception as error:
@@ -320,6 +328,7 @@ def work_loop(
             totals = tally(evidence.read_every(), month, warn, ignore_damaged_evidence, behind)
             sandboxes = make_sandboxes(labels) if sandboxes is None else sandboxes
             deferred = None if swept else lambda: _sweep(labels, warn)
+            ceiling = SlotCeiling(max_concurrent)
             gateway: _Gateway | Standby = (
                 Standby(script, deferred)
                 if script is not None
@@ -331,6 +340,7 @@ def work_loop(
                         handle, evidence, totals, month, warn, ignore_damaged_evidence
                     ),
                     deferred,
+                    ceiling.limited,
                 )
             )
             notifier = FileNotifier(scratch.root)
@@ -468,6 +478,7 @@ def work_loop(
                     before_carry=first_hold(*holds),
                     on_step_error=disk_hold.step_failed,
                     max_concurrent=max_concurrent,
+                    slot_ceiling=lambda: ceiling.value,
                     on_interrupt=cut_and_remove,
                     interrupt_seconds=INTERRUPT_SECONDS,
                     idle=idle,
