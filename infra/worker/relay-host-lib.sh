@@ -87,6 +87,9 @@ publish_notice() {
     --cli-connect-timeout 5 --cli-read-timeout 5 --output text --query MessageId >/dev/null
 }
 
+# Percent of the data volume in use, as df reports it.
+used_percent() { df -P "${RELAY_DATA_MOUNT:-/data}" | awk 'NR == 2 { sub("%", "", $5); print $5 }'; }
+
 current_release() {
   local target
   target=$(readlink "$RELAY_DATA/current" 2>/dev/null) || return 0

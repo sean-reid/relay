@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Publishes the host's available memory, pressure stall averages and data volume use as one CloudWatch put-metric-data call.
+set -euo pipefail
+
+LIB=${RELAY_LIB:-/usr/local/lib/relay}
+# shellcheck source=relay-host-lib.sh
+. "$LIB/relay-host-lib.sh"
+
+PROC=${RELAY_PROC:-/proc}
+NAMESPACE=${RELAY_METRICS_NAMESPACE:-relay/Worker}
+
+# The avg60 value of one line of a pressure file, empty when the kernel has no such file or line.
+pressure() {
+  awk -v kind="$2" '$1 == kind { for (i = 2; i <= NF; i++) if ($i ~ /^avg60=/) { sub("avg60=", "", $i); print $i } }' "$PROC/pressure/$1" 2>/dev/null || true
+}
+
+joined() {
+  local IFS=,
+  printf '%s' "$*"
+}
+
+# One metric datum as JSON.
+datum() { printf '{"MetricName":"%s","Value":%s,"Unit":"%s"}' "$1" "$2" "$3"; }
+
+main() {
+  local kb used name file kind value item
+  local -a data=()
+  kb=$(awk '$1 == "MemAvailable:" { print $2 }' "$PROC/meminfo")
+  [[ $kb =~ ^[0-9]+$ ]] || die "no MemAvailable in $PROC/meminfo"
+  data+=("$(datum MemAvailableBytes $((kb * 1024)) Bytes)")
+  for item in MemorySome:memory:some MemoryFull:memory:full CpuSome:cpu:some IoSome:io:some; do
+    IFS=: read -r name file kind <<<"$item"
+    value=$(pressure "$file" "$kind")
+    [[ $value =~ ^[0-9]+([.][0-9]+)?$ ]] || continue
+    data+=("$(datum "${name}Avg60" "$value" Percent)")
+  done
+  used=$(used_percent)
+  [[ $used =~ ^[0-9]+$ ]] || die "no usage for ${RELAY_DATA_MOUNT:-/data}"
+  data+=("$(datum DataUsedPercent "$used" Percent)")
+  aws_region || die "no region"
+  aws cloudwatch put-metric-data --namespace "$NAMESPACE" \
+    --metric-data "[$(joined "${data[@]}")]" \
+    --cli-connect-timeout 5 --cli-read-timeout 5
+}
+
+[[ ${BASH_SOURCE[0]} != "$0" ]] || main "$@"
