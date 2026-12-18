@@ -16,6 +16,7 @@ from relay_controller.channels import Channel
 from relay_controller.checks import CheckRunner
 from relay_controller.container import SandboxError, available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
+from relay_controller.crashes import is_disk_full
 from relay_controller.deps import prepare_for
 from relay_controller.environments import Sandboxes, container_sandboxes, names_in
 from relay_controller.heartbeat_limits import START_LIMIT
@@ -41,6 +42,7 @@ from relay_store.backend import Backend
 from relay_store.evidence import EVIDENCE_DIRECTORY, FileEvidence
 from relay_store.loop_lock_hold import LoopLockHold
 from relay_store.scratch import Scratch
+from relay_worker.disk_hold import DiskHold, free_fraction
 from relay_worker.evidence_sync import Behind, upload_missing
 from relay_worker.host_update import host_update_of
 from relay_worker.idle_exit import flushing, idle_exit, release_of, woke
@@ -323,9 +325,10 @@ def work_loop(
                 if script is not None
                 else ProviderHold(notifier, provider_probe(api_base), warn)
             )
-            holds: list[BeforeCarry] = [month_hold, docker_hold]
+            disk_hold = DiskHold(notifier, free_fraction(scratch.root), warn)
+            holds: list[BeforeCarry] = [month_hold, disk_hold, docker_hold]
             if provider_hold is not None:
-                holds.insert(1, provider_hold)
+                holds.insert(2, provider_hold)
             if script is not None:
                 holds.insert(0, ScriptHold(backend.inputs, evidence, script, warn))
             starting("starting the gateway")
@@ -370,6 +373,7 @@ def work_loop(
                     ),
                     docker_failed=docker_hold.failed,
                     host_stopped=cut.is_set,
+                    disk_full=disk_hold.failed,
                 )
 
             def stop() -> bool:
@@ -427,6 +431,7 @@ def work_loop(
                     interval=interval,
                     channel=channel,
                     before_carry=first_hold(*holds),
+                    on_step_error=lambda error: disk_hold.failed() if is_disk_full(error) else None,
                     idle=idle,
                     monotonic=monotonic,
                     on_beat=lifebeats,

@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 from relay_controller.container import SetupError, SetupOutageError
+from relay_controller.deps_types import DependencyOutageError
 from relay_controller.dockerio import Daemon, SandboxError, probe_daemon
 from relay_controller.sandbox_memory import MemoryUnreadableError
 from relay_controller.scripted import LimitLoweredError, OutageError, ProviderRefusedError
@@ -36,6 +37,7 @@ REFUSED = "the provider refused the worker's key: "
 CUT_OFF = "the worker was cut off by an outage: "
 LIMITED = "the machine's memory ended the attempt: "
 QUOTE_CHARS = 300
+NO_SPACE = re.compile(r"no space left on device", re.IGNORECASE)
 UNITS = r"seconds?|secs?|ms|milliseconds?|minutes?|hours?|bytes|[KMG]i?B|tokens?"
 _AMOUNT = re.compile(r"\$\d[\d.,]*")
 _NUMBER = re.compile(rf"(?<![\w.$])(\d+(?:[.,]\d+)*)(?:(%|[A-Za-z]+)|\s(?:{UNITS})\b)?")
@@ -67,6 +69,16 @@ def is_outage(error: Exception) -> bool:
     if isinstance(error, SandboxError) and not isinstance(error, SetupError):
         return (error.daemon or probe_daemon()) is Daemon.DOWN
     return isinstance(error, OSError) and error.errno in CLEARS_BY_ITSELF
+
+
+def is_disk_full(error: BaseException) -> bool:
+    """Whether the exception says the disk is out of space or quota: the errno of a write, or the
+    text a Docker build, a container or an install gives."""
+    if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):
+        return True
+    return isinstance(error, OSError | SandboxError | DependencyOutageError) and bool(
+        NO_SPACE.search(str(error))
+    )
 
 
 def crash_detail(error: Exception) -> str:
