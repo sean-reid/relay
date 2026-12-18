@@ -422,7 +422,12 @@ def test_a_running_machine_that_stays_silent_is_reported_when_the_wait_ends(
     assert "can't tell from here whether its setup is still going" in str(raised.value)
 
 
-def facts(region: str, kept: bool = False, key: str = worker_screen.KEY_STORE) -> Facts:
+def facts(
+    region: str,
+    kept: bool = False,
+    key: str = worker_screen.KEY_STORE,
+    alarms: tuple[str, ...] = ("a", "b"),
+) -> Facts:
     plan = summarize(
         {
             "resource_changes": [
@@ -432,7 +437,7 @@ def facts(region: str, kept: bool = False, key: str = worker_screen.KEY_STORE) -
                     "mode": "managed",
                     "change": {"actions": ["create"]},
                 }
-                for n in "ab"
+                for n in alarms
             ]
             + [
                 {
@@ -477,6 +482,12 @@ def test_the_screen_prices_the_worker_awake_and_stopped_and_dates_the_prices() -
     assert "CloudWatch alarms: 2 at $0.10 a month, $0.20." in text
     assert "AWS list prices for us-west-2, as of 3 December 2026." in text
     assert "can differ" not in text
+
+
+def test_the_host_metrics_are_priced_when_the_plan_makes_their_alarms() -> None:
+    assert "Host metrics" not in render(facts("us-west-2"))
+    text = render(facts("us-west-2", alarms=("worker_memory_low", "worker_data_full")))
+    assert "Host metrics: 6 at $0.30 a month, $1.80, and up to $0.438 a month" in text
 
 
 def test_another_region_is_told_the_prices_are_for_us_west_2() -> None:

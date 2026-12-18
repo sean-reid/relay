@@ -120,6 +120,14 @@ def cost(facts: WorkerFacts, plan: Plan, region: str) -> list[str]:
         out.append(
             f"CloudWatch alarms: {alarms} at {prices.money(prices.ALARM_MONTH)} a month, {total}."
         )
+    if any(a.startswith(f"{ALARM}.worker_memory_low") for a in plan.types):
+        metrics = prices.CUSTOM_METRIC_MONTH * prices.HOST_METRICS
+        puts = prices.PUT_REQUEST * prices.PUTS_PER_HOUR * prices.HOURS_PER_MONTH
+        out.append(
+            f"Host metrics: {prices.HOST_METRICS} at {prices.money(prices.CUSTOM_METRIC_MONTH)} a "
+            f"month, {prices.money(metrics)}, and up to {prices.money(puts)} a month for one "
+            "call a minute while awake."
+        )
     note = f"These are AWS list prices for {prices.REGION}, as of {prices.DATE}."
     if region != prices.REGION:
         note += (

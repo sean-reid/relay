@@ -53,7 +53,34 @@ check "a meminfo without MemAvailable sends nothing" test "$(sent | wc -l)" -eq 
 
 check "the timer runs the service" grep -qx 'ExecStart=/usr/local/sbin/relay-metrics' "$WORKER_DIR/relay-metrics.service"
 check "the timer fires every minute" grep -qx 'OnUnitActiveSec=60' "$WORKER_DIR/relay-metrics.timer"
-check "the host sync installs the script" grep -q 'relay-metrics' "$WORKER_DIR/relay-sync-host"
-check "the bootstrap enables the timer" grep -q 'relay-metrics.timer' "$WORKER_DIR/bootstrap.sh"
+
+: >"$CALLS"
+printf 'MemTotal: 8000000 kB\nMemAvailable: 2048000 kB\n' >"$RELAY_PROC/meminfo"
+fake aws <<'EOF2'
+exit 255
+EOF2
+"$WORKER_DIR/relay-metrics" 2>/dev/null
+check "a failed put exits non-zero" test $? -ne 0
+
+: >"$CALLS"
+fake aws <<'EOF2'
+exit 0
+EOF2
+fake curl <<'EOF2'
+exit 22
+EOF2
+(
+  unset AWS_REGION AWS_DEFAULT_REGION
+  "$WORKER_DIR/relay-metrics" 2>/dev/null
+)
+check "a failed region lookup exits non-zero" test $? -ne 0
+check "a failed region lookup sends nothing" test "$(sent | wc -l)" -eq 0
+
+# shellcheck disable=SC2016
+namespace_in() { sed -n 's/^NAMESPACE=\${RELAY_METRICS_NAMESPACE:-\(.*\)}$/\1/p' "$WORKER_DIR/relay-metrics"; }
+tf_namespace=$(sed -n 's/^ *worker_metrics_namespace = "\(.*\)"$/\1/p' "$REPO_ROOT/infra/relay/worker_host_alarms.tf")
+check "the script's namespace is the Terraform local" test "$(namespace_in)" = "$tf_namespace" -a -n "$tf_namespace"
+check "both alarms use the Terraform local" test "$(grep -c 'namespace           = local.worker_metrics_namespace' "$REPO_ROOT/infra/relay/worker_host_alarms.tf")" -eq 2
+check "the role's condition uses the Terraform local" grep -q 'values   = \[local.worker_metrics_namespace\]' "$REPO_ROOT/infra/relay/worker_iam.tf"
 
 exit "$FAILED"

@@ -3,7 +3,8 @@ locals {
 }
 
 # The worker publishes these each minute while it is up (infra/worker/relay-metrics). A stopped
-# worker publishes nothing, which is not a breach.
+# worker publishes nothing, which is not a breach. A dead worker's alarms clear; the lifecycle beat
+# watches liveness.
 resource "aws_cloudwatch_metric_alarm" "worker_memory_low" {
   count = local.worker_count
 

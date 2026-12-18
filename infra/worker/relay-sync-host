@@ -105,6 +105,17 @@ install_files() {
   if [[ $reload == yes ]]; then
     systemctl daemon-reload
   fi
+  enable_timers
+}
+
+# A timer a release adds starts on boxes the bootstrap already ran on.
+enable_timers() {
+  local file unit
+  for file in "$SRC"/relay-*.timer; do
+    unit=${file##*/}
+    [[ -f $UNIT_DIR/$unit ]] || continue
+    systemctl is-enabled --quiet "$unit" 2>/dev/null || systemctl enable --now "$unit"
+  done
 }
 
 # A failed grow still installs the files, then fails the unit so its OnFailure notice reaches the owner.
