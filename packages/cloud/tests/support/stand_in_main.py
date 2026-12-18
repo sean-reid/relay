@@ -73,6 +73,8 @@ def main(argv: list[str]) -> int:
             beat_poll_seconds=float(os.environ.get("RELAY_TEST_BEAT_POLL", "0")) or None,
             certificate_wait_seconds=float(os.environ.get("RELAY_TEST_CERT_WAIT", "0")) or None,
             certificate_poll_seconds=float(os.environ.get("RELAY_TEST_CERT_POLL", "0")) or None,
+            drain_wait_seconds=float(os.environ.get("RELAY_TEST_DRAIN_WAIT", "0")) or None,
+            drain_poll_seconds=float(os.environ.get("RELAY_TEST_DRAIN_POLL", "0")) or None,
         )
 
     def stopped(call: Callable[[], int]) -> None:

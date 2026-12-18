@@ -13,7 +13,6 @@ from update_support import (
     Installed,
     current_of,
     drift,
-    machine_id,
     refused,
     release_parameter,
     settings_file,
@@ -150,18 +149,6 @@ def test_a_commit_file_that_cannot_be_read_stops_update_before_anything_changes(
     assert "I couldn't read settings/commits.json" in done.output
     assert "Type yes" not in done.output
     assert written == [], written
-
-
-def test_a_running_worker_is_refused_with_nothing_written(installed: Installed) -> None:
-    drift(installed.moto)
-    ec2 = installed.moto.client("ec2")
-    ec2.start_instances(InstanceIds=[machine_id(installed.moto)])
-    try:
-        done = refused(installed, "is running. It takes a new release only when it next starts")
-        assert "Try again once it has stopped" in done.output
-        assert "uv run relay-cloud status" in done.output
-    finally:
-        ec2.stop_instances(InstanceIds=[machine_id(installed.moto)])
 
 
 def test_going_back_is_said_on_the_screen_when_it_is_allowed(
