@@ -2,6 +2,7 @@
 what a cancel and the periodic sweep do with them."""
 
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from question_support import Ticking
 from slice_support import GOOD, Submit
 
 from relay_controller import attempt_cancel, container, orphans
+from relay_controller.checks import LOCAL
 from relay_controller.container import DockerSandbox, SandboxError
 from relay_controller.container_start import Finished
 from relay_controller.orphans import Swept, remove_attempt, sweep
@@ -22,6 +24,7 @@ from relay_controller.sandbox_labels import (
     label_options,
     live_attempts,
 )
+from relay_domain.acceptance import CheckOutcome
 from relay_domain.control import Wanted
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_store.local import LocalStore
@@ -51,6 +54,14 @@ class Engine:
             name = args[args.index("--name") + 1]
             self.add(name, *[a for i, a in enumerate(args[:-1]) if args[i - 1 : i] == ("--label",)])
             return name
+        if args[0] == "ps" and "--format" in args:
+            return "\n".join(
+                f"{n}\tcreated\t{MINE}\t{HERE}\t"
+                + "".join(a[14:] for a in labels if a.startswith("relay.attempt="))
+                for n, labels in self.held.items()
+            )
+        if args[:2] == ("network", "ls"):
+            return ""
         if args[0] == "ps":
             wanted = [args[i + 1] for i, a in enumerate(args) if a == "--filter"]
             found = [n for n, labels in self.held.items() if all(w[6:] in labels for w in wanted)]
@@ -238,3 +249,67 @@ def test_the_owner_cancelling_a_run_removes_the_attempts_containers_and_ends_it(
     assert set(task_states(store, run_id).values()) == {TaskState.CANCELLED}
     assert list(engine.held) == ["bystander"]
     assert seen == ["api-1"]
+    (attempt,) = store.attempts(run_id, "api")
+    assert "the container was removed" in attempt.detail
+
+
+class Boxed:
+    """Runs its first check in a sandbox container, as the container runner does, and the rest
+    locally. `during` is called while that container is held."""
+
+    isolated = False
+
+    def __init__(self, engine: Engine, during: Callable[[], None] | None) -> None:
+        self.engine, self.during, self.runs = engine, during, 0
+
+    def execute(self, definition: Any, tree: Path, log: Path) -> Any:
+        self.runs += 1
+        if self.runs > 1:
+            return LOCAL.execute(definition, tree, log)
+        engine = self.engine
+
+        def held(name: str, *rest: Any, **kept: Any) -> Finished:
+            assert self.during is not None
+            self.during()
+            return Finished(0)
+
+        sandbox = DockerSandbox("image", labels=LABELS)
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(container, "start", engine.start if self.during is None else held)
+            finished = launch(sandbox, log.parent)
+        log.write_text("")
+        return CheckOutcome.PASSED, finished.status, ""
+
+
+def test_a_check_container_made_during_verify_carries_the_label_and_survives_a_sweep(
+    store: LocalStore, submit_slice: Submit, engine: Engine
+) -> None:
+    run_id, clock = submit_slice(), Ticking()
+    survived: list[bool] = []
+
+    def sweeping() -> None:
+        (name,) = engine.held
+        assert f"relay.attempt={run_id}/api-1" in engine.held[name]
+        sweep(MINE, HERE, all_states=False)
+        survived.append(name in engine.held)
+
+    go(store, run_id, clock, runner=Boxed(engine, sweeping))
+    assert survived == [True]
+
+
+def test_a_cancel_during_the_checks_removes_the_check_container(
+    store: LocalStore, submit_slice: Submit, engine: Engine
+) -> None:
+    run_id, clock = submit_slice(), Ticking()
+    asked: list[str] = []
+
+    class Cancelling(Boxed):
+        def execute(self, definition: Any, tree: Path, log: Path) -> Any:
+            if not asked:
+                asked.append("yes")
+                ask(store, run_id, Wanted.CANCELLED, clock)
+            return super().execute(definition, tree, log)
+
+    run = go(store, run_id, clock, runner=Cancelling(engine, None))
+    assert run.state is RunState.CANCELLED
+    assert not engine.held
