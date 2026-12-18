@@ -1,6 +1,6 @@
 """The questions the controller writes itself, and whether a run with questions can be worked."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 
 from relay_controller import feedback
@@ -31,6 +31,8 @@ from relay_store.records import Records
 MIN_CHOICES = 2
 FLAG_CHARS = 300
 LISTED_IDS = 20
+HELD_LINES = 10
+HELD_CHARS = 1500
 UNCERTAINTIES = 5
 UNCERTAINTY_CHARS = 300
 TEXT_LIMIT = 4000
@@ -240,6 +242,18 @@ def _listed(items: list[str], limit: int) -> list[str]:
     return shown
 
 
+def _held_section(shown: Mapping[str, Sequence[str]]) -> str:
+    """The held-out lines of each failing check, fenced so the next attempt never gets them."""
+    blocks = []
+    for check_id, lines in shown.items():
+        kept = [feedback.clip(line, feedback.FEEDBACK_LINE_CHARS) for line in lines[:HELD_LINES]]
+        if len(lines) > HELD_LINES:
+            kept.append(f"and {len(lines) - HELD_LINES} more")
+        blocks.append("\n".join([f"{check_id}:", *(f"- {line}" for line in kept)]))
+    body = _clip("\n".join(blocks), HELD_CHARS)
+    return "\n".join([feedback.HELD_OPEN, body, feedback.HELD_CLOSE])
+
+
 def stuck_question(
     record: TaskRecord,
     earlier: AttemptRecord,
@@ -248,8 +262,13 @@ def stuck_question(
     at: datetime,
     note: str = "",
     default_after: timedelta | None = None,
+    held_output: Mapping[str, Sequence[str]] | None = None,
 ) -> Question:
     """Attempt `latest` failed what `earlier` did, line for line: ask instead of trying again.
+
+    `held_output` holds, by held-out check, the failing test names or the lines of its output
+    the feedback pattern matched. They are for the owner and are fenced out of what the next
+    attempt is told.
 
     Trying again spends one attempt of the task's own ceiling, so it is the default, unless
     `note` says why the controller held back from retrying itself: then the owner decides."""
@@ -264,8 +283,10 @@ def stuck_question(
         f"Attempt {latest.number} of task {record.task_id} failed the same checks as attempt "
         f"{earlier.number}, with the same feedback.",
         "Failing checks:\n" + "\n".join(_listed(checks, LISTED_IDS)),
-        "Failing ids:\n" + "\n".join(_listed(lines, LISTED_IDS)),
     ]
+    if held_output:
+        parts.append(_held_section(held_output))
+    parts.append("Failing ids:\n" + "\n".join(_listed(lines, LISTED_IDS)))
     reported = [
         feedback.clip(item, UNCERTAINTY_CHARS)
         for item in (latest.result.uncertainties if latest.result else ())

@@ -1,6 +1,7 @@
 """What the next attempt of a task is told: the checks earlier attempts failed, their notes,
 and the owner's answers, each bounded."""
 
+import re
 from collections.abc import Sequence
 
 from relay_controller.held_out import MAX_FEEDBACK_LINE_CHARS, MAX_FEEDBACK_LINES
@@ -18,6 +19,9 @@ NOTE_CHARS = 2000
 ANSWERS = 10
 QUESTION_CHARS = 1000
 ANSWER_CHARS = 2000
+HELD_OPEN = "Held-out check output, for the owner only:"
+HELD_CLOSE = "End of the held-out check output."
+OWNER_ONLY = re.compile(re.escape(HELD_OPEN) + r".*?(?:" + re.escape(HELD_CLOSE) + r"|\Z)", re.S)
 ATTEMPT_ENTRY = "attempt"
 EARLIER_ENTRY = "earlier-attempts"
 
@@ -27,6 +31,11 @@ def clip(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     return f"{text[:limit]} [{len(text) - limit} more characters cut]"
+
+
+def worker_safe(text: str) -> str:
+    """`text` without the held-out check output a question shows only its owner."""
+    return OWNER_ONLY.sub("", text)
 
 
 def asked(attempt: AttemptRecord) -> bool:
@@ -118,7 +127,7 @@ def answers(questions: Sequence[Question]) -> tuple[Answered, ...]:
     given = [question for question in questions if question.answer is not None]
     kept = tuple(
         Answered(
-            question=clip(question.text, QUESTION_CHARS),
+            question=clip(worker_safe(question.text), QUESTION_CHARS),
             answer=clip(question.answer or "", ANSWER_CHARS),
         )
         for question in given[-ANSWERS:]
