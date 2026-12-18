@@ -11,6 +11,7 @@ export class FakeNode {
   tabIndex = 0;
   hidden = false;
   className = "";
+  value = "";
   parent: FakeNode | null = null;
   tag: string;
   text: string;

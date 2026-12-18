@@ -119,11 +119,12 @@ export function answerResult(value: unknown): AnswerResult {
 
 export function heldOut(value: unknown): HeldOut {
   const checks = obj(obj(value, "held-out tests")["checks"], "held-out tests");
-  const found: HeldOut = {};
+  const found = Object.create(null) as HeldOut;
   for (const [id, lines] of Object.entries(checks)) {
     const items = list(lines, "held-out tests");
-    if (!items.every((line) => typeof line === "string")) throw new MalformedError("held-out tests");
-    found[id] = items as string[];
+    if (!items.every((line) => typeof line === "string"))
+      throw new MalformedError("held-out tests");
+    found[id] = items;
   }
   return found;
 }

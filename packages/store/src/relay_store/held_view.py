@@ -65,5 +65,5 @@ def of_question(
         return {}
     try:
         return decoded(bundles.fetch_held(run_id, found.attempt_id))
-    except StoreError:
+    except (StoreError, OSError):
         return {}

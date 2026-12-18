@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx2
 import pytest
 import yaml
 from api_cli_support import api_over, configure
@@ -24,7 +25,7 @@ from relay_controller.scripted import Script, ScriptedWorker, Step
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.answer_link import Claims, mint
 from relay_domain.events import Actor, ActorKind
-from relay_domain.questions import Question, QuestionKind
+from relay_domain.questions import AskedQuestion, Asker, Question, QuestionKind, raised
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_domain.tasks import CheckRecord
@@ -152,13 +153,14 @@ def test_the_owner_reads_the_failures_through_the_api_and_the_cli(
         assert reply.status_code == 200
         assert reply.json()["checks"]["api-held-out"][:3] == CASES
         assert call(url, idp, "GET", f"/runs/{run_id}/questions/nope/held-out").status_code == 404
+        bare = httpx2.get(url + path, timeout=20)
+        assert bare.status_code == 401
+        assert "case-" not in bare.text
 
 
 def test_the_answer_link_page_omits_the_failures(
     stuck: tuple[str, Question, list[Any]], store: LocalStore
 ) -> None:
-    import httpx2
-
     run_id, question, _ = stuck
     backend = file_backend(store.root)
     when = question.asked_at + timedelta(hours=1)
@@ -248,3 +250,53 @@ def test_a_missing_or_linked_log_or_no_pattern_gives_nothing(tmp_path: Path) -> 
     assert Questioning._matched(me, failed(None)) == []
     bare = standing(tmp_path, None)
     assert Questioning._matched(bare, failed("real.log")) == []
+
+
+def test_a_question_asked_of_another_run_gives_not_found(
+    stuck: tuple[str, Question, list[Any]], store: LocalStore, repo: Repo
+) -> None:
+    _, question, _ = stuck
+    other = submit_held_out(
+        repo,
+        store,
+        lambda checks: checks["checks"][0].update(timeout_seconds=31),
+        held=more_attempts,
+    )
+    assert other != stuck[0]
+    with FakeIdp() as idp, api_over(file_backend(store.root), idp) as url:
+        path = f"/runs/{other}/questions/{question.question_id}/held-out"
+        assert call(url, idp, "GET", path).status_code == 404
+
+
+def test_a_question_that_is_not_stuck_or_has_no_detail_gives_nothing(
+    store: LocalStore, repo: Repo
+) -> None:
+    run_id = submit_held_out(repo, store, held=more_attempts)
+    asked = raised(
+        AskedQuestion(kind=QuestionKind.CONFLICT, text="Which wins?", choices=("A", "B")),
+        run_id=run_id,
+        task_id="api",
+        attempt_id="api-1",
+        number=1,
+        position=1,
+        asked_by=Asker.WORKER,
+        at=Ticking()(),
+    )
+    store.ask([asked])
+    with FakeIdp() as idp, api_over(file_backend(store.root), idp) as url:
+        path = f"/runs/{run_id}/questions/{asked.question_id}/held-out"
+        reply = call(url, idp, "GET", path)
+    assert (reply.status_code, reply.json()) == (200, {"checks": {}})
+
+
+def test_an_unreadable_detail_reads_as_nothing(
+    stuck: tuple[str, Question, list[Any]], store: LocalStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id, question, _ = stuck
+    bundles = file_backend(store.root).bundles
+
+    def broken(*args: Any) -> bytes:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(bundles, "fetch_held", broken)
+    assert held_view.of_question(store, bundles, run_id, question.question_id) == {}
