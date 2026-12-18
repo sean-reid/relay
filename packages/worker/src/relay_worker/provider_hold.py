@@ -14,6 +14,7 @@ from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_gateway.runtime import AWAY, DENIED, REFUSED, SPEND_CAP, SPEND_LIMIT
+from relay_worker.hold_lock import synchronized
 from relay_worker.loop_holds import FIRST_WAIT, LONGEST_WAIT
 
 AWAY_REASON = "the provider is not answering, so runs wait until it does"
@@ -101,16 +102,19 @@ class ProviderHold:
         self._probe = probe
         self._say = say
         self._suspect = False
+        self._lock = threading.RLock()
         self._until: datetime | None = None
         self._reason = AWAY_REASON
         self._failures = 0
         self._limit: str | None = None
         self._told: set[str] = set()
 
+    @synchronized
     def failed(self) -> None:
         """An attempt ended because the provider was away, refused the key, or answered a 403."""
         self._suspect = True
 
+    @synchronized
     def key_denied(self, run_id: str, now: datetime) -> bool:
         """Whether the key itself is refused or denied, after an attempt ended in a 403 for one
         model. A hold in force already knows, so nothing is asked; otherwise the provider is
@@ -120,16 +124,19 @@ class ProviderHold:
         fault = self._ask(run_id, now)
         return fault in (REFUSED, DENIED)
 
+    @synchronized
     def limited(self, kind: str) -> None:
         """An attempt ended because the provider said a spend limit is reached. The probe cannot
         see a limit, so the hold lasts five minutes and the next attempt asks again."""
         self._limit = kind
 
+    @synchronized
     def served(self) -> None:
         """The provider completed a request, so a spend limit reached after this is a new
         episode and its notice is told again."""
         self._told -= {CAP_REASON, LIMIT_REASON}
 
+    @synchronized
     def __call__(self, run: RunRecord, now: datetime) -> Hold | None:
         if run.state is RunState.VERIFYING:
             return None
@@ -146,6 +153,7 @@ class ProviderHold:
             return None
         return Hold(self._reason, self._until) if self._until is not None else None
 
+    @synchronized
     def _ask(self, run_id: str, now: datetime) -> str | None:
         """Probe the provider. A clean answer uses up the suspicion and ends any hold; a fault
         holds. Returns the fault, or None."""

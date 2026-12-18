@@ -88,6 +88,37 @@ def test_a_stop_cuts_every_running_attempt_and_keeps_both_spends(
     assert removal.calls >= 1
 
 
+def test_a_sigterm_cuts_every_running_attempt_as_stopped_by_the_host(
+    machine: Machine, two_runs: tuple[str, str], removal: Removal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def terminate(number: int, frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, terminate)
+    barrier = threading.Barrier(2, timeout=LIMIT)
+    first = threading.Event()
+
+    def hang(call: dict[str, Any]) -> None:
+        barrier.wait()
+        if not first.is_set():
+            first.set()
+            os.kill(os.getpid(), signal.SIGTERM)
+        assert removal.released.wait(10), "the containers were never removed"
+        refused()
+
+    machine.after_post = hang
+    try:
+        assert machine.run(once=False, drain_seconds=LIMIT, max_concurrent=2) == 130
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    for run_id in two_runs:
+        (attempt,) = machine.store.attempts(run_id, "api")
+        assert attempt.state is AttemptState.CANCELLED
+        assert attempt.detail == HOST_STOPPED
+        (task,) = [t for t in machine.store.tasks(run_id) if t.task_id == "api"]
+        assert task.infrastructure_retries == 0
+
+
 @pytest.fixture
 def updated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     directory = tmp_path / "updated"

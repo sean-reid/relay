@@ -1,8 +1,9 @@
 """Holding every run while the month's model spending limit is reached."""
 
 import json
+import threading
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from relay_controller.held import MONTH_ACTOR, held_for_month
@@ -17,11 +18,17 @@ from relay_domain.states import RunState
 from relay_domain.work import month_end
 from relay_store.control import ControlRecords
 from relay_store.errors import DamagedControlError
+from relay_worker.hold_lock import synchronized
 from relay_worker.models import Route
 
 __all__ = ["MONTH_ACTOR", "MonthHold", "held_for_month", "least_request", "month_reason"]
 
 HOLD_FILE = "month-hold.json"
+SHARED_WAIT = timedelta(seconds=10)
+SHARED_REASON = (
+    "attempts running now hold part of the model spending limit, so this run waits to see "
+    "whether it is reached"
+)
 
 
 def month_reason(month: str) -> str:
@@ -65,6 +72,7 @@ class MonthHold:
         least: int,
         spent: Callable[[str], int],
         say: Callable[[str], None],
+        reserved: Callable[[str], int] = lambda month: 0,
     ) -> None:
         self._control = control
         self._notifier = notifier
@@ -73,16 +81,26 @@ class MonthHold:
         self._limit = limit_nanos
         self._least = least
         self._spent = spent
+        self._reserved = reserved
+        self._lock = threading.RLock()
         self._say = say
         self._refused: str | None = None
         self._seen: str | None = None
         self._pending = False
         self._told: set[str] = set()
 
-    def refused(self, month: str) -> None:
-        """An attempt's request was refused for `month`'s funds, whatever the arithmetic says."""
-        self._refused = month
+    @synchronized
+    def refused(self, month: str) -> bool:
+        """An attempt's request was refused for `month`'s funds, whatever the arithmetic says.
 
+        Funds held by attempts running at the same moment can be what the request met, and they
+        are returned when those end, so then nothing is remembered and this is False."""
+        if self._reserved(month) > 0:
+            return False
+        self._refused = month
+        return True
+
+    @synchronized
     def closed(self, now: datetime) -> bool:
         month = now.strftime("%Y-%m")
         if self._refused == month or self._limit - self._spent(month) < self._least:
@@ -90,10 +108,13 @@ class MonthHold:
         recorded = self._recorded()
         return recorded is not None and recorded[0] == month and self._limit <= recorded[1]
 
+    @synchronized
     def __call__(self, run: RunRecord, now: datetime) -> Hold | None:
         if run.state is RunState.VERIFYING or not self.closed(now):
             return None
         month = now.strftime("%Y-%m")
+        if self._reserved(month) > 0:
+            return Hold(SHARED_REASON, now + SHARED_WAIT)
         decided = self._control.set_store(True, MONTH_ACTOR, now)
         self._remember(month)
         if decided.changed:
@@ -101,11 +122,13 @@ class MonthHold:
         self._announce(run.run_id, month, now)
         return Hold(month_reason(month), month_end(now))
 
+    @synchronized
     def start(self, now: datetime) -> None:
         """Resume a store this hold paused when it may: a restart with a larger limit does."""
         self._seen = now.strftime("%Y-%m")
         self._pending = not self._release(now)
 
+    @synchronized
     def tick(self, now: datetime) -> None:
         """Between cycles: look at the store again when the month has turned, and while an
         earlier release failed."""

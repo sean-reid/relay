@@ -23,6 +23,7 @@ from relay_controller.holds import Hold, deferred_until, stop_pending
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.idling import IdleExit, Idling
 from relay_controller.local import carry
+from relay_controller.loop_carrying import Carrying
 from relay_controller.loop_control import Owner, control_key
 from relay_controller.loop_cost import StepCosts
 from relay_controller.loop_cycle import Cycle, Judged, exclusive, pause_after
@@ -35,8 +36,9 @@ from relay_controller.notices import Notice, Notifier
 from relay_controller.notifying import Telling
 from relay_controller.publisher import Done, Late, Outcome, Publisher, Retry, RetryAfter, Stuck
 from relay_controller.reclaim import Reclaimer
+from relay_controller.sandbox_labels import attempt_key, attempting
 from relay_controller.session import ControllerError, RetryError
-from relay_controller.slots import Finished, Slots
+from relay_controller.slots import Slots
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
 from relay_domain.control import Wanted
@@ -60,7 +62,6 @@ PUBLISH_REASON = "publishing keeps failing for reasons that may pass"
 STUCK_REASON = "publishing cannot go on until the owner or the repository changes"
 PUBLISH_NOTICE_AFTER = 2
 DAMAGED_REASON = "this run's record cannot be read, so the controller leaves it alone"
-POLL_SECONDS = 1.0
 
 
 def _log(line: str) -> None:
@@ -94,6 +95,8 @@ def run_loop(
     on_step_error: Callable[[str, Exception], bool] | None = None,
     max_concurrent: int = 1,
     capacity: Callable[[], Capacity] | None = None,
+    on_interrupt: Callable[[], object] | None = None,
+    interrupt_seconds: float = 30.0,
 ) -> int:
     """Work the store's live runs until `stop()` is true, or for one cycle with `once`.
 
@@ -104,7 +107,8 @@ def run_loop(
     against what the run's environments weigh) leave room for it. A run that must wait for room
     is tried again when a step ends. After a stop, and after a `once` cycle, the steps running
     are waited for. With `max_concurrent` of one the loop carries each run itself and is
-    blocked while it does, as it was before slots. The loop sleeps through `sleep` until
+    blocked while it does, as it was before slots. A `KeyboardInterrupt` calls `on_interrupt`
+    every two seconds for at most `interrupt_seconds`, until no slot runs, before it goes on. The loop sleeps through `sleep` until
     the next thing is due, at most `interval` seconds. A step that raises backs its run off and
     never stops the loop. `before_carry` may hold a run back from its next carry until a time;
     a run a carry would stop for its deadline is carried regardless, and a hook that
@@ -150,23 +154,28 @@ def run_loop(
             max_concurrent == 1,
         )
         idling = None if idle is None or once else Idling(idle, monotonic, say)
-        while True:
-            cycle = loop.cycle()
-            if once:
-                loop.settle(cycle)
-            if idling is not None and not stop():
-                cycle, sleeping = idling.check(loop, cycle)
-                if sleeping is not None:
-                    return idling.leave(loop, sleeping)
-            pause = 0.0 if once else pause_after(cycle, clock(), interval)
-            loop.rest(pause)
-            if once or stop():
-                break
-            if pause > 0:
-                loop.wait(pause, sleep)
-            if stop():
-                break
-        loop.drain(Cycle())
+        try:
+            while True:
+                cycle = loop.cycle()
+                if once:
+                    loop.carrying.settle(cycle)
+                if idling is not None and not stop():
+                    cycle, sleeping = idling.check(loop, cycle)
+                    if sleeping is not None:
+                        return idling.leave(loop, sleeping)
+                pause = 0.0 if once else pause_after(cycle, clock(), interval)
+                loop.rest(pause)
+                if once or stop():
+                    break
+                if pause > 0:
+                    loop.carrying.wait(pause, sleep)
+                if stop():
+                    break
+            loop.carrying.drain(Cycle())
+        except KeyboardInterrupt:
+            if on_interrupt is not None:
+                loop.carrying.cut(on_interrupt, interrupt_seconds)
+            raise
         loop.beacon.stopped(loop.cycles, loop.last)
         return 0
 
@@ -222,6 +231,7 @@ class _Loop:
         self.admission = admission
         self.monotonic = monotonic
         self.slots = Slots()
+        self.carrying = Carrying(self)
         self.costs = StepCosts(backend.inputs)
         self.on_step_error = on_step_error
         self.dependencies = dependencies
@@ -294,8 +304,9 @@ class _Loop:
             self.last = done.last
             return done
         done.live = {run.run_id for run in runs}
-        self.admission.begin(done.live)
-        self._reap(done)
+        if only is None:
+            self.admission.begin()
+        self.carrying.reap(done)
         for run in runs:
             if self.stop():
                 break
@@ -303,6 +314,8 @@ class _Loop:
                 continue
             self._visit(run, done)
             self.telling.visited(run.run_id)
+        if only is None and not self.stop():
+            self.admission.end()
         self._announce()
         self.telling.send()
         self.last = done.last
@@ -369,7 +382,7 @@ class _Loop:
                 return
             if choice.step in (Step.REQUEST, Step.PUBLISH) and self.owner.holding():
                 return
-            if choice.step is Step.CARRY and self._crowded(run, now, done):
+            if choice.step is Step.CARRY and self.carrying.crowded(run, now, done):
                 return
             controlling = choice.step is Step.CONTROL
             done.stale.add(run.run_id)
@@ -392,67 +405,6 @@ class _Loop:
         self.damage.failed(run.run_id, run.version, error, self.clock())
         done.progress |= self._broke(run, error, controlling)
         self._wake_for_backoff(run, controlling, done)
-
-    def _crowded(self, run: RunRecord, now: datetime, done: Cycle) -> bool:
-        """Whether the run's step must wait for room beside the steps running; if so, say why."""
-        if self.serial:
-            return False
-        why = self.admission.decide(run.run_id, self.costs.of(run), self.slots.costs(), now)
-        if why is None:
-            return False
-        done.crowded.add(run.run_id)
-        done.last = f"waiting for room {run.run_id}: {why}"
-        return True
-
-    def _reap(self, done: Cycle) -> None:
-        """Take what the steps that ended left: a run's record, or the error that ended it."""
-        for found in self.slots.reap():
-            self._ended(found, done)
-
-    def _ended(self, found: Finished, done: Cycle) -> None:
-        run = found.run
-        done.stale.add(run.run_id)
-        try:
-            if found.error is not None:
-                raise found.error
-            if found.record is not None:
-                done.progress |= self._carried(found.record, found.before, done)
-            self.damage.cleared(run.run_id)
-        except RunBusyError:
-            done.last = f"skipped {run.run_id}, held by another controller"
-        except Exception as error:
-            self._failed(run, error, False, done)
-
-    def settle(self, done: Cycle) -> None:
-        """After a `once` cycle: wait for the steps started, and give the runs that had to wait for
-        room their turn, as often as that takes."""
-        while True:
-            self.drain(done)
-            if not done.crowded:
-                return
-            again = self.cycle(done.crowded)
-            if not again.progress:
-                return
-            done.crowded = again.crowded
-
-    def drain(self, done: Cycle) -> None:
-        """Wait until no step runs, taking what each leaves."""
-        self.beacon.between(self.cycles, self.last)
-        while True:
-            self._reap(done)
-            if not len(self.slots) and not self.slots.wait(0):
-                return
-            self.slots.wait(POLL_SECONDS)
-
-    def wait(self, pause: float, sleep: Callable[[float], None]) -> None:
-        """Rest for `pause` seconds, or while steps run until one ends or the loop must stop."""
-        if not len(self.slots):
-            sleep(pause)
-            return
-        until = self.monotonic() + pause
-        while not self.stop() and (left := until - self.monotonic()) > 0:
-            if self.slots.wait(min(left, POLL_SECONDS)):
-                return
 
     def _parked_visit(self, run: RunRecord, now: datetime, done: Cycle) -> None:
         """A parked damaged run is skipped, except that the owner's cancel is applied. A pause or
@@ -548,7 +500,7 @@ class _Loop:
         if step is Step.CONTROL:
             return self._settle(run, done.views[run.run_id][1])
         if step is Step.CARRY:
-            return self._carry(run, done)
+            return self.carrying.carry(run, done)
         if step is Step.REQUEST:
             return self._request(run)
         return self._publish(run, done)
@@ -608,44 +560,30 @@ class _Loop:
             tuple((q.question_id, q.pending) for q in records.questions(run_id)),
         )
 
-    def _carry(self, run: RunRecord, done: Cycle) -> bool:
-        """Start the run's attempt in a slot; the loop takes its result when it ends. With one
-        slot at most the loop carries the run itself, as it always did."""
-        before = self._mark(run.run_id)
-        if self.serial:
-            return self._carried(self._carry_now(run), before, done)
-        self.slots.start(run, self.costs.of(run), before, lambda: self._carry_now(run))
-        return True
-
     def _carry_now(self, run: RunRecord) -> RunRecord:
-        return carry(
-            self.backend.records,
-            self.backend.inputs,
-            self.backend.scratch,
-            run.run_id,
-            self.make_worker,
-            self.clock,
-            self.runner,
-            self.identity,
-            self.candidate_scan,
-            self.scripted,
-            self.evidence,
-            enduring=True,
-            notifier=self.notifier,
-            pace=lambda _: True,
-            control=self.backend.control,
-            dependencies=self.dependencies,
-            bundles=self.backend.bundles,
-            notes=self.backend.notes,
-        )
-
-    def _carried(self, record: RunRecord, before: object, done: Cycle) -> bool:
-        self.state.step_ok(record.run_id)
-        moved = self._mark(record.run_id) != before
-        self.idle.pop(record.run_id, None)
-        if not moved and record.state is RunState.RUNNING:
-            self._rest(record, done)
-        return moved
+        """Carry the run one step, in this thread and under a label that keeps the sweep off
+        every container and network the step makes."""
+        with attempting(attempt_key(run.run_id, "step")):
+            return carry(
+                self.backend.records,
+                self.backend.inputs,
+                self.backend.scratch,
+                run.run_id,
+                self.make_worker,
+                self.clock,
+                self.runner,
+                self.identity,
+                self.candidate_scan,
+                self.scripted,
+                self.evidence,
+                enduring=True,
+                notifier=self.notifier,
+                pace=lambda _: True,
+                control=self.backend.control,
+                dependencies=self.dependencies,
+                bundles=self.backend.bundles,
+                notes=self.backend.notes,
+            )
 
     def _rest(self, run: RunRecord, done: Cycle) -> None:
         """Skip a running run whose tasks all back off until the first can start or it expires."""

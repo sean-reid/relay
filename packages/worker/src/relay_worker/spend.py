@@ -1,5 +1,6 @@
 """What a store has already spent, read from its evidence and counted into a new gateway."""
 
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -11,6 +12,7 @@ from relay_gateway.admission import escalated_scope, month_scope, pool_scope, ru
 from relay_gateway.serve import Serving
 from relay_store.evidence import PROVISIONAL_DETAIL, EvidenceStore, Found, reading
 from relay_worker.evidence_sync import Behind
+from relay_worker.hold_lock import synchronized
 from relay_worker.models import Evidence
 
 
@@ -193,11 +195,13 @@ class Seeding:
         self._month = month
         self._warn = warn
         self._ignore_damaged = ignore_damaged
+        self._lock = threading.RLock()
         self._months: set[str] = set()
         self._runs = set(totals.runs) | set(totals.pools)
         self._seed_month(month)
         totals.seed(gateway)
 
+    @synchronized
     def before_attempt(self, run_id: str, month: str) -> None:
         """Seed what this attempt will draw on that no attempt of this process has drawn on yet:
         `month`, and the run and its tasks when the run was not in the store's evidence at start."""
@@ -210,6 +214,7 @@ class Seeding:
         found.seed(self._gateway)
         self._runs.add(run_id)
 
+    @synchronized
     def month_spent(self, month: str) -> int:
         """What the ledger counts as spent in `month`, settled plus held, seeding the month first
         if no attempt has drawn on it yet."""
@@ -217,6 +222,11 @@ class Seeding:
         allowance = self._gateway.ledger.allowance(month_scope(month))
         return allowance.settled + allowance.reserved
 
+    def month_reserved(self, month: str) -> int:
+        """What attempts running now hold of `month` in the ledger."""
+        return self._gateway.ledger.allowance(month_scope(month)).reserved
+
+    @synchronized
     def _seed_month(self, month: str) -> None:
         if month not in self._months:
             self._gateway.seed(month_scope(month), self._totals.months.get(month, 0))

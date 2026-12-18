@@ -44,6 +44,9 @@ class Standby:
     def month_spent(self, month: str, before_start: int) -> int:
         return before_start
 
+    def month_reserved(self, month: str) -> int:
+        return 0
+
     @property
     def started(self) -> bool:
         return self._up

@@ -30,6 +30,7 @@ from relay_controller.sandbox_memory import (
 )
 
 __all__ = [
+    "UNKNOWN",
     "Admission",
     "Capacity",
     "Cost",
@@ -48,15 +49,21 @@ DISK_BASE = GIB
 
 @dataclass(frozen=True)
 class Cost:
-    """What one step holds while it runs: bytes of memory, CPUs, and bytes of disk."""
+    """What one step holds while it runs: bytes of memory, CPUs, and bytes of disk. A step that
+    is `alone` is not known well enough to weigh and starts only when nothing runs, and nothing
+    starts beside it."""
 
     memory: int
     cpus: float
     disk: int
+    alone: bool = False
 
     def widest(self, other: "Cost") -> "Cost":
         return Cost(
-            max(self.memory, other.memory), max(self.cpus, other.cpus), max(self.disk, other.disk)
+            max(self.memory, other.memory),
+            max(self.cpus, other.cpus),
+            max(self.disk, other.disk),
+            self.alone or other.alone,
         )
 
     def __add__(self, other: "Cost") -> "Cost":
@@ -64,6 +71,7 @@ class Cost:
 
 
 NOTHING = Cost(0, 0.0, 0)
+UNKNOWN = Cost(0, 0.0, 0, alone=True)
 
 
 @dataclass(frozen=True)
@@ -84,21 +92,12 @@ def cost_of(environment: Environment) -> Cost:
 
 
 def cost_of_environments(names: Iterable[str]) -> Cost:
-    """The widest weight among the environments `names`; one the table does not know weighs as
-    much as the heaviest one that it does."""
-    costs = [cost_of(ENVIRONMENTS[name]) if name in ENVIRONMENTS else None for name in names]
-    heaviest = _heaviest()
-    found = [cost if cost is not None else heaviest for cost in costs]
+    """The widest weight among the environments `names`; one the table does not know makes the
+    step run alone."""
     result = NOTHING
-    for cost in found:
-        result = result.widest(cost)
-    return result
-
-
-def _heaviest() -> Cost:
-    result = NOTHING
-    for environment in ENVIRONMENTS.values():
-        result = result.widest(cost_of(environment))
+    for name in names:
+        known = ENVIRONMENTS.get(name)
+        result = result.widest(cost_of(known) if known is not None else UNKNOWN)
     return result
 
 
@@ -109,6 +108,8 @@ def shortfall(capacity: Capacity, running: Collection[Cost], step: Cost) -> str 
     """
     if not running:
         return None
+    if step.alone or any(cost.alone for cost in running):
+        return "a step that is not known well enough to weigh runs alone"
     if len(running) >= capacity.count:
         return f"all {capacity.count} slots are busy"
     held = NOTHING
@@ -139,10 +140,16 @@ class Admission:
         self._capacity = capacity
         self._patience = patience
         self._waiting: dict[str, datetime] = {}
+        self._decided: set[str] = set()
 
-    def begin(self, wanted: Collection[str]) -> None:
-        """A cycle starts: only the steps `wanted` this cycle are still waiting."""
-        self._waiting = {key: since for key, since in self._waiting.items() if key in wanted}
+    def begin(self) -> None:
+        """A cycle over every live run starts."""
+        self._decided = set()
+
+    def end(self) -> None:
+        """That cycle ended: a step it did not ask about, because its run was paused, held,
+        backed off or finished, is no longer waiting, so it holds nothing back."""
+        self._waiting = {key: since for key, since in self._waiting.items() if key in self._decided}
 
     def waiting(self) -> Mapping[str, datetime]:
         return dict(self._waiting)
@@ -151,6 +158,7 @@ class Admission:
         self, key: str, cost: Cost, running: Mapping[str, Cost], now: datetime
     ) -> str | None:
         """None when the step `key` weighing `cost` may start beside `running`, else why not."""
+        self._decided.add(key)
         reason = shortfall(self._capacity(), running.values(), cost)
         if reason is None:
             ahead = self._starving(key, now)

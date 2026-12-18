@@ -8,6 +8,7 @@ import pytest
 
 from relay_controller.admission import (
     DISK_FLOOR,
+    UNKNOWN,
     Admission,
     Capacity,
     Cost,
@@ -42,8 +43,8 @@ def test_a_run_weighs_as_its_widest_environment() -> None:
     assert both == cost_of(ENVIRONMENTS["lean@4.36.0"])
 
 
-def test_an_environment_the_table_does_not_know_weighs_as_the_heaviest_one() -> None:
-    assert cost_of_environments(["nothing@0"]) == cost_of(ENVIRONMENTS["lean@4.36.0"])
+def test_an_environment_the_table_does_not_know_makes_the_step_run_alone() -> None:
+    assert cost_of_environments(["shell@project", "nothing@0"]).alone
 
 
 def test_a_step_that_fits_every_figure_starts() -> None:
@@ -113,16 +114,27 @@ def test_the_big_step_starts_once_what_ran_has_finished() -> None:
     assert "big" not in admission.waiting()
 
 
-def test_a_step_no_longer_wanted_stops_holding_others_back() -> None:
+def test_a_step_a_cycle_did_not_ask_about_stops_holding_others_back() -> None:
     capacity = Capacity(13 * GIB, 3.0, 100 * GIB, 4)
     admission = Admission(lambda: capacity)
     running = {"r1": LIGHT}
-    admission.begin({"big"})
+    admission.begin()
     admission.decide("big", BIG, running, T0)
+    admission.end()
+    assert set(admission.waiting()) == {"big"}
     later = T0 + timedelta(minutes=20)
-    admission.begin({"small"})
-    assert admission.decide("small", LIGHT, running, later) is None
+    admission.begin()
+    admission.end()
     assert set(admission.waiting()) == set()
+    admission.begin()
+    assert admission.decide("small", LIGHT, running, later) is None
+    admission.end()
+
+
+def test_a_step_that_is_not_known_runs_alone_and_nothing_starts_beside_it() -> None:
+    assert shortfall(ROOMY, [], UNKNOWN) is None
+    assert shortfall(ROOMY, [LIGHT], UNKNOWN) is not None
+    assert shortfall(ROOMY, [UNKNOWN], LIGHT) is not None
 
 
 def test_the_machine_offers_its_memory_less_a_reserve_that_grows_with_each_slot() -> None:

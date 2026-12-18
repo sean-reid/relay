@@ -183,7 +183,7 @@ class SdkWorker:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         month: str | None = None,
         month_ends_attempt: bool = False,
-        month_closed: Callable[[str], None] = lambda month: None,
+        month_closed: Callable[[str], object] = lambda month: None,
     ) -> None:
         self._month = month
         self._month_closed = month_closed

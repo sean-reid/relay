@@ -27,9 +27,13 @@ class Finished:
 
 
 class Slots:
+    """The steps running, by run. A run stays in a slot, and keeps its weight, until `reap`
+    returns its result, so the loop never visits a run whose result it has not taken."""
+
     def __init__(self) -> None:
         self._guard = threading.Condition()
         self._running: dict[str, Cost] = {}
+        self._active: set[str] = set()
         self._done: list[Finished] = []
 
     def __contains__(self, run_id: object) -> bool:
@@ -41,7 +45,7 @@ class Slots:
             return len(self._running)
 
     def costs(self) -> dict[str, Cost]:
-        """What each running step weighs, by run."""
+        """What each step in a slot weighs, by run."""
         with self._guard:
             return dict(self._running)
 
@@ -59,7 +63,7 @@ class Slots:
             except BaseException as caught:
                 error = caught
             with self._guard:
-                self._running.pop(run_id, None)
+                self._active.discard(run_id)
                 self._done.append(Finished(run, before, record, error))
                 self._guard.notify_all()
 
@@ -68,24 +72,33 @@ class Slots:
             if run_id in self._running:
                 raise RuntimeError(f"run {run_id} already has a step running")
             self._running[run_id] = cost
-        thread.start()
+            self._active.add(run_id)
+        try:
+            thread.start()
+        except BaseException:
+            with self._guard:
+                self._running.pop(run_id, None)
+                self._active.discard(run_id)
+            raise
 
     def reap(self) -> list[Finished]:
-        """The steps that ended since the last call, oldest first."""
+        """The steps that ended since the last call, oldest first; their slots are free after."""
         with self._guard:
             done, self._done = self._done, []
+            for found in done:
+                self._running.pop(found.run.run_id, None)
         return done
 
     def wait(self, seconds: float) -> bool:
-        """Wait until a step has ended that `reap` has not returned, or `seconds` pass, or
-        nothing runs; whether a step is waiting to be reaped."""
+        """Wait until a step has ended that `reap` has not returned, or `seconds` pass, or no
+        step is running; whether a step is waiting to be reaped."""
         with self._guard:
-            if not self._done and self._running:
+            if not self._done and self._active:
                 self._guard.wait(seconds)
             return bool(self._done)
 
     def drain(self, seconds: float | None = None) -> bool:
-        """Wait until nothing runs, or `seconds` pass; whether nothing runs."""
+        """Wait until no step's thread runs, or `seconds` pass; whether none does."""
         with self._guard:
-            self._guard.wait_for(lambda: not self._running, seconds)
-            return not self._running
+            self._guard.wait_for(lambda: not self._active, seconds)
+            return not self._active

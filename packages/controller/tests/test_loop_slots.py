@@ -13,9 +13,12 @@ from loop_support import Shop
 from slice_support import OWNER, T0
 
 import relay_controller.loop as loop_module
+from relay_controller import orphans
 from relay_controller.admission import Capacity, Cost
 from relay_controller.local import carry
 from relay_controller.loop_cost import StepCosts
+from relay_controller.orphans import Swept, sweep
+from relay_controller.sandbox_labels import ATTEMPT, label_options
 from relay_controller.scripted import ScriptedWorker
 from relay_controller.workspace import Workspace
 from relay_domain.control import Wanted
@@ -283,4 +286,68 @@ def test_a_run_with_a_step_running_is_not_visited_again(shop: Shop) -> None:
         assert not until(lambda: shop.state(only) is RunState.PAUSED, 1.5)
         gates.release(only)
         assert until(lambda: shop.state(only) is RunState.PAUSED)
+    assert gates.entered == [only]
+
+
+def test_a_step_that_is_paused_after_waiting_does_not_hold_back_newer_runs(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    small, big = submit_in_order(shop, "small", "big")
+    sizes = {small: LIGHT, big: BIG}
+    monkeypatch.setattr(StepCosts, "of", lambda self, run: sizes.get(run.run_id, LIGHT))
+    gates = Gates()
+    gates.hold(small)
+    tight = Capacity(13 * GIB, 8.0, 100 * GIB, 4)
+    with running(shop, gates, max_concurrent=4, capacity=lambda: tight):
+        assert gates.inside(small)
+        assert not until(lambda: big in gates.entered, 1.0)
+        shop.backend.control.request(big, Wanted.PAUSED, OWNER, shop.wall())
+        assert until(lambda: shop.state(big) is RunState.PAUSED)
+        shop.wall.jump(timedelta(minutes=16))
+        newer = shop.submit("newer", at=shop.wall())
+        assert gates.inside(newer)
+        assert gates.entered.count(small) == 1
+        gates.release(small)
+    assert big not in gates.entered
+
+
+def test_the_sweep_leaves_what_a_step_created_outside_any_attempt(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (only,) = submit_in_order(shop, "one")
+    store, instance = "a" * 16, "1" * 32
+    held: dict[str, str] = {}
+    removed: list[str] = []
+
+    def docker(*args: str, check: bool = True, timeout: float | None = 120) -> str:
+        if args[0] == "ps" and "--format" in args:
+            return "\n".join(
+                f"{name}\tcreated\t{store}\t{instance}\t{attempt}" for name, attempt in held.items()
+            )
+        if args[:3] == ("rm", "--force", "--volumes"):
+            removed.append(args[-1])
+            return args[-1]
+        return ""
+
+    monkeypatch.setattr(orphans, "docker", docker)
+    swept: list[Swept] = []
+    real = carry
+
+    def installing(
+        records: Any, inputs: Any, scratch: Any, run_id: str, *rest: Any, **more: Any
+    ) -> RunRecord:
+        labels = label_options({})
+        held["dependency-install"] = next(
+            labels[i + 1].split("=", 1)[1]
+            for i in range(len(labels) - 1)
+            if labels[i + 1].startswith(f"{ATTEMPT}=")
+        )
+        swept.append(sweep(store, instance, all_states=False))
+        return real(records, inputs, scratch, run_id, *rest, **more)
+
+    monkeypatch.setattr(loop_module, "carry", installing)
+    gates = Gates()
+    assert shop.loop(make_worker=gated(shop, gates), max_concurrent=2, capacity=lambda: ROOM) == 0
+    assert removed == []
+    assert swept[0].containers == 0
     assert gates.entered == [only]

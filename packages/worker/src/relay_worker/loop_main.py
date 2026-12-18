@@ -26,7 +26,7 @@ from relay_controller.lifebeat import LifeBeats
 from relay_controller.loop import DEFAULT_INTERVAL, run_loop
 from relay_controller.loop_main import stopping
 from relay_controller.notices import FileNotifier
-from relay_controller.orphans import remove_instance, sweep
+from relay_controller.orphans import Swept, remove_instance, sweep
 from relay_controller.sandbox_labels import INSTANCE, STORE, sandbox_labels
 from relay_controller.scripted import Script
 from relay_controller.worker import Worker
@@ -66,10 +66,12 @@ from relay_worker.run import (
 )
 from relay_worker.script_hold import ScriptHold
 from relay_worker.scripted_attempts import STARTED
+from relay_worker.sdk_worker import INTERRUPT_DRAIN_SECONDS
 from relay_worker.spend import Seeding, tally
 from relay_worker.standby import Standby
 
 DEFAULT_CONCURRENT = 2
+INTERRUPT_SECONDS = 10 * INTERRUPT_DRAIN_SECONDS
 GATEWAY_DIED = 3
 STORE_HELD = 11
 WAKE_FAILED = 12
@@ -136,6 +138,10 @@ class _Gateway:
         if self._up is None:
             return before_start
         return self._up[1].month_spent(month)
+
+    def month_reserved(self, month: str) -> int:
+        """What attempts running now hold of `month`: nothing before the gateway is up."""
+        return 0 if self._up is None else self._up[1].month_reserved(month)
 
     def close(self) -> None:
         """Stop serving now; the loop's exit would do it too."""
@@ -337,6 +343,7 @@ def work_loop(
                 0 if script is not None else least_request(routes),
                 lambda stamp: gateway.month_spent(stamp, totals.months.get(stamp, 0)),
                 warn,
+                gateway.month_reserved,
             )
             provider_hold = (
                 None
@@ -431,6 +438,11 @@ def work_loop(
                     stopped=lifebeats.stopped,
                 )
             )
+
+            def cut_and_remove() -> Swept:
+                cut.set()
+                return remove_instance(labels[STORE], labels[INSTANCE])
+
             starting("first cycle")
             try:
                 status = run_loop(
@@ -454,6 +466,8 @@ def work_loop(
                     before_carry=first_hold(*holds),
                     on_step_error=disk_hold.step_failed,
                     max_concurrent=max_concurrent,
+                    on_interrupt=cut_and_remove,
+                    interrupt_seconds=INTERRUPT_SECONDS,
                     idle=idle,
                     monotonic=monotonic,
                     on_beat=lifebeats,

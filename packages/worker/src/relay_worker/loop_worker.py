@@ -25,6 +25,11 @@ from relay_worker.models import Route
 from relay_worker.sdk_worker import MonthClosedError, SdkWorker
 from relay_worker.spend import Seeding
 
+SHARED_NOTE = (
+    ", or was met while attempts running at the same time held part of it; the run tries "
+    "again when they end"
+)
+
 
 class LoopWorker:
     """Works one attempt at a time through an `SdkWorker` built from the run's manifest.
@@ -52,7 +57,7 @@ class LoopWorker:
         evidence: EvidenceStore,
         routes: Mapping[str, Route],
         clock: Callable[[], datetime],
-        month_closed: Callable[[str], None] = lambda month: None,
+        month_closed: Callable[[str], bool | None] = lambda month: None,
         provider_failed: Callable[[], None] = lambda: None,
         provider_limited: Callable[[str], None] = lambda kind: None,
         key_denied: Callable[[str, datetime], bool] = lambda run_id, now: False,
@@ -130,8 +135,9 @@ class LoopWorker:
             else:
                 result = worker.work(assignment)
         except MonthClosedError as closed:
-            self._month_closed(month)
-            raise AttemptHeldError(str(closed)) from closed
+            final = self._month_closed(month)
+            note = "" if final is not False else SHARED_NOTE
+            raise AttemptHeldError(f"{closed}{note}") from closed
         except Exception as error:
             if self._host_cut():
                 raise AttemptHeldError(HOST_STOPPED) from error
