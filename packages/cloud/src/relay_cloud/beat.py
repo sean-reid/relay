@@ -53,6 +53,8 @@ class Seen:
     beat: datetime | None
     slept: datetime | None = None
     status: int | None = None
+    release: str | None = None
+    stopped: bool = False
 
     @property
     def last(self) -> datetime | None:
@@ -107,6 +109,8 @@ def look(connection: Connection, table: str, instance_id: str) -> Seen:
         beat.at if beat else None,
         sleep.slept_at if sleep else None,
         sleep.status if sleep else None,
+        beat.release if beat else None,
+        bool(beat and beat.stopped),
     )
 
 

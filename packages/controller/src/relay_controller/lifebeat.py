@@ -22,7 +22,9 @@ def beat_host(heartbeat: Heartbeat) -> str:
     return UNSAFE_HOST.sub("-", heartbeat.host)[:63] or "unknown"
 
 
-def beat_of(heartbeat: Heartbeat, at: datetime, stopped: Stopped | None = None) -> Beat:
+def beat_of(
+    heartbeat: Heartbeat, at: datetime, stopped: Stopped | None = None, release: str | None = None
+) -> Beat:
     """The lifecycle beat that says the loop `heartbeat` describes is alive at `at`, or with
     `stopped` that it stopped for that reason."""
     return Beat(
@@ -33,6 +35,7 @@ def beat_of(heartbeat: Heartbeat, at: datetime, stopped: Stopped | None = None) 
         boot=heartbeat.boot,
         step=heartbeat.step,
         stopped=stopped,
+        release=release,
     )
 
 
@@ -43,7 +46,7 @@ class LifeBeats:
     the loop sleeps or asks a hook about a run at most once every `EVERY`. A heartbeat marked
     stopped is not a beat, but the one marked idle is kept for `stopped`, which writes the beat
     that says the loop stopped for want of work. A write that fails never reaches the loop;
-    each kind of failure is told to `say` once.
+    each kind of failure is told to `say` once. Each beat names `release`, the release the loop runs.
     """
 
     def __init__(
@@ -51,7 +54,9 @@ class LifeBeats:
         lifecycle: LifecycleRecords,
         clock: Callable[[], datetime],
         say: Callable[[str], None],
+        release: str | None = None,
     ) -> None:
+        self._release = release
         self._lifecycle = lifecycle
         self._clock = clock
         self._say = say
@@ -68,12 +73,12 @@ class LifeBeats:
         if slow and self._last is not None and now - self._last < EVERY:
             return
         self._last = now
-        self._write(beat_of(heartbeat, now))
+        self._write(beat_of(heartbeat, now, release=self._release))
 
     def stopped(self) -> None:
         """Write the beat that says the loop stopped idle, from the heartbeat marked so."""
         if self._idle is not None:
-            self._write(beat_of(self._idle, self._clock(), Stopped.IDLE))
+            self._write(beat_of(self._idle, self._clock(), Stopped.IDLE, self._release))
 
     def _write(self, beat: Beat) -> None:
         try:

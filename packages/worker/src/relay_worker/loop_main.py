@@ -271,7 +271,7 @@ def work_loop(
             contextlib.ExitStack() as stack,
             stopping(stopped, (signal.SIGINT,)),
         ):
-            lifebeats = LifeBeats(backend.lifecycle, clock, warn)
+            lifebeats = LifeBeats(backend.lifecycle, clock, warn, release_of(os.environ))
             starting = StartBeats(scratch.root, clock, warn, lifebeats)
             if not woke(backend.lifecycle, clock, warn, sleep or pause):
                 warn(
