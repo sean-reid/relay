@@ -418,3 +418,21 @@ def test_a_check_nothing_can_run_makes_the_handoff_not_ready(
     assert code == 2
     assert "api-has-reach" in text
     assert adapter in text
+
+
+def test_prove_warns_when_a_feedback_pattern_can_never_name_a_test(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(repo, "held-out")
+    _, _, text = prove(directory, capsys)
+    assert "check api-held-out sets a feedback pattern, but no test name can be read" in text
+
+
+def test_prove_does_not_warn_without_a_feedback_pattern(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    directory = prepared(
+        repo, "held-out", acceptance=lambda c: replace(c, "api-held-out", feedback_pattern=None)
+    )
+    _, _, text = prove(directory, capsys)
+    assert "no test name can be read" not in text

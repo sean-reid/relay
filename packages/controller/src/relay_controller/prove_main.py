@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import FrameType
 
+from relay_controller.blind_feedback import blind_checks, blind_warning
 from relay_controller.deps_types import DependencyError, DependencyOutageError, refused
 from relay_controller.dockerio import SandboxError
 from relay_controller.environments import UnknownEnvironmentError
@@ -129,6 +130,8 @@ def prove_command(args: argparse.Namespace) -> int:
         propose_all(repository, problems, args.store, _say)
     if report.runner == LOCAL_RUNNER:
         print(LOCAL_NOTE, file=sys.stderr)
+    for check_id in blind_checks(handoff.acceptance.checks, handoff.held_out):
+        print(blind_warning(check_id), file=sys.stderr)
     if args.json:
         for note in [*evidence_notes(report), *expectation_notes(report), *fakes_notes(report)]:
             print(note, file=sys.stderr)
