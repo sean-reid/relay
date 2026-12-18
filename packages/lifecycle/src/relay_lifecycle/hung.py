@@ -16,11 +16,11 @@ from typing import Final
 from relay_domain.lifecycle import Alert, AlertKind, Beat, LifecycleRecord
 from relay_domain.owed_notices import Owed, OwedNotices
 from relay_domain.recoveries import Action, Recoveries
-from relay_domain.running_slots import RunningSlot, RunningSlots
+from relay_domain.running_slots import BEAT_SILENT as BEAT_SILENT
+from relay_domain.running_slots import RunningSlot, RunningSlots, current_slots
 from relay_lifecycle.aws import LOST, Ping
 from relay_lifecycle.decide import Raise, State, utc_text
 
-BEAT_SILENT: Final = timedelta(minutes=20)
 NO_BEAT_FOR: Final = timedelta(hours=5)
 PING_LOST: Final = timedelta(minutes=10)
 FORCE_AFTER: Final = timedelta(minutes=15)
@@ -97,15 +97,10 @@ def hung_slots(
     beating. The list counts only when it was written this boot, less than `BEAT_SILENT` ago and
     after the loop's last sleep record, and the loop's own beat is fresh and not marked stopped.
     """
-    beat = None if record is None else record.beat
-    if beat is None or listed is None or beat.at < launched_at or beat.stopped is not None:
+    current = current_slots(launched_at, record, listed, now)
+    if current is None:
         return ()
-    if now - beat.at >= BEAT_SILENT or listed.at < launched_at or now - listed.at >= BEAT_SILENT:
-        return ()
-    sleep = record.sleep if record is not None else None
-    if sleep is not None and sleep.slept_at >= listed.at:
-        return ()
-    over = [slot for slot in listed.slots if slot.overdue_since(SLOT_GRACE) <= now]
+    over = [slot for slot in current.slots if slot.overdue_since(SLOT_GRACE) <= now]
     return tuple(sorted(over, key=lambda slot: slot.overdue_since(SLOT_GRACE)))
 
 

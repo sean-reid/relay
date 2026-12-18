@@ -95,6 +95,16 @@ def damage_start(records: Records, text: str = "{not json") -> None:
     records.client.put_item(TableName=records.table_name, Item=item)
 
 
+def damage_slots(records: Records, text: str = "{not json") -> None:
+    """Replace the running slots with text that does not load."""
+    if isinstance(records, LocalStore):
+        (records.root / "lifecycle-slots.json").write_text(text)
+        return
+    assert isinstance(records, DynamoRecords)
+    item = {"pk": {"S": "LIFECYCLE"}, "sk": {"S": "SLOTS"}, "record": {"S": text}}
+    records.client.put_item(TableName=records.table_name, Item=item)
+
+
 def delete(records: Records) -> None:
     """Remove the record, the recovery the store documents as always safe."""
     if isinstance(records, LocalStore):

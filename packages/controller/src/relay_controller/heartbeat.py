@@ -27,7 +27,7 @@ from relay_controller.loop_state import HEARTBEAT, STARTING, write_atomically
 from relay_controller.loop_steps import Step
 from relay_domain.events import UtcDatetime
 from relay_domain.lifecycle import HOST_PATTERN
-from relay_domain.running_slots import SLOT_LIMIT, RunningSlot
+from relay_domain.running_slots import SLOT_LIMIT, WAIT_LIMIT, RunningSlot, SlotWait
 from relay_store.loop_lock import BOOT_VARIABLE
 
 HOLD = "hold"
@@ -88,6 +88,7 @@ class Heartbeat(BaseModel):
     boot: str | None = None
     resumed: bool | None = None
     slots: tuple[RunningSlot, ...] = Field(default=(), max_length=SLOT_LIMIT)
+    waiting: tuple[SlotWait, ...] = Field(default=(), max_length=WAIT_LIMIT)
 
 
 class Beacon:
@@ -108,8 +109,10 @@ class Beacon:
         resumed: bool = False,
         observer: Callable[[Heartbeat], None] | None = None,
         running: Callable[[], tuple[RunningSlot, ...]] | None = None,
+        waiting: Callable[[], tuple[SlotWait, ...]] | None = None,
     ) -> None:
         self._running = running
+        self._waiting = waiting
         self._path = root / HEARTBEAT
         self._started_at = started_at
         self._boot = boot
@@ -153,7 +156,20 @@ class Beacon:
     def _slots(self) -> tuple[RunningSlot, ...]:
         if self._running is None:
             return ()
-        return tuple(sorted(self._running(), key=lambda slot: slot.started_at))[:SLOT_LIMIT]
+        try:
+            return tuple(sorted(self._running(), key=lambda slot: slot.started_at))[:SLOT_LIMIT]
+        except Exception as error:
+            self._say(f"loop: the running slots were not listed ({type(error).__name__})")
+            return ()
+
+    def _waits(self) -> tuple[SlotWait, ...]:
+        if self._waiting is None:
+            return ()
+        try:
+            return self._waiting()[:WAIT_LIMIT]
+        except Exception as error:
+            self._say(f"loop: the waiting runs were not listed ({type(error).__name__})")
+            return ()
 
     def _write(
         self,
@@ -185,14 +201,17 @@ class Beacon:
                 boot=self._boot,
                 resumed=True if self._resumed and step == STARTING else None,
                 slots=self._slots(),
+                waiting=self._waits(),
             )
             fields = {
                 name: value.isoformat() if isinstance(value, datetime) else value
                 for name, value in beat
-                if value is not None and name != "slots"
+                if value is not None and name not in ("slots", "waiting")
             }
             if beat.slots:
                 fields["slots"] = [slot.model_dump(mode="json") for slot in beat.slots]
+            if beat.waiting:
+                fields["waiting"] = [wait.model_dump(mode="json") for wait in beat.waiting]
             write_atomically(self._path, json.dumps(fields, sort_keys=True) + "\n")
         except Exception as error:
             self._say(f"loop: the heartbeat was not written ({type(error).__name__})")

@@ -10,6 +10,41 @@
       "title": "AlertKind",
       "type": "string"
     },
+    "RunningSlot": {
+      "description": "A step running in a slot: its run, its step, when it began, and how long it may take.",
+      "properties": {
+        "limit_seconds": {
+          "exclusiveMinimum": 0,
+          "maximum": 172800.0,
+          "title": "Limit Seconds",
+          "type": "number"
+        },
+        "run_id": {
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{7,}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "started_at": {
+          "format": "date-time",
+          "title": "Started At",
+          "type": "string"
+        },
+        "step": {
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+          "title": "Step",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "step",
+        "started_at",
+        "limit_seconds"
+      ],
+      "title": "RunningSlot",
+      "type": "object"
+    },
     "SleepReason": {
       "enum": [
         "idle",
@@ -19,6 +54,35 @@
       ],
       "title": "SleepReason",
       "type": "string"
+    },
+    "SlotWait": {
+      "description": "A run whose step waits for a slot since `since`, and why.",
+      "properties": {
+        "reason": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "run_id": {
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{7,}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "since": {
+          "format": "date-time",
+          "title": "Since",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "reason",
+        "since"
+      ],
+      "title": "SlotWait",
+      "type": "object"
     },
     "WorkerAlert": {
       "additionalProperties": false,
@@ -52,7 +116,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "The worker's state, and only the facts that state has.\n\n`starting` has `since`, the time EC2 accepted the start, and `late`, whether the function\nwould count the start as failed by now. `working` has `since` and may have `step`. `asleep`\nhas `since` and `reason`, and `wake_at` when the loop named one. `silent` has `last_seen`.\n`none` has nothing. Any state may carry the `alert` the record holds. `late` is left out of\nthe answer for every state but `starting`.",
+  "description": "The worker's state, and only the facts that state has.\n\n`starting` has `since`, the time EC2 accepted the start, and `late`, whether the function\nwould count the start as failed by now. `working` has `since` and may have `step`. `asleep`\nhas `since` and `reason`, and `wake_at` when the loop named one. `silent` has `last_seen`.\n`none` has nothing. Any state may carry the `alert` the record holds. `late` is left out of\nthe answer for every state but `starting`. A `working` worker also has the `slots` its steps\nrun in and the runs `waiting` for one, each left out of the answer when empty.",
   "properties": {
     "alert": {
       "anyOf": [
@@ -114,6 +178,14 @@
       "default": null,
       "title": "Since"
     },
+    "slots": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/RunningSlot"
+      },
+      "title": "Slots",
+      "type": "array"
+    },
     "state": {
       "$ref": "#/$defs/WorkerState"
     },
@@ -128,6 +200,14 @@
       ],
       "default": null,
       "title": "Step"
+    },
+    "waiting": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/SlotWait"
+      },
+      "title": "Waiting",
+      "type": "array"
     },
     "wake_at": {
       "anyOf": [

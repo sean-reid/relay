@@ -59,6 +59,19 @@ describe("the worker line", () => {
     for (const [step, words] of steps) {
       expect(workerLine({ ...working, step }, null, NOW)?.text).toBe(`Worker is running: ${words}`);
     }
+    const slot = {
+      run_id: "r",
+      step: "carry",
+      started_at: "2026-12-01T11:00:00Z",
+      limit_seconds: 60,
+    };
+    expect(workerLine({ ...working, step: "carry", slots: [slot] }, null, NOW)?.text).toBe(
+      "Worker is running: working on a run",
+    );
+    expect(
+      workerLine({ ...working, step: "carry", slots: [slot, { ...slot, run_id: "s" }] }, null, NOW)
+        ?.text,
+    ).toBe("Worker is running: working on 2 runs");
     expect(workerLine({ ...working, step: "unheard-of" }, null, NOW)?.text).toBe(
       "Worker is running",
     );

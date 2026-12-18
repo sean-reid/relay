@@ -290,6 +290,7 @@ class _Loop:
             boot=boot_id(),
             observer=on_beat,
             running=self.slots.running,
+            waiting=self.carrying.waits,
         )
         self.carry_limits = CarryLimits(backend.inputs)
         self.reclaimer = Reclaimer(say)

@@ -11,7 +11,7 @@ from relay_controller.heartbeat import step_limit
 from relay_controller.loop_cycle import Cycle
 from relay_controller.loop_steps import Step
 from relay_controller.slots import Finished
-from relay_domain.running_slots import RunningSlot
+from relay_domain.running_slots import RunningSlot, SlotWait
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 
@@ -20,6 +20,11 @@ if TYPE_CHECKING:
 
 POLL_SECONDS = 1.0
 CUT_EVERY = 2.0
+
+
+def wait_reason(running: int, ahead: int) -> str:
+    """What the owner reads of a run waiting for a slot."""
+    return f"waiting for a slot: {running} running, {ahead or 'none'} ahead"
 
 
 class Carrying:
@@ -43,6 +48,16 @@ class Carrying:
         done.crowded.add(run.run_id)
         done.last = f"waiting for room {run.run_id}: {why}"
         return True
+
+    def waits(self) -> tuple[SlotWait, ...]:
+        """The runs whose step is refused a slot, longest waiting first, each with its place."""
+        loop = self._loop
+        running = len(loop.slots)
+        queue = sorted(loop.admission.waiting().items(), key=lambda item: (item[1], item[0]))
+        return tuple(
+            SlotWait(run_id=run_id, reason=wait_reason(running, ahead), since=since)
+            for ahead, (run_id, since) in enumerate(queue)
+        )
 
     def carry(self, run: RunRecord, done: Cycle) -> bool:
         """Start the run's attempt in a slot; the loop takes its result when it ends."""

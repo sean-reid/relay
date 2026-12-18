@@ -20,7 +20,9 @@ import { pageHeader, pill } from "./chrome.ts";
 import { banner, errorNotice, notice } from "./states.ts";
 import { storeSwitch } from "./store-switch.ts";
 import { workerLine } from "../worker/line.ts";
+import { slotRows } from "../worker/slots.ts";
 import { workerNote } from "./worker-note.ts";
+import { workerSlots } from "./worker-slots.ts";
 
 type Filter = "all" | GroupId;
 
@@ -103,7 +105,8 @@ export function runsScreen(ctx: Ctx): Screen {
   const hold = h("div");
   const live = h("div", { class: "sr-only", role: "status", "aria-live": "polite" });
   const note = workerNote();
-  const el = h("div", { class: "screen" }, header.el, hold, note.el, chips, body, live);
+  const slots = workerSlots();
+  const el = h("div", { class: "screen" }, header.el, hold, note.el, slots.el, chips, body, live);
   let focusKey: string | null = null;
   const everything = storeSwitch({
     api: ctx.api,
@@ -261,6 +264,7 @@ export function runsScreen(ctx: Ctx): Screen {
     try {
       renderHold();
       note.show(workerLine(worker, runs, ctx.now()));
+      slots.show(slotRows(worker, runs, ctx.now()));
       renderChips();
       renderBody();
     } catch (failure) {

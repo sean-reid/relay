@@ -8,7 +8,7 @@ import pytest
 from control_fixture import damage_store_control
 from idp_fixture import FakeIdp
 from lifecycle_fixture import damage as damage_lifecycle
-from lifecycle_fixture import damage_start
+from lifecycle_fixture import damage_slots, damage_start
 from local_api import local_api, local_app, local_backend
 
 from api_server import READ_ONLY, WRITE_ONLY, access_token, call, serve
@@ -24,10 +24,12 @@ from relay_domain.lifecycle import (
     Stopped,
     Why,
 )
+from relay_domain.running_slots import RunningSlot, RunningSlots, SlotWait
 from relay_store.backend import Backend
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_control import DynamoControl
 from relay_store.dynamo_lifecycle import DynamoLifecycle
+from relay_store.errors import StoreUnavailableError
 
 OWNER = Actor(kind=ActorKind.OWNER, id="owner")
 EMPTY: dict[str, Any] = dict.fromkeys(("since", "step", "wake_at", "reason", "last_seen", "alert"))
@@ -422,3 +424,124 @@ def test_the_route_needs_the_read_scope_and_a_caller(
     assert call(api, idp, "GET", "/worker", token=access_token(idp, WRITE_ONLY)).status_code == 403
     bare = call(api, idp, "GET", "/worker", headers={"Authorization": "Bearer nonsense"})
     assert bare.status_code == 401
+
+
+RUN_A = "run-aaaa"
+RUN_B = "run-bbbb"
+RUN_C = "run-cccc"
+
+
+def listing(at: datetime, *runs: str, waiting: tuple[str, ...] = ()) -> RunningSlots:
+    return RunningSlots(
+        schema_version="1.0",
+        at=at,
+        host="machine-1",
+        slots=tuple(
+            RunningSlot(
+                run_id=run, step="carry", started_at=at - timedelta(minutes=5), limit_seconds=900.0
+            )
+            for run in runs
+        ),
+        waiting=tuple(
+            SlotWait(
+                run_id=run,
+                reason=f"waiting for a slot: {len(runs)} running, {index or 'none'} ahead",
+                since=at - timedelta(minutes=1),
+            )
+            for index, run in enumerate(waiting)
+        ),
+    )
+
+
+def test_a_fresh_list_from_this_boot_shows_each_slot_and_each_wait(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    now = ago(seconds=10)
+    backend.lifecycle.beat(beat(now, started_at=ago(hours=1)))
+    backend.lifecycle.running_slots(listing(now, RUN_A, RUN_B, waiting=(RUN_C,)))
+    body = worker(api, idp)
+    assert [(slot["run_id"], slot["step"], slot["limit_seconds"]) for slot in body["slots"]] == [
+        (RUN_A, "carry", 900.0),
+        (RUN_B, "carry", 900.0),
+    ]
+    assert body["slots"][0]["started_at"] == stamp(now - timedelta(minutes=5))
+    assert [(wait["run_id"], wait["reason"]) for wait in body["waiting"]] == [
+        (RUN_C, "waiting for a slot: 2 running, none ahead")
+    ]
+
+
+def test_a_working_worker_with_no_list_shows_no_slots(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    backend.lifecycle.beat(beat(ago(seconds=10)))
+    body = worker(api, idp)
+    assert body["state"] == "working"
+    assert "slots" not in body
+    assert "waiting" not in body
+
+
+def test_a_list_from_before_this_loop_started_shows_nothing(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    backend.lifecycle.beat(beat(ago(seconds=10), started_at=ago(minutes=30)))
+    backend.lifecycle.running_slots(listing(ago(hours=1), RUN_A, waiting=(RUN_B,)))
+    assert "slots" not in worker(api, idp)
+
+
+def test_a_list_twenty_minutes_old_shows_nothing(served: tuple[str, Backend], idp: FakeIdp) -> None:
+    api, backend = served
+    backend.lifecycle.beat(beat(ago(seconds=10), started_at=ago(hours=2)))
+    backend.lifecycle.running_slots(listing(ago(minutes=21), RUN_A))
+    assert "slots" not in worker(api, idp)
+
+
+def test_a_list_older_than_the_sleep_shows_nothing(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    slept = ago(minutes=2)
+    backend.lifecycle.running_slots(listing(ago(minutes=5), RUN_A))
+    backend.lifecycle.sleep(sleep(slept), slept)
+    backend.lifecycle.beat(beat(ago(seconds=10), started_at=ago(seconds=50)))
+    body = worker(api, idp)
+    assert body["state"] == "working"
+    assert "slots" not in body
+
+
+def test_a_list_that_does_not_load_shows_no_slots_and_no_error(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    backend.lifecycle.beat(beat(ago(seconds=10)))
+    damage_slots(backend.records)
+    body = worker(api, idp)
+    assert body["state"] == "working"
+    assert "slots" not in body
+
+
+def test_a_sleeping_worker_shows_no_slots(served: tuple[str, Backend], idp: FakeIdp) -> None:
+    api, backend = served
+    at = ago(seconds=10)
+    backend.lifecycle.beat(beat(at, step=None, stopped=Stopped.IDLE))
+    backend.lifecycle.running_slots(listing(at, RUN_A))
+    body = worker(api, idp)
+    assert body["state"] == "asleep"
+    assert "slots" not in body
+
+
+def test_a_store_that_fails_to_read_the_list_shows_no_slots_and_no_error(
+    served: tuple[str, Backend], idp: FakeIdp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api, backend = served
+    backend.lifecycle.beat(beat(ago(seconds=10)))
+
+    def away(self: object) -> None:
+        raise StoreUnavailableError("the table did not answer")
+
+    monkeypatch.setattr(type(backend.lifecycle), "slots", away)
+    body = worker(api, idp)
+    assert body["state"] == "working"
+    assert "slots" not in body

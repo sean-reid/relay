@@ -396,3 +396,41 @@ def test_the_heartbeat_lists_each_running_slot_with_its_start_and_limit(shop: Sh
             assert slot.limit_seconds == limits.of(shop.records.run(slot.run_id))
         gates.release(first, second)
         assert until(lambda: bool(beats) and beats[-1].slots == ())
+
+
+def test_a_run_refused_a_slot_is_listed_as_waiting_until_it_starts(shop: Shop) -> None:
+    first, second, third, fourth = submit_in_order(shop, "one", "two", "three", "four")
+    gates = Gates()
+    gates.hold(first, second)
+    beats: list[Heartbeat] = []
+    with running(shop, gates, max_concurrent=2, capacity=lambda: ROOM, on_beat=beats.append):
+        assert gates.inside(first)
+        assert gates.inside(second)
+
+        def both_wait() -> bool:
+            return any(len(beat.waiting) == 2 for beat in beats)
+
+        assert until(both_wait)
+        line = next(beat for beat in reversed(beats) if len(beat.waiting) == 2)
+        assert {wait.run_id for wait in line.waiting} == {third, fourth}
+        assert [wait.reason for wait in line.waiting] == [
+            "waiting for a slot: 2 running, none ahead",
+            "waiting for a slot: 2 running, 1 ahead",
+        ]
+        gates.release(first, second)
+        assert until(lambda: accepted(shop, third) and accepted(shop, fourth))
+        assert until(lambda: bool(beats) and beats[-1].waiting == ())
+
+
+def test_a_run_paused_while_it_waits_leaves_the_waiting_list(shop: Shop) -> None:
+    first, second, third = submit_in_order(shop, "one", "two", "three")
+    gates = Gates()
+    gates.hold(first, second)
+    beats: list[Heartbeat] = []
+    with running(shop, gates, max_concurrent=2, capacity=lambda: ROOM, on_beat=beats.append):
+        assert gates.inside(first)
+        assert gates.inside(second)
+        assert until(lambda: any([w.run_id for w in beat.waiting] == [third] for beat in beats))
+        shop.backend.control.request(third, Wanted.PAUSED, OWNER, shop.wall())
+        assert until(lambda: bool(beats) and beats[-1].waiting == ())
+        assert beats[-1].slots != ()
