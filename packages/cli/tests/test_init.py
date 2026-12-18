@@ -708,6 +708,9 @@ def test_feedback_shows_output_is_written_only_when_the_spec_sets_it(
     assert "feedback_shows_output" not in written["held"]
     assert written["shown"]["feedback_shows_output"] is True
     assert prepare(out, origin.root).ready
+    (said,) = [w for w in result.warnings if "feedback_shows_output" in w]
+    assert said.startswith("check shown sets feedback_shows_output, which changes nothing")
+    assert "never what the check printed" in said
 
 
 def test_a_task_of_only_regression_guards_is_refused_by_init_and_by_prepare(

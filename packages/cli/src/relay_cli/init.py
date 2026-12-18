@@ -746,6 +746,16 @@ def _brief(spec_path: Path, name: str) -> tuple[Path | None, str | None]:
     return resolved, None
 
 
+def _ignored_output_flag(spec: HandoffSpec) -> list[str]:
+    """A warning for each check that sets feedback_shows_output, which changes nothing."""
+    return [
+        f"check {check.id} sets feedback_shows_output, which changes nothing: the worker is "
+        "shown the declared test names its feedback pattern matches, never what the check printed"
+        for check in spec.checks
+        if check.feedback_shows_output
+    ]
+
+
 def _held_out(
     spec_path: Path, spec: HandoffSpec, repo: Path, warnings: list[str]
 ) -> tuple[dict[str, bytes], dict[str, bytes], list[str]]:
@@ -813,6 +823,7 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
     problems, notes = pin_findings(repo, spec)
     result.problems += problems
     result.warnings += notes
+    result.warnings += _ignored_output_flag(spec)
     held, statements, problems = _held_out(spec_path, spec, repo, result.warnings)
     result.problems += problems
     upstream, copies, problems = upstream_files(repo, spec, statements)

@@ -596,6 +596,16 @@ def _cannot_authenticate(destination: dict[str, Any] | None) -> bool:
     )
 
 
+def _blind_feedback(
+    acceptance: AcceptanceManifest, index: BundleIndex, directory: Path
+) -> list[str]:
+    from relay_controller.blind_feedback import blind_checks, blind_warning
+    from relay_controller.held_out import collect
+
+    held = collect(acceptance, index, lambda path: directory / path)
+    return [blind_warning(check_id) for check_id in blind_checks(acceptance.checks, held)]
+
+
 def _screen(
     directory: Path,
     repo: Path | None,
@@ -641,7 +651,11 @@ def _screen(
         )
         for task in manifest.tasks
     ]
-    own = [*acceptance_warnings(manifest, acceptance), *manifest_warnings(manifest)]
+    own = [
+        *acceptance_warnings(manifest, acceptance),
+        *manifest_warnings(manifest),
+        *_blind_feedback(acceptance, index, directory),
+    ]
     warnings = [*own, *(item for item in prepared_warnings if item not in own)]
     estimated = any(entry.path == ESTIMATE_FILE for entry in index.files)
     likely, state = read_estimate(kept, manifest, checks_sha, estimated)

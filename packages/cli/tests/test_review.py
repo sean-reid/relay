@@ -689,6 +689,8 @@ def test_a_handoff_proved_without_allow_unproven_shows_strong_and_adequate(
     assert "  strength: adequate, " in output
     assert "0 weak or unproven tasks" in output
     assert "tiers chosen: 2 by owner, 0 by default, 0 by advice" in output
+    flat = " ".join(output.split())
+    assert "check hidden sets a feedback pattern, but no test name can be read" in flat
 
 
 def escalating(out: Path, pool: str, task: str) -> None:
