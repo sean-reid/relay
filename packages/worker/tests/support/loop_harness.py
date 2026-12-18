@@ -90,7 +90,7 @@ class Machine:
         self.sandbox = ScriptedSandbox(self._behave)
 
     def _behave(self, tree: Path, out: Path) -> int | None:
-        call = self.sandbox.calls[-1]
+        call = self.sandbox.current
         assigned = json.loads(call["files"]["assignment.json"])
         task = assigned["task_id"]
         name, text = FILES[task]
