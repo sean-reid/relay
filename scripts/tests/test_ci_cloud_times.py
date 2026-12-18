@@ -89,3 +89,24 @@ def test_the_help_says_the_logs_must_come_from_the_current_tree(
     with pytest.raises(SystemExit):
         times.main(["--help"])
     assert "current tree" in capsys.readouterr().out
+
+
+def test_a_pinned_rewrite_records_the_lanes_the_runner_runs_and_the_runner_reads_them_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copy = tmp_path / "ci_times.json"
+    data: dict[str, Any] = json.loads(runner.TIMES.read_text("utf-8"))
+    data["pinned"]["lanes"] = 9
+    copy.write_text(json.dumps(data))
+    log = tmp_path / "log.txt"
+    log.write_text(f"{G}test_down.py (500 s, exit 0)\n")
+    monkeypatch.setattr(runner, "TIMES", copy)
+    monkeypatch.setattr(runner, "SIDE_BY_SIDE", 3)
+    assert times.main(["--pinned", str(log)]) == 0
+    assert json.loads(copy.read_text("utf-8"))["pinned"]["lanes"] == 3
+    assert (
+        json.loads(
+            Path(__file__).parents[2].joinpath("packages/cloud/ci_times.json").read_text("utf-8")
+        )["pinned"]["lanes"]
+        == runner.PINNED_SIDE_BY_SIDE
+    )

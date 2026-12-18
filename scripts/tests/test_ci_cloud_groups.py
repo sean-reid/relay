@@ -100,6 +100,8 @@ def test_the_groups_are_balanced_by_seconds() -> None:
         assert max(sums) - min(sums) <= max(runner.SECONDS.values())
 
 
+# Fitted to one pair of numbers (661 s among five, 350 s alone); re-fit it from the timing
+# lines of the first runs on three lanes.
 CONTENTION = 0.225
 
 
@@ -118,12 +120,6 @@ def finish(units: list[str]) -> float:
     for took in sorted((runner.weight(unit) for unit in units), reverse=True):
         lanes[lanes.index(min(lanes))] += took * slower(count)
     return max(lanes)
-
-
-def test_the_lanes_never_cost_more_than_the_pinned_five_did() -> None:
-    assert runner.SIDE_BY_SIDE < runner.PINNED_SIDE_BY_SIDE
-    assert slower(runner.PINNED_SIDE_BY_SIDE) == 1
-    assert slower(runner.SIDE_BY_SIDE) < 0.8
 
 
 @pytest.mark.parametrize("count", SIZES)

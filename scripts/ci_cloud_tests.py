@@ -14,7 +14,7 @@ nonzero if any process failed. Nothing here changes a plain `pytest` run.
 
 --matrix prints the job matrix as JSON: the units of packages/cloud/ci_times.json packed into
 GROUPS jobs, the longest first into the lightest, and the newer OpenTofu's own units as one more. The pins are seconds with
-PINNED_SIDE_BY_SIDE files at once; every run ends by printing each file's seconds, passing or not.
+PINNED_SIDE_BY_SIDE files at once. Every run ends by printing each file's seconds, passing or not.
 An end-to-end file with no seconds there, or a list that cannot fill GROUPS jobs, is an error.
 """
 
@@ -38,8 +38,8 @@ OWNS_THE_BUILD = "test_up_install.py"
 TIMES = ROOT / "packages" / "cloud" / "ci_times.json"
 TESTS = "packages/cloud/tests"
 SIDE_BY_SIDE = 3
-PINNED_SIDE_BY_SIDE = 5
 SECONDS: dict[str, int] = json.loads(TIMES.read_text("utf-8"))["pinned"]["seconds"]
+PINNED_SIDE_BY_SIDE: int = json.loads(TIMES.read_text("utf-8"))["pinned"]["lanes"]
 REGISTRY: frozenset[str] = frozenset(json.loads(TIMES.read_text("utf-8"))["registry"])
 MIRROR_VARIABLE = "RELAY_TEST_PROVIDER_MIRROR"
 Running = tuple[str, "subprocess.Popen[bytes]", Path, float]
@@ -119,7 +119,7 @@ def show(
 
 
 def timings(took: Sequence[tuple[str, float, int]], whole: float) -> str:
-    """One line a file, longest first, then the whole run: the numbers the pins are set from."""
+    """One line a file, longest first, then the whole run, for reading how a run went."""
     lines = [
         f"timing {seconds:.0f} s exit {code} {path}"
         for path, seconds, code in sorted(took, key=lambda item: -item[1])

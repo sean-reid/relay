@@ -11,6 +11,9 @@ what their partners are already pinned at. A test file with no pin yet gets one 
 measurement, and a pin for a file that is gone is dropped. Failed runs and files with no
 measurement are left as they are, and the newer version only re-times the files it already has.
 
+The pins are then recorded as measured with the runner's SIDE_BY_SIDE files at once, so the logs
+must come from jobs run at that number.
+
 With --raise-only a measurement below a file's pin leaves the pin as it is, for logs of one run.
 
 The logs must come from runs of the current tree: a log from before a file was split would pin
@@ -76,6 +79,7 @@ def main(argv: Sequence[str]) -> int:
         parser.error("name the logs of at least one OpenTofu version")
     data = json.loads(runner.TIMES.read_text("utf-8"))
     if arguments.pinned:
+        data["pinned"]["lanes"] = runner.SIDE_BY_SIDE
         data["pinned"]["seconds"] = pin(
             data["pinned"]["seconds"],
             data["joined"],
