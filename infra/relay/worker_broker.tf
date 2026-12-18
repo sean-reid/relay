@@ -56,6 +56,7 @@ resource "aws_lambda_function" "broker" {
       RELAY_BROKER_REPOSITORIES_PARAMETER = aws_ssm_parameter.worker_hand_edited["/relay/config/broker_repositories"].name
       RELAY_GITHUB_APP_ID_PARAMETER       = local.broker_parameter_names[0]
       RELAY_GITHUB_APP_KEY_PARAMETER      = local.broker_parameter_names[1]
+      RELAY_BROKER_HOURLY_LIMIT           = tostring(var.broker_hourly_limit)
     }
   }
 

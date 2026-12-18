@@ -10,6 +10,7 @@ from relay_store.dynamo_broker import Counters, recent_stamps, trusted_run_at
 
 PER_RUN_SECONDS = 600
 HOURLY_LIMIT = 10
+MAX_HOURLY_LIMIT = 60
 WINDOW_SECONDS = 3600
 
 
@@ -53,6 +54,7 @@ class Facts:
     counters: Counters | None
     allowed: frozenset[str] | None
     now: int
+    hourly_limit: int = HOURLY_LIMIT
 
 
 def decide(facts: Facts) -> Refusal | None:
@@ -84,6 +86,6 @@ def decide(facts: Facts) -> Refusal | None:
     run_at = trusted_run_at(counters, facts.now)
     if run_at is not None and facts.now - run_at < PER_RUN_SECONDS:
         return Refusal.RUN_LIMIT
-    if len(recent_stamps(counters, facts.now, WINDOW_SECONDS)) >= HOURLY_LIMIT:
+    if len(recent_stamps(counters, facts.now, WINDOW_SECONDS)) >= facts.hourly_limit:
         return Refusal.HOURLY_LIMIT
     return None

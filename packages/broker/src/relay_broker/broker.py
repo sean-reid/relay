@@ -59,6 +59,7 @@ class Broker:
         repositories: RepositoryList,
         api: str,
         clock: Callable[[], float] = time.time,
+        hourly_limit: int = HOURLY_LIMIT,
     ) -> None:
         self._records = records
         self._counters = BrokerCounters(records)
@@ -68,6 +69,7 @@ class Broker:
         self._repositories = repositories
         self._api = api
         self._clock = clock
+        self._hourly_limit = hourly_limit
 
     def handle(self, event: object) -> dict[str, str]:
         """The reply to one request: a token for one repository, or the reason for a refusal.
@@ -102,7 +104,15 @@ class Broker:
         )
         now = int(self._clock())
         refusal = decide(
-            Facts(run, request, manifest, self._counters_of(run_id, run), self._listed(), now)
+            Facts(
+                run,
+                request,
+                manifest,
+                self._counters_of(run_id, run),
+                self._listed(),
+                now,
+                self._hourly_limit,
+            )
         )
         if refusal is not None:
             return self._refuse(run_id, None if run is None else run.repository, refusal)
@@ -143,7 +153,7 @@ class Broker:
     def _take(self, run_id: str, now: int) -> Slot | Refusal:
         try:
             limit = self._counters.reserve(
-                run_id, now, PER_RUN_SECONDS, HOURLY_LIMIT, WINDOW_SECONDS
+                run_id, now, PER_RUN_SECONDS, self._hourly_limit, WINDOW_SECONDS
             )
         except StoreError:
             return Refusal.COUNTER_UNREADABLE

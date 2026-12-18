@@ -196,7 +196,18 @@ variable "pass_chance_daily_limit" {
 }
 
 variable "broker_repositories" {
-  description = "First value of /relay/config/broker_repositories, the repositories the GitHub token function may issue tokens for, each owner/name, joined by commas. Empty is stored as a single comma, since a parameter cannot be empty, and refuses every request. The owner edits the parameter by hand afterwards and this variable is ignored; the function reads it on every request, so an edit needs no deploy. The function's limits (one token per run per 10 minutes, 10 per hour in all) are not a bound against the worker machine: its role can write run records, so a caller with that role can forge publishing runs and is bounded only by this list and the hourly limit."
+  description = "First value of /relay/config/broker_repositories, the repositories the GitHub token function may issue tokens for, each owner/name, joined by commas. Empty is stored as a single comma, since a parameter cannot be empty, and refuses every request. The owner edits the parameter by hand afterwards and this variable is ignored; the function reads it on every request, so an edit needs no deploy. The function's limits (one token per run per 10 minutes, broker_hourly_limit per hour in all) are not a bound against the worker machine: its role can write run records, so a caller with that role can forge publishing runs and is bounded only by this list and the hourly limit."
   type        = list(string)
   default     = []
+}
+
+variable "broker_hourly_limit" {
+  description = "How many GitHub tokens the token function issues an hour in all, across every run. Raising it lets more runs publish in the same hour and raises what a caller holding the worker's role can do with forged publishing runs. It reaches the function as RELAY_BROKER_HOURLY_LIMIT."
+  type        = number
+  default     = 10
+
+  validation {
+    condition     = var.broker_hourly_limit >= 1 && var.broker_hourly_limit <= 60 && floor(var.broker_hourly_limit) == var.broker_hourly_limit
+    error_message = "The hourly limit must be a whole number from 1 to 60."
+  }
 }
