@@ -59,12 +59,14 @@ start_worker() {
   local line cmd
   while IFS= read -r line; do
     cmd=${line#*=}
+    optional=false
+    [[ $cmd == -* ]] && optional=true && cmd=${cmd#-}
     cmd=${cmd#+}
     cmd=${cmd/\/usr\/local\/sbin\//$WORKER_DIR\/}
     cmd=${cmd/\/usr\/bin\/chronyc/chronyc}
     cmd=${cmd//\/data\/relay\/tmp/$T\/tmp}
     # shellcheck disable=SC2086
-    $cmd || return 1
+    $cmd || $optional || return 1
   done < <(grep '^ExecStartPre=' relay-worker.service)
   touch "$T/loop-started"
 }
@@ -73,7 +75,9 @@ check "the worker's temp files go on the data volume" grep -qx 'Environment=TMPD
 check "the image pull's temp files go on the data volume" grep -qx 'Environment=TMPDIR=/data/relay/tmp' relay-update-code.service
 check "the update creates the temp directory before pulling" grep -qx 'ExecStartPre=/usr/bin/install -d -m 0700 /data/relay/tmp' relay-update-code.service
 check "the worker creates the temp directory as itself" grep -qx 'ExecStartPre=/usr/bin/install -d -m 0700 /data/relay/tmp' relay-worker.service
-check "the worker empties the temp directory as root" grep -qx 'ExecStartPre=+/usr/bin/find /data/relay/tmp -mindepth 1 -delete' relay-worker.service
+check "the worker empties the temp directory as root, and starts if that fails" grep -qx 'ExecStartPre=-+/usr/bin/find /data/relay/tmp -mindepth 1 -delete' relay-worker.service
+check "the temp directory exists before it is emptied" test \
+  "$(grep -n 'install -d -m 0700 /data/relay/tmp' relay-worker.service | cut -d: -f1)" -lt "$(grep -n 'find /data/relay/tmp' relay-worker.service | cut -d: -f1)"
 check "bootstrap creates the temp directory for the service user" grep -qF "work\" \"\$relay/tmp\"" bootstrap.sh
 check "the worker orders itself after the metadata block" grep -qE '^After=.*\brelay-imds-block.service\b' relay-worker.service
 check "the worker wants the metadata block" grep -qE '^Wants=.*\brelay-imds-block.service\b' relay-worker.service
@@ -85,6 +89,7 @@ start_worker
 check "the loop starts when the rule goes in" test -f "$T/loop-started"
 check "the rule is in place when the loop starts" grep -q -- '-d 169.254.169.254 -j DROP' "$T/rule"
 check "the loop's temp directory is emptied at start" test -z "$(ls -A "$T/tmp")"
+check "the loop's temp directory itself is kept" test -d "$T/tmp"
 rm -f "$T/loop-started" "$T/rule"
 touch "$T/no-chain"
 start_worker

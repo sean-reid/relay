@@ -17,7 +17,7 @@ Environment=TMPDIR=/data/relay/tmp
 WorkingDirectory=/data/relay/work
 ExecStartPre=+/usr/local/sbin/relay-imds-block
 ExecStartPre=/usr/bin/install -d -m 0700 /data/relay/tmp
-ExecStartPre=+/usr/bin/find /data/relay/tmp -mindepth 1 -delete
+ExecStartPre=-+/usr/bin/find /data/relay/tmp -mindepth 1 -delete
 ExecStartPre=+/usr/bin/chronyc waitsync 60 0.1 0 2
 ExecStart=/data/relay/current/.venv/bin/relay-worker loop --month-limit-usd ${RELAY_MONTH_LIMIT_USD} --exit-when-idle 600 --min-uptime 900
 ExecStopPost=+/usr/local/sbin/relay-after-stop
