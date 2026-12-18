@@ -1,6 +1,7 @@
 """Read the questions a run asked its owner, and answer them."""
 
 import getpass
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -11,12 +12,14 @@ from relay_cli.options import RunArgument, StoreOption, require_direct_store
 from relay_cli.remote import ApiClient, RemoteError
 from relay_cli.remote import resolve as remote_resolve
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused
-from relay_cli.remote_questions import answered, of_run, pending
+from relay_cli.remote_questions import answered, of_run, pending, remote_held
 from relay_domain.events import Actor, ActorKind, StaleVersionError
-from relay_domain.questions import Question, drops, typed_answer
+from relay_domain.questions import Question, QuestionKind, drops, typed_answer
 from relay_domain.text import shown
+from relay_store import held_view
 from relay_store.answering import Answered, BadAnswerError, checked, find, record
 from relay_store.backend import Backend, open_backend
+from relay_store.bundles import Bundles
 from relay_store.errors import (
     AlreadyAnsweredError,
     StoreError,
@@ -34,7 +37,20 @@ class StaleQuestionError(Exception):
     """The API refused an answer because the question moved since it was read."""
 
 
-def block(question: Question) -> str:
+Held = Callable[[Question], dict[str, list[str]]]
+
+
+def held_lines(question: Question, held: Held | None) -> list[str]:
+    """The held-out lines of a pending stuck question, laid out under its text."""
+    if held is None or not question.pending or question.kind is not QuestionKind.STUCK:
+        return []
+    lines: list[str] = []
+    for check_id, found in held(question).items():
+        lines += [f"  held-out check {shown(check_id)}:", *(f"    {shown(line)}" for line in found)]
+    return ["", *lines] if lines else []
+
+
+def block(question: Question, held: Held | None = None) -> str:
     lines = [
         f"question  {question.question_id}",
         f"run       {question.run_id}",
@@ -43,6 +59,7 @@ def block(question: Question) -> str:
         f"asked     {question.asked_at:%Y-%m-%d %H:%M} UTC by {question.asked_by.value}",
         "",
         *(f"  {line}" for line in shown(question.text).splitlines()),
+        *held_lines(question, held),
     ]
     if question.choices:
         lines += ["", "choices"]
@@ -67,7 +84,9 @@ def pending_across_runs(records: Records) -> tuple[list[Question], list[tuple[st
         before = page.next
 
 
-def listing(records: Records, run: str | None) -> tuple[str, list[tuple[str, str]]]:
+def listing(
+    records: Records, run: str | None, bundles: Bundles | None = None
+) -> tuple[str, list[tuple[str, str]]]:
     """The text to print, and the (run id, question id) of questions that could not be read."""
     if run is None:
         found, damaged = pending_across_runs(records)
@@ -75,14 +94,21 @@ def listing(records: Records, run: str | None) -> tuple[str, list[tuple[str, str
         run_id = resolve(records, run)
         found = list(records.questions(run_id))
         damaged = [(run_id, question_id) for question_id in records.damaged_questions(run_id)]
-    return text_of(found, run), damaged
+
+    def held(asked: Question) -> dict[str, list[str]]:
+        try:
+            return held_view.of_question(records, bundles, asked.run_id, asked.question_id)
+        except StoreError:
+            return {}
+
+    return text_of(found, run, held), damaged
 
 
-def text_of(found: list[Question], run: str | None) -> str:
+def text_of(found: list[Question], run: str | None, held: Held | None = None) -> str:
     empty = (
         "no question is waiting for an answer" if run is None else f"run {run} asked no question"
     )
-    return "\n\n".join(block(question) for question in found) or empty
+    return "\n\n".join(block(question, held) for question in found) or empty
 
 
 def remote_listing(client: ApiClient, run: str | None) -> tuple[str, list[tuple[str, str]]]:
@@ -90,7 +116,11 @@ def remote_listing(client: ApiClient, run: str | None) -> tuple[str, list[tuple[
         found, damaged = pending(client)
     else:
         found, damaged = of_run(client, remote_resolve(client, run))
-    return text_of(found, run), damaged
+
+    def held(asked: Question) -> dict[str, list[str]]:
+        return remote_held(client, asked)
+
+    return text_of(found, run, held), damaged
 
 
 def chosen_text(question: Question, text: str | None, choice: int | None) -> str:
@@ -186,7 +216,8 @@ def questions(
             with refused():
                 text, damaged = remote_listing(client, run)
         else:
-            text, damaged = listing(open_backend(store).records, run)
+            backend = open_backend(store)
+            text, damaged = listing(backend.records, run, backend.bundles)
     except (StoreError, OSError, ValueError) as error:
         typer.echo(shown(str(error)), err=True)
         raise typer.Exit(2) from None

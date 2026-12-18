@@ -3,6 +3,7 @@ import { MalformedError } from "./shape.ts";
 import {
   answerResult,
   damagedList,
+  heldOut,
   lenientQuestions,
   question,
   questionPage,
@@ -167,4 +168,26 @@ describe("answerResult", () => {
   ])("refuses %s", (_name, body) => {
     expect(() => answerResult(body)).toThrow(MalformedError);
   });
+});
+
+describe("heldOut", () => {
+  it("reads the lines of each failing check", () => {
+    expect(heldOut({ checks: { unit: ["case-1: expected 1"], other: [] } })).toEqual({
+      unit: ["case-1: expected 1"],
+      other: [],
+    });
+  });
+
+  it("keeps a check named like an object property as a plain entry", () => {
+    const found = heldOut(JSON.parse('{"checks": {"__proto__": ["x"]}}'));
+    expect(Object.keys(found)).toEqual(["__proto__"]);
+    expect(Object.getPrototypeOf(found)).toBeNull();
+  });
+
+  it.each([null, {}, { checks: [] }, { checks: { unit: "x" } }, { checks: { unit: [1] } }])(
+    "refuses %j",
+    (value) => {
+      expect(() => heldOut(value)).toThrow(MalformedError);
+    },
+  );
 });

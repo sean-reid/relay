@@ -2,6 +2,7 @@ import { count, list, MalformedError, obj, page, strings, type Obj } from "./sha
 import type {
   AnswerResult,
   DamagedQuestion,
+  HeldOut,
   Question,
   QuestionPage,
   WaitingQuestion,
@@ -114,4 +115,16 @@ export function answerResult(value: unknown): AnswerResult {
   const body = obj(value, "an answer");
   if (typeof body["drops"] !== "boolean") throw new MalformedError("an answer");
   return { question: question(body["question"]), drops: body["drops"] };
+}
+
+export function heldOut(value: unknown): HeldOut {
+  const checks = obj(obj(value, "held-out tests")["checks"], "held-out tests");
+  const found = Object.create(null) as HeldOut;
+  for (const [id, lines] of Object.entries(checks)) {
+    const items = list(lines, "held-out tests");
+    if (!items.every((line) => typeof line === "string"))
+      throw new MalformedError("held-out tests");
+    found[id] = items;
+  }
+  return found;
 }

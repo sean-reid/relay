@@ -1,4 +1,4 @@
-import type { WaitingQuestion } from "../api/types.ts";
+import type { HeldOut, WaitingQuestion } from "../api/types.ts";
 import { h } from "../dom.ts";
 import { relativeTime, shortId } from "../format.ts";
 import { listOptions, withLiftedOptions } from "../questions/options.ts";
@@ -25,6 +25,7 @@ import { errorNotice } from "./states.ts";
 export interface CardHooks {
   send: () => void;
   signIn: () => void;
+  held?: () => Promise<HeldOut>;
 }
 
 export interface QuestionCard {
@@ -177,6 +178,22 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
   };
   mount();
 
+  const failing = h("div", { class: "held", "data-key": `held:${key}` });
+  failing.hidden = true;
+  if (question.kind === "stuck" && hooks.held !== undefined) {
+    hooks.held().then(
+      (found) => {
+        const parts = Object.entries(found).flatMap(([check, lines]) => [
+          h("p", { class: "m" }, `Held-out check ${check}`),
+          h("pre", { class: "q-text" }, lines.join("\n")),
+        ]);
+        failing.replaceChildren(...parts);
+        failing.hidden = parts.length === 0;
+      },
+      () => undefined,
+    );
+  }
+
   const el = h(
     "article",
     {
@@ -194,6 +211,7 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
     ),
     meta,
     ...(listed !== null && listed.lead === "" ? [] : [prose.el]),
+    failing,
     ...(takes === null ? [] : [takes]),
     area,
   );

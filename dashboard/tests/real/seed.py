@@ -59,6 +59,7 @@ from relay_domain.questions import AskedQuestion, QuestionKind
 from relay_domain.results import ResultStatus
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
+from relay_store import held_view
 from relay_store.answering import find, record
 from relay_store.backend import Backend
 from relay_store.dynamo import create_table
@@ -107,6 +108,9 @@ RETRIED: Script = Script(
     }
 )
 PROVISIONAL = "the attempt did not finish; the most it could spend is counted as held"
+
+
+HELD_LINES = ["failed: test_reach_of_sink", "failed: <b>test_loop</b> stays text"]
 
 
 class Seeder:
@@ -309,7 +313,18 @@ class Seeder:
         }
         for name, run in made.items():
             assert run.state is RunState.NEEDS_INPUT, (name, run.state)
+        self._keep_held(made["stuck"].run_id)
         return {name: run.run_id for name, run in made.items()}
+
+    def _keep_held(self, run_id: str) -> None:
+        """Store the owner-only failing-test lines of the controller's stuck question, as the
+        controller does when an attempt failed a held-out check."""
+        (stuck,) = [
+            q for q in self.backend.records.questions(run_id) if q.kind is QuestionKind.STUCK
+        ]
+        assert stuck.attempt_id is not None
+        shown = {"hidden-tests": HELD_LINES}
+        self.backend.bundles.keep_held(run_id, stuck.attempt_id, held_view.encoded(shown))
 
     def default_question(self) -> dict[str, str]:
         """One run, with a default answer after 8 hours, whose worker asked a question that names

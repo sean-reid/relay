@@ -31,6 +31,9 @@ from relay_store.records import Records
 MIN_CHOICES = 2
 FLAG_CHARS = 300
 LISTED_IDS = 20
+HELD_POINTER = (
+    "The held-out tests that failed are listed on the dashboard and in `relay questions`."
+)
 UNCERTAINTIES = 5
 UNCERTAINTY_CHARS = 300
 TEXT_LIMIT = 4000
@@ -248,8 +251,12 @@ def stuck_question(
     at: datetime,
     note: str = "",
     default_after: timedelta | None = None,
+    detail: bool = False,
 ) -> Question:
     """Attempt `latest` failed what `earlier` did, line for line: ask instead of trying again.
+
+    `detail` says the failing held-out tests are stored for the owner; the text points to them
+    and holds none of them.
 
     Trying again spends one attempt of the task's own ceiling, so it is the default, unless
     `note` says why the controller held back from retrying itself: then the owner decides."""
@@ -266,6 +273,8 @@ def stuck_question(
         "Failing checks:\n" + "\n".join(_listed(checks, LISTED_IDS)),
         "Failing ids:\n" + "\n".join(_listed(lines, LISTED_IDS)),
     ]
+    if detail:
+        parts.append(HELD_POINTER)
     reported = [
         feedback.clip(item, UNCERTAINTY_CHARS)
         for item in (latest.result.uncertainties if latest.result else ())

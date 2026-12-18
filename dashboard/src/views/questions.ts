@@ -95,7 +95,11 @@ export function questionsScreen(ctx: Ctx): Screen {
       const key = questionKey(item.question);
       let card = cards.get(key);
       if (card === undefined) {
-        card = questionCard(item, now, { send: () => void send(key), signIn });
+        card = questionCard(item, now, {
+          send: () => void send(key),
+          signIn,
+          held: () => ctx.api.heldOut(item.question.run_id, item.question.question_id),
+        });
         cards.set(key, card);
         card.setState(stateOf(key));
       } else {

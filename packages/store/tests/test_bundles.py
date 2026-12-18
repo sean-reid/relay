@@ -197,3 +197,16 @@ def test_a_throttled_upload_is_retried_and_lands(
     target = tmp_path / "out.bundle"
     assert store.fetch(RUN, kept, target)
     assert target.read_bytes() == b"after one refusal"
+
+
+def test_held_out_detail_reads_back_apart_from_the_logs(bundles: Bundles) -> None:
+    assert bundles.fetch_held(RUN, "api-1") is None
+    bundles.keep_held(RUN, "api-1", b'{"unit": ["a"]}')
+    bundles.keep_held(RUN, "api-1", b'{"unit": ["b"]}')
+    assert bundles.fetch_held(RUN, "api-1") == b'{"unit": ["b"]}'
+    assert bundles.fetch_held(RUN, "api-2") is None
+    assert bundles.fetch_log(RUN, "api-1", "unit") is None
+    with pytest.raises(StoreError):
+        bundles.keep_held(RUN, "api-1", b"x" * (MAX_LOG_BYTES + 1))
+    with pytest.raises(StoreError):
+        bundles.fetch_held("../run", "api-1")

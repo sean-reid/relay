@@ -1,9 +1,11 @@
 """The steps of a session that put questions to the owner and carry their answers back."""
 
+import sys
 from datetime import timedelta
 
 from relay_controller import feedback
 from relay_controller.held import deadline_with
+from relay_controller.held_out import FAILED_PREFIX, read_scanned, try_matches
 from relay_controller.kept import SETTLED, awaiting_checks, unchecked
 from relay_controller.questions import (
     DROPPED,
@@ -19,10 +21,12 @@ from relay_controller.questions import (
 )
 from relay_controller.session import Session
 from relay_controller.worker import Answered
+from relay_domain.acceptance import CheckOutcome
 from relay_domain.questions import Question, drops
 from relay_domain.states import AttemptState, RunState, TaskState
-from relay_domain.tasks import AttemptRecord, TaskRecord
-from relay_store.errors import AlreadyAnsweredError, DamagedQuestionError
+from relay_domain.tasks import AttemptRecord, CheckRecord, TaskRecord
+from relay_store import held_view
+from relay_store.errors import AlreadyAnsweredError, DamagedQuestionError, StoreError
 
 MAX_ASKS = 2
 
@@ -66,6 +70,50 @@ class Questioning(Session):
             self._ask([blocked_question(record, detail, held, self.clock())])
         super()._block(record, detail)
 
+    def _held_output(self, attempt: AttemptRecord) -> dict[str, list[str]]:
+        """What the owner may see of each held-out check the attempt failed, by check id.
+
+        The failing test names, when the check's files let them be read, else the lines of the
+        check's log the feedback pattern matches. The log is read from the run's scratch."""
+        shown: dict[str, list[str]] = {}
+        for check in attempt.checks:
+            if not check.held_out or check.outcome is not CheckOutcome.FAILED:
+                continue
+            names = [line for line in check.detail.splitlines() if line.startswith(FAILED_PREFIX)]
+            lines = names or self._matched(check)
+            if lines:
+                shown[check.check_id] = lines
+        return shown
+
+    def _matched(self, check: CheckRecord) -> list[str]:
+        pattern = self._checks([check.check_id])[0].feedback_pattern
+        if pattern is None or check.output is None:
+            return []
+        log = self.directory / check.output
+        try:
+            if not log.is_file() or log.is_symlink():
+                return []
+            found = try_matches(pattern, read_scanned(log))
+        except OSError:
+            return []
+        return [] if found is None else found[0]
+
+    def _keep_held(self, attempt: AttemptRecord) -> bool:
+        """Store the owner-only detail of the attempt's failed held-out checks, if it has any."""
+        shown = held_view.summarised(self._held_output(attempt))
+        if not shown:
+            return False
+        try:
+            self.bundles.keep_held(self.run_id, attempt.attempt_id, held_view.encoded(shown))
+        except (StoreError, OSError) as error:
+            print(
+                f"run {self.run_id}: the held-out detail of attempt {attempt.attempt_id} "
+                f"was not kept: {error}",
+                file=sys.stderr,
+            )
+            return False
+        return True
+
     def _retry_semantic(self, record: TaskRecord, detail: str) -> None:
         """Ask the owner when an attempt failed what the one before it did, else retry.
 
@@ -97,7 +145,14 @@ class Questioning(Session):
             self._ask(
                 [
                     stuck_question(
-                        record, earlier, latest, held, self.clock(), note, self._default_after()
+                        record,
+                        earlier,
+                        latest,
+                        held,
+                        self.clock(),
+                        note,
+                        self._default_after(),
+                        self._keep_held(latest),
                     )
                 ]
             )
