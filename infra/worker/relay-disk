@@ -23,7 +23,7 @@ IMAGES_LOCK=$RELAY_DATA/releases/.images.lock
 as_relay() {
   local seconds=$1
   shift
-  bounded "$seconds" runuser -u "$RUN_USER" -- env PYTHONDONTWRITEBYTECODE=1 HOME="$RELAY_DATA/home" "$@"
+  bounded "$seconds" runuser -u "$RUN_USER" -- env PYTHONDONTWRITEBYTECODE=1 HOME="$RELAY_DATA/home" TMPDIR="$RELAY_DATA/tmp" "$@"
 }
 
 # The superseded sandbox images with their sizes; empty when no release is installed, it has no

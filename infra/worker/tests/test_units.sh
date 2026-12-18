@@ -62,20 +62,29 @@ start_worker() {
     cmd=${cmd#+}
     cmd=${cmd/\/usr\/local\/sbin\//$WORKER_DIR\/}
     cmd=${cmd/\/usr\/bin\/chronyc/chronyc}
+    cmd=${cmd//\/data\/relay\/tmp/$T\/tmp}
     # shellcheck disable=SC2086
     $cmd || return 1
   done < <(grep '^ExecStartPre=' relay-worker.service)
   touch "$T/loop-started"
 }
 
+check "the worker's temp files go on the data volume" grep -qx 'Environment=TMPDIR=/data/relay/tmp' relay-worker.service
+check "the image pull's temp files go on the data volume" grep -qx 'Environment=TMPDIR=/data/relay/tmp' relay-update-code.service
+check "the update creates the temp directory before pulling" grep -qx 'ExecStartPre=/usr/bin/install -d -m 0700 /data/relay/tmp' relay-update-code.service
+check "the worker creates the temp directory as itself" grep -qx 'ExecStartPre=/usr/bin/install -d -m 0700 /data/relay/tmp' relay-worker.service
+check "the worker empties the temp directory as root" grep -qx 'ExecStartPre=+/usr/bin/find /data/relay/tmp -mindepth 1 -delete' relay-worker.service
+check "bootstrap creates the temp directory for the service user" grep -q '"\$relay/work" "\$relay/tmp"' bootstrap.sh
 check "the worker orders itself after the metadata block" grep -qE '^After=.*\brelay-imds-block.service\b' relay-worker.service
 check "the worker wants the metadata block" grep -qE '^Wants=.*\brelay-imds-block.service\b' relay-worker.service
 check "the worker runs the rule script as root before the loop" grep -qx 'ExecStartPre=+/usr/local/sbin/relay-imds-block' relay-worker.service
 check "the rule script runs before the clock wait" test \
   "$(grep -n 'relay-imds-block$' relay-worker.service | cut -d: -f1)" -lt "$(grep -n 'chronyc' relay-worker.service | cut -d: -f1)"
+mkdir -p "$T/tmp/relay-old-1" && : >"$T/tmp/relay-old-1/leftover" && chmod 0755 "$T/tmp"
 start_worker
 check "the loop starts when the rule goes in" test -f "$T/loop-started"
 check "the rule is in place when the loop starts" grep -q -- '-d 169.254.169.254 -j DROP' "$T/rule"
+check "the loop's temp directory is emptied at start" test -z "$(ls -A "$T/tmp")"
 rm -f "$T/loop-started" "$T/rule"
 touch "$T/no-chain"
 start_worker

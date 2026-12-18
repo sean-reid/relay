@@ -12,6 +12,8 @@ Type=oneshot
 User=relay
 Group=relay
 Environment=HOME=/data/relay/home
+Environment=TMPDIR=/data/relay/tmp
+ExecStartPre=/usr/bin/install -d -m 0700 /data/relay/tmp
 ExecStart=/usr/local/sbin/relay-update-code
 ExecStopPost=-+/usr/local/sbin/relay-record-update code
 TimeoutStartSec=15000
