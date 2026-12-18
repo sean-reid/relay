@@ -13,6 +13,7 @@ from relay_controller.dockerio import SandboxError
 from relay_controller.environments import ENVIRONMENTS
 from relay_worker import images_registry
 from relay_worker.images_registry import (
+    BUILD_PARAMETER,
     NOT_PUBLISHED,
     PLACEHOLDER,
     RELEASE_ENV,
@@ -236,6 +237,10 @@ def test_a_tag_that_cannot_be_computed_fails_a_pull_that_has_nothing_else_to_fet
     assert any(line.startswith(f"{name} failed") for line in errors)
 
 
+def test_no_image_parameter_is_the_whole_build_record() -> None:
+    assert BUILD_PARAMETER not in {parameter_name(spec) for spec in ENVIRONMENTS.values()}
+
+
 def test_pull_waits_when_a_parameter_is_missing_or_is_for_another_release(fake: FakeAws) -> None:
     assert pull_images(quiet, quiet, fake.aws) == NOT_PUBLISHED
     publish_images(quiet, quiet, fake.aws)
@@ -372,6 +377,51 @@ def test_a_failure_for_a_release_moved_on_or_unnamed_is_not_recorded(
     monkeypatch.setenv(RELEASE_ENV, "a" * 40)
     publish_images(quiet, quiet, fake.aws)
     assert "/relay/images/lean" not in fake.parameters
+
+
+def whole_failure(release: str) -> str:
+    return Failure("", "the build failed before publish", release).encode()
+
+
+def test_a_whole_build_failure_ends_the_wait_for_its_release(fake: FakeAws) -> None:
+    fake.parameters[RELEASE_PARAMETER] = "a" * 40
+    fake.parameters[BUILD_PARAMETER] = whole_failure("a" * 40)
+    errors: list[str] = []
+    assert pull_images(quiet, errors.append, fake.aws) == 1
+    assert any("the image build failed: the build failed before publish" in e for e in errors)
+
+
+def test_a_whole_build_failure_of_an_earlier_release_does_not_end_the_wait(fake: FakeAws) -> None:
+    fake.parameters[RELEASE_PARAMETER] = "b" * 40
+    fake.parameters[BUILD_PARAMETER] = whole_failure("a" * 40)
+    assert pull_images(quiet, quiet, fake.aws) == NOT_PUBLISHED
+
+
+def test_an_image_published_before_the_build_failed_is_still_pulled(
+    fake: FakeAws, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = "a" * 40
+    fake.parameters[RELEASE_PARAMETER] = release
+    monkeypatch.setenv(RELEASE_ENV, release)
+    assert publish_images(quiet, quiet, fake.aws) == 0
+    fake.parameters[BUILD_PARAMETER] = whole_failure(release)
+    fake.local.clear()
+    assert pull_images(quiet, quiet, fake.aws) == 0
+
+
+def test_a_build_that_reaches_publish_clears_a_whole_build_failure(
+    fake: FakeAws, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = "a" * 40
+    fake.parameters[RELEASE_PARAMETER] = release
+    monkeypatch.setenv(RELEASE_ENV, release)
+    fake.parameters[BUILD_PARAMETER] = whole_failure(release)
+    fake.local.clear()
+    assert pull_images(quiet, quiet, fake.aws) == 1
+    assert publish_images(quiet, quiet, fake.aws) == 0
+    assert fake.parameters[BUILD_PARAMETER] == PLACEHOLDER
+    fake.local.clear()
+    assert pull_images(quiet, quiet, fake.aws) == 0
 
 
 def test_pull_makes_room_unless_told_not_to(fake: FakeAws, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -40,6 +40,22 @@ resource "aws_ssm_parameter" "image" {
   }
 }
 
+# A build that fails before it publishes leaves its record here, so the worker waiting for the
+# release stops and `relay-cloud status` can say so.
+resource "aws_ssm_parameter" "image_build_failed" {
+  count = local.worker_count
+
+  name  = "/relay/images/build-failed"
+  type  = "String"
+  value = "unpublished"
+
+  tags = var.tags
+
+  lifecycle {
+    ignore_changes = [value]
+  }
+}
+
 resource "aws_ecr_lifecycle_policy" "image" {
   for_each = aws_ecr_repository.image
 
