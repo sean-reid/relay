@@ -9,12 +9,14 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from loop_support import Shop
+from loop_support import START, Shop
 from slice_support import OWNER, T0
 
 import relay_controller.loop as loop_module
 from relay_controller import orphans
 from relay_controller.admission import Capacity, Cost
+from relay_controller.heartbeat import Heartbeat
+from relay_controller.heartbeat_limits import CarryLimits
 from relay_controller.local import carry
 from relay_controller.loop_cost import StepCosts
 from relay_controller.orphans import Swept, sweep
@@ -374,3 +376,23 @@ def test_a_run_with_a_step_in_a_slot_is_not_started_again_whatever_the_clock_doe
         assert gates.entered == [only]
         assert gates.peak_by_run[only] == 1
         gates.release(only)
+
+
+def test_the_heartbeat_lists_each_running_slot_with_its_start_and_limit(shop: Shop) -> None:
+    first, second = submit_in_order(shop, "one", "two")
+    gates = Gates()
+    gates.hold(first, second)
+    beats: list[Heartbeat] = []
+    limits = CarryLimits(shop.backend.inputs)
+    with running(shop, gates, max_concurrent=2, capacity=lambda: ROOM, on_beat=beats.append):
+        assert gates.inside(first)
+        assert gates.inside(second)
+        assert until(lambda: any(len(beat.slots) == 2 for beat in beats))
+        both = next(beat for beat in beats if len(beat.slots) == 2)
+        assert {slot.run_id for slot in both.slots} == {first, second}
+        for slot in both.slots:
+            assert slot.step == "carry"
+            assert slot.started_at == START
+            assert slot.limit_seconds == limits.of(shop.records.run(slot.run_id))
+        gates.release(first, second)
+        assert until(lambda: bool(beats) and beats[-1].slots == ())

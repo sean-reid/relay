@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from relay_domain.lifecycle import Alert, Beat, LifecycleRecord, Sleep
 from relay_domain.running_release import RunningRelease
+from relay_domain.running_slots import RunningSlots
 from relay_domain.start_request import StartRequest
 from relay_store.errors import DamagedLifecycleError
 from relay_store.fsio import replace
@@ -23,6 +24,7 @@ FILE = "lifecycle.json"
 LOCK = "lifecycle.lock"
 START_FILE = "lifecycle-start.json"
 RELEASE_FILE = "lifecycle-release.json"
+SLOTS_FILE = "lifecycle-slots.json"
 
 
 class LocalLifecycle:
@@ -70,6 +72,17 @@ class LocalLifecycle:
             return RunningRelease.model_validate_json(
                 (self._store.root / RELEASE_FILE).read_bytes()
             )
+        except (OSError, ValueError):
+            return None
+
+    def running_slots(self, running: RunningSlots) -> None:
+        root = self._store.root
+        root.mkdir(parents=True, exist_ok=True)
+        replace(root / SLOTS_FILE, (running.model_dump_json(indent=2) + "\n").encode())
+
+    def slots(self) -> RunningSlots | None:
+        try:
+            return RunningSlots.model_validate_json((self._store.root / SLOTS_FILE).read_bytes())
         except (OSError, ValueError):
             return None
 

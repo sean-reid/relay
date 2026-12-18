@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from relay_controller.heartbeat import HOLD, Heartbeat
 from relay_domain.lifecycle import HOST_PATTERN, Beat, Stopped
 from relay_domain.running_release import RunningRelease
+from relay_domain.running_slots import RunningSlots
 from relay_store.lifecycle import LifecycleRecords
 from relay_store.loop_lock import MACHINE_VARIABLE
 
@@ -34,7 +35,6 @@ def beat_of(heartbeat: Heartbeat, at: datetime, stopped: Stopped | None = None) 
         boot=heartbeat.boot,
         step=heartbeat.step,
         stopped=stopped,
-        slots=heartbeat.slots,
     )
 
 
@@ -45,7 +45,8 @@ class LifeBeats:
     the loop sleeps or asks a hook about a run at most once every `EVERY`. A heartbeat marked
     stopped is not a beat, but the one marked idle is kept for `stopped`, which writes the beat
     that says the loop stopped for want of work. A write that fails never reaches the loop;
-    each kind of failure is told to `say` once. The first beat that is written also records `release`, the release the loop runs, in its own
+    each kind of failure is told to `say` once. A beat that is written also stores the slots the
+    heartbeat lists, in an item of their own, which the timer's beat never does. The first beat that is written also records `release`, the release the loop runs, in its own
     item, and is tried again with the next beat until it is stored.
     """
 
@@ -64,6 +65,7 @@ class LifeBeats:
         self._last: datetime | None = None
         self._idle: Heartbeat | None = None
         self._told: set[str] = set()
+        self._listed = True
 
     def __call__(self, heartbeat: Heartbeat) -> None:
         if heartbeat.stopped:
@@ -75,12 +77,36 @@ class LifeBeats:
             return
         self._last = now
         self._write(beat_of(heartbeat, now))
+        self._write_slots(heartbeat, now)
         self._record_release(heartbeat, now)
 
     def stopped(self) -> None:
         """Write the beat that says the loop stopped idle, from the heartbeat marked so."""
         if self._idle is not None:
             self._write(beat_of(self._idle, self._clock(), Stopped.IDLE))
+
+    def _write_slots(self, heartbeat: Heartbeat, now: datetime) -> None:
+        """Store the slots this beat saw, while there are any and once more when the last has
+        ended, and once on the first beat, so a list a loop left behind is replaced."""
+        if not heartbeat.slots and not self._listed:
+            return
+        try:
+            self._lifecycle.running_slots(
+                RunningSlots(
+                    schema_version="1.0",
+                    at=now,
+                    host=beat_host(heartbeat),
+                    slots=heartbeat.slots,
+                )
+            )
+        except Exception as error:
+            kind = f"slots {type(error).__name__}"
+            if kind not in self._told:
+                self._told.add(kind)
+                self._say(f"loop: the running slots were not written ({kind}); the loop goes on")
+            self._listed = True
+        else:
+            self._listed = bool(heartbeat.slots)
 
     def _record_release(self, heartbeat: Heartbeat, now: datetime) -> None:
         if self._recorded or self._release is None:

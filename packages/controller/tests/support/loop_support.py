@@ -19,7 +19,7 @@ from relay_controller.scripted import Script, ScriptedWorker
 from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace
 from relay_domain.events import Event
-from relay_domain.lifecycle import RunningSlot
+from relay_domain.running_slots import RunningSlot
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_publish.publish import WORKSPACE_REPOSITORY, branch_name

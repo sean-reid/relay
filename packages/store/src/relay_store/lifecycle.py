@@ -5,6 +5,7 @@ from typing import Protocol
 
 from relay_domain.lifecycle import Alert, Beat, LifecycleRecord, Sleep
 from relay_domain.running_release import RunningRelease
+from relay_domain.running_slots import RunningSlots
 from relay_domain.start_request import StartRequest
 
 BEAT_TRIES = 3
@@ -42,6 +43,10 @@ class LifecycleRecords(Protocol):
     `running` stores the release the loop runs, with its host and the time it began, in an item
     of its own like that one; `running_release` returns it, None when there is none or it does
     not load. The loop writes it and `relay-cloud update` reads it.
+
+    `running_slots` stores the steps the loop has in slots, in an item of its own, replacing the
+    last; `slots` returns it, None when there is none or it does not load. The loop writes it
+    and the lifecycle function reads it.
     """
 
     def read(self) -> LifecycleRecord | None: ...
@@ -63,3 +68,7 @@ class LifecycleRecords(Protocol):
     def running(self, running: RunningRelease) -> None: ...
 
     def running_release(self) -> RunningRelease | None: ...
+
+    def running_slots(self, running: RunningSlots) -> None: ...
+
+    def slots(self) -> RunningSlots | None: ...

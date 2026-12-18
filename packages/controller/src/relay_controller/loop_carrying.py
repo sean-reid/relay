@@ -11,7 +11,7 @@ from relay_controller.heartbeat import step_limit
 from relay_controller.loop_cycle import Cycle
 from relay_controller.loop_steps import Step
 from relay_controller.slots import Finished
-from relay_domain.lifecycle import RunningSlot
+from relay_domain.running_slots import RunningSlot
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 

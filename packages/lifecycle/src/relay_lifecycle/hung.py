@@ -8,13 +8,15 @@ answers, so the owner is told first and the machine is stopped only if the slot 
 further `SLOT_ESCALATE_AFTER`. Nothing here reads or writes.
 """
 
+import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final
 
-from relay_domain.lifecycle import AlertKind, Beat, LifecycleRecord, RunningSlot
+from relay_domain.lifecycle import AlertKind, Beat, LifecycleRecord
 from relay_domain.owed_notices import Owed, OwedNotices
 from relay_domain.recoveries import Action, Recoveries
+from relay_domain.running_slots import RunningSlot, RunningSlots
 from relay_lifecycle.aws import LOST, Ping
 from relay_lifecycle.decide import Raise, State, utc_text
 
@@ -84,22 +86,26 @@ def silence(launched_at: datetime, record: LifecycleRecord | None, now: datetime
     return Silence(launched_at, None) if now - launched_at >= NO_BEAT_FOR else None
 
 
-def hung_slot(
-    launched_at: datetime, record: LifecycleRecord | None, now: datetime
-) -> RunningSlot | None:
-    """The slot that has been over its limit and `SLOT_GRACE` the longest, on a loop that is
-    beating. A beat from before this boot, one marked stopped, one older than `BEAT_SILENT`, and
-    one the loop's sleep record follows say nothing about a slot."""
+def hung_slots(
+    launched_at: datetime,
+    record: LifecycleRecord | None,
+    listed: RunningSlots | None,
+    now: datetime,
+) -> tuple[RunningSlot, ...]:
+    """The slots over their limit and `SLOT_GRACE`, the longest over first, on a loop that is
+    beating. The list counts only when it was written this boot, less than `BEAT_SILENT` ago and
+    after the loop's last sleep record, and the loop's own beat is fresh and not marked stopped.
+    """
     beat = None if record is None else record.beat
-    if beat is None or beat.at < launched_at or beat.stopped is not None:
-        return None
-    if now - beat.at >= BEAT_SILENT:
-        return None
+    if beat is None or listed is None or beat.at < launched_at or beat.stopped is not None:
+        return ()
+    if now - beat.at >= BEAT_SILENT or listed.at < launched_at or now - listed.at >= BEAT_SILENT:
+        return ()
     sleep = record.sleep if record is not None else None
-    if sleep is not None and sleep.slept_at >= beat.at:
-        return None
-    over = [slot for slot in beat.slots if slot.overdue_since(SLOT_GRACE) <= now]
-    return min(over, key=lambda slot: slot.overdue_since(SLOT_GRACE), default=None)
+    if sleep is not None and sleep.slept_at >= listed.at:
+        return ()
+    over = [slot for slot in listed.slots if slot.overdue_since(SLOT_GRACE) <= now]
+    return tuple(sorted(over, key=lambda slot: slot.overdue_since(SLOT_GRACE)))
 
 
 def lost(ping: Ping | None, now: datetime) -> bool:
@@ -153,21 +159,23 @@ def plan(
 def plan_slot(
     state: State,
     launched_at: datetime,
-    slot: RunningSlot,
+    slots: tuple[RunningSlot, ...],
     history: Recoveries | None,
     now: datetime,
 ) -> Plan:
-    """The next step for a machine whose loop beats and whose `slot` is hung. The machine
+    """The next step for a machine whose loop beats and whose `slots` are hung, the longest over
+    first. The machine
     answers, so no ping is asked. The owner is told once for each boot, and the instance is
-    stopped only once the slot has stayed over for `SLOT_ESCALATE_AFTER`, under the same cap on
+    stopped only once the first slot has stayed over for `SLOT_ESCALATE_AFTER`, under the same cap on
     stops as a silent machine. A stop already taken for this boot is followed as `plan` does."""
     steps = {} if history is None else history.of(launched_at)
     if steps:
         return plan(state, launched_at, Silence(now, None), None, history, now)
     if state is not State.RUNNING:
         return Plan()
+    slot = slots[0]
     if now < slot.overdue_since(SLOT_GRACE) + SLOT_ESCALATE_AFTER:
-        return Plan(notice=_slot_over(launched_at, slot, now))
+        return Plan(notice=_slot_over(launched_at, slots, now))
     earlier = [] if history is None else history.stops_since(now - WINDOW)
     if len(earlier) >= CAP:
         return Plan(
@@ -246,14 +254,21 @@ def _slot_heard(slot: RunningSlot) -> str:
     )
 
 
-def _slot_over(launched_at: datetime, slot: RunningSlot, now: datetime) -> Raise:
-    by = slot.overdue_since(SLOT_GRACE) + SLOT_ESCALATE_AFTER
+def slot_key(launched_at: datetime, slots: tuple[RunningSlot, ...]) -> str:
+    """The alert key for this set of hung slots, so a run that hangs later is told as well."""
+    runs = ",".join(sorted(slot.run_id for slot in slots))
+    return _key(launched_at, f"slot:{hashlib.sha1(runs.encode()).hexdigest()[:12]}")
+
+
+def _slot_over(launched_at: datetime, slots: tuple[RunningSlot, ...], now: datetime) -> Raise:
+    by = slots[0].overdue_since(SLOT_GRACE) + SLOT_ESCALATE_AFTER
+    heard = " ".join(_slot_heard(slot) for slot in slots)
     text = (
-        f"relay worker has a stuck run. {_slot_heard(slot)} The machine still answers, so relay "
-        f"left it. If the run is still stuck at {utc_text(by)}, relay stops the machine. "
+        f"relay worker has a stuck run. {heard} The machine still answers, so relay "
+        f"left it. If the first is still stuck at {utc_text(by)}, relay stops the machine. "
         f"Checked {utc_text(now)}."
     )
-    return Raise(AlertKind.NO_HEARTBEAT, _key(launched_at, "slot"), text)
+    return Raise(AlertKind.NO_HEARTBEAT, slot_key(launched_at, slots), text)
 
 
 def _slot_stopped(launched_at: datetime, slot: RunningSlot, now: datetime) -> Raise:

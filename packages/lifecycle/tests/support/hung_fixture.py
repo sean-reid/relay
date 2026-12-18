@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from relay_domain.lifecycle import Beat, HostUpdate, Sleep
 from relay_domain.owed_notices import Owed
 from relay_domain.recoveries import Action, Recovery
+from relay_domain.running_slots import RunningSlot, RunningSlots
 from relay_store.dynamo_items import s
 from relay_store.dynamo_lifecycle import PARTITION
 from rig_fixture import Rig
@@ -27,6 +28,13 @@ def beat(rig: Rig, at: datetime, **fields: object) -> None:
             {"at": at, "host": "relay", "started_at": at, "cycle": 7, "boot": "b1", "step": "carry"}
             | fields
         )
+    )
+
+
+def listed(rig: Rig, at: datetime, *slots: RunningSlot) -> None:
+    """The steps the loop had in its slots at `at`, in the item the loop writes beside its beat."""
+    rig.store.lifecycle.running_slots(
+        RunningSlots(schema_version="1.0", at=at, host="relay", slots=slots)
     )
 
 

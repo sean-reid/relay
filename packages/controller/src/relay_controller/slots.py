@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from relay_controller.admission import Cost
-from relay_domain.lifecycle import RunningSlot
+from relay_domain.running_slots import RunningSlot
 from relay_domain.runs import RunRecord
 
 __all__ = ["Finished", "Slots"]

@@ -26,7 +26,8 @@ from relay_controller.heartbeat_limits import (
 from relay_controller.loop_state import HEARTBEAT, STARTING, write_atomically
 from relay_controller.loop_steps import Step
 from relay_domain.events import UtcDatetime
-from relay_domain.lifecycle import HOST_PATTERN, SLOT_LIMIT, RunningSlot
+from relay_domain.lifecycle import HOST_PATTERN
+from relay_domain.running_slots import SLOT_LIMIT, RunningSlot
 from relay_store.loop_lock import BOOT_VARIABLE
 
 HOLD = "hold"
