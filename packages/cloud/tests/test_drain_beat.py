@@ -13,6 +13,7 @@ from relay_cloud.standin import StandIn
 from relay_controller.heartbeat import Heartbeat
 from relay_controller.lifebeat import LifeBeats
 from relay_domain.lifecycle import LifecycleRecord
+from relay_domain.running_slots import RunningSlots
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_lifecycle import DynamoLifecycle
 from stand_in_world import Moto
@@ -56,7 +57,9 @@ def test_the_release_the_loop_records_is_read_back_and_the_lifecycle_record_is_u
         KeyConditionExpression="pk = :p",
         ExpressionAttributeValues={":p": {"S": "LIFECYCLE"}},
     )["Items"]
-    assert {i["sk"]["S"] for i in items} == {"LIFECYCLE", "RELEASE"}
+    assert {i["sk"]["S"] for i in items} == {"LIFECYCLE", "RELEASE", "SLOTS"}
+    listed = next(i for i in items if i["sk"]["S"] == "SLOTS")["record"]["S"]
+    assert RunningSlots.model_validate_json(listed).slots == ()
     stored = next(i for i in items if i["sk"]["S"] == "LIFECYCLE")["record"]["S"]
     assert "release" not in json.loads(stored)["beat"]
     assert LifecycleRecord.model_validate_json(stored).beat is not None

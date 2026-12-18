@@ -27,6 +27,7 @@ from relay_controller.loop_state import HEARTBEAT, STARTING, write_atomically
 from relay_controller.loop_steps import Step
 from relay_domain.events import UtcDatetime
 from relay_domain.lifecycle import HOST_PATTERN
+from relay_domain.running_slots import SLOT_LIMIT, RunningSlot
 from relay_store.loop_lock import BOOT_VARIABLE
 
 HOLD = "hold"
@@ -36,6 +37,15 @@ STEP_LIMITS = {
     Step.REQUEST: REQUEST_LIMIT,
     Step.PUBLISH: PUBLISH_LIMIT,
 }
+
+
+def step_limit(step: Step, carry: Callable[[], float]) -> float:
+    """How long `step` may take; `carry` says so for a carry, and a carry it cannot say for is
+    given the longest an attempt and its checks can run unread."""
+    try:
+        return carry() if step is Step.CARRY else STEP_LIMITS[step]
+    except Exception:
+        return UNREAD_ATTEMPT + UNREAD_VERIFICATION
 
 
 def short_host(name: str) -> str:
@@ -77,6 +87,7 @@ class Heartbeat(BaseModel):
     started_at: UtcDatetime | None = None
     boot: str | None = None
     resumed: bool | None = None
+    slots: tuple[RunningSlot, ...] = Field(default=(), max_length=SLOT_LIMIT)
 
 
 class Beacon:
@@ -96,7 +107,9 @@ class Beacon:
         boot: str | None = None,
         resumed: bool = False,
         observer: Callable[[Heartbeat], None] | None = None,
+        running: Callable[[], tuple[RunningSlot, ...]] | None = None,
     ) -> None:
+        self._running = running
         self._path = root / HEARTBEAT
         self._started_at = started_at
         self._boot = boot
@@ -111,11 +124,7 @@ class Beacon:
         self, cycle: int, last: str, step: Step, run_id: str, carry: Callable[[], float]
     ) -> None:
         """Before `step` on a run; `carry` says how long a carry may take."""
-        try:
-            limit = carry() if step is Step.CARRY else STEP_LIMITS[step]
-        except Exception:
-            limit = UNREAD_ATTEMPT + UNREAD_VERIFICATION
-        self._write(self._clock(), cycle, last, limit, step.value, run_id)
+        self._write(self._clock(), cycle, last, step_limit(step, carry), step.value, run_id)
 
     def hold(self, cycle: int, last: str, run_id: str) -> None:
         """Before the caller's hook is asked about a run; it may build an image."""
@@ -140,6 +149,11 @@ class Beacon:
         """The loop is returning because it was asked to, or with `idle` because it had no work,
         not because it died."""
         self._write(self._clock(), cycle, last, BETWEEN_LIMIT, stopped=True, idle=idle or None)
+
+    def _slots(self) -> tuple[RunningSlot, ...]:
+        if self._running is None:
+            return ()
+        return tuple(sorted(self._running(), key=lambda slot: slot.started_at))[:SLOT_LIMIT]
 
     def _write(
         self,
@@ -170,12 +184,15 @@ class Beacon:
                 started_at=self._started_at,
                 boot=self._boot,
                 resumed=True if self._resumed and step == STARTING else None,
+                slots=self._slots(),
             )
             fields = {
                 name: value.isoformat() if isinstance(value, datetime) else value
                 for name, value in beat
-                if value is not None
+                if value is not None and name != "slots"
             }
+            if beat.slots:
+                fields["slots"] = [slot.model_dump(mode="json") for slot in beat.slots]
             write_atomically(self._path, json.dumps(fields, sort_keys=True) + "\n")
         except Exception as error:
             self._say(f"loop: the heartbeat was not written ({type(error).__name__})")

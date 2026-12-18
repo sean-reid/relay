@@ -19,6 +19,9 @@ class Lifecycle:
     def beat(self, beat: Any) -> None:
         self.beats.append(beat)
 
+    def running_slots(self, running: Any) -> None:
+        pass
+
     def running(self, release: RunningRelease) -> None:
         if self.failures:
             self.failures -= 1

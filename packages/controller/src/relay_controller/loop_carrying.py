@@ -7,8 +7,11 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from relay_controller.busy import RunBusyError
+from relay_controller.heartbeat import step_limit
 from relay_controller.loop_cycle import Cycle
+from relay_controller.loop_steps import Step
 from relay_controller.slots import Finished
+from relay_domain.running_slots import RunningSlot
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 
@@ -47,7 +50,13 @@ class Carrying:
         before = loop._mark(run.run_id)
         if loop.serial:
             return self._carried(loop._carry_now(run), before, done)
-        loop.slots.start(run, loop.costs.of(run), before, lambda: loop._carry_now(run))
+        began = RunningSlot(
+            run_id=run.run_id,
+            step=Step.CARRY.value,
+            started_at=loop.clock(),
+            limit_seconds=step_limit(Step.CARRY, lambda: loop.carry_limits.of(run)),
+        )
+        loop.slots.start(run, loop.costs.of(run), before, lambda: loop._carry_now(run), began)
         return True
 
     def reap(self, done: Cycle) -> None:

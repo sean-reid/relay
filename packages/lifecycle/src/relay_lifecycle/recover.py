@@ -14,11 +14,22 @@ from botocore.exceptions import BotoCoreError, ClientError
 from relay_domain.lifecycle import Alert, LifecycleRecord
 from relay_domain.owed_notices import Owed, OwedNotices
 from relay_domain.recoveries import Action, Recovery
+from relay_domain.running_slots import RunningSlot
 from relay_lifecycle.aws import Aws, Halted, Ping
 from relay_lifecycle.connection import Store
 from relay_lifecycle.deadline import TickDeadlineError
 from relay_lifecycle.decide import Instance, Raise, State
-from relay_lifecycle.hung import Plan, Silence, due, plan, silence, stopped_again
+from relay_lifecycle.hung import (
+    BEAT_SILENT,
+    Plan,
+    Silence,
+    due,
+    hung_slots,
+    plan,
+    plan_slot,
+    silence,
+    stopped_again,
+)
 from relay_store.budget import remaining, request_budget
 from relay_store.errors import LifecycleRaceError, StoreError
 
@@ -72,9 +83,10 @@ def recover(
     if spare is not None and spare < STOP_SECONDS:
         if quiet is not None:
             LOG.warning(LATE)
-        return Recovered(hold=hold)
+        slot_held = held is not None and held.key.startswith(prefix + "slot:")
+        return Recovered(hold=hold or (watched and slot_held))
     with request_budget(float("inf") if spare is None else spare):
-        return _recover(aws, store, instance_id, instance, quiet, held, hold, now, problems)
+        return _recover(aws, store, instance_id, instance, quiet, record, held, hold, now, problems)
 
 
 def _recover(
@@ -83,6 +95,7 @@ def _recover(
     instance_id: str,
     instance: Instance,
     quiet: Silence | None,
+    record: LifecycleRecord | None,
     held: Alert | None,
     hold: bool,
     now: datetime,
@@ -91,8 +104,12 @@ def _recover(
     launched = instance.launched_at
     assert launched is not None
     owing = _owing(store)
+    stuck: tuple[RunningSlot, ...] = ()
     if quiet is None:
-        return _resend(owing, held, now, hold)
+        stuck = _stuck(store, launched, record, now)
+        if not stuck:
+            return _resend(owing, held, now, hold)
+        hold = held is not None and held.key.startswith(f"no_heartbeat:{launched:%Y%m%dT%H%M%SZ}:")
     try:
         history = store.recoveries.read()
     except StoreError as error:
@@ -100,7 +117,11 @@ def _recover(
         problems.append(error)
         return Recovered(hold=hold)
     ping: Ping | None = None
-    if instance.state is State.RUNNING and not (history and history.of(launched)):
+    if (
+        quiet is not None
+        and instance.state is State.RUNNING
+        and not (history and history.of(launched))
+    ):
         left = remaining()
         if left is not None and left < PING_SECONDS + STOP_SECONDS:
             LOG.warning(LATE)
@@ -112,7 +133,10 @@ def _recover(
             return Recovered(hold=hold)
         if ping is None:
             LOG.warning("recovery: Systems Manager does not list the machine; it is only alerted")
-    step = plan(instance.state, launched, quiet, ping, history, now)
+    if quiet is not None:
+        step = plan(instance.state, launched, quiet, ping, history, now)
+    else:
+        step = plan_slot(instance.state, launched, stuck, history, held, now)
     if step.stop and not _stopped(aws, instance_id, step):
         return Recovered(hold=hold)
     notice = step.notice
@@ -131,6 +155,21 @@ def _recover(
         _change(store, now, _adding(owes), "keep")
     name = None if step.record is None else step.record.value
     return Recovered(notice, hold or notice is not None, name, pending, owes)
+
+
+def _stuck(
+    store: Store, launched: datetime, record: LifecycleRecord | None, now: datetime
+) -> tuple[RunningSlot, ...]:
+    """The hung slots of a loop that beats; an item that is missing, cannot be read, or is stale
+    lists none."""
+    if record is None or record.beat is None or now - record.beat.at >= BEAT_SILENT:
+        return ()
+    try:
+        listed = store.lifecycle.slots()
+    except StoreError as error:
+        LOG.error("recovery cannot read the running slots: %s", type(error).__name__)
+        return ()
+    return hung_slots(launched, record, listed, now)
 
 
 def _owing(store: Store) -> OwedNotices | None:

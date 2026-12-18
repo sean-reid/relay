@@ -19,6 +19,8 @@ from relay_controller.scripted import Script, ScriptedWorker
 from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace
 from relay_domain.events import Event
+from relay_domain.running_slots import RunningSlot
+from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_publish.publish import WORKSPACE_REPOSITORY, branch_name
 from relay_store.backend import Backend, file_backend
@@ -28,6 +30,11 @@ from repo_fixture import Repo
 
 START = datetime(2026, 11, 25, 13, 0, tzinfo=UTC)
 Manifest = Callable[[dict[str, Any]], None]
+
+
+def slot_of(run: RunRecord, at: datetime = START, limit: float = 3600.0) -> RunningSlot:
+    """The slot record of a carry of `run` that began at `at`."""
+    return RunningSlot(run_id=run.run_id, step="carry", started_at=at, limit_seconds=limit)
 
 
 class Wall:
