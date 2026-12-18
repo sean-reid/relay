@@ -1,10 +1,12 @@
 """Carry one queued run through its tasks on this machine, one attempt at a time."""
 
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 from relay_controller import feedback
+from relay_controller.attempt_cancel import ending_on_cancel
 from relay_controller.bundling import keep_bundle
 from relay_controller.busy import exclusive
 from relay_controller.candidate_scan import CandidateScan
@@ -33,7 +35,9 @@ from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.kept import awaiting_checks
 from relay_controller.lean_reuse import stamped
 from relay_controller.notices import FileNotifier, Notifier
+from relay_controller.orphans import remove_attempt
 from relay_controller.questions import classified, gave_up, heal, workability
+from relay_controller.sandbox_labels import attempt_key, attempting
 from relay_controller.session import (
     CARRIED,
     HELD,
@@ -414,6 +418,25 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         self.records.create(attempt)
         attempt = self._move(attempt, AttemptState.RUNNING, "the worker started")
 
+        with self._cancellable(attempt):
+            self._carry_out(record, task, attempt, base, number)
+
+    @contextmanager
+    def _cancellable(self, attempt: AttemptRecord) -> Iterator[None]:
+        """Mark `attempt` live in this process, and remove its containers if the owner cancels the
+        run before the block ends."""
+        key = attempt_key(self.run_id, attempt.attempt_id)
+        with (
+            attempting(key),
+            ending_on_cancel(
+                lambda: self.wishes.cancelling(self.run_id), lambda: remove_attempt(key)
+            ),
+        ):
+            yield
+
+    def _carry_out(
+        self, record: TaskRecord, task: Task, attempt: AttemptRecord, base: str, number: int
+    ) -> None:
         attempts = self.records.attempts(self.run_id, task.id)
         told = unclaimed(self.records, self.run_id, task.id)
         tree = self.workspace.checkout(base, attempt.attempt_id)
@@ -462,14 +485,16 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             return
         except Exception as error:
             detail = crash_detail(error)
+            cancelled = self.wishes.cancelling(self.run_id)
             self._move(
                 attempt,
-                AttemptState.CRASHED,
-                detail,
+                AttemptState.CANCELLED if cancelled else AttemptState.CRASHED,
+                CANCEL_ATTEMPT if cancelled else detail,
                 failure_category=FailureCategory.INFRASTRUCTURE,
                 detail=detail,
             )
-            self._after_crash(record, detail)
+            if not cancelled:
+                self._after_crash(record, detail)
             return
         finally:
             self.workspace.remove(tree)
@@ -497,7 +522,8 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         if self.wishes.cancelling(self.run_id) or attempt.result is None:
             self._move(attempt, AttemptState.CANCELLED, CANCEL_ATTEMPT)
             return
-        self._verify(record, task, attempt, attempt.result)
+        with self._cancellable(attempt):
+            self._verify(record, task, attempt, attempt.result)
 
     def _await_checks(
         self, record: TaskRecord, attempt: AttemptRecord, detail: str, verdict: Verdict

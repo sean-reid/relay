@@ -7,8 +7,8 @@ import pytest
 from sandbox_fixtures import OWN_LABEL
 
 from relay_controller.dockerio import docker
-from relay_controller.orphans import sweep
-from relay_controller.sandbox_labels import INSTANCE, SANDBOX, STORE
+from relay_controller.orphans import remove_attempt, sweep
+from relay_controller.sandbox_labels import ATTEMPT, INSTANCE, SANDBOX, STORE, attempting
 
 ELSEWHERE = "2" * 32
 OTHER = "b" * 16
@@ -33,11 +33,19 @@ class Lab:
         self.image, self.made = image, made
         self.store, self.instance = uuid.uuid4().hex[:16], uuid.uuid4().hex
 
-    def container(self, *, store: str | None, instance: str | None, running: bool) -> str:
+    def container(
+        self,
+        *,
+        store: str | None,
+        instance: str | None,
+        running: bool,
+        attempt: str | None = None,
+    ) -> str:
         name = f"relay-orphan-test-{uuid.uuid4().hex[:12]}"
         labels = [f"{SANDBOX}=1", OWN_LABEL]
         labels += [f"{STORE}={store}"] if store else []
         labels += [f"{INSTANCE}={instance}"] if instance else []
+        labels += [f"{ATTEMPT}={attempt}"] if attempt else []
         self.made.append(("container", name))
         options = [item for label in labels for item in ("--label", label)]
         docker("create", "--name", name, *options, "--entrypoint", "sleep", self.image, "300")
@@ -138,3 +146,26 @@ def test_a_second_sweep_finds_nothing_left(lab: Lab) -> None:
     lab.network(store=lab.store, instance=ELSEWHERE)
     assert sweep(lab.store, lab.instance, all_states=True)[:2] == (1, 1)
     assert sweep(lab.store, lab.instance, all_states=True)[:2] == (0, 0)
+
+
+def test_removing_an_attempt_takes_its_containers_and_leaves_a_sibling(lab: Lab) -> None:
+    key = f"run-{uuid.uuid4().hex[:8]}/api-1"
+    mine = lab.container(store=lab.store, instance=lab.instance, running=True, attempt=key)
+    sibling = lab.container(store=lab.store, instance=lab.instance, running=True, attempt=f"{key}0")
+    assert remove_attempt(key) == 1
+    assert mine not in lab.containers()
+    assert sibling in lab.containers()
+
+
+def test_the_sweep_reads_the_attempt_label_and_leaves_a_live_attempts_created_container(
+    lab: Lab,
+) -> None:
+    live = f"run-{uuid.uuid4().hex[:8]}/api-1"
+    kept = lab.container(store=lab.store, instance=lab.instance, running=False, attempt=live)
+    stale = lab.container(
+        store=lab.store, instance=lab.instance, running=False, attempt=f"{live}-old"
+    )
+    with attempting(live):
+        assert sweep(lab.store, lab.instance, all_states=False).containers == 1
+    assert kept in lab.containers()
+    assert stale not in lab.containers()
