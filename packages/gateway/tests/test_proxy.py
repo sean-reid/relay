@@ -7,6 +7,7 @@ contract and the accounting, not real billing.
 import asyncio
 import json
 import os
+import socket
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -1275,16 +1276,15 @@ def test_an_attempt_that_ends_while_its_request_waits_stops_the_wait_and_settles
     proxy.upstream.failing = RATE_LIMIT
     proxy.upstream.failing_headers = {"retry-after": "3"}
     body = {"model": MODEL, "max_tokens": 1024, "messages": [{"role": "user", "content": "hi"}]}
-    with pytest.raises(httpx.ReadTimeout):
-        httpx.post(
-            f"{proxy_url}/v1/messages?beta=true",
-            json=body,
-            headers=HEADERS | {"Authorization": f"Bearer {token}"},
-            timeout=1.0,
-        )
-    assert proxy.gateway.rate_limit_waits[scope] == 1
-    _wait_until(lambda: not proxy.ledger.in_flight(scope), "the request to resolve", 10)
-    assert proxy.ledger.allowance(scope).reserved == 0
+    payload = json.dumps(body).encode()
+    head = {"Host": "x", "Content-Type": "application/json", "Content-Length": str(len(payload))}
+    head |= HEADERS | {"Authorization": f"Bearer {token}"}
+    lines = "".join(f"{name}: {value}\r\n" for name, value in head.items())
+    port = int(proxy_url.rsplit(":", 1)[1])
+    with socket.create_connection(("127.0.0.1", port)) as wire:
+        wire.sendall(f"POST /v1/messages?beta=true HTTP/1.1\r\n{lines}\r\n".encode() + payload)
+        _wait_until(lambda: proxy.gateway.rate_limit_waits[scope] == 1, "the relay to wait", 20)
+    _wait_until(lambda: proxy.ledger.allowance(scope).reserved == 0, "the reservation to clear", 10)
     assert proxy.ledger.allowance(scope).settled == 0
     time.sleep(5)
     assert len(proxy.upstream.sent()) == 1
