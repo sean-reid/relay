@@ -7,6 +7,7 @@ import type {
   RunEstimate,
   RunEvent,
   RunTask,
+  TaskRecord,
 } from "../api/types.ts";
 import { h, type Child } from "../dom.ts";
 import { formatClock, formatCount, formatMoney, shortId } from "../format.ts";
@@ -149,6 +150,10 @@ function badges(task: RunTask, context: TaskContext): HTMLElement[] {
   ].filter((item): item is HTMLElement => item !== false);
 }
 
+export function blockerText(record: TaskRecord): string {
+  return `${record.state === "ready" ? "Waiting" : "Blocked"}: ${record.blocker}`;
+}
+
 export function taskCard(
   task: RunTask,
   asked: Child = null,
@@ -199,7 +204,7 @@ export function taskCard(
       h("p", { class: "m" }, `Joined by ${task.record.joined_by}.`),
     task.record !== null &&
       task.record.blocker !== "" &&
-      h("p", { class: "blocker" }, `Blocked: ${task.record.blocker}`),
+      h("p", { class: "blocker" }, blockerText(task.record)),
     task.attempts.length > 0 &&
       h(
         "ul",

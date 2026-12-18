@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from relay_controller import feedback
 from relay_controller.held import deadline_with
-from relay_controller.kept import SETTLED, awaiting_checks, kept
+from relay_controller.kept import SETTLED, awaiting_checks, unchecked
 from relay_controller.questions import (
     DROPPED,
     ESCALATED_REPEAT,
@@ -114,7 +114,7 @@ class Questioning(Session):
     def _settle_kept(self, task_id: str, why: str) -> None:
         """End the open attempt of a kept candidate that will not be checked."""
         for attempt in self.records.attempts(self.run_id, task_id):
-            if kept(attempt):
+            if unchecked(attempt):
                 self._move(attempt, AttemptState.CANCELLED, f"{why}; {SETTLED}")
 
     def _resume(self) -> None:

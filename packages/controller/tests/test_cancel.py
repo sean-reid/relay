@@ -300,3 +300,20 @@ def test_a_cancel_after_an_attempt_was_integrated_keeps_its_task_accepted(
     events = store.events(run_id)
     assert go(store, run_id, clock, broken) == run
     assert store.events(run_id) == events
+
+
+def test_a_cancel_settles_a_candidate_with_budget_left_that_no_verdict_reached(
+    store: LocalStore, submit_slice: Submit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id, clock = submit_slice(), Ticking()
+    with monkeypatch.context() as stopped:
+        stop_at(stopped, "_judge")
+        with pytest.raises(KeyboardInterrupt):
+            go(store, run_id, clock)
+    (open_attempt,) = store.attempts(run_id, "api")
+    assert open_attempt.state is AttemptState.SUBMITTED
+    assert open_attempt.result is not None
+    assert not open_attempt.result.budget_spent
+    ask(store, run_id, Wanted.CANCELLED, clock)
+    assert go(store, run_id, clock, broken).state is RunState.CANCELLED
+    assert attempt_states(store, run_id) == [AttemptState.CANCELLED]

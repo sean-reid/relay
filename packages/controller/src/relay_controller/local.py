@@ -476,7 +476,9 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
                 failure_category=FailureCategory.INFRASTRUCTURE,
                 detail=str(error),
             )
-            self._move(record, TaskState.READY, f"waiting: {error}", disk_holds=held)
+            self._move(
+                record, TaskState.READY, f"waiting: {error}", disk_holds=held, blocker=str(error)
+            )
             return
         except Exception as error:
             detail = crash_detail(error)

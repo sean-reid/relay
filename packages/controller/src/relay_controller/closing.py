@@ -4,7 +4,7 @@ import sys
 from collections.abc import Callable
 from datetime import datetime
 
-from relay_controller.kept import SETTLED, kept
+from relay_controller.kept import SETTLED, unchecked
 from relay_domain.events import Actor, ActorKind
 from relay_domain.leases import Lease
 from relay_domain.states import AttemptState, TaskState, is_terminal
@@ -38,7 +38,7 @@ def cancel_tasks(
             continue
         now = clock()
         for attempt in records.attempts(run_id, record.task_id):
-            if kept(attempt):
+            if unchecked(attempt):
                 records.advance(
                     attempt,
                     AttemptState.CANCELLED,

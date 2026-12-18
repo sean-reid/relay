@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AttemptRecord } from "../api/types.ts";
-import { attemptWho, checkText, repeatsBlocker } from "./run-parts.ts";
+import { attemptWho, blockerText, checkText, repeatsBlocker } from "./run-parts.ts";
 
 function attempt(category: string | null, detail: string): AttemptRecord {
   return {
@@ -68,5 +68,13 @@ describe("checkText", () => {
     expect(checkText({ check_id: "unit", outcome: "failed", detail: "2 errors" })).toBe(
       "unit failed",
     );
+  });
+});
+
+describe("blockerText", () => {
+  it("calls the blocker of a ready task waiting and any other blocked", () => {
+    const why = "the host stopped before the attempt finished";
+    expect(blockerText({ state: "ready", blocker: why })).toBe(`Waiting: ${why}`);
+    expect(blockerText({ state: "blocked", blocker: why })).toBe(`Blocked: ${why}`);
   });
 });

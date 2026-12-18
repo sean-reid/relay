@@ -1,4 +1,4 @@
-"""A candidate kept beside a spent budget, whose attempt stays open until its checks reach a verdict."""
+"""A submitted candidate whose attempt stays open until its checks reach a verdict."""
 
 from collections.abc import Sequence
 
@@ -14,16 +14,6 @@ def unchecked(attempt: AttemptRecord) -> bool:
         attempt.state is AttemptState.SUBMITTED
         and attempt.result is not None
         and attempt.result.candidate_commit is not None
-    )
-
-
-def kept(attempt: AttemptRecord) -> bool:
-    """Whether the attempt handed in a candidate beside a spent budget and has no verdict yet."""
-    return (
-        attempt.state is AttemptState.SUBMITTED
-        and attempt.result is not None
-        and attempt.result.candidate_commit is not None
-        and attempt.result.budget_spent
     )
 
 
