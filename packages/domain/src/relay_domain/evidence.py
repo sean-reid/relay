@@ -49,6 +49,7 @@ class Evidence(Contract):
     cpu_seconds: float | None = Field(default=None, ge=0)
     tokens_per_minute: int | None = Field(default=None, ge=0)
     rate_limits: dict[str, str] = Field(default_factory=dict)
+    rate_limit_waits: int = Field(default=0, ge=0)
     stop_reason: str | None = None
     session_subtype: str | None = None
     responses: int | None = None

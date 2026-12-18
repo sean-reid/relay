@@ -19,6 +19,7 @@ from relay_controller.holds import Hold
 from relay_controller.notices import Notice
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, TaskState
+from relay_gateway import provider_relay
 from relay_gateway.fake_provider import FakeUpstream
 from relay_gateway.runtime import AWAY, DENIED, REFUSED
 from relay_gateway.serve import free_port
@@ -384,8 +385,9 @@ def _ending_badly_after(machine: Machine, *failing: Any, keep: bool = False) -> 
 
 
 def test_a_429_the_attempt_got_past_arms_no_hold(
-    machine: Machine, three: tuple[str, str, str]
+    machine: Machine, three: tuple[str, str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(provider_relay, "TOTAL_WAIT", 0)
     machine.sandbox = _ending_badly_after(machine, (429, "rate_limit_error"), None)
     cycles(machine, 4, month_limit_usd=LIMIT)
     assert machine.worked()
@@ -394,8 +396,9 @@ def test_a_429_the_attempt_got_past_arms_no_hold(
 
 
 def test_a_429_that_ended_the_attempt_arms_the_hold(
-    machine: Machine, three: tuple[str, str, str]
+    machine: Machine, three: tuple[str, str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(provider_relay, "TOTAL_WAIT", 0)
     machine.sandbox = _ending_badly_after(machine, (429, "rate_limit_error"))
     cycles(machine, 4, month_limit_usd=LIMIT)
     assert machine.fake.sent("/v1/models")

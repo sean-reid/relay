@@ -54,6 +54,8 @@ class FakeUpstream:
         self.disconnects = 0
         self.responder: Responder | None = None
         self.failing: tuple[Any, ...] | None = None
+        self.failing_headers: dict[str, str] = {}
+        self.failures_left: int | None = None
         self.denied: dict[str, str] = {}
         self.raw: tuple[int, str, str] | None = None
         self._serial = 0
@@ -92,6 +94,10 @@ class FakeUpstream:
             status, kind, said, details = 403, "permission_error", self.denied[model], None
         else:
             status, kind, *rest = self.failing
+            if self.failures_left is not None:
+                self.failures_left -= 1
+                if self.failures_left <= 0:
+                    self.failing, self.failures_left = None, None
             said = rest[0] if rest else "failing"
             details = rest[1] if len(rest) > 1 else None
         error = {
@@ -100,7 +106,7 @@ class FakeUpstream:
             | ({} if details is None else {"details": details}),
             "request_id": f"req_fake{self._serial:04d}",
         }
-        return JSONResponse(error, status_code=status)
+        return JSONResponse(error, status_code=status, headers=self.failing_headers)
 
     async def _models(self, request: Request) -> Response:
         self._record(request, {})

@@ -7,9 +7,11 @@ contract and the accounting, not real billing.
 import asyncio
 import json
 import os
+import socket
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -23,6 +25,7 @@ from starlette.testclient import TestClient
 from relay_domain.catalog import load_catalog
 from relay_domain.cost import reservation_nanos, settled_nanos
 from relay_domain.usage import normalize
+from relay_gateway import provider_relay
 from relay_gateway.admission import AttemptBinding
 from relay_gateway.fake_provider import (
     COUNTED_TOKENS,
@@ -48,11 +51,14 @@ class Harness:
         self.gateway: Gateway
         self.ledger: MemoryLedger
         self.count_failures = False
+        self.upstream_url = ""
         self._serial = 0
 
     def reset(self) -> None:
         self.upstream.requests.clear()
         self.upstream.failing = None
+        self.upstream.failing_headers = {}
+        self.upstream.failures_left = None
         self.count_failures = False
         self.ledger = MemoryLedger({})
 
@@ -116,8 +122,11 @@ def _wait_until(condition: Callable[[], object], what: str, seconds: float) -> N
 @pytest.fixture(scope="module")
 def started(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Harness]:
     upstream = FakeUpstream()
-    with run_app(upstream.app) as port:
-        config = render_config(load_catalog(), api_base=f"http://127.0.0.1:{port}")
+    with (
+        run_app(upstream.app) as port,
+        run_app(provider_relay.relay_app(f"http://127.0.0.1:{port}")) as relayed,
+    ):
+        config = render_config(load_catalog(), api_base=f"http://127.0.0.1:{relayed}")
         path: Path = tmp_path_factory.mktemp("proxy") / "config.yaml"
         path.write_text(yaml.safe_dump(config))
         os.environ.update(
@@ -130,6 +139,7 @@ def started(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Harness]:
         from litellm.proxy import proxy_server
 
         harness = Harness(TestClient(proxy_server.app), upstream)
+        harness.upstream_url = f"http://127.0.0.1:{port}"
         harness.reset()
         with harness.client:
             yield harness
@@ -506,11 +516,6 @@ OWNER_LIMIT = (
         (CAP, "limited", "spend_cap"),
         (OWNER_LIMIT, "limited", "spend_limit"),
         (
-            (429, "rate_limit_error", "Number of request tokens has exceeded your rate limit."),
-            "away",
-            None,
-        ),
-        (
             (400, "invalid_request_error", "prompt is too long: 250000 tokens > 200000 maximum"),
             "answered",
             None,
@@ -844,7 +849,6 @@ def test_a_request_that_finishes_is_the_providers_answer(proxy: Harness) -> None
     ("failing", "outcome"),
     [
         ((500, "api_error"), "away"),
-        ((429, "rate_limit_error"), "away"),
         ((529, "overloaded_error"), "away"),
         ((401, "authentication_error"), "refused"),
         ((400, "invalid_request_error", BALANCE), "billing"),
@@ -1096,3 +1100,273 @@ def test_a_settlement_that_raises_leaves_the_request_unknown_and_the_stream_whol
     assert allowance.reserved > 0
     assert allowance.settled == 0
     assert health.calls == [("answered", binding.attempt_scope)]
+
+
+RATE_LIMIT = (429, "rate_limit_error", "Number of request tokens has exceeded your rate limit.")
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_rate_limit_is_waited_out_by_the_request_and_holds_nothing(
+    proxy: Harness, stream: bool
+) -> None:
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = RATE_LIMIT
+    proxy.upstream.failures_left = 1
+    proxy.upstream.failing_headers = {"retry-after": "1"}
+    started_at = time.monotonic()
+    response = proxy.post(token, stream=stream)
+    assert response.status_code == 200, response.text
+    assert time.monotonic() - started_at >= 1
+    assert len(proxy.upstream.sent()) == 2
+    proxy.events("settled")
+    scope = binding.attempt_scope
+    assert proxy.gateway.rate_limit_waits[scope] == 1
+    assert proxy.gateway.provider_faults.get(scope) is None
+    assert _last_outcome(proxy, binding) == "answered"
+    assert proxy.gateway.limits.get(scope) is None
+    assert proxy.ledger.allowance(scope).reserved == 0
+    assert proxy.ledger.allowance(scope).settled > 0
+    assert len(proxy.events("settled")) == 1
+    assert proxy.gateway.rate_limit_waits.keys() == {scope}
+
+
+def test_a_rate_limit_the_request_cannot_wait_out_ends_as_the_provider_away(
+    proxy: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(provider_relay, "TOTAL_WAIT", 2.5)
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = RATE_LIMIT
+    proxy.upstream.failing_headers = {"retry-after": "1"}
+    assert proxy.post(token).status_code == 429
+    assert _last_outcome(proxy, binding) == "away"
+    scope = binding.attempt_scope
+    assert proxy.gateway.rate_limit_waits[scope] == 1
+    assert proxy.gateway.provider_faults[scope] == "away"
+    assert len(proxy.upstream.sent()) == 2
+
+
+def test_a_retry_after_longer_than_the_longest_wait_is_not_waited(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = RATE_LIMIT
+    proxy.upstream.failing_headers = {"retry-after": str(int(provider_relay.LONGEST_WAIT) + 1)}
+    assert proxy.post(token).status_code == 429
+    assert _last_outcome(proxy, binding) == "away"
+    assert proxy.gateway.rate_limit_waits[binding.attempt_scope] == 0
+    assert len(proxy.upstream.sent()) == 1
+
+
+def test_a_spend_cap_is_not_waited_out_even_with_a_retry_after(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = CAP
+    proxy.upstream.failing_headers = {"retry-after": "1"}
+    assert proxy.post(token).status_code == 429
+    assert _last_outcome(proxy, binding) == "limited"
+    assert proxy.gateway.rate_limit_waits[binding.attempt_scope] == 0
+    assert len(proxy.upstream.sent()) == 1
+
+
+def test_an_outage_is_not_waited_out_even_with_a_retry_after(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = (529, "overloaded_error")
+    proxy.upstream.failing_headers = {"retry-after": "1"}
+    assert proxy.post(token).status_code == 529
+    assert _last_outcome(proxy, binding) == "away"
+    assert proxy.gateway.rate_limit_waits[binding.attempt_scope] == 0
+    assert len(proxy.upstream.sent()) == 1
+
+
+@pytest.mark.parametrize(
+    ("headers", "retries", "least", "most"),
+    [
+        ({}, 0, 1, 1.25),
+        ({}, 2, 4, 5),
+        ({"retry-after": "7"}, 0, 7, 8.75),
+        ({"retry-after": "1"}, 3, 8, 10),
+        ({"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"}, 0, 1, 1.25),
+    ],
+)
+def test_a_wait_is_never_shorter_than_retry_after_or_the_backoff(
+    headers: dict[str, str], retries: int, least: float, most: float
+) -> None:
+    for _ in range(50):
+        asked = provider_relay.retry_after(headers)
+        assert asked is not None
+        assert least <= provider_relay.wait_before_retry(asked, retries) <= most
+
+
+def test_a_retry_after_given_as_a_date_is_the_seconds_until_it() -> None:
+    date = format_datetime(datetime.now(UTC) + timedelta(seconds=30), usegmt=True)
+    asked = provider_relay.retry_after({"retry-after": date})
+    assert asked is not None
+    assert 28 <= asked <= 30
+
+
+def test_a_retry_after_that_is_neither_a_number_nor_a_date_is_not_waited(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    assert provider_relay.retry_after({"retry-after": "soon"}) is None
+    proxy.upstream.failing = RATE_LIMIT
+    proxy.upstream.failing_headers = {"retry-after": "soon"}
+    assert proxy.post(token).status_code == 429
+    assert proxy.gateway.rate_limit_waits[binding.attempt_scope] == 0
+    assert len(proxy.upstream.sent()) == 1
+
+
+def test_the_retried_request_is_the_first_one_again(proxy: Harness) -> None:
+    _, token = proxy.attempt()
+    proxy.upstream.failing = RATE_LIMIT
+    proxy.upstream.failures_left = 1
+    proxy.upstream.failing_headers = {"retry-after": "1"}
+    assert proxy.post(token, "same words").status_code == 200
+    first, second = proxy.upstream.sent()
+    assert first["body"] == second["body"]
+    assert first["query"] == second["query"]
+    assert first["headers"] == second["headers"] | {"host": first["headers"]["host"]}
+    assert "x-relay-attempt" not in first["headers"]
+
+
+@pytest.mark.parametrize("scope", [None, "attempt:unknown/none/a0", ""])
+def test_a_request_not_tagged_with_an_admitted_attempt_is_not_retried(
+    proxy: Harness, scope: str | None
+) -> None:
+    proxy.attempt()
+    proxy.upstream.failing = RATE_LIMIT
+    proxy.upstream.failing_headers = {"retry-after": "1"}
+    headers = {} if scope is None else {provider_relay.ATTEMPT_HEADER: scope}
+    with run_app(provider_relay.relay_app(proxy.upstream_url)) as port:
+        answer = httpx.post(
+            f"http://127.0.0.1:{port}/v1/messages",
+            json={"model": MODEL, "max_tokens": 5, "messages": []},
+            headers=headers,
+        )
+    assert answer.status_code == 429
+    assert len(proxy.upstream.sent()) == 1
+    assert not proxy.gateway.rate_limit_waits
+
+
+def test_a_revoked_attempt_is_not_retried(proxy: Harness) -> None:
+    binding, _ = proxy.attempt()
+    proxy.gateway.record("admitted", binding.attempt_scope)
+    proxy.gateway.revoke(binding.attempt_scope)
+    proxy.upstream.failing = RATE_LIMIT
+    proxy.upstream.failing_headers = {"retry-after": "1"}
+    with run_app(provider_relay.relay_app(proxy.upstream_url)) as port:
+        answer = httpx.post(
+            f"http://127.0.0.1:{port}/v1/messages",
+            json={"model": MODEL, "max_tokens": 5, "messages": []},
+            headers={provider_relay.ATTEMPT_HEADER: binding.attempt_scope},
+        )
+    assert answer.status_code == 429
+    assert len(proxy.upstream.sent()) == 1
+
+
+def test_repeated_response_headers_survive_the_relay() -> None:
+    answer = httpx.Response(
+        200, headers=[("set-cookie", "a=1"), ("set-cookie", "b=2"), ("content-length", "0")]
+    )
+    kept = provider_relay._returned(answer)
+    assert [value for name, value in kept if name == b"set-cookie"] == [b"a=1", b"b=2"]
+    assert b"content-length" not in [name for name, _ in kept]
+
+
+def test_an_attempt_that_ends_while_its_request_waits_stops_the_wait_and_settles(
+    proxy: Harness, proxy_url: str
+) -> None:
+    binding, token = proxy.attempt()
+    scope = binding.attempt_scope
+    proxy.upstream.failing = RATE_LIMIT
+    proxy.upstream.failing_headers = {"retry-after": "3"}
+    body = {"model": MODEL, "max_tokens": 1024, "messages": [{"role": "user", "content": "hi"}]}
+    payload = json.dumps(body).encode()
+    head = {"Host": "x", "Content-Type": "application/json", "Content-Length": str(len(payload))}
+    head |= HEADERS | {"Authorization": f"Bearer {token}"}
+    lines = "".join(f"{name}: {value}\r\n" for name, value in head.items())
+    port = int(proxy_url.rsplit(":", 1)[1])
+    with socket.create_connection(("127.0.0.1", port)) as wire:
+        wire.sendall(f"POST /v1/messages?beta=true HTTP/1.1\r\n{lines}\r\n".encode() + payload)
+        _wait_until(lambda: proxy.gateway.rate_limit_waits[scope] == 1, "the relay to wait", 20)
+    _wait_until(lambda: proxy.ledger.allowance(scope).reserved == 0, "the reservation to clear", 10)
+    assert proxy.ledger.allowance(scope).settled == 0
+    time.sleep(5)
+    assert len(proxy.upstream.sent()) == 1
+
+
+def _sent_request(proxy: Harness, binding: AttemptBinding, name: str) -> str:
+    scopes = binding.scopes
+    proxy.ledger.reserve(name, scopes, 1_000, exclusive_scope=binding.attempt_scope)
+    proxy.ledger.mark_sent(name)
+    return name
+
+
+@pytest.mark.parametrize("request_id", [None, "", "never-admitted"])
+def test_abandoning_without_a_known_request_changes_nothing(
+    proxy: Harness, request_id: str | None
+) -> None:
+    binding, _ = proxy.attempt()
+    held = _sent_request(proxy, binding, "r-held")
+    proxy.gateway.abandoned(binding.attempt_scope, request_id)
+    assert proxy.ledger.record(held).state is RequestState.SENT
+    assert proxy.ledger.allowance(binding.attempt_scope).reserved == 1_000
+
+
+def test_abandoning_a_request_of_another_attempt_changes_nothing(proxy: Harness) -> None:
+    mine, _ = proxy.attempt()
+    other, _ = proxy.attempt()
+    held = _sent_request(proxy, other, "r-other")
+    proxy.gateway.abandoned(mine.attempt_scope, held)
+    assert proxy.ledger.record(held).state is RequestState.SENT
+    assert not proxy.gateway.audit
+
+
+def test_abandoning_settles_at_nothing_once_and_audits_either_order(proxy: Harness) -> None:
+    binding, _ = proxy.attempt()
+    scope = binding.attempt_scope
+    sent = _sent_request(proxy, binding, "r-sent")
+    proxy.gateway.abandoned(scope, sent)
+    proxy.gateway.abandoned(scope, sent)
+    assert proxy.ledger.record(sent).state is RequestState.SETTLED
+    assert [entry["request_id"] for entry in proxy.gateway.audit] == [sent]
+    assert proxy.gateway.tally[scope]["settled"] == 1
+
+    unknown = _sent_request(proxy, binding, "r-unknown")
+    proxy.ledger.mark_unknown(unknown, "the client left")
+    proxy.gateway.abandoned(scope, unknown)
+    proxy.gateway.abandoned(scope, unknown)
+    assert proxy.ledger.record(unknown).state is RequestState.SETTLED
+    assert [entry["request_id"] for entry in proxy.gateway.audit] == [sent, unknown]
+    assert all(entry["event"] == "settled" for entry in proxy.gateway.audit)
+    assert proxy.ledger.allowance(scope).reserved == 0
+
+
+@pytest.mark.parametrize("said", ["nan", "NaN", "inf", "-inf", "Infinity"])
+def test_a_retry_after_that_is_not_finite_is_not_waited(proxy: Harness, said: str) -> None:
+    assert provider_relay.retry_after({"retry-after": said}) is None
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = RATE_LIMIT
+    proxy.upstream.failing_headers = {"retry-after": said}
+    assert proxy.post(token).status_code == 429
+    assert proxy.gateway.rate_limit_waits[binding.attempt_scope] == 0
+    assert len(proxy.upstream.sent()) == 1
+
+
+def test_the_relays_own_headers_never_reach_the_provider_whatever_a_worker_sends(
+    proxy: Harness,
+) -> None:
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = RATE_LIMIT
+    proxy.upstream.failures_left = 1
+    proxy.upstream.failing_headers = {"retry-after": "1"}
+    response = proxy.client.post(
+        "/v1/messages?beta=true",
+        json={"model": MODEL, "max_tokens": 5, "messages": [{"role": "user", "content": "hi"}]},
+        headers=HEADERS
+        | {
+            "Authorization": f"Bearer {token}",
+            provider_relay.ATTEMPT_HEADER: "attempt:r1/lean-proof/a999",
+            provider_relay.REQUEST_HEADER: "forged",
+        },
+    )
+    assert response.status_code == 200, response.text
+    for sent in proxy.upstream.sent():
+        assert provider_relay.ATTEMPT_HEADER not in sent["headers"]
+        assert provider_relay.REQUEST_HEADER not in sent["headers"]
+    assert proxy.gateway.rate_limit_waits.keys() == {binding.attempt_scope}

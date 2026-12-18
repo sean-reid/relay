@@ -576,6 +576,7 @@ class SdkWorker:
                 "output_tokens": spent.output_tokens,
                 "tokens_per_minute": spent.tokens_per_minute,
                 "rate_limits": spent.rate_limits,
+                "rate_limit_waits": spent.rate_limit_waits,
                 "ledger_nanos": spent.nanos,
                 "ledger_usd": format_usd(from_nanos(spent.nanos)),
                 "held_nanos": spent.held,

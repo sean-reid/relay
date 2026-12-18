@@ -261,6 +261,7 @@ def test_what_the_container_and_the_provider_showed_goes_into_the_evidence(
         output_tokens=4,
         tokens_per_minute=7,
         rate_limits=limits,
+        rate_limit_waits=3,
     )
     monkeypatch.setattr(Serving, "spent", lambda self, binding: spend)
     run = writes()
@@ -275,6 +276,7 @@ def test_what_the_container_and_the_provider_showed_goes_into_the_evidence(
     assert kept["cpu_seconds"] == 2.5
     assert kept["tokens_per_minute"] == 7
     assert kept["rate_limits"] == limits
+    assert kept["rate_limit_waits"] == 3
 
 
 def test_an_attempt_whose_container_was_not_read_records_no_usage(
