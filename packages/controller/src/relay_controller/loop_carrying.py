@@ -43,6 +43,7 @@ class Carrying:
         if loop.serial:
             return False
         why = loop.admission.decide(run.run_id, loop.costs.of(run), loop.slots.costs(), now)
+        loop.remember_waits()
         if why is None:
             return False
         done.crowded.add(run.run_id)

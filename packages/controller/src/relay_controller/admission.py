@@ -154,6 +154,11 @@ class Admission:
         backed off or finished, is no longer waiting, so it holds nothing back."""
         self._waiting = {key: since for key, since in self._waiting.items() if key in self._decided}
 
+    def restore(self, starts: Mapping[str, datetime]) -> None:
+        """Take `starts` as the waits already under way; the first cycle drops any whose run
+        is not asked about."""
+        self._waiting = dict(starts)
+
     def waiting(self) -> Mapping[str, datetime]:
         return dict(self._waiting)
 
