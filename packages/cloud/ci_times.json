@@ -82,6 +82,7 @@
    "test_update_stack.py": 263,
    "test_update_unfinished.py": 317,
    "test_update_worker_size.py": 376,
+   "test_update_worker_up.py": 480,
    "test_update_worker_size_stops.py": 481,
    "test_up_advice.py": 355,
    "test_update_advice_added.py": 459,
