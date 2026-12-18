@@ -101,6 +101,7 @@ def test_a_request_settles_and_a_revoked_credential_is_refused(
             "output_tokens": USAGE["output_tokens"],
             "tokens_per_minute": normalize(USAGE).prompt_tokens + USAGE["output_tokens"],
             "rate_limits": RATE_LIMITS,
+            "rate_limit_waits": 0,
         }
         for scope, ceiling in zip(
             binding.scopes, (LIMITS.month, LIMITS.run, LIMITS.task, LIMITS.attempt), strict=True
@@ -380,11 +381,14 @@ def test_the_handle_says_whether_the_server_is_still_running(
 ) -> None:
     _, api_base = upstream
     before = set(threading.enumerate())
+    from litellm.proxy import proxy_server
+
     with serving(api_base=api_base, count_tokens=_count) as handle:
         (thread,) = [
             found
             for found in set(threading.enumerate()) - before
             if getattr(getattr(found, "_target", None), "__name__", "") == "run"
+            and found._target.__self__.config.app is proxy_server.app  # type: ignore[attr-defined]
         ]
         assert handle.alive()
         thread._target.__self__.should_exit = True  # type: ignore[attr-defined]

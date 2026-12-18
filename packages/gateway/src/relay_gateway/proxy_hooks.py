@@ -14,6 +14,7 @@ from relay_domain.cost import RequestTooLargeError
 from relay_domain.usage import UnpricedUsageError, merged_stream_usage, normalize
 from relay_gateway.admission import AttemptBinding, RefusedError
 from relay_gateway.ledger import InsufficientFundsError, LedgerError, RequestState
+from relay_gateway.provider_relay import ATTEMPT_HEADER, SPEND_CAP_CODE
 from relay_gateway.proxy_auth import BINDING_KEY
 from relay_gateway.request_policy import (
     ALLOWED_FIELDS,
@@ -28,7 +29,6 @@ from relay_gateway.stream import StreamObserver
 MESSAGES = "anthropic_messages"
 _MAX_OPEN_STREAMS = 1_000
 BALANCE_MESSAGE = "credit balance is too low"
-SPEND_CAP_CODE = "enforced_spend_limit_reached"
 SPEND_LIMIT_WORDS = ("usage limit", "spend limit")
 _STATUS = {"revoked": 401, "model": 403, "concurrent": 429, "binding": 403}
 _PROVIDER_ERROR = re.compile(r"^litellm\.\w+: Anthropic(?:Error|Exception) - (\{.*)$", re.DOTALL)
@@ -104,6 +104,7 @@ class RelayHooks(CustomLogger):
                 gateway.ledger.mark_unknown(request_id, "the gateway failed after marking it sent")
             raise
         data["num_retries"] = 0
+        data["extra_headers"] = {ATTEMPT_HEADER: binding.attempt_scope}
         data["disable_fallbacks"] = True
         data["drop_params"] = False
         return data
@@ -340,9 +341,9 @@ def _raw_message(kwargs: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _provider_fault(error: object) -> str | None:
-    """`refused` for a 401 or a 403 that is not a `permission_error` envelope, `away` for a connection failure, a timeout,
-    a 429 or a 5xx, and None for any other failure. A request is admitted and sent before it can
-    fail here, so a 429 is the provider's; the gateway's own 429 is answered before admission."""
+    """`refused` for a 401 or a 403 that is not a `permission_error` envelope, `away` for a
+    connection failure, a timeout, a 5xx, or a 429 the request already waited out as far as it
+    may, and None for any other failure. A rate-limit 429 reaches here only after the waits."""
     status = getattr(error, "status_code", None)
     if status in (401, 403):
         return REFUSED

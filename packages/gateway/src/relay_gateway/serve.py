@@ -6,7 +6,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -24,6 +24,7 @@ from relay_gateway.admission import AttemptBinding
 from relay_gateway.journal import Journal, JournaledLedger
 from relay_gateway.ledger import MemoryLedger
 from relay_gateway.provider_count import provider_counter
+from relay_gateway.provider_relay import relay_app
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV, render_config
 from relay_gateway.proxy_hooks import hooks, registered
 from relay_gateway.runtime import Gateway, TokenCounter, configure
@@ -78,6 +79,7 @@ class Spent(Contract):
     output_tokens: int
     tokens_per_minute: int | None = None
     rate_limits: dict[str, str] = Field(default_factory=dict)
+    rate_limit_waits: int = 0
 
 
 @dataclass(frozen=True)
@@ -174,6 +176,7 @@ class Serving:
             output_tokens=counts["output_tokens"],
             tokens_per_minute=self.gateway.peak_tokens_per_minute(scope),
             rate_limits=dict(self.gateway.rate_limits.get(scope, {})),
+            rate_limit_waits=self.gateway.rate_limit_waits[scope],
         )
 
 
@@ -263,9 +266,12 @@ def _started(
     if count_tokens is None:
         client = anthropic.AsyncAnthropic(api_key=key, base_url=api_base)
         count_tokens = provider_counter(client)
-    with tempfile.TemporaryDirectory(prefix="relay-gateway-") as directory:
+    with tempfile.TemporaryDirectory(prefix="relay-gateway-") as directory, ExitStack() as stack:
         path = Path(directory) / "config.yaml"
-        path.write_text(yaml.safe_dump(render_config(catalog, api_base=api_base)))
+        relayed = stack.enter_context(run_app(relay_app(api_base or catalog.provider_endpoint)))
+        path.write_text(
+            yaml.safe_dump(render_config(catalog, api_base=f"http://127.0.0.1:{relayed}"))
+        )
         os.environ.update(
             CONFIG_FILE_PATH=str(path),
             LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY="true",

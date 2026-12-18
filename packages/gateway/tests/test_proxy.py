@@ -23,6 +23,7 @@ from starlette.testclient import TestClient
 from relay_domain.catalog import load_catalog
 from relay_domain.cost import reservation_nanos, settled_nanos
 from relay_domain.usage import normalize
+from relay_gateway import provider_relay
 from relay_gateway.admission import AttemptBinding
 from relay_gateway.fake_provider import (
     COUNTED_TOKENS,
@@ -53,6 +54,8 @@ class Harness:
     def reset(self) -> None:
         self.upstream.requests.clear()
         self.upstream.failing = None
+        self.upstream.failing_headers = {}
+        self.upstream.failures_left = None
         self.count_failures = False
         self.ledger = MemoryLedger({})
 
@@ -116,8 +119,11 @@ def _wait_until(condition: Callable[[], object], what: str, seconds: float) -> N
 @pytest.fixture(scope="module")
 def started(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Harness]:
     upstream = FakeUpstream()
-    with run_app(upstream.app) as port:
-        config = render_config(load_catalog(), api_base=f"http://127.0.0.1:{port}")
+    with (
+        run_app(upstream.app) as port,
+        run_app(provider_relay.relay_app(f"http://127.0.0.1:{port}")) as relayed,
+    ):
+        config = render_config(load_catalog(), api_base=f"http://127.0.0.1:{relayed}")
         path: Path = tmp_path_factory.mktemp("proxy") / "config.yaml"
         path.write_text(yaml.safe_dump(config))
         os.environ.update(
@@ -506,11 +512,6 @@ OWNER_LIMIT = (
         (CAP, "limited", "spend_cap"),
         (OWNER_LIMIT, "limited", "spend_limit"),
         (
-            (429, "rate_limit_error", "Number of request tokens has exceeded your rate limit."),
-            "away",
-            None,
-        ),
-        (
             (400, "invalid_request_error", "prompt is too long: 250000 tokens > 200000 maximum"),
             "answered",
             None,
@@ -844,7 +845,6 @@ def test_a_request_that_finishes_is_the_providers_answer(proxy: Harness) -> None
     ("failing", "outcome"),
     [
         ((500, "api_error"), "away"),
-        ((429, "rate_limit_error"), "away"),
         ((529, "overloaded_error"), "away"),
         ((401, "authentication_error"), "refused"),
         ((400, "invalid_request_error", BALANCE), "billing"),
@@ -1096,3 +1096,93 @@ def test_a_settlement_that_raises_leaves_the_request_unknown_and_the_stream_whol
     assert allowance.reserved > 0
     assert allowance.settled == 0
     assert health.calls == [("answered", binding.attempt_scope)]
+
+
+RATE_LIMIT = (429, "rate_limit_error", "Number of request tokens has exceeded your rate limit.")
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_rate_limit_is_waited_out_by_the_request_and_holds_nothing(
+    proxy: Harness, stream: bool
+) -> None:
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = RATE_LIMIT
+    proxy.upstream.failures_left = 1
+    proxy.upstream.failing_headers = {"retry-after": "1"}
+    started_at = time.monotonic()
+    response = proxy.post(token, stream=stream)
+    assert response.status_code == 200, response.text
+    assert time.monotonic() - started_at >= 1
+    assert len(proxy.upstream.sent()) == 2
+    proxy.events("settled")
+    scope = binding.attempt_scope
+    assert proxy.gateway.rate_limit_waits[scope] == 1
+    assert proxy.gateway.provider_faults.get(scope) is None
+    assert _last_outcome(proxy, binding) == "answered"
+    assert proxy.gateway.limits.get(scope) is None
+    assert proxy.ledger.allowance(scope).reserved == 0
+    assert proxy.ledger.allowance(scope).settled > 0
+    assert len(proxy.events("settled")) == 1
+    assert proxy.gateway.rate_limit_waits.keys() == {scope}
+
+
+def test_a_rate_limit_the_request_cannot_wait_out_ends_as_the_provider_away(
+    proxy: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(provider_relay, "TOTAL_WAIT", 2.5)
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = RATE_LIMIT
+    proxy.upstream.failing_headers = {"retry-after": "1"}
+    assert proxy.post(token).status_code == 429
+    assert _last_outcome(proxy, binding) == "away"
+    scope = binding.attempt_scope
+    assert proxy.gateway.rate_limit_waits[scope] == 1
+    assert proxy.gateway.provider_faults[scope] == "away"
+    assert len(proxy.upstream.sent()) == 2
+
+
+def test_a_retry_after_longer_than_the_longest_wait_is_not_waited(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = RATE_LIMIT
+    proxy.upstream.failing_headers = {"retry-after": str(int(provider_relay.LONGEST_WAIT) + 1)}
+    assert proxy.post(token).status_code == 429
+    assert _last_outcome(proxy, binding) == "away"
+    assert proxy.gateway.rate_limit_waits[binding.attempt_scope] == 0
+    assert len(proxy.upstream.sent()) == 1
+
+
+def test_a_spend_cap_is_not_waited_out_even_with_a_retry_after(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = CAP
+    proxy.upstream.failing_headers = {"retry-after": "1"}
+    assert proxy.post(token).status_code == 429
+    assert _last_outcome(proxy, binding) == "limited"
+    assert proxy.gateway.rate_limit_waits[binding.attempt_scope] == 0
+    assert len(proxy.upstream.sent()) == 1
+
+
+def test_an_outage_is_not_waited_out_even_with_a_retry_after(proxy: Harness) -> None:
+    binding, token = proxy.attempt()
+    proxy.upstream.failing = (529, "overloaded_error")
+    proxy.upstream.failing_headers = {"retry-after": "1"}
+    assert proxy.post(token).status_code == 529
+    assert _last_outcome(proxy, binding) == "away"
+    assert proxy.gateway.rate_limit_waits[binding.attempt_scope] == 0
+    assert len(proxy.upstream.sent()) == 1
+
+
+@pytest.mark.parametrize(
+    ("headers", "retries", "least", "most"),
+    [
+        ({}, 0, 1, 1.25),
+        ({}, 2, 4, 5),
+        ({"retry-after": "7"}, 0, 7, 8.75),
+        ({"retry-after": "1"}, 3, 8, 10),
+        ({"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"}, 0, 1, 1.25),
+    ],
+)
+def test_a_wait_is_never_shorter_than_retry_after_or_the_backoff(
+    headers: dict[str, str], retries: int, least: float, most: float
+) -> None:
+    for _ in range(50):
+        assert least <= provider_relay.wait_before_retry(headers, retries) <= most

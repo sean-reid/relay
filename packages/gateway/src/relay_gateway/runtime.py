@@ -46,6 +46,7 @@ class Gateway:
     )
     token_peaks: dict[str, int] = field(default_factory=dict)
     rate_limits: dict[str, dict[str, str]] = field(default_factory=dict)
+    rate_limit_waits: Counter[str] = field(default_factory=Counter)
 
     def __post_init__(self) -> None:
         self.admitter = Admitter(self.ledger, self.catalog)
@@ -82,6 +83,10 @@ class Gateway:
         }
         if kept:
             self.rate_limits[attempt] = kept
+
+    def rate_limit_waited(self, attempt: str) -> None:
+        """Count one wait an attempt's request spent on the provider's rate limit."""
+        self.rate_limit_waits[attempt] += 1
 
     def _count_tokens(self, attempt: str, tokens: int) -> None:
         window = self.token_times[attempt]
