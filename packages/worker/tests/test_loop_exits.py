@@ -69,10 +69,11 @@ def test_a_manual_run_and_a_second_loop_are_refused_while_the_loop_works(
     assert states(machine, first, second) == [RunState.PUBLISHING, RunState.PUBLISHING]
 
 
+@pytest.mark.parametrize("relay", [False, True])
 def test_a_dead_gateway_ends_the_loop_with_one_line_and_a_nonzero_status(
-    machine: Machine, two_runs: tuple[str, str]
+    machine: Machine, two_runs: tuple[str, str], relay: bool
 ) -> None:
-    machine.after_post = lambda call: machine.stop_gateway()
+    machine.after_post = lambda call: machine.stop_gateway(relay)
     assert machine.run(once=False) == 3
     assert machine.said[-1] == "the gateway stopped serving; start the loop again"
     (first,) = machine.worked()

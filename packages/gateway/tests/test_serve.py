@@ -394,3 +394,23 @@ def test_the_handle_says_whether_the_server_is_still_running(
         thread._target.__self__.should_exit = True  # type: ignore[attr-defined]
         thread.join(timeout=10)
         assert not handle.alive()
+
+
+def test_the_handle_is_dead_when_the_provider_relay_stops(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    from litellm.proxy import proxy_server
+
+    _, api_base = upstream
+    before = set(threading.enumerate())
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        (thread,) = [
+            found
+            for found in set(threading.enumerate()) - before
+            if getattr(getattr(found, "_target", None), "__name__", "") == "run"
+            and found._target.__self__.config.app is not proxy_server.app  # type: ignore[attr-defined]
+        ]
+        assert handle.alive()
+        thread._target.__self__.should_exit = True  # type: ignore[attr-defined]
+        thread.join(timeout=10)
+        assert not handle.alive()

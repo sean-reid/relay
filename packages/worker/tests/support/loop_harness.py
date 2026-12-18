@@ -126,9 +126,15 @@ class Machine:
             call["log"].parts[call["log"].parts.index("runs") + 1] for call in self.sandbox.calls
         ]
 
-    def stop_gateway(self) -> None:
-        """End the gateway's server thread as a crash in it would."""
-        (thread,) = self.servers
+    def stop_gateway(self, relay: bool = False) -> None:
+        """End the proxy's server thread, or the provider relay's, as a crash in it would."""
+        from litellm.proxy import proxy_server
+
+        (thread,) = [
+            found
+            for found in self.servers
+            if (found._target.__self__.config.app is proxy_server.app) is not relay  # type: ignore[attr-defined]
+        ]
         thread._target.__self__.should_exit = True  # type: ignore[attr-defined]
         thread.join(timeout=10)
 

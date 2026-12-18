@@ -188,7 +188,7 @@ def free_port(host: str = "127.0.0.1") -> int:
 
 @contextmanager
 def _running(
-    app: Any, host: str, lifespan: Literal["auto", "on", "off"]
+    app: Any, host: str, lifespan: Literal["auto", "on", "off"], join: bool = True
 ) -> Iterator[tuple[int, threading.Thread]]:
     port = free_port(host)
     server = uvicorn.Server(
@@ -206,7 +206,8 @@ def _running(
         yield port, thread
     finally:
         server.should_exit = True
-        thread.join(timeout=_STOP_SECONDS)
+        if join:
+            thread.join(timeout=_STOP_SECONDS)
 
 
 @contextmanager
@@ -268,7 +269,11 @@ def _started(
         count_tokens = provider_counter(client)
     with tempfile.TemporaryDirectory(prefix="relay-gateway-") as directory, ExitStack() as stack:
         path = Path(directory) / "config.yaml"
-        relayed = stack.enter_context(run_app(relay_app(api_base or catalog.provider_endpoint)))
+        relayed, relay_thread = stack.enter_context(
+            _running(
+                relay_app(api_base or catalog.provider_endpoint), "127.0.0.1", "auto", join=False
+            )
+        )
         path.write_text(
             yaml.safe_dump(render_config(catalog, api_base=f"http://127.0.0.1:{relayed}"))
         )
@@ -289,6 +294,13 @@ def _started(
             with _running(proxy_server.app, host, "auto") as (port, thread):
                 if not registered():
                     raise RuntimeError("the metering hook is not installed after startup")
-                yield Serving(gateway, ledger, host, port, journal, thread.is_alive)
+                yield Serving(
+                    gateway,
+                    ledger,
+                    host,
+                    port,
+                    journal,
+                    lambda: thread.is_alive() and relay_thread.is_alive(),
+                )
         finally:
             litellm.logging_callback_manager.remove_callback_from_all_lists(hooks)
