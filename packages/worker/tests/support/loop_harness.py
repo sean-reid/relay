@@ -116,6 +116,7 @@ class Machine:
             "sandboxes": Sandboxes(self.sandbox),
             "runner": LOCAL,
             "warn": self.said.append,
+            "max_concurrent": 1,
             **options,
         }
         return loop_main.work_loop(file_backend(self.store.root), **settings)

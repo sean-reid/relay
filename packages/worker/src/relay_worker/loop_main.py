@@ -69,6 +69,7 @@ from relay_worker.scripted_attempts import STARTED
 from relay_worker.spend import Seeding, tally
 from relay_worker.standby import Standby
 
+DEFAULT_CONCURRENT = 2
 GATEWAY_DIED = 3
 STORE_HELD = 11
 WAKE_FAILED = 12
@@ -213,12 +214,18 @@ def work_loop(
     drain_seconds: float = DRAIN_SECONDS,
     read_release: Read = read_release_parameter,
     running: Collection[str] | None = None,
+    max_concurrent: int = DEFAULT_CONCURRENT,
 ) -> int:
     """Work the store's live runs until stopped; returns the exit status.
 
-    Zero after a clean stop (the first Ctrl-C finishes the attempt in progress, for at most
-    `drain_seconds`, then removes its containers and sets it aside as held, with its spend kept), 130 after an
-    interrupt (SIGTERM, or a second Ctrl-C, interrupts the attempt in progress), and 3 when the
+    Up to `max_concurrent` runs have an attempt going at once, each in a slot of its own, when
+    the machine's memory, CPUs and free disk have room for what the runs' environments weigh;
+    a step bigger than the machine runs alone. With one, the loop carries each run itself.
+
+    Zero after a clean stop (the first Ctrl-C finishes the attempts in progress, for at most
+    `drain_seconds`, then removes their containers and sets them aside as held, with their spend
+    kept), 130 after an interrupt (SIGTERM, or a second Ctrl-C, leaves the attempts in progress
+    to be recovered at the next start), and 3 when the
     gateway stopped serving, 4 after another loop took over the store's loop lock, 5 after
     that lock expired without a confirmed renewal, 11 when another loop already holds it at
     the start, and 12 when the lifecycle record could not be cleared at the start. A second
@@ -446,6 +453,7 @@ def work_loop(
                     channel=channel,
                     before_carry=first_hold(*holds),
                     on_step_error=disk_hold.step_failed,
+                    max_concurrent=max_concurrent,
                     idle=idle,
                     monotonic=monotonic,
                     on_beat=lifebeats,

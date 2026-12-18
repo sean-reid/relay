@@ -97,6 +97,7 @@ class Setup:
             "sandboxes": Sandboxes(m.sandbox),
             "runner": LOCAL,
             "warn": m.said.append,
+            "max_concurrent": 1,
             **options,
         }
         return loop_main.work_loop(backend or self.backend, **settings)
