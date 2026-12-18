@@ -20,6 +20,8 @@ starts. Format 5 reads a build the driver ended with its compiler killed as out 
 not Docker flagged the container. Format 6 reads the same of a target read and of an export in
 the build or verify container, which ended with status 3 or 5 before. Format 7 fails a check
 when relay-lean-test flags a sorry or axiom in a source the attempt changed and its task may write.
+Format 8 follows a CPU limit and a cgroup parent on every container, which can time out a build
+that finished before.
 """
 
 import hashlib
@@ -32,7 +34,7 @@ from typing import Any
 from relay_controller.lean_steps import Plan
 from relay_domain.acceptance import CheckDefinition
 
-FORMAT = 7
+FORMAT = 8
 DOMAIN = "relay.lean-inputs"
 PROOF = "Proof.lean"
 TRUSTED = "Trusted.lean"
