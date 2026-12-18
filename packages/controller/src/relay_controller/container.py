@@ -32,6 +32,7 @@ from relay_controller.sandbox_labels import label_options
 from relay_controller.sandbox_memory import MEMORY_KILLED, MemoryLimit, limit_now, shown
 from relay_controller.sandbox_net import Gateway, bind_address, gateway
 from relay_controller.sandbox_tree import Limits, RefusedError
+from relay_controller.sandbox_usage import Sampler, note, sampling
 from relay_domain.acceptance import UNMOUNTABLE
 
 __all__ = [
@@ -485,7 +486,9 @@ class DockerSandbox:
             kept: dict[str, Any] = {"preface": preface} if preface else {}
             if watch is not None:
                 kept["watch"] = watch
-            finished = start(name, timeout_seconds, log, self._max_log, **kept)
+            with self._sampled(name) as sampler:
+                finished = start(name, timeout_seconds, log, self._max_log, **kept)
+            note(sampler.usage if sampler else None)
             return (
                 dataclasses.replace(finished, limit=limit)
                 if isinstance(finished, Finished)
@@ -496,6 +499,19 @@ class DockerSandbox:
             raise
         finally:
             remove("rm", "--force", "--volumes", name, after=failure, creating=creating, run=docker)
+
+    @contextlib.contextmanager
+    def _sampled(self, name: str) -> Iterator[Sampler | None]:
+        """Read the container's cgroup while it runs, if docker names the container's id."""
+        try:
+            found = docker("inspect", "--format", "{{.Id}}", name).strip()
+        except SandboxError:
+            found = ""
+        if not re.fullmatch(r"[0-9a-f]{64}", found):
+            yield None
+            return
+        with sampling(found) as sampler:
+            yield sampler
 
     def _cpu_options(self) -> list[str]:
         """The CPU limit a container started now gets, none when the machine's count is unread."""

@@ -12,6 +12,8 @@ from typing import Any
 import pytest
 from scripted import Behavior, ScriptedSandbox, evidence_path, writes
 
+from relay_controller import sandbox_usage
+from relay_controller.sandbox_usage import Usage
 from relay_controller.worker import Assignment
 from relay_domain.money import to_nanos
 from relay_gateway.admission import AttemptBinding
@@ -243,3 +245,43 @@ def test_every_replacement_is_synced_in_its_directory_after_the_swap(
         assert events[swap - 1] == "sync"
         assert events[swap + 1] == "sync directory"
     assert events[0] == "sync directory"
+
+
+def test_what_the_container_and_the_provider_showed_goes_into_the_evidence(
+    make_worker: Make, assignment: Assignment, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    limits = {"anthropic-ratelimit-tokens-remaining": "2395450"}
+    spend = Spent(
+        nanos=5,
+        held=0,
+        requests=2,
+        refused=0,
+        unresolved=0,
+        input_tokens=3,
+        output_tokens=4,
+        tokens_per_minute=7,
+        rate_limits=limits,
+    )
+    monkeypatch.setattr(Serving, "spent", lambda self, binding: spend)
+    run = writes()
+
+    def used(tree: Path, out: Path) -> int | None:
+        sandbox_usage.note(Usage(734_003_200, 2.5))
+        return run(tree, out)
+
+    make_worker(ScriptedSandbox(used)).work(assignment)
+    kept = stored(tmp_path, assignment)
+    assert kept["peak_memory_bytes"] == 734_003_200
+    assert kept["cpu_seconds"] == 2.5
+    assert kept["tokens_per_minute"] == 7
+    assert kept["rate_limits"] == limits
+
+
+def test_an_attempt_whose_container_was_not_read_records_no_usage(
+    make_worker: Make, assignment: Assignment, tmp_path: Path
+) -> None:
+    sandbox_usage.note(Usage(1, 1.0))
+    make_worker(ScriptedSandbox(writes())).work(assignment)
+    kept = stored(tmp_path, assignment)
+    assert kept["peak_memory_bytes"] is None
+    assert kept["cpu_seconds"] is None

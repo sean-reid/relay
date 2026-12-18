@@ -45,6 +45,10 @@ class Evidence(Contract):
     refusal_limit_usd: str | None = None
     sdk_cost_usd: float | None = None
     sdk_usage: dict[str, int] = Field(default_factory=dict)
+    peak_memory_bytes: int | None = Field(default=None, ge=0)
+    cpu_seconds: float | None = Field(default=None, ge=0)
+    tokens_per_minute: int | None = Field(default=None, ge=0)
+    rate_limits: dict[str, str] = Field(default_factory=dict)
     stop_reason: str | None = None
     session_subtype: str | None = None
     responses: int | None = None
