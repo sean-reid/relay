@@ -17,6 +17,7 @@ from relay_cloud import (
     envfile,
     existing,
     github_step,
+    hourly_limit,
     identity,
     login,
     next_steps,
@@ -61,6 +62,7 @@ class Options:
     worker_volume_gb: str | None = None
     advice_repository: tuple[str, ...] = ()
     clear_advice_repositories: bool = False
+    github_hourly_limit: str | None = None
 
     @property
     def advice_given(self) -> advice.Given:
@@ -152,6 +154,7 @@ def _apply_platform(
         worker_instance_type=worker.instance_type if worker else "",
         worker_data_volume_gb=worker.data_volume_gb if worker else 0,
         advice_repositories=list(run.advice_repositories),
+        broker_hourly_limit=run.hourly_limit,
     )
     if before != stored:
         settings.write(s3, run.bucket, stored)
@@ -407,6 +410,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     refuse_endpoint_variables(given)
     worker_size.validate(options.size_given)
     advice.validate(options.advice_given)
+    hourly_limit.parse(options.github_hourly_limit)
     environ = without_variable(given, options.provider_key_env)
     plain = without_aws(environ)
     tools.require(plain)
@@ -437,6 +441,8 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     domain, live = domain_step.settle(options.dashboard_domain, stored, platform_state)
     was = stored.advice_repositories if stored else []
     listed = advice.settle(options.advice_given, was)
+    hourly_was = stored.broker_hourly_limit if stored else hourly_limit.DEFAULT
+    hourly = hourly_limit.settle(options.github_hourly_limit, hourly_was)
     chosen = worker_step.choose(
         connection, root, plain, stored, platform_state, stand_in, options.size_given
     )
@@ -462,6 +468,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         domain,
         live,
         tuple(listed),
+        hourly,
     )
     say(
         "Building the API package, the token function's package and the dashboard. "
@@ -611,6 +618,8 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
                 dashboard_domain_live=live,
                 advice=tuple(listed),
                 advice_was=tuple(was),
+                token_limit=hourly,
+                token_limit_was=hourly_was,
                 app_lines=github_step.screen_lines(connection.client("ssm"), options.app),
             )
         )

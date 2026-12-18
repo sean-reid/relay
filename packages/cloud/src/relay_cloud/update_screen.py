@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from relay_cloud.advice import text as advice_text
 from relay_cloud.costs import KNOWN, cost_lines
+from relay_cloud.hourly_limit import DEFAULT, change
 from relay_cloud.plans import Plan, moves_text
 from relay_cloud.survey import Function, Site, Survey
 from relay_cloud.worker_size import Resize, resize_rows
@@ -29,6 +30,8 @@ class Facts:
     resize: Resize | None = None
     advice_was: tuple[str, ...] = ()
     advice: tuple[str, ...] = ()
+    token_limit_was: int = DEFAULT
+    token_limit: int = DEFAULT
 
 
 def moves_row(count: int) -> str:
@@ -83,6 +86,8 @@ def rows(facts: Facts) -> list[str]:
                 f"{advice_text(facts.advice_was)} -> {advice_text(facts.advice)}",
             )
         )
+    if facts.token_limit != facts.token_limit_was:
+        found.append(_row("Token limit", change(facts.token_limit_was, facts.token_limit)))
     machine = facts.survey.machine
     for item in facts.survey.functions:
         if item.part.resource == "api" and machine.next_start != facts.head:

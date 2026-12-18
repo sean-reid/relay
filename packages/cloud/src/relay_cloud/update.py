@@ -19,6 +19,7 @@ from relay_cloud import (
     domain_step,
     drain_wait,
     finish_outputs,
+    hourly_limit,
     identity,
     install,
     lambdas,
@@ -71,6 +72,7 @@ class Options:
     worker_volume_gb: str | None = None
     advice_repository: tuple[str, ...] = ()
     clear_advice_repositories: bool = False
+    github_hourly_limit: str | None = None
 
     @property
     def advice_given(self) -> advice.Given:
@@ -99,6 +101,7 @@ class Basis:
     dashboard_domain_live: bool = False
     resize: worker_size.Resize | None = None
     advice_repositories: list[str] = field(default_factory=list)
+    token_limit: int = hourly_limit.DEFAULT
 
 
 STACK_FUNCTIONS = {
@@ -138,6 +141,7 @@ def _of_state(
         domain_step.is_live(stored, seen.state),
         resize,
         list(stored.advice_repositories),
+        stored.broker_hourly_limit,
     )
 
 
@@ -634,10 +638,16 @@ def _store_size(
     return wanted
 
 
-def _store_advice(connection: Connection, run: Run, stored: settings.Settings) -> settings.Settings:
-    """The list goes into the stored answers before the apply, so a run that fails partway and
-    is repeated without the flag applies it again."""
-    wanted = replace(stored, advice_repositories=list(run.advice_repositories))
+def _store_answers(
+    connection: Connection, run: Run, stored: settings.Settings
+) -> settings.Settings:
+    """The advice list and the token limit go into the stored answers before the apply, so a run
+    that fails partway and is repeated without the flag applies them again."""
+    wanted = replace(
+        stored,
+        advice_repositories=list(run.advice_repositories),
+        broker_hourly_limit=run.hourly_limit,
+    )
     if wanted != stored:
         settings.write(connection.client("s3"), run.bucket, wanted)
     return wanted
@@ -863,6 +873,7 @@ def _update(
     refuse_endpoint_variables(environ)
     worker_size.validate(options.size_given)
     advice.validate(options.advice_given)
+    hourly_limit.parse(options.github_hourly_limit)
     plain = without_aws(environ)
     tools.require(plain)
     root = checkout.find()
@@ -898,6 +909,11 @@ def _update(
             "This install is looked after by your own stack, so its advice repositories are set "
             "in your block as routing_repositories. Edit it there and apply it. I changed nothing."
         )
+    if by_stack and options.github_hourly_limit is not None:
+        raise CloudError(
+            "This install is looked after by your own stack, so its token limit is set in your "
+            "block as broker_hourly_limit. Edit it there and apply it. I changed nothing."
+        )
     if not by_stack:
         ownership.require_bucket(seen)
         if options.outputs is not None:
@@ -918,6 +934,7 @@ def _update(
         if by_stack
         else _of_state(seen, connection, ssm, head, options.size_given)
     )
+    hourly_limit.require_token_function(basis.worker, options.github_hourly_limit)
     names, inventory = basis.names, basis.inventory
     records = commits.recorded(connection, seen.bucket.name, seen.account, names)
     going_back, unsure = _require_forward(
@@ -926,6 +943,7 @@ def _update(
     layout = Layout.for_target(base, seen.account, connection.region, prefix)
     layout.create()
     listed = advice.settle(options.advice_given, basis.advice_repositories)
+    hourly = hourly_limit.settle(options.github_hourly_limit, basis.token_limit)
     run = Run(
         root,
         base,
@@ -941,6 +959,7 @@ def _update(
         basis.dashboard_domain,
         basis.dashboard_domain_live,
         tuple(listed),
+        hourly,
     )
     say("Building and planning. This changes nothing in AWS.")
     reuse = bool(stand_in and stand_in.reuse_build)
@@ -984,6 +1003,8 @@ def _update(
         basis.resize,
         tuple(basis.advice_repositories),
         tuple(listed),
+        basis.token_limit,
+        hourly,
     )
     if not update_screen.changes(facts):
         _note_current(connection, run, before, packages, root, plain, head)
@@ -1040,7 +1061,7 @@ def _update(
         )
         if not basis.stack:
             assert answers is not None
-            answers = _store_advice(connection, run, answers)
+            answers = _store_answers(connection, run, answers)
         _stop(run, "advice")
         unstopped: str | None = None
         if not plan.empty:
