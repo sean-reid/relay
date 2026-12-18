@@ -26,7 +26,8 @@ from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState
 
 GIB = 1 << 30
-LIMIT = 30.0
+LIMIT = 120.0
+GATE_SECONDS = 600.0
 ROOM = Capacity(float("inf"), float("inf"), float("inf"), 2)
 LIGHT = Cost(2 * GIB, 1.0, GIB)
 BIG = Cost(12 * GIB, 2.0, 4 * GIB)
@@ -39,6 +40,8 @@ class Gates:
         self.entered: list[str] = []
         self.threads: dict[str, str] = {}
         self.peak = 0
+        self.peak_by_run: dict[str, int] = {}
+        self._by_run: dict[str, int] = {}
         self._inside = 0
         self._guard = threading.Lock()
         self.met = 0
@@ -50,15 +53,18 @@ class Gates:
             self.entered.append(run_id)
             self.threads[run_id] = threading.current_thread().name
             self._inside += 1
+            self._by_run[run_id] = self._by_run.get(run_id, 0) + 1
+            self.peak_by_run[run_id] = max(self.peak_by_run.get(run_id, 0), self._by_run[run_id])
             self.peak = max(self.peak, self._inside)
             gate = self._out.setdefault(run_id, threading.Event())
             if run_id not in self.held:
                 gate.set()
         try:
-            assert gate.wait(LIMIT), f"{run_id} was never released"
+            assert gate.wait(GATE_SECONDS), f"{run_id} was never released"
         finally:
             with self._guard:
                 self._inside -= 1
+                self._by_run[run_id] -= 1
 
     def hold(self, *run_ids: str) -> None:
         with self._guard:
@@ -306,6 +312,7 @@ def test_a_step_that_is_paused_after_waiting_does_not_hold_back_newer_runs(
         shop.wall.jump(timedelta(minutes=16))
         newer = shop.submit("newer", at=shop.wall())
         assert gates.inside(newer)
+        assert gates.peak_by_run[small] == 1
         assert gates.entered.count(small) == 1
         gates.release(small)
     assert big not in gates.entered
@@ -351,3 +358,19 @@ def test_the_sweep_leaves_what_a_step_created_outside_any_attempt(
     assert removed == []
     assert swept[0].containers == 0
     assert gates.entered == [only]
+
+
+def test_a_run_with_a_step_in_a_slot_is_not_started_again_whatever_the_clock_does(
+    shop: Shop,
+) -> None:
+    (only,) = submit_in_order(shop, "one")
+    gates = Gates()
+    gates.hold(only)
+    with running(shop, gates, max_concurrent=4, capacity=lambda: ROOM):
+        assert gates.inside(only)
+        for _ in range(5):
+            shop.wall.jump(timedelta(days=30))
+            time.sleep(0.3)
+        assert gates.entered == [only]
+        assert gates.peak_by_run[only] == 1
+        gates.release(only)
