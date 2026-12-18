@@ -6,7 +6,9 @@ usage: relay-lean-test [-R ROOT] FILE...
 Each FILE imports RelayTest and declares tests with `test "name" := body`, where body is an IO
 action, or `test "name" in MetaM := body` for another monad. A test passes when its body returns
 and fails when it throws. The project modules a file imports are compiled first, as
-relay-lean-compile does. Lines `relay-lean-test: timing ...` give wall seconds per compile. The last line printed is
+relay-lean-compile does. Lines `relay-lean-test: timing ...` give wall seconds per compile.
+Before the report, each test has a line `relay-lean-test: test pass NAME` or
+`relay-lean-test: test fail NAME`, NAME a JSON string. The last line printed is
 `relay-lean-test: ` and a JSON object whose
 `finished` is true only when every file compiled to the end with status 0, no sorry is in a
 test file, no panic ran, and the file declared at least one test. `flagged` lists each project
@@ -69,6 +71,16 @@ def parse(text: str) -> list[dict[str, object]]:
     return tests
 
 
+def lines_of_tests(files: dict[str, list[dict[str, object]]]) -> list[str]:
+    """One line for each test that ran, so a report too long for a reader's line cap still names
+    every failure."""
+    return [
+        f"{PREFIX}test {'pass' if test['passed'] else 'fail'} {json.dumps(test['name'])}"
+        for tests in files.values()
+        for test in tests
+    ]
+
+
 def audit(root: Path, scratch: Path, modules: dict[str, str]) -> set[tuple[str, str]] | None:
     """The (path, reason) pairs of the compiled `modules`, a map of module name to path, that
     declare an axiom beyond the three standard ones or use sorryAx, read from their oleans by a
@@ -98,7 +110,7 @@ def audit(root: Path, scratch: Path, modules: dict[str, str]) -> set[tuple[str, 
 
 def run_file(
     root: Path, scratch: Path, source: Path, index: int, flagged: set[tuple[str, str]]
-) -> tuple[bool, list]:
+) -> tuple[bool, list[dict[str, object]]]:
     """Whether one test file compiled to the end with status 0, and its tests. A test that does
     not elaborate records nothing, so the status settles it. A sorry in the test file fails it;
     those of the project modules, and any axiom, are added to `flagged` as (path relative to
@@ -147,7 +159,7 @@ def main(argv: list[str]) -> int:
         return 2
     begun = time.monotonic()
     scratch = Path(tempfile.mkdtemp(prefix="relay-lean-"))
-    files: dict[str, list] = {}
+    files: dict[str, list[dict[str, object]]] = {}
     finished = True
     flagged: set[tuple[str, str]] = set()
     try:
@@ -161,6 +173,8 @@ def main(argv: list[str]) -> int:
         shutil.rmtree(scratch, ignore_errors=True)
     passed = all(test["passed"] for tests in files.values() for test in tests)
     print(f"{PREFIX}timing total {time.monotonic() - begun:.2f}s", file=sys.stderr, flush=True)
+    for line in lines_of_tests(files):
+        print(line)
     found = [{"path": path, "reason": reason} for path, reason in sorted(flagged)]
     report = {"finished": finished, "files": files, "flagged": found}
     print(f"\n{PREFIX}{json.dumps(report)}", flush=True)
