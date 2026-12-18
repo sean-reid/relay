@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
-from loop_support import Shop
+from loop_support import Shop, slot_of
 
 from relay_controller.admission import Cost
 from relay_controller.idling import IdleExit, Idling, Sleeping
@@ -40,7 +40,7 @@ def test_a_slot_still_running_keeps_the_loop_from_leaving_idle(shop: Shop) -> No
     run = shop.records.run(shop.submit("one"))
     slots = Slots()
     release = threading.Event()
-    slots.start(run, Cost(1, 1.0, 1), None, lambda: (release.wait(30), run)[1])
+    slots.start(run, Cost(1, 1.0, 1), None, lambda: (release.wait(30), run)[1], slot_of(run))
     seconds = iter(range(0, 10_000, 100))
     config = IdleExit(0.0, 0.0, 0.0, lambda: None, lambda sleeping, at: None)
     idling = Idling(config, lambda: float(next(seconds)), lambda line: None)

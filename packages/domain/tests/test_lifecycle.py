@@ -6,11 +6,13 @@ from pydantic import ValidationError
 
 from relay_domain.lifecycle import (
     PARKED_LIMIT,
+    SLOT_LIMIT,
     Alert,
     AlertKind,
     Beat,
     LifecycleRecord,
     Parked,
+    RunningSlot,
     Sleep,
     Why,
     still_parked,
@@ -193,3 +195,49 @@ def test_a_record_round_trips_through_json() -> None:
 
 def test_the_record_is_published_as_a_schema() -> None:
     assert PUBLISHED["lifecycle-record"] is LifecycleRecord
+
+
+def running(n: int = 0, **changes: Any) -> dict[str, Any]:
+    return {
+        "run_id": f"run-{n:04d}",
+        "step": "carry",
+        "started_at": T0,
+        "limit_seconds": 3600.0,
+    } | changes
+
+
+def test_a_beat_written_before_slots_existed_loads_with_none() -> None:
+    old = '{"at":"2026-11-30T09:00:00Z","host":"mac","started_at":"2026-11-30T09:00:00Z","cycle":3}'
+    assert Beat.model_validate_json(old).slots == ()
+
+
+def test_a_beat_with_no_slots_stores_no_slots_key() -> None:
+    beat = Beat(at=T0, host="mac", started_at=T0, cycle=3)
+    assert "slots" not in beat.model_dump_json()
+    with_one = beat.model_copy(update={"slots": (RunningSlot(**running()),)})
+    assert Beat.model_validate_json(with_one.model_dump_json()) == with_one
+
+
+def test_a_beat_holds_at_most_the_slot_limit_and_one_slot_per_run() -> None:
+    base: dict[str, Any] = {"at": T0, "host": "mac", "started_at": T0, "cycle": 0}
+    full = [running(n) for n in range(SLOT_LIMIT)]
+    assert len(Beat.model_validate(base | {"slots": full}).slots) == SLOT_LIMIT
+    with pytest.raises(ValidationError):
+        Beat.model_validate(base | {"slots": [*full, running(SLOT_LIMIT)]})
+    with pytest.raises(ValidationError):
+        Beat.model_validate(base | {"slots": [running(1), running(1)]})
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"limit_seconds": 0},
+        {"limit_seconds": 49 * 3600.0},
+        {"limit_seconds": float("inf")},
+        {"step": "Has Capitals"},
+        {"started_at": datetime(2026, 11, 30, 8, 0)},
+    ],
+)
+def test_a_running_slot_refuses_what_is_not_a_step_or_a_limit(fields: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        RunningSlot.model_validate(running(**fields))

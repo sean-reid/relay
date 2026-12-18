@@ -34,6 +34,7 @@ def beat_of(heartbeat: Heartbeat, at: datetime, stopped: Stopped | None = None) 
         boot=heartbeat.boot,
         step=heartbeat.step,
         stopped=stopped,
+        slots=heartbeat.slots,
     )
 
 

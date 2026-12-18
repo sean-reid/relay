@@ -16,6 +16,8 @@ from relay_domain.money import Usd
 
 PARKED_LIMIT = 500
 DROPPED_LIMIT = 1_000_000
+SLOT_LIMIT = 16
+SLOT_SECONDS_LIMIT = 48 * 3600.0
 DAMAGED_CAP = timedelta(hours=24)
 SILENT_KEY = "update_unknown_once:"
 RUN_ID_LENGTH = 64
@@ -94,11 +96,26 @@ class Sleep(Contract):
         return self
 
 
+class RunningSlot(Contract):
+    """A step running in a slot: its run, its step, when it began, and how long it may take."""
+
+    run_id: RunId = Field(max_length=RUN_ID_LENGTH)
+    step: str = Field(pattern=STEP_PATTERN)
+    started_at: UtcDatetime
+    limit_seconds: float = Field(gt=0, le=SLOT_SECONDS_LIMIT, allow_inf_nan=False)
+
+    def overdue_since(self, grace: timedelta) -> datetime:
+        """When the step passed its limit and `grace`."""
+        return self.started_at + timedelta(seconds=self.limit_seconds) + grace
+
+
 class Beat(Contract):
     """The loop is alive at `at`, on `host`, in `step` when it is in one.
 
     `started_at`, `cycle`, and `boot` name the loop process and its place in its run, so a
-    stale beat is told from a restarted loop.
+    stale beat is told from a restarted loop. `slots` lists the steps running in slots, oldest
+    first; it is left out of the stored record when empty, so a beat with none loads in every
+    release.
     """
 
     at: UtcDatetime
@@ -108,6 +125,15 @@ class Beat(Contract):
     boot: str | None = Field(default=None, pattern=HOST_PATTERN)
     step: str | None = Field(default=None, pattern=STEP_PATTERN)
     stopped: Stopped | None = None
+    slots: tuple[RunningSlot, ...] = Field(
+        default=(), max_length=SLOT_LIMIT, exclude_if=lambda slots: not slots
+    )
+
+    @model_validator(mode="after")
+    def _one_each(self) -> Self:
+        if len({slot.run_id for slot in self.slots}) != len(self.slots):
+            raise ValueError("a run has one step in a slot")
+        return self
 
 
 class Alert(Contract):

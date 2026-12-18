@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from relay_controller.admission import Cost
+from relay_domain.lifecycle import RunningSlot
 from relay_domain.runs import RunRecord
 
 __all__ = ["Finished", "Slots"]
@@ -34,6 +35,7 @@ class Slots:
         self._guard = threading.Condition()
         self._running: dict[str, Cost] = {}
         self._active: set[str] = set()
+        self._began: dict[str, RunningSlot] = {}
         self._done: list[Finished] = []
 
     def __contains__(self, run_id: object) -> bool:
@@ -49,10 +51,21 @@ class Slots:
         with self._guard:
             return dict(self._running)
 
+    def running(self) -> tuple[RunningSlot, ...]:
+        """The steps whose threads still run, with when each began and how long it may take."""
+        with self._guard:
+            return tuple(self._began[run_id] for run_id in self._running if run_id in self._active)
+
     def start(
-        self, run: RunRecord, cost: Cost, before: object, work: Callable[[], RunRecord]
+        self,
+        run: RunRecord,
+        cost: Cost,
+        before: object,
+        work: Callable[[], RunRecord],
+        began: RunningSlot,
     ) -> None:
-        """Run `work` on a thread of its own as the step of `run`, which has none running."""
+        """Run `work` on a thread of its own as the step of `run`, which has none running;
+        `began` says what the step is, when it began, and its limit."""
         run_id = run.run_id
 
         def target() -> None:
@@ -73,12 +86,14 @@ class Slots:
                 raise RuntimeError(f"run {run_id} already has a step running")
             self._running[run_id] = cost
             self._active.add(run_id)
+            self._began[run_id] = began
         try:
             thread.start()
         except BaseException:
             with self._guard:
                 self._running.pop(run_id, None)
                 self._active.discard(run_id)
+                self._began.pop(run_id, None)
             raise
 
     def reap(self) -> list[Finished]:
@@ -87,6 +102,7 @@ class Slots:
             done, self._done = self._done, []
             for found in done:
                 self._running.pop(found.run.run_id, None)
+                self._began.pop(found.run.run_id, None)
         return done
 
     def wait(self, seconds: float) -> bool:

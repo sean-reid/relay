@@ -38,7 +38,7 @@
     },
     "Beat": {
       "additionalProperties": false,
-      "description": "The loop is alive at `at`, on `host`, in `step` when it is in one.\n\n`started_at`, `cycle`, and `boot` name the loop process and its place in its run, so a\nstale beat is told from a restarted loop.",
+      "description": "The loop is alive at `at`, on `host`, in `step` when it is in one.\n\n`started_at`, `cycle`, and `boot` name the loop process and its place in its run, so a\nstale beat is told from a restarted loop. `slots` lists the steps running in slots, oldest\nfirst; it is left out of the stored record when empty, so a beat with none loads in every\nrelease.",
       "properties": {
         "at": {
           "format": "date-time",
@@ -67,6 +67,15 @@
           "pattern": "^[A-Za-z0-9_-]{1,63}$",
           "title": "Host",
           "type": "string"
+        },
+        "slots": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RunningSlot"
+          },
+          "maxItems": 16,
+          "title": "Slots",
+          "type": "array"
         },
         "started_at": {
           "format": "date-time",
@@ -149,6 +158,42 @@
         "why"
       ],
       "title": "Parked",
+      "type": "object"
+    },
+    "RunningSlot": {
+      "additionalProperties": false,
+      "description": "A step running in a slot: its run, its step, when it began, and how long it may take.",
+      "properties": {
+        "limit_seconds": {
+          "exclusiveMinimum": 0,
+          "maximum": 172800.0,
+          "title": "Limit Seconds",
+          "type": "number"
+        },
+        "run_id": {
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{7,}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "started_at": {
+          "format": "date-time",
+          "title": "Started At",
+          "type": "string"
+        },
+        "step": {
+          "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+          "title": "Step",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "step",
+        "started_at",
+        "limit_seconds"
+      ],
+      "title": "RunningSlot",
       "type": "object"
     },
     "Sleep": {

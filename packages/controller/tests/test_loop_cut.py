@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from loop_support import Shop
+from loop_support import Shop, slot_of
 
 from relay_controller import loop_carrying
 from relay_controller.admission import Cost
@@ -25,7 +25,7 @@ def slot(shop: Shop) -> tuple[Carrying, threading.Event]:
     run = shop.records.run(shop.submit("one"))
     slots = Slots()
     release = threading.Event()
-    slots.start(run, Cost(1, 1.0, 1), None, lambda: (release.wait(30), run)[1])
+    slots.start(run, Cost(1, 1.0, 1), None, lambda: (release.wait(30), run)[1], slot_of(run))
     return Carrying(SimpleNamespace(slots=slots)), release  # type: ignore[arg-type]
 
 
