@@ -71,4 +71,20 @@ def test_the_domain_steps_own_apply_keeps_a_stored_limit(world: tuple[Moto, Sand
     assert done.code == 0, out[-4000:]
     assert f"Applying the plan that serves the dashboard on {HOST}." in out
     assert variables(sandbox)["broker_hourly_limit"] == 25
+    assert stored(moto)["broker_hourly_limit"] == 25
+    assert applied(moto) == "25"
+
+
+def test_declining_the_confirmation_leaves_the_stored_limit_as_it_was(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, sandbox = world
+    assert run_with_yes(sandbox, [*ARGS, FLAG, "25"]).code == 0
+
+    declined = run_with_yes(sandbox, [*ARGS, FLAG, "40"], answer="no")
+    assert declined.code == 1, clean(declined.output)[-3000:]
+    assert "Token limit: 40 an hour, from 25." in clean(declined.output)
+    assert "You didn't type yes, so I changed nothing." in declined.output
+    assert variables(sandbox)["broker_hourly_limit"] == 25
+    assert stored(moto)["broker_hourly_limit"] == 25
     assert applied(moto) == "25"

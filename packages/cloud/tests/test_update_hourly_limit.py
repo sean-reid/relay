@@ -55,6 +55,20 @@ def test_a_limit_is_shown_applied_kept_and_set_back(installed: Installed) -> Non
     assert limit_applied(installed) == "10"
 
 
+def test_declining_the_confirmation_leaves_the_stored_limit_as_it_was(
+    installed: Installed,
+) -> None:
+    assert update(installed, FLAG, "25").code == 0
+
+    declined = update(installed, FLAG, "40", answer="no")
+    assert declined.code == 1, clean(declined.output)[-3000:]
+    assert "25 -> 40 an hour" in clean(declined.output)
+    assert "You didn't type yes, so I changed nothing." in declined.output
+    assert variables(installed.sandbox)["broker_hourly_limit"] == 25
+    assert stored(installed.moto)["broker_hourly_limit"] == 25
+    assert limit_applied(installed) == "25"
+
+
 @pytest.mark.parametrize("value", ["0", "61", "-3", "2.5", "many", ""])
 def test_a_bad_value_is_refused_before_anything_is_written(
     installed: Installed, value: str

@@ -264,9 +264,9 @@ def update_command(
     github_hourly_limit: Annotated[
         str | None,
         typer.Option(
-            help="How many GitHub tokens the token function issues an hour in all, a whole "
-            "number from 1 to 60. Without it a first install uses 10 and one that is there "
-            "keeps its limit. 10 sets it back."
+            help="Change how many GitHub tokens the token function issues an hour in all, a "
+            "whole number from 1 to 60. Without it the install keeps its limit, and 10 sets it "
+            "back. An install with no worker, or in your own stack, refuses it."
         ),
     ] = None,
 ) -> None:
