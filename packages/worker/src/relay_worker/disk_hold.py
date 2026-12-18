@@ -42,7 +42,7 @@ class DiskHold:
 
     def attempt_failed(self, error: Exception) -> bool:
         """Whether an attempt's error says the disk is full, which arms the hold."""
-        if not is_disk_full(error, self._low):
+        if not is_disk_full(error, lambda: self._free() < ENTER_BELOW):
             return False
         self.failed()
         return True

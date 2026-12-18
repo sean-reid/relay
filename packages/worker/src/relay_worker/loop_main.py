@@ -19,7 +19,7 @@ from relay_controller.container_checks import ContainerRunner
 from relay_controller.deps import prepare_for
 from relay_controller.environments import Sandboxes, container_sandboxes, names_in
 from relay_controller.heartbeat_limits import START_LIMIT
-from relay_controller.host_room import docker_root, free_fraction
+from relay_controller.host_room import free_fraction, room_paths
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.idling import IDLE, NOT_RECORDED
 from relay_controller.lifebeat import LifeBeats
@@ -325,7 +325,7 @@ def work_loop(
                 if script is not None
                 else ProviderHold(notifier, provider_probe(api_base), warn)
             )
-            disk_hold = DiskHold(notifier, lambda: free_fraction(scratch.root, docker_root()), warn)
+            disk_hold = DiskHold(notifier, lambda: free_fraction(*room_paths(scratch.root)), warn)
             holds: list[BeforeCarry] = [month_hold, disk_hold, docker_hold]
             if provider_hold is not None:
                 holds.insert(2, provider_hold)

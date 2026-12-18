@@ -345,7 +345,7 @@ class _Loop:
             done.last = f"skipped {run.run_id}, held by another controller"
         except Exception as error:
             done.stale.add(run.run_id)
-            if self.on_step_error is not None and self.on_step_error(run.run_id, error):
+            if self._handled(run, error):
                 return
             self.damage.failed(run.run_id, run.version, error, self.clock())
             done.progress |= self._broke(run, error, controlling)
@@ -372,6 +372,16 @@ class _Loop:
                 self.damage.seen(run.run_id, run.version, kind, now, cancellable(error))
             done.progress |= self._broke(run, error, True)
             self._wake_for_backoff(run, True, done)
+
+    def _handled(self, run: RunRecord, error: Exception) -> bool:
+        """Whether the caller's `on_step_error` took the step's error, so the run is not backed off."""
+        if self.on_step_error is None:
+            return False
+        try:
+            return self.on_step_error(run.run_id, error)
+        except Exception as hook:
+            self.say(f"loop: the step error hook failed ({type(hook).__name__})")
+            return False
 
     def _wake_for_backoff(self, run: RunRecord, controlling: bool, done: Cycle) -> None:
         """Add the end of the backoff a failed step just set to the cycle's wakes."""

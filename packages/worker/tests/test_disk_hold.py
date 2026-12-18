@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from disk_support import Disk, install
 from drain_support import WINDOW, Removal, stop_and_hang
 from drain_support import removal as removal
 from loop_cycles import cycles, mid_machine, mid_submitter, notices
@@ -17,7 +18,7 @@ from scripted import ScriptedSandbox
 from relay_controller.checks import LOCAL
 from relay_controller.container import SetupError
 from relay_controller.container_checks import ContainerRunner
-from relay_controller.crashes import is_disk_full
+from relay_controller.crashes import DiskFullError, is_disk_full
 from relay_controller.deps_types import DependencyOutageError
 from relay_controller.dockerio import SandboxError
 from relay_controller.environments import Sandboxes
@@ -37,12 +38,12 @@ ROOM = 0.5
 FULL = 0.01
 
 
-class Volume:
+class Volume(Disk):
     """The smallest free share of the worker's volumes. `fill` is what an attempt that runs out
     of room does to it."""
 
     def __init__(self, free: float = ROOM) -> None:
-        self.free = free
+        super().__init__(free)
         self.filled = False
 
     def __call__(self) -> float:
@@ -70,21 +71,39 @@ def run(store: LocalStore, submit_one: Callable[[], str]) -> RunRecord:
     [
         OSError(errno.ENOSPC, "No space left on device"),
         OSError(errno.EDQUOT, "Disk quota exceeded"),
-        SandboxError(DOCKER_FULL),
-        DependencyOutageError("pip install: no space left on device"),
+        DiskFullError("the disk is full"),
     ],
 )
-def test_a_full_disk_is_told_by_its_errno_or_docker_s_words(error: Exception) -> None:
+def test_a_write_that_ran_out_of_room_is_a_full_disk(error: Exception) -> None:
     assert is_disk_full(error)
 
 
 def test_the_cause_of_an_error_is_read_too() -> None:
     try:
-        raise DependencyOutageError(DOCKER_FULL)
-    except DependencyOutageError as cause:
-        error = RuntimeError("wrapped")
+        raise OSError(errno.ENOSPC, "No space left on device")
+    except OSError as cause:
+        error = DependencyOutageError("pip install failed")
         error.__cause__ = cause
     assert is_disk_full(error)
+
+
+def test_dockers_words_count_only_while_a_volume_is_nearly_full() -> None:
+    error = SandboxError(DOCKER_FULL)
+    assert not is_disk_full(error)
+    assert not is_disk_full(error, lambda: False)
+    assert is_disk_full(error, lambda: True)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        SetupError(f"setup exited 1: {DOCKER_FULL}"),
+        DependencyOutageError(f"pip install: {DOCKER_FULL}"),
+        OSError(f"{DOCKER_FULL}"),
+    ],
+)
+def test_a_project_s_output_is_never_a_full_disk(error: Exception) -> None:
+    assert not is_disk_full(error, lambda: True)
 
 
 @pytest.mark.parametrize(
@@ -92,17 +111,7 @@ def test_the_cause_of_an_error_is_read_too() -> None:
     [OSError(errno.EACCES, "Permission denied"), SandboxError("docker run failed"), ValueError()],
 )
 def test_other_errors_are_not_a_full_disk(error: Exception) -> None:
-    assert not is_disk_full(error)
-
-
-def test_words_alone_are_not_a_full_disk_while_the_volumes_have_room() -> None:
-    assert not is_disk_full(SandboxError(DOCKER_FULL), lambda: False)
-    assert not is_disk_full(DependencyOutageError(DOCKER_FULL), lambda: False)
-    assert is_disk_full(OSError(errno.ENOSPC, "No space left on device"), lambda: False)
-
-
-def test_a_setup_that_prints_the_words_is_never_a_full_disk() -> None:
-    assert not is_disk_full(SetupError("setup exited 1: no space left on device"))
+    assert not is_disk_full(error, lambda: True)
 
 
 def test_nothing_is_held_until_a_step_fails_for_want_of_space(run: RunRecord) -> None:
@@ -186,17 +195,20 @@ def machine(
     return mid_machine(store, upstream, monkeypatch)
 
 
-def volumes(volume: Volume, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The loop and the controller both read this volume."""
-    monkeypatch.setattr(loop_main, "free_fraction", lambda *paths: volume.free)
-    monkeypatch.setattr("relay_controller.local.host_low", lambda *paths: volume.free < 0.2)
+def volumes(volume: Volume, monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    """The loop, the hold and the check runner all read Docker's data root through here."""
+    install(monkeypatch, root / "data", volume)
 
 
 def full_disk(
-    machine: Machine, error: Exception, monkeypatch: pytest.MonkeyPatch, volume: Volume
+    machine: Machine,
+    error: Exception,
+    monkeypatch: pytest.MonkeyPatch,
+    volume: Volume,
+    tmp_path: Path,
 ) -> None:
     """The first attempt fills the volume and fails with `error`; later ones work."""
-    volumes(volume, monkeypatch)
+    volumes(volume, monkeypatch, tmp_path)
 
     def behave(tree: Path, out: Path) -> int | None:
         if not volume.filled:
@@ -227,7 +239,7 @@ def test_a_full_disk_holds_the_store_costs_no_retry_and_ends_when_space_returns(
 ) -> None:
     run_id = mid_submitter(tmp_path, store)("one")
     volume = Volume()
-    full_disk(machine, error, monkeypatch, volume)
+    full_disk(machine, error, monkeypatch, volume, tmp_path)
     seen: dict[str, int] = {}
 
     def each(number: int) -> None:
@@ -251,7 +263,7 @@ def test_an_attempt_that_prints_the_words_while_the_host_has_room_is_not_held(
 ) -> None:
     run_id = mid_submitter(tmp_path, store)("one")
     volume = Volume()
-    volumes(volume, monkeypatch)
+    volumes(volume, monkeypatch, tmp_path)
 
     def behave(tree: Path, out: Path) -> int | None:
         raise SandboxError(DOCKER_FULL)
@@ -274,7 +286,7 @@ def test_a_host_cut_during_a_full_disk_error_is_the_cuts_and_not_the_disks(
 ) -> None:
     run_id = mid_submitter(tmp_path, store)("one")
     volume = Volume()
-    volumes(volume, monkeypatch)
+    volumes(volume, monkeypatch, tmp_path)
 
     def full() -> None:
         raise OSError(errno.ENOSPC, "No space left on device")
@@ -316,7 +328,7 @@ def test_checks_that_cannot_run_for_want_of_room_hold_the_store_and_cost_no_retr
 ) -> None:
     run_id = mid_submitter(tmp_path, store)("one")
     volume = Volume()
-    volumes(volume, monkeypatch)
+    volumes(volume, monkeypatch, tmp_path)
     seen: dict[str, int] = {}
 
     def each(number: int) -> None:
@@ -343,7 +355,7 @@ def test_checks_that_print_the_words_while_the_host_has_room_count_as_before(
 ) -> None:
     run_id = mid_submitter(tmp_path, store)("one")
     volume = Volume()
-    volumes(volume, monkeypatch)
+    volumes(volume, monkeypatch, tmp_path)
     runner = ChecksOnAFullDisk(volume)
     volume.filled = True
     volume.free = ROOM
@@ -362,7 +374,10 @@ def _installing(volume: Volume, tried: list[int]) -> Iterator[dict[str, Any]]:
     tried.append(1)
     if not volume.filled or volume.free < 0.2:
         volume.fill()
-        raise DependencyOutageError(f"pip install: {DOCKER_FULL}")
+        try:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        except OSError as cause:
+            raise DependencyOutageError("pip install: could not write") from cause
     yield {}
 
 
@@ -372,7 +387,7 @@ def test_an_install_that_cannot_write_for_want_of_room_holds_the_store_with_one_
     run_id = mid_submitter(tmp_path, store)("one")
     volume = Volume()
     tried: list[int] = []
-    volumes(volume, monkeypatch)
+    volumes(volume, monkeypatch, tmp_path)
     monkeypatch.setattr(loop_main, "prepare_for", lambda *a: lambda *b: _installing(volume, tried))
     monkeypatch.setattr(loop_main, "ContainerRunner", lambda sandboxes: LOCAL)
     seen: dict[str, int] = {}
@@ -392,3 +407,27 @@ def test_an_install_that_cannot_write_for_want_of_room_holds_the_store_with_one_
     (task,) = [t for t in store.tasks(run_id) if t.task_id == "api"]
     assert task.infrastructure_retries == 0
     assert states(machine, run_id) == [RunState.PUBLISHING]
+
+
+def test_a_hook_that_raises_leaves_the_run_to_the_loop_s_own_backoff(
+    machine: Machine,
+    tmp_path: Path,
+    store: LocalStore,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mid_submitter(tmp_path, store)("one")
+    volume = Volume()
+    tried: list[int] = []
+    volumes(volume, monkeypatch, tmp_path)
+    monkeypatch.setattr(loop_main, "prepare_for", lambda *a: lambda *b: _installing(volume, tried))
+    monkeypatch.setattr(loop_main, "ContainerRunner", lambda sandboxes: LOCAL)
+
+    def broken(self: DiskHold, run_id: str, error: Exception) -> bool:
+        raise RuntimeError("hook")
+
+    monkeypatch.setattr(DiskHold, "step_failed", broken)
+    cycles(machine, 3, runner=None)
+    said = capsys.readouterr().err
+    assert "the step error hook failed (RuntimeError)" in said
+    assert "failed 1 times" in said

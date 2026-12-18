@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 FREE_AGAIN = 0.20
@@ -27,6 +28,12 @@ def free_fraction(*paths: Path) -> float:
     return min(found)
 
 
-def host_low(*paths: Path) -> bool:
-    """Whether a volume under `paths` has less free than a hold waits for."""
-    return free_fraction(*paths) < FREE_AGAIN
+def room_paths(*extra: Path) -> tuple[Path, ...]:
+    """The places that fill on a worker host: `extra`, the temp directory, and Docker's data."""
+    return (*extra, Path(tempfile.gettempdir()), docker_root())
+
+
+def scarce(*paths: Path) -> bool:
+    """Whether a volume under `paths` has under 5 percent free, the bar for reading a Docker
+    error's words as a full disk."""
+    return free_fraction(*paths) < ENTER_BELOW

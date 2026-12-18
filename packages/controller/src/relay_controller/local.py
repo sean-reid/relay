@@ -12,7 +12,7 @@ from relay_controller.check_result import is_sandbox_failure
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER
 from relay_controller.control import CANCEL_ATTEMPT, Wishes
-from relay_controller.crashes import DISK_FULL_CHECKS, DiskFullError, crash_detail, disk_full_checks
+from relay_controller.crashes import DISK_FULL_CHECKS, DiskFullError, crash_detail
 from relay_controller.defaults import take_defaults
 from relay_controller.deps_types import DependencyError, DependencyOutageError, Prepare, refused
 from relay_controller.dockerio import SandboxError
@@ -21,7 +21,6 @@ from relay_controller.environments import note_of
 from relay_controller.held import read_store
 from relay_controller.hints import claim_hints, unclaimed
 from relay_controller.holds import owes_stop
-from relay_controller.host_room import host_low
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.kept import awaiting_checks
 from relay_controller.lean_reuse import stamped
@@ -586,21 +585,25 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         except GitError as error:
             self._turn_down(record, attempt, error)
             return
-        except (SandboxError, OSError, DependencyOutageError):
+        except (SandboxError, OSError, DependencyOutageError, DiskFullError) as error:
             if not self._cut():
+                if isinstance(error, DiskFullError):
+                    self._wait_for_disk(record, attempt, error)
                 raise
             self._hold_for_cut(record)
             return
         self._judge(record, attempt, result.candidate_commit, verdict)
 
-    def _wait_for_disk(self, record: TaskRecord, attempt: AttemptRecord, verdict: Verdict) -> None:
+    def _wait_for_disk(
+        self, record: TaskRecord, attempt: AttemptRecord, error: DiskFullError
+    ) -> None:
         """The checks could not run for want of disk space: the task goes back to ready with
         nothing counted, a kept candidate stays open to be checked again, and the step ends."""
-        detail = f"{DISK_FULL_CHECKS}: {verdict.summary}"
+        detail = f"{DISK_FULL_CHECKS}: {error}"
         if not _spent(attempt):
-            self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail, verdict)
+            self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail)
         self._move(record, TaskState.READY, f"waiting: {detail}", blocker=detail)
-        raise DiskFullError(detail)
+        raise error
 
     def _turn_down(self, record: TaskRecord, attempt: AttemptRecord, error: GitError) -> None:
         detail = self._ran_out(attempt, f"git could not process the candidate: {error}")
@@ -621,12 +624,6 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         if not verdict.passed and self._cut():
             self._hold_for_cut(record)
             return
-        if (
-            not verdict.passed
-            and not verdict.refuted
-            and disk_full_checks(verdict.checks, lambda: host_low(self.directory))
-        ):
-            self._wait_for_disk(record, attempt, verdict)
         if verdict.refuted:
             detail = self._ran_out(attempt, verdict.summary)
             self._reject(attempt, FailureCategory.SEMANTIC, detail, verdict)
