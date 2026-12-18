@@ -98,7 +98,7 @@ class Beat(Contract):
     """The loop is alive at `at`, on `host`, in `step` when it is in one.
 
     `started_at`, `cycle`, and `boot` name the loop process and its place in its run, so a
-    stale beat is told from a restarted loop. `release` is the release the loop runs.
+    stale beat is told from a restarted loop.
     """
 
     at: UtcDatetime
@@ -108,9 +108,6 @@ class Beat(Contract):
     boot: str | None = Field(default=None, pattern=HOST_PATTERN)
     step: str | None = Field(default=None, pattern=STEP_PATTERN)
     stopped: Stopped | None = None
-    release: str | None = Field(
-        default=None, pattern=RELEASE_PATTERN, exclude_if=lambda r: r is None
-    )
 
 
 class Alert(Contract):

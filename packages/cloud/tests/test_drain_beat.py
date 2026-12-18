@@ -1,6 +1,7 @@
 """The release a loop's beat names is the one the update's wait reads, through the real writer
 and the real table."""
 
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -11,6 +12,7 @@ from relay_cloud.aws import Connection
 from relay_cloud.standin import StandIn
 from relay_controller.heartbeat import Heartbeat
 from relay_controller.lifebeat import LifeBeats
+from relay_domain.lifecycle import LifecycleRecord
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_lifecycle import DynamoLifecycle
 from stand_in_world import Moto
@@ -18,7 +20,7 @@ from stand_in_world import Moto
 RELEASE = "0123abc456"
 
 
-def test_a_beat_written_by_the_loop_is_read_back_with_its_release(
+def test_the_release_the_loop_records_is_read_back_and_the_lifecycle_record_is_unchanged(
     world: tuple[Moto, Sandbox], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     moto, _ = world
@@ -49,5 +51,14 @@ def test_a_beat_written_by_the_loop_is_read_back_with_its_release(
         )
     )
     assert said == []
+    items = ddb.query(
+        TableName="relay-main",
+        KeyConditionExpression="pk = :p",
+        ExpressionAttributeValues={":p": {"S": "LIFECYCLE"}},
+    )["Items"]
+    assert {i["sk"]["S"] for i in items} == {"LIFECYCLE", "RELEASE"}
+    stored = next(i for i in items if i["sk"]["S"] == "LIFECYCLE")["record"]["S"]
+    assert "release" not in json.loads(stored)["beat"]
+    assert LifecycleRecord.model_validate_json(stored).beat is not None
     assert drain_wait.on_release(connection, "relay-main", instance, RELEASE)
     assert not drain_wait.on_release(connection, "relay-main", instance, "fedcba9")

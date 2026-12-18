@@ -17,15 +17,23 @@ RESTARTED = "restarted"
 
 
 def on_release(connection: Connection, table: str, instance: str, release: str) -> bool:
-    """Whether the loop on the machine is beating and says it runs `release`; a beat that cannot
-    be read says no."""
+    """Whether the machine is running, its loop is beating, and the loop named this machine and
+    `release` as what it runs since the machine started; what cannot be read says no."""
     try:
         seen = beat.look(connection, table, instance)
     except CloudError:
         return False
     launched = seen.launched
     fresh = seen.beat is not None and (launched is None or seen.beat >= launched)
-    return seen.state == "running" and fresh and not seen.stopped and seen.release == release
+    began = seen.release_at is not None and (launched is None or seen.release_at >= launched)
+    return (
+        seen.state == "running"
+        and fresh
+        and began
+        and not seen.stopped
+        and seen.release == release
+        and seen.release_host == instance
+    )
 
 
 def wait_for_stop(

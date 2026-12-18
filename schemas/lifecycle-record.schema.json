@@ -38,7 +38,7 @@
     },
     "Beat": {
       "additionalProperties": false,
-      "description": "The loop is alive at `at`, on `host`, in `step` when it is in one.\n\n`started_at`, `cycle`, and `boot` name the loop process and its place in its run, so a\nstale beat is told from a restarted loop. `release` is the release the loop runs.",
+      "description": "The loop is alive at `at`, on `host`, in `step` when it is in one.\n\n`started_at`, `cycle`, and `boot` name the loop process and its place in its run, so a\nstale beat is told from a restarted loop.",
       "properties": {
         "at": {
           "format": "date-time",
@@ -67,19 +67,6 @@
           "pattern": "^[A-Za-z0-9_-]{1,63}$",
           "title": "Host",
           "type": "string"
-        },
-        "release": {
-          "anyOf": [
-            {
-              "pattern": "^(?:[0-9a-f]{7,40}|v?[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][0-9A-Za-z.-]{1,32})?)$",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Release"
         },
         "started_at": {
           "format": "date-time",

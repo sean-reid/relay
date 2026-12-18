@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from relay_domain.lifecycle import Alert, Beat, LifecycleRecord, Sleep
+from relay_domain.running_release import RunningRelease
 from relay_domain.start_request import StartRequest
 from relay_store.dynamo_io import NOT_THERE, UNKNOWN, pause
 from relay_store.dynamo_items import Item, n, s
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
 PARTITION = "LIFECYCLE"
 SORT_KEY = "LIFECYCLE"
 START_KEY = "START"
+RELEASE_KEY = "RELEASE"
 UNCHANGED = "#token = :token AND #record = :record"
 
 
@@ -93,6 +95,22 @@ class DynamoLifecycle:
             return None
         try:
             return StartRequest.model_validate_json(item["record"]["S"])
+        except (KeyError, ValueError, TypeError):
+            return None
+
+    def running(self, running: RunningRelease) -> None:
+        """Store the release the loop runs, replacing the last. One try, no condition."""
+        db = self._db
+        item = {"pk": s(PARTITION), "sk": s(RELEASE_KEY), "record": s(running.model_dump_json())}
+        if db._transact([db._put(item)], db._deadline()):
+            raise StoreUnavailableError("the running release was not confirmed")
+
+    def running_release(self) -> RunningRelease | None:
+        item = self._db._get(PARTITION, RELEASE_KEY, self._db._deadline())
+        if item is None:
+            return None
+        try:
+            return RunningRelease.model_validate_json(item["record"]["S"])
         except (KeyError, ValueError, TypeError):
             return None
 

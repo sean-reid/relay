@@ -115,6 +115,8 @@ def seen(**changes: Any) -> beat.Seen:
         "launched": datetime(2026, 12, 1, tzinfo=UTC),
         "beat": datetime(2026, 12, 2, tzinfo=UTC),
         "release": HEAD,
+        "release_host": "i-1",
+        "release_at": datetime(2026, 12, 2, tzinfo=UTC),
     }
     return beat.Seen(**(base | changes))
 
@@ -125,6 +127,9 @@ def seen(**changes: Any) -> beat.Seen:
         ({}, True),
         ({"release": BEFORE}, False),
         ({"release": None}, False),
+        ({"release_host": "i-2"}, False),
+        ({"release_at": None}, False),
+        ({"release_at": datetime(2026, 11, 30, tzinfo=UTC)}, False),
         ({"beat": None}, False),
         ({"beat": datetime(2026, 11, 30, tzinfo=UTC)}, False),
         ({"stopped": True}, False),
@@ -281,8 +286,34 @@ def test_a_wait_that_runs_out_says_it_is_draining_and_how_to_carry_on(
 def test_an_older_release_is_refused_while_the_worker_is_up(
     back: tuple[tuple[str, str], ...], unsure: tuple[tuple[str, str], ...]
 ) -> None:
-    with pytest.raises(CloudError, match="Going back to an older commit"):
+    lead = "Going back to an older commit" if back else "Going to a commit that may be older"
+    with pytest.raises(CloudError, match=f"^{lead}"):
         update._require_drainable(back, unsure, "The worker machine i-1 is running.", 0)
+
+
+def test_a_worker_already_on_the_release_does_not_end_the_wait_when_the_machine_must_stop(
+    machine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found: Machine = machine(["running"])
+    monkeypatch.setattr(drain_wait, "on_release", lambda *_: True)
+    monkeypatch.setattr("relay_cloud.drain_wait.time.sleep", found.sleep)
+    monkeypatch.setattr("relay_cloud.drain_wait.time.monotonic", lambda: found.now)
+    log: list[str] = []
+    run = SimpleNamespace(
+        stand_in=StandIn("http://127.0.0.1:1", drain_wait_seconds=60), connection=object()
+    )
+    with pytest.raises(CloudError, match="still up"):
+        update._drain(run, Inventory(), Ssm(log), HEAD, BEFORE, None)  # type: ignore[arg-type]
+    plan = Plan({"aws_instance.worker": ("update",)}, {"aws_instance.worker": "aws_instance"})
+    assert update._touches_machine(plan, None)
+    assert update._touches_machine(Plan({}, {}), Resize("a", "b", 1, 1))
+    assert not update._touches_machine(Plan({}, {}), None)
+
+
+def test_the_timeout_and_the_notice_say_what_an_older_worker_does() -> None:
+    assert "from before this change" in update.DRAINING
+    assert "relay-cloud status" in update.DRAINING
+    assert "ask you again" in update.DRAINING
 
 
 def test_a_worker_that_keeps_starting_again_is_given_up_on_after_two_waits() -> None:

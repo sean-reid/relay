@@ -53,8 +53,10 @@ class Seen:
     beat: datetime | None
     slept: datetime | None = None
     status: int | None = None
-    release: str | None = None
     stopped: bool = False
+    release: str | None = None
+    release_host: str | None = None
+    release_at: datetime | None = None
 
     @property
     def last(self) -> datetime | None:
@@ -89,7 +91,9 @@ def look(connection: Connection, table: str, instance_id: str) -> Seen:
     try:
         found = ec2.describe_instances(InstanceIds=[instance_id])["Reservations"][0]["Instances"][0]
         records = DynamoRecords(table, connection.client("dynamodb"))
-        record = DynamoLifecycle(records).read()
+        lifecycle = DynamoLifecycle(records)
+        record = lifecycle.read()
+        running = lifecycle.running_release()
     except ClientError as error:
         code = str(error.response.get("Error", {}).get("Code"))
         if code in EXPIRED:
@@ -109,8 +113,10 @@ def look(connection: Connection, table: str, instance_id: str) -> Seen:
         beat.at if beat else None,
         sleep.slept_at if sleep else None,
         sleep.status if sleep else None,
-        beat.release if beat else None,
         bool(beat and beat.stopped),
+        running.release if running else None,
+        running.host if running else None,
+        running.at if running else None,
     )
 
 

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 
 from relay_controller.heartbeat import HOLD, Heartbeat
 from relay_domain.lifecycle import HOST_PATTERN, Beat, Stopped
+from relay_domain.running_release import RunningRelease
 from relay_store.lifecycle import LifecycleRecords
 from relay_store.loop_lock import MACHINE_VARIABLE
 
@@ -22,9 +23,7 @@ def beat_host(heartbeat: Heartbeat) -> str:
     return UNSAFE_HOST.sub("-", heartbeat.host)[:63] or "unknown"
 
 
-def beat_of(
-    heartbeat: Heartbeat, at: datetime, stopped: Stopped | None = None, release: str | None = None
-) -> Beat:
+def beat_of(heartbeat: Heartbeat, at: datetime, stopped: Stopped | None = None) -> Beat:
     """The lifecycle beat that says the loop `heartbeat` describes is alive at `at`, or with
     `stopped` that it stopped for that reason."""
     return Beat(
@@ -35,7 +34,6 @@ def beat_of(
         boot=heartbeat.boot,
         step=heartbeat.step,
         stopped=stopped,
-        release=release,
     )
 
 
@@ -46,7 +44,8 @@ class LifeBeats:
     the loop sleeps or asks a hook about a run at most once every `EVERY`. A heartbeat marked
     stopped is not a beat, but the one marked idle is kept for `stopped`, which writes the beat
     that says the loop stopped for want of work. A write that fails never reaches the loop;
-    each kind of failure is told to `say` once. Each beat names `release`, the release the loop runs.
+    each kind of failure is told to `say` once. The first beat that is written also records `release`, the release the loop runs, in its own
+    item, and is tried again with the next beat until it is stored.
     """
 
     def __init__(
@@ -57,6 +56,7 @@ class LifeBeats:
         release: str | None = None,
     ) -> None:
         self._release = release
+        self._recorded = release is None
         self._lifecycle = lifecycle
         self._clock = clock
         self._say = say
@@ -73,12 +73,33 @@ class LifeBeats:
         if slow and self._last is not None and now - self._last < EVERY:
             return
         self._last = now
-        self._write(beat_of(heartbeat, now, release=self._release))
+        self._write(beat_of(heartbeat, now))
+        self._record_release(heartbeat, now)
 
     def stopped(self) -> None:
         """Write the beat that says the loop stopped idle, from the heartbeat marked so."""
         if self._idle is not None:
-            self._write(beat_of(self._idle, self._clock(), Stopped.IDLE, self._release))
+            self._write(beat_of(self._idle, self._clock(), Stopped.IDLE))
+
+    def _record_release(self, heartbeat: Heartbeat, now: datetime) -> None:
+        if self._recorded or self._release is None:
+            return
+        try:
+            self._lifecycle.running(
+                RunningRelease(
+                    schema_version="1.0",
+                    release=self._release,
+                    host=beat_host(heartbeat),
+                    at=now,
+                )
+            )
+        except Exception as error:
+            kind = f"release {type(error).__name__}"
+            if kind not in self._told:
+                self._told.add(kind)
+                self._say(f"loop: the running release was not written ({kind}); the loop goes on")
+        else:
+            self._recorded = True
 
     def _write(self, beat: Beat) -> None:
         try:

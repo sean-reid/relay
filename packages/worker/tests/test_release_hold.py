@@ -336,13 +336,16 @@ def test_the_default_running_release_is_what_the_host_installed(
     assert released(machine) == told
 
 
-def test_every_beat_the_loop_writes_names_the_release_it_runs(
+def test_the_loop_records_the_release_it_runs_beside_its_beats_and_not_in_them(
     machine: Machine, tmp_path: Path, store: LocalStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("RELAY_RELEASE", "0123abc")
     mid_submitter(tmp_path, store)("one")
     assert exits_idle(machine, Parameter()) == 10
+    running = LocalLifecycle(machine.store).running_release()
+    assert running is not None
+    assert running.release == "0123abc"
     record = LocalLifecycle(machine.store).read()
     assert record is not None
     assert record.beat is not None
-    assert record.beat.release == "0123abc"
+    assert "release" not in record.beat.model_dump()

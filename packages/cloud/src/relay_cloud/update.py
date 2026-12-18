@@ -415,8 +415,10 @@ DRAINING = (
     "{head}. It then stops taking new work, finishes the attempts it is running, and stops. "
     "Moving the API waits for that, because a run for the new API could reach a worker that "
     "doesn't know its fields. This can take up to {hours} hours, longer than usual if the new "
-    "release needs its images built. Ctrl-C is safe: the worker still drains, and when you run "
-    "me again I carry on from here."
+    "release needs its images built. A worker from before this change doesn't drain: it stops "
+    "only when it goes idle by itself, and `uv run relay-cloud status` shows its state. When it "
+    "is down I read the install again and ask you again before I move the rest. Ctrl-C is "
+    "safe: the worker still drains, and when you run me again I carry on from here."
 )
 WAITS = 2
 
@@ -431,6 +433,14 @@ def _up(connection: Connection, inventory: Inventory, on_head: Callable[[], bool
     return None if awake and on_head() else awake
 
 
+def _touches_machine(plan: Plan, resize: worker_size.Resize | None) -> bool:
+    return resize is not None or any(
+        plan.types[a] in ("aws_instance", "aws_ebs_volume")
+        for kind in ("create", "update")
+        for a in plan.of(kind)
+    )
+
+
 def _on_head(
     connection: Connection,
     inventory: Inventory,
@@ -442,12 +452,7 @@ def _on_head(
     """Whether the loop on the running machine beats on `head`. Never when the update changes the
     machine or its volume, which needs it stopped whatever it runs."""
     instance = inventory.attribute("aws_instance", "worker", "id")
-    touched = resize is not None or any(
-        plan.types[a] in ("aws_instance", "aws_ebs_volume")
-        for kind in ("create", "update")
-        for a in plan.of(kind)
-    )
-    if instance is None or touched:
+    if instance is None or _touches_machine(plan, resize):
         return lambda: False
     return lambda: drain_wait.on_release(connection, table, instance, head)
 
@@ -468,11 +473,16 @@ def _require_drainable(
             "it powers itself off after about 10 minutes with nothing to do."
         )
     if going_back or unsure:
+        which = (
+            "Going back to an older commit"
+            if going_back
+            else "Going to a commit that may be older than the install's"
+        )
         raise CloudError(
-            f"{awake} Going back to an older commit would set the worker's release to code the "
-            "API may have moved past, and a run the newer API accepted could then fail on it. "
-            "I changed nothing. Try again once it has stopped: it powers itself off after about "
-            "10 minutes with nothing to do, and `uv run relay-cloud status` shows its state."
+            f"{which} would set the running worker's release to code the API may have moved "
+            f"past, and a run the newer API accepted could then fail on it. {awake} I changed "
+            "nothing. Try again once it has stopped: it powers itself off after about 10 "
+            "minutes with nothing to do, and `uv run relay-cloud status` shows its state."
         )
 
 
@@ -482,10 +492,11 @@ def _drain(
     ssm: Any,
     head: str,
     next_start: str | None,
-    table: str,
+    table: str | None,
 ) -> None:
     """Sets the worker's release, then waits for the machine to stop or for its loop to beat on
-    that release. Raises when the wait ends with the old one still up, the release left set."""
+    that release; `table` is None when the update changes the machine, which must stop either
+    way. Raises when the wait ends with the old one still up, the release left set."""
     instance = inventory.attribute("aws_instance", "worker", "id")
     assert instance is not None
     if next_start != head:
@@ -509,8 +520,10 @@ def _drain(
         raise CloudError(
             f"The worker machine is still up {int((seconds or drain_wait.WAIT_SECONDS) // 60)} "
             f"minutes after I set its release to {head[:12]}. It is draining and I changed "
-            f"nothing else. Run `{AGAIN}` again once `uv run relay-cloud status` shows it stopped, and "
-            "I carry on from here."
+            f"nothing else. A worker from before this change doesn't drain, and stops only when it "
+            f"goes idle by itself. `uv run relay-cloud status` shows its state. Run `{AGAIN}` "
+            "again once it is down, and I read the install again and ask you again before I "
+            "move the rest."
         )
     if ended == drain_wait.RESTARTED:
         say(
@@ -997,7 +1010,14 @@ def _update(
     _recheck(run)
     if touches_code and (up_now := _up(connection, inventory, on_head)):
         _require_drainable(going_back, unsure, up_now, waited)
-        _drain(run, inventory, ssm, head, before.machine.next_start, outputs["table_name"]["value"])
+        _drain(
+            run,
+            inventory,
+            ssm,
+            head,
+            before.machine.next_start,
+            None if _touches_machine(plan, basis.resize) else outputs["table_name"]["value"],
+        )
         return _update(options, stand_in, environ, base, waited + 1)
     if plan.empty and plan.moved:
         say(preview.MOVES_SAID)
