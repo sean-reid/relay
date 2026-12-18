@@ -16,6 +16,7 @@ The reserve covers what runs at the same time as one sandbox container, in MiB:
        checks were in flight, so a measurement of the Python process on the machine this was
        written on, not of the Linux worker;
   128  the gateway's holder container, which Docker limits to exactly that.
+Each running slot beyond the first adds SLOT_MIB for the loop's own growth, an estimate.
 On Docker Desktop the daemon and the containers share a virtual machine and the loop runs
 outside it, so on those platforms (macOS, Windows) the loop's 600 is left out.
 """
@@ -34,6 +35,7 @@ OS_MIB = 512
 DOCKER_MIB = 300
 LOOP_MIB = 600
 HOLDER_MIB = 128
+SLOT_MIB = 150
 RESERVE = (OS_MIB + DOCKER_MIB + LOOP_MIB + HOLDER_MIB) * MIB
 FLOOR = 512 * MIB
 STEP = 128 * MIB
@@ -137,6 +139,12 @@ def loop_shares_memory() -> bool:
     """Whether the worker loop shares memory with the containers: not on Docker Desktop, where
     the containers are in a virtual machine and the loop is outside it."""
     return PLATFORM not in DESKTOP
+
+
+def reserve_for(slots: int, together: bool = True) -> int:
+    """The bytes that stay free for what runs beside `slots` sandbox containers at once."""
+    base = RESERVE if together else RESERVE - LOOP_MIB * MIB
+    return base + max(slots - 1, 0) * SLOT_MIB * MIB
 
 
 def limit_for(wanted: str, machine: int, together: bool = True) -> MemoryLimit:
