@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from relay_controller.check_result import MEMORY_KILLED, SIGNALS, Executed, Fault
+from relay_controller.evidence_lean import arguments as lean_arguments
 from relay_controller.held_out import try_matches
 from relay_controller.runners import Runner, invocation, is_cargo, is_js_test_run, is_pytest
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
@@ -247,7 +248,11 @@ def classify(
     if status != 1 and not pytest and not _cargo_failure(definition, status):
         caution = f"exit status {status} is not 1, so read the output"
     note = None
-    if definition.feedback_pattern is not None and invocation(definition).runner is Runner.UNKNOWN:
+    if (
+        definition.feedback_pattern is not None
+        and invocation(definition).runner is Runner.UNKNOWN
+        and lean_arguments(definition) is None
+    ):
         note = "the worker is never shown what the pattern matches, only declared test names"
     return _verdict(
         Kind.FAILS, definition, status, executed.detail, found, caution, note, reproduced

@@ -1,5 +1,6 @@
 """The test names a held-out check's own files declare, read from their stored copies."""
 
+import json
 import posixpath
 import re
 import stat
@@ -8,8 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
+from relay_controller.evidence_lean import arguments as lean_arguments
 from relay_controller.expected_files import MAX_FILE_BYTES, MAX_FILES
 from relay_controller.expected_go import names_in as go_names
+from relay_controller.expected_lean import names_in as lean_names
 from relay_controller.expected_node import EXTENSIONS, declared_names_in
 from relay_controller.expected_node import names_in as node_names
 from relay_controller.expected_pytest import names_in as pytest_names
@@ -54,6 +57,7 @@ class Name(NamedTuple):
     bare: str
     group: str
     table: bool = False
+    aliases: tuple[str, ...] = ()
 
 
 def _source(path: Path) -> str | None:
@@ -67,9 +71,17 @@ def _source(path: Path) -> str | None:
         return None
 
 
-def _in_file(runner: Runner, landing: str, source: str) -> list[Name]:
+def _lean_name(name: str) -> Name:
+    """A Lean test name; the report line holds it as a JSON string."""
+    encoded = json.dumps(name)[1:-1]
+    return Name(name, name, "", aliases=(encoded,) if encoded != name else ())
+
+
+def _in_file(runner: Runner, landing: str, source: str, lean: bool) -> list[Name]:
     """The names `source` declares, each with its qualified and its bare text; the same text
     when a name has no qualified form."""
+    if lean:
+        return [_lean_name(n) for n in lean_names(source)] if landing.endswith(".lean") else []
     if runner is Runner.GO and landing.endswith("_test.go"):
         return [Name(n, n, landing) for n in go_names(source, certain=False)]
     if runner is Runner.CARGO and landing.endswith(".rs"):
@@ -92,7 +104,8 @@ def declared_names(definition: CheckDefinition, files: Mapping[str, Path]) -> De
     `files` maps each landing path to the stored copy; nothing is read from the tree the check
     ran in."""
     runner = invocation(definition).runner
-    if runner is Runner.UNKNOWN:
+    lean = lean_arguments(definition) is not None
+    if runner is Runner.UNKNOWN and not lean:
         return None
     names: dict[str, Name] = {}
     for landing in sorted(files)[:MAX_FILES]:
@@ -100,7 +113,7 @@ def declared_names(definition: CheckDefinition, files: Mapping[str, Path]) -> De
         if source is None:
             continue
         try:
-            found = _in_file(runner, posixpath.normpath(landing), source)
+            found = _in_file(runner, posixpath.normpath(landing), source, lean)
         except Exception:
             continue
         for name in found:
@@ -154,6 +167,7 @@ def _declared(names: list[Name], separator: str, forbidden: str) -> Declared:
         if whole is None or title is None or len(strong) + len(weak) >= MAX_TEMPLATES:
             text = name.bare.replace("%%", "%") if name.table else name.bare
             owners.setdefault(text, []).append(name)
+            qualified.extend((alias, index[name.qualified], ()) for alias in name.aliases)
             if name.qualified != name.bare:
                 whole_text = name.qualified.replace("%%", "%") if name.table else name.qualified
                 qualified.append((whole_text, index[name.qualified], ()))
