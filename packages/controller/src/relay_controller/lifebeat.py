@@ -46,7 +46,7 @@ class LifeBeats:
     stopped is not a beat, but the one marked idle is kept for `stopped`, which writes the beat
     that says the loop stopped for want of work. A write that fails never reaches the loop;
     each kind of failure is told to `say` once. A beat that is written also stores the slots the
-    heartbeat lists, in an item of their own, which the timer's beat never does. The first beat
+    heartbeat lists and the runs it lists as waiting for one, in an item of their own, which the timer's beat never does. The first beat
     that is written also records `release`, the release the loop runs, in its own item, and is
     tried again with the next beat until it is stored.
     """
@@ -89,7 +89,7 @@ class LifeBeats:
     def _write_slots(self, heartbeat: Heartbeat, now: datetime) -> None:
         """Store the slots this beat saw, while there are any and once more when the last has
         ended, and once on the first beat, so a list a loop left behind is replaced."""
-        if not heartbeat.slots and not self._listed:
+        if not (heartbeat.slots or heartbeat.waiting) and not self._listed:
             return
         try:
             self._lifecycle.running_slots(
@@ -98,6 +98,7 @@ class LifeBeats:
                     at=now,
                     host=beat_host(heartbeat),
                     slots=heartbeat.slots,
+                    waiting=heartbeat.waiting,
                 )
             )
         except Exception as error:
@@ -107,7 +108,7 @@ class LifeBeats:
                 self._say(f"loop: the running slots were not written ({kind}); the loop goes on")
             self._listed = True
         else:
-            self._listed = bool(heartbeat.slots)
+            self._listed = bool(heartbeat.slots or heartbeat.waiting)
 
     def _record_release(self, heartbeat: Heartbeat, now: datetime) -> None:
         if self._recorded or self._release is None:

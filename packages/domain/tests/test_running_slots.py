@@ -1,11 +1,18 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-from relay_domain.lifecycle import Beat
-from relay_domain.running_slots import SLOT_LIMIT, RunningSlot, RunningSlots
+from relay_domain.lifecycle import Beat, LifecycleRecord
+from relay_domain.running_slots import (
+    BEAT_SILENT,
+    SLOT_LIMIT,
+    RunningSlot,
+    RunningSlots,
+    SlotWait,
+    current_slots,
+)
 
 T0 = datetime(2026, 11, 30, 9, 0, tzinfo=UTC)
 
@@ -58,3 +65,31 @@ def test_a_record_holds_at_most_the_slot_limit_and_one_slot_per_run() -> None:
 def test_a_running_slot_refuses_what_is_not_a_step_or_a_limit(fields: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         RunningSlot.model_validate(running(**fields))
+
+
+def beaten(at: datetime, started: datetime = T0) -> LifecycleRecord:
+    return LifecycleRecord(
+        schema_version="1.0",
+        written_at=at,
+        version=0,
+        beat=Beat(at=at, host="mac", started_at=started, cycle=1),
+    )
+
+
+def test_a_list_counts_only_from_this_boot_and_while_fresh() -> None:
+    now = T0 + timedelta(minutes=10)
+    made = RunningSlots.model_validate(record(running()) | {"at": now - timedelta(minutes=1)})
+    assert current_slots(T0, beaten(now), made, now) == made
+    assert current_slots(now, beaten(now), made, now) is None
+    assert current_slots(T0, beaten(now), None, now) is None
+    assert current_slots(T0, None, made, now) is None
+    later = made.at + BEAT_SILENT
+    assert current_slots(T0, beaten(later - timedelta(seconds=1)), made, later) is None
+
+
+def test_a_wait_names_a_run_and_a_reason() -> None:
+    wait = SlotWait(run_id="run-0001", reason="waiting for a slot: 2 running, none ahead", since=T0)
+    made = RunningSlots.model_validate(record() | {"waiting": [wait]})
+    assert made.waiting == (wait,)
+    with pytest.raises(ValidationError):
+        SlotWait(run_id="run-0001", reason="", since=T0)

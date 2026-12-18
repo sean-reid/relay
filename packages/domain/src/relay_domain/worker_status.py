@@ -15,6 +15,7 @@ from relay_domain.control import StoreControl
 from relay_domain.events import UtcDatetime
 from relay_domain.held import stored_month
 from relay_domain.lifecycle import AlertKind, Beat, LifecycleRecord, Sleep, Stopped, Why
+from relay_domain.running_slots import RunningSlot, RunningSlots, SlotWait, current_slots
 from relay_domain.start_request import START_KEPT, START_LATE, StartRequest
 
 BEAT_FRESH = timedelta(minutes=3)
@@ -48,7 +49,8 @@ class WorkerStatus(Contract):
     would count the start as failed by now. `working` has `since` and may have `step`. `asleep`
     has `since` and `reason`, and `wake_at` when the loop named one. `silent` has `last_seen`.
     `none` has nothing. Any state may carry the `alert` the record holds. `late` is left out of
-    the answer for every state but `starting`.
+    the answer for every state but `starting`. A `working` worker also has the `slots` its steps
+    run in and the runs `waiting` for one, each left out of the answer when empty.
     """
 
     state: WorkerState
@@ -59,6 +61,8 @@ class WorkerStatus(Contract):
     last_seen: UtcDatetime | None = None
     late: bool | None = Field(default=None, exclude_if=lambda late: late is None)
     alert: WorkerAlert | None = None
+    slots: tuple[RunningSlot, ...] = Field(default=(), exclude_if=lambda slots: not slots)
+    waiting: tuple[SlotWait, ...] = Field(default=(), exclude_if=lambda waiting: not waiting)
 
     @model_validator(mode="after")
     def _facts(self) -> Self:
@@ -81,6 +85,8 @@ class WorkerStatus(Contract):
             for name in ("since", "step", "wake_at", "reason", "last_seen", "late")
             if getattr(self, name) is not None
         }
+        if (self.slots or self.waiting) and self.state is not WorkerState.WORKING:
+            raise ValueError(f"a {self.state.value} worker has no slots")
         if not required <= given <= allowed:
             raise ValueError(f"a {self.state.value} worker does not have {sorted(given)}")
         return self
@@ -91,6 +97,7 @@ def worker_status(
     control: StoreControl | None,
     now: datetime,
     start: StartRequest | None = None,
+    listed: RunningSlots | None = None,
 ) -> WorkerStatus:
     """The state `record`, the store `control` and the last `start` request show at `now`.
 
@@ -104,7 +111,8 @@ def worker_status(
     beating. With no `working`, a sleep record is `asleep`. With no sleep record, a beat that
     stopped for idle and is newer than `BEAT_FRESH` is `asleep` for idle, since the loop writes
     the sleep record just after it; any other beat is `silent`. `control` is None when the store's
-    control cannot be read.
+    control cannot be read. A `working` worker lists `listed` as far as `current_slots` counts it,
+    taking the loop's start as the boot.
     """
     shown = record is not None and record.alert is not None and not record.alert.silent
     alert = _alert(record) if record is not None and shown else None
@@ -122,8 +130,14 @@ def worker_status(
     fresh = beat is not None and now - beat.at < BEAT_FRESH
     live = beat is not None and fresh and beat.stopped is None
     if beat is not None and live and (sleep is None or _after(beat, sleep)):
+        current = current_slots(beat.started_at, record, listed, now)
         return WorkerStatus(
-            state=WorkerState.WORKING, since=beat.started_at, step=beat.step, alert=alert
+            state=WorkerState.WORKING,
+            since=beat.started_at,
+            step=beat.step,
+            alert=alert,
+            slots=() if current is None else current.slots,
+            waiting=() if current is None else current.waiting,
         )
     if sleep is not None:
         return WorkerStatus(

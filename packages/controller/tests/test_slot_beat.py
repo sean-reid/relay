@@ -7,7 +7,7 @@ from pathlib import Path
 from relay_controller.heartbeat import Beacon, Heartbeat
 from relay_controller.lifebeat import LifeBeats, beat_of
 from relay_controller.loop_state import HEARTBEAT
-from relay_domain.running_slots import SLOT_LIMIT, RunningSlot
+from relay_domain.running_slots import SLOT_LIMIT, RunningSlot, SlotWait
 from relay_store.local import LocalStore
 from relay_store.local_lifecycle import LocalLifecycle
 
@@ -104,3 +104,17 @@ def test_more_slots_than_the_contract_holds_keep_the_oldest(tmp_path: Path) -> N
     seen = Heartbeat.model_validate_json((tmp_path / HEARTBEAT).read_text())
     assert len(seen.slots) == SLOT_LIMIT
     assert seen.slots[0].run_id == f"run-{SLOT_LIMIT + 3:04d}"
+
+
+def test_a_waiting_run_goes_from_the_beacon_through_the_file_to_the_store(tmp_path: Path) -> None:
+    waits = (
+        SlotWait(run_id="run-bbbb", reason="waiting for a slot: 1 running, none ahead", since=NOW),
+    )
+    beacon = Beacon(tmp_path, lambda: NOW, print, 7, waiting=lambda: waits)
+    beacon.between(3, "waiting")
+    seen = Heartbeat.model_validate_json((tmp_path / HEARTBEAT).read_text())
+    lifecycle = Counting(LocalStore(tmp_path / "store"))
+    LifeBeats(lifecycle, lambda: NOW, print)(seen)
+    stored = lifecycle.slots()
+    assert stored is not None
+    assert stored.waiting == waits
