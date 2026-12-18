@@ -4,7 +4,8 @@ Under the root:
 
     runs/<run id>/   evidence, check logs, and the controller lock; with the file store this
                      directory also holds the run's records
-    work/<run id>/   the controller's git repository and working trees for the run
+    work/<run id>/   the controller's git repository and working trees for the run; the loop
+                     removes it once the run is over
     worker.lock      held by the one relay-worker invocation working this root
     loop.lock        held by the one controller loop working this root
 """
