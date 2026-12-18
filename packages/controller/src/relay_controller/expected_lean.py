@@ -62,6 +62,51 @@ def _block_end(source: str, at: int) -> int:
     return at
 
 
+def _char_end(source: str, at: int) -> int:
+    """The index after the character literal that starts at `at`, or after the quote when it is
+    not one."""
+    if source[at + 1 : at + 2] == "\\":
+        end = source.find("'", at + 3)
+        return at + 1 if end < 0 else end + 1
+    return at + 3 if source[at + 2 : at + 3] == "'" else at + 1
+
+
+def _skip_string(source: str, at: int) -> int:
+    """The index after the string literal whose quote is at `at`; one that follows `!` is
+    interpolated, and the code in its braces may hold strings of its own."""
+    interpolated = source[at - 1 : at] == "!"
+    at += 1
+    while at < len(source):
+        char = source[at]
+        if char == "\\":
+            at += 2
+        elif char == '"':
+            return at + 1
+        elif char == "{" and interpolated:
+            at = _skip_code(source, at + 1)
+        else:
+            at += 1
+    return at
+
+
+def _skip_code(source: str, at: int) -> int:
+    """The index after the `}` that closes the brace opened before `at`."""
+    depth = 1
+    while at < len(source):
+        char = source[at]
+        if char == '"':
+            at = _skip_string(source, at)
+            continue
+        if char == "'" and not (at and IDENTIFIER.match(source[at - 1])):
+            at = _char_end(source, at)
+            continue
+        depth += (char == "{") - (char == "}")
+        at += 1
+        if depth == 0:
+            break
+    return at
+
+
 def names_in(source: str) -> list[str]:
     """The names of the tests `source` declares, as `relay-lean-test` records them: in order,
     comments and string literals skipped, a newline in a name read as a space."""
@@ -74,7 +119,9 @@ def names_in(source: str) -> list[str]:
         elif source.startswith("/-", at):
             at = _block_end(source, at)
         elif source[at] == '"':
-            at = _string(source, at)[1]
+            at = _skip_string(source, at)
+        elif source[at] == "'" and not (at and IDENTIFIER.match(source[at - 1])):
+            at = _char_end(source, at)
         elif source.startswith("test", at) and (at == 0 or not IDENTIFIER.match(source[at - 1])):
             at += 4
             after = re.compile(r"\s+(?=\")").match(source, at)

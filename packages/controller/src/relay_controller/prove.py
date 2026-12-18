@@ -9,6 +9,7 @@ from relay_controller.checks import LOCAL, CheckRunner, is_regular
 from relay_controller.deps_source import CommitSource
 from relay_controller.deps_types import Prepare
 from relay_controller.held_out import read_scanned
+from relay_controller.held_out_names import declared_names
 from relay_controller.lean_checks import trusted_file, trusted_upstream
 from relay_controller.lean_steps import groups, shared_steps
 from relay_controller.prove_classify import (
@@ -230,6 +231,7 @@ def _prove_task(
                 by_id[item.id].detail,
                 outputs[item.id],
                 by_id[item.id].outcome,
+                declared_names(item, handoff.held_out.get(item.id, {})) is not None,
             )
             if verdict.environment:
                 environment_problem(

@@ -6,7 +6,9 @@ usage: relay-lean-test [-R ROOT] FILE...
 Each FILE imports RelayTest and declares tests with `test "name" := body`, where body is an IO
 action, or `test "name" in MetaM := body` for another monad. A test passes when its body returns
 and fails when it throws. The project modules a file imports are compiled first, as
-relay-lean-compile does. Lines `relay-lean-test: timing ...` give wall seconds per compile. The last line printed is
+relay-lean-compile does. Lines `relay-lean-test: timing ...` give wall seconds per compile.
+Before the report, each test has a line `relay-lean-test: test pass NAME` or
+`relay-lean-test: test fail NAME`, NAME a JSON string. The last line printed is
 `relay-lean-test: ` and a JSON object whose
 `finished` is true only when every file compiled to the end with status 0, no sorry is in a
 test file, no panic ran, and the file declared at least one test. `flagged` lists each project
@@ -67,6 +69,16 @@ def parse(text: str) -> list[dict[str, object]]:
                     test["passed"] = True
                     break
     return tests
+
+
+def lines_of_tests(files: dict[str, list]) -> list[str]:
+    """One line for each test that ran, so a report too long for a reader's line cap still names
+    every failure."""
+    return [
+        f"{PREFIX}test {'pass' if test['passed'] else 'fail'} {json.dumps(test['name'])}"
+        for tests in files.values()
+        for test in tests
+    ]
 
 
 def audit(root: Path, scratch: Path, modules: dict[str, str]) -> set[tuple[str, str]] | None:
@@ -161,6 +173,8 @@ def main(argv: list[str]) -> int:
         shutil.rmtree(scratch, ignore_errors=True)
     passed = all(test["passed"] for tests in files.values() for test in tests)
     print(f"{PREFIX}timing total {time.monotonic() - begun:.2f}s", file=sys.stderr, flush=True)
+    for line in lines_of_tests(files):
+        print(line)
     found = [{"path": path, "reason": reason} for path, reason in sorted(flagged)]
     report = {"finished": finished, "files": files, "flagged": found}
     print(f"\n{PREFIX}{json.dumps(report)}", flush=True)

@@ -145,8 +145,10 @@ def classify(
     detail: str,
     output: bytes,
     recorded: CheckOutcome | None = None,
+    names_read: bool = False,
 ) -> Verdict:
-    """Sort one command check's run. `executed` is None when the runner was never reached,
+    """Sort one command check's run. `names_read` says the held-out files of a Lean check
+    declare test names. `executed` is None when the runner was never reached,
     with `detail` saying why; `recorded` is the outcome of the run's own record; `output` is
     what the check wrote, read here and never returned."""
     if executed is None:
@@ -251,7 +253,7 @@ def classify(
     if (
         definition.feedback_pattern is not None
         and invocation(definition).runner is Runner.UNKNOWN
-        and lean_arguments(definition) is None
+        and not (names_read and lean_arguments(definition) is not None)
     ):
         note = "the worker is never shown what the pattern matches, only declared test names"
     return _verdict(

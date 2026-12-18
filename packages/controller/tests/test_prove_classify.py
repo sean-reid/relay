@@ -162,6 +162,17 @@ def test_an_unknown_runner_with_a_pattern_cautions_that_the_worker_never_sees_it
     assert named.note is None
 
 
+def test_a_lean_check_cautions_only_when_no_name_can_be_read() -> None:
+    held = {"held_out": "h", "feedback_pattern": "fail", "environment": "lean@4.36.0"}
+    check = definition("relay-lean-test", "T.lean", **held)
+    output = b'relay-lean-test: test fail "a"\n'
+    blind = classify(check, FAILED, "", output)
+    assert blind.note is not None
+    assert classify(check, FAILED, "", output, names_read=True).note is None
+    other = classify(definition("sh", **held), FAILED, "", output, names_read=True)
+    assert other.note is not None
+
+
 def test_a_pattern_matcher_that_gives_no_answer_has_its_own_reason() -> None:
     held = {"held_out": "h", "feedback_pattern": "(a+)+$"}
     verdict = classify(definition("sh", **held), FAILED, "", b"a" * 40 + b"!")

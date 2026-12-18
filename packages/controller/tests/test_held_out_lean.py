@@ -1,17 +1,22 @@
 """A Lean held-out check names its failed tests from the held-out file's `test` declarations."""
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
 from check_support import definition
+
+sys.path.insert(0, str(Path(__file__).parents[3] / "images" / "lean" / "relay-lean"))
+
+import run_tests
 
 from relay_controller import held_out
 from relay_controller.expected_lean import names_in
 from relay_controller.held_out_names import Declared, declared_names
 from relay_domain.environments import LEAN, LEAN_CORE, SHELL
 
-PATTERN = r'"name": "(?:[^"\\]|\\.)*", "passed": false'
+PATTERN = r'(?<=^relay-lean-test: test fail )"(?:[^"\\]|\\.)*"'
 HEADER = "held-out check held failed"
 LANDING = "tests/Held.lean"
 SOURCE = r"""import RelayTest
@@ -39,8 +44,10 @@ test "ends with a gap \
 
 
 def report(*tests: tuple[str, bool]) -> str:
+    """What relay-lean-test prints for one file: a line for each test, then the report."""
     files = {LANDING: [{"name": name, "passed": passed} for name, passed in tests]}
-    return "relay-lean-test: " + json.dumps({"finished": True, "files": files, "flagged": []})
+    lines = run_tests.lines_of_tests(files)
+    return "\n".join([*lines, "relay-lean-test: " + json.dumps({"finished": True, "files": files})])
 
 
 @pytest.fixture
@@ -135,3 +142,40 @@ def test_a_lean_file_is_read_only_for_the_lean_runner(tmp_path: Path) -> None:
     shell = definition("relay-lean-test", LANDING, environment=SHELL)
     assert declared_names(shell, {LANDING: stored}) is None
     assert told(report(("doubles", False)), None)[1:] == ["no test name could be read"]
+
+
+def test_a_late_failure_among_a_hundred_tests_is_still_named(tmp_path: Path) -> None:
+    names = [f"case number {n:03d}" for n in range(100)]
+    source = "".join(f'test "{name}" := pure ()\n' for name in names)
+    stored = tmp_path / "stored"
+    stored.write_text(source)
+    declared = declared_names(
+        definition("relay-lean-test", LANDING, environment=LEAN), {LANDING: stored}
+    )
+    log = report(*((name, name != names[97]) for name in names))
+    assert len(log.splitlines()[-1]) > held_out.MAX_LINE_CHARS
+    assert told(log, declared) == [HEADER, "failed: case number 097"]
+
+
+def test_a_test_named_like_the_report_is_shown_only_when_it_fails(tmp_path: Path) -> None:
+    stored = tmp_path / "stored"
+    stored.write_text('test "name" := pure ()\ntest "fail" := pure ()\ntest "b" := pure ()\n')
+    declared = declared_names(
+        definition("relay-lean-test", LANDING, environment=LEAN), {LANDING: stored}
+    )
+    assert told(report(("name", True), ("fail", True), ("b", False)), declared) == [
+        HEADER,
+        "failed: b",
+    ]
+    assert told(report(("name", False), ("b", True)), declared)[1:] == ["failed: name"]
+
+
+def test_a_character_literal_and_an_interpolated_string_do_not_hide_a_test() -> None:
+    source = (
+        "def q := '\"'\ndef e := '\\''\ndef x' := 1\n"
+        'def s := s!"a {f "x"} {"}"} b"\n'
+        'test "after" := pure ()\n'
+        "-- '\n"
+        'test "last" := pure ()\n'
+    )
+    assert names_in(source) == ["after", "last"]
