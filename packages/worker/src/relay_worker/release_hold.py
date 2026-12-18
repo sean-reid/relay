@@ -13,10 +13,11 @@ from relay_worker.idle_exit import release_of
 from relay_worker.images_registry import RELEASE_PARAMETER, aws
 
 RELEASE_REASON = (
-    "a new release is waiting, so the worker finishes its attempts and stops to install it"
+    "a new release is waiting, so the worker takes no new work, finishes its attempts and stops "
+    "to install it; installing can wait for the release's images to build"
 )
 CHECK_EVERY = timedelta(minutes=5)
-HOLD_FOR = timedelta(minutes=30)
+HOLD_FOR = timedelta(minutes=25)
 READ_SECONDS = 15.0
 REQUESTED_FILE = ".requested"
 TAG_OR_COMMIT = r"[A-Za-z0-9][A-Za-z0-9._/-]*"

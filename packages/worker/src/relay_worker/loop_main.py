@@ -73,6 +73,7 @@ GATEWAY_DIED = 3
 STORE_HELD = 11
 WAKE_FAILED = 12
 INTERRUPTED = 130
+WATCHED = (HostUpdate.OK, HostUpdate.OS_FAILED)
 
 
 def _say(line: str) -> None:
@@ -239,7 +240,8 @@ def work_loop(
     key, and while the month's limit is reached, which pauses the store until the next month.
     With `exit_when_idle`, a worker whose release parameter (`read_release`, asked at most every five
     minutes) names another release than `running` stops carrying, finishes the attempts in
-    progress and exits idle so the boot flow installs it, unless this boot's code update failed.
+    progress and exits idle so the boot flow installs it, unless this boot's code update failed or
+    its result is not known.
     `running` defaults to the names of the release installed on the host.
 
     Between cycles, at most every ten minutes, containers and networks left by dead attempts
@@ -341,7 +343,7 @@ def work_loop(
             if script is not None:
                 holds.insert(0, ScriptHold(backend.inputs, evidence, script, warn))
             names = running_releases(os.environ) if running is None else running
-            if exit_when_idle is not None and names and host_update is not HostUpdate.CODE_FAILED:
+            if names and exit_when_idle is not None and host_update in WATCHED:
                 holds.insert(0, ReleaseHold(notifier, read_release, names, warn))
             starting("starting the gateway")
             if available():

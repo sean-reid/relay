@@ -14,6 +14,8 @@ from relay_controller.notices import Notice
 from relay_domain.states import AttemptState, RunState
 from relay_gateway.fake_provider import FakeUpstream
 from relay_store.local import LocalStore
+from relay_store.local_lifecycle import LocalLifecycle
+from relay_worker.host_update import RUN_DIRECTORY_VARIABLE
 from relay_worker.images_registry import RegistryError
 from relay_worker.release_hold import (
     CHECK_EVERY,
@@ -51,6 +53,16 @@ class Parameter:
         return self.value
 
 
+@pytest.fixture(autouse=True)
+def updated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The host's update units reported this boot's updates as done."""
+    directory = tmp_path / "updated"
+    directory.mkdir()
+    for kind in ("os", "code"):
+        (directory / f"update-{kind}.result").write_text("ok\n")
+    monkeypatch.setenv(RUN_DIRECTORY_VARIABLE, str(directory))
+
+
 @pytest.fixture
 def machine(
     store: LocalStore, upstream: tuple[FakeUpstream, str], monkeypatch: pytest.MonkeyPatch
@@ -59,15 +71,16 @@ def machine(
 
 
 def exits_idle(machine: Machine, parameter: Parameter, **options: Any) -> int:
-    return machine.run(
-        once=False,
-        exit_when_idle=AFTER,
-        monotonic=lambda: (machine.clock.now - MIDMONTH).total_seconds(),
-        routes=SMALL_ROUTES,
-        read_release=parameter,
-        running={"v1"},
+    settings: dict[str, Any] = {
+        "once": False,
+        "exit_when_idle": AFTER,
+        "monotonic": lambda: (machine.clock.now - MIDMONTH).total_seconds(),
+        "routes": SMALL_ROUTES,
+        "read_release": parameter,
+        "running": {"v1"},
         **options,
-    )
+    }
+    return machine.run(**settings)
 
 
 def released(machine: Machine) -> int:
@@ -182,7 +195,6 @@ def test_the_real_reader_asks_ssm_for_the_release_parameter(
     ((args, seconds),) = seen
     assert args[:4] == ("ssm", "get-parameter", "--name", "/relay/host/release")
     assert seconds <= 30
-    assert sys.prefix
 
 
 def flips_during_the_attempt(machine: Machine, parameter: Parameter) -> None:
@@ -209,6 +221,11 @@ def test_a_new_release_lets_the_attempt_finish_stops_carrying_and_exits_idle_onc
     assert states(machine, worked) == [RunState.PUBLISHING]
     assert not store.attempts(waiting, "api")
     assert released(machine) == 1
+    record = LocalLifecycle(machine.store).read()
+    assert record is not None
+    assert record.sleep is not None
+    assert record.sleep.wake_at is not None
+    assert record.sleep.wake_at - record.sleep.slept_at < timedelta(minutes=30)
     assert len([line for line in machine.said if RELEASE_REASON in line]) == 1
 
 
@@ -238,7 +255,6 @@ def test_a_parameter_that_cannot_be_read_does_not_stop_the_work(
 def test_a_failed_code_update_this_boot_leaves_the_watch_off(
     machine: Machine, tmp_path: Path, store: LocalStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from relay_worker.host_update import RUN_DIRECTORY_VARIABLE
 
     directory = tmp_path / "run"
     directory.mkdir()
@@ -250,3 +266,71 @@ def test_a_failed_code_update_this_boot_leaves_the_watch_off(
     assert exits_idle(machine, parameter) == 10
     assert parameter.reads == 0
     assert states(machine, run_id) == [RunState.PUBLISHING]
+
+
+def host_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **results: str) -> None:
+    directory = tmp_path / "run"
+    directory.mkdir()
+    for kind, result in results.items():
+        (directory / f"update-{kind}.result").write_text(result + "\n")
+    monkeypatch.setenv(RUN_DIRECTORY_VARIABLE, str(directory))
+
+
+def test_a_code_update_whose_result_is_unknown_leaves_the_watch_off(
+    machine: Machine, tmp_path: Path, store: LocalStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host_result(tmp_path, monkeypatch, os="ok")
+    mid_submitter(tmp_path, store)("one")
+    parameter = Parameter("v2")
+    assert exits_idle(machine, parameter) == 10
+    assert parameter.reads == 0
+
+
+def test_a_failed_os_update_still_watches_the_release(
+    machine: Machine, tmp_path: Path, store: LocalStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host_result(tmp_path, monkeypatch, os="failed", code="ok")
+    mid_submitter(tmp_path, store)("one")
+    parameter = Parameter()
+    assert exits_idle(machine, parameter) == 10
+    assert parameter.reads >= 1
+
+
+def test_without_an_idle_exit_the_parameter_is_never_read(
+    machine: Machine, tmp_path: Path, store: LocalStore
+) -> None:
+    mid_submitter(tmp_path, store)("one")
+    parameter = Parameter("v2")
+    assert exits_idle(machine, parameter, exit_when_idle=None, once=True) == 0
+    assert parameter.reads == 0
+
+
+def test_an_empty_running_release_leaves_the_watch_off(
+    machine: Machine, tmp_path: Path, store: LocalStore
+) -> None:
+    mid_submitter(tmp_path, store)("one")
+    parameter = Parameter("v2")
+    assert exits_idle(machine, parameter, running=frozenset()) == 10
+    assert parameter.reads == 0
+
+
+@pytest.mark.parametrize(("value", "told"), [("0123abc", 0), ("v1", 0), ("v2", 1)])
+def test_the_default_running_release_is_what_the_host_installed(
+    machine: Machine,
+    tmp_path: Path,
+    store: LocalStore,
+    monkeypatch: pytest.MonkeyPatch,
+    value: str,
+    told: int,
+) -> None:
+    tree = tmp_path / "releases" / "0123abc"
+    (tree / ".venv").mkdir(parents=True)
+    (tmp_path / "releases" / ".requested").write_text("v1\n")
+    monkeypatch.setattr(sys, "prefix", str(tree / ".venv"))
+    submit = mid_submitter(tmp_path, store)
+    submit("one")
+    submit("two")
+    parameter = Parameter(value)
+    assert exits_idle(machine, parameter, running=None) == 10
+    assert parameter.reads >= 1
+    assert released(machine) == told
