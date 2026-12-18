@@ -22,7 +22,7 @@ from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.proved import failing_at_source
 from relay_controller.verify import Verdict
-from relay_controller.worker import Worker
+from relay_controller.worker import HOST_STOPPED, HostStop, Worker
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest, CheckDefinition, CheckOutcome
 from relay_domain.deadline_stop import past_deadline
@@ -326,6 +326,14 @@ class Session:
             now,
             self._holds(now),
         )
+
+    def _cut(self) -> bool:
+        """Whether the host has cut the worker's attempts off to stop."""
+        return isinstance(self.worker, HostStop) and self.worker.host_stopped()
+
+    def _hold_for_cut(self, record: TaskRecord) -> None:
+        """Send a task whose attempt the host cut off back to ready, with nothing counted."""
+        self._move(record, TaskState.READY, f"waiting: {HOST_STOPPED}")
 
     def _say(self, message: str) -> None:
         print(f"run {self.run_id}: {message}", file=sys.stderr)

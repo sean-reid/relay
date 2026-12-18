@@ -75,7 +75,10 @@ class LoopWorker:
         self._key_denied = key_denied
         self._provider_served = provider_served
         self._docker_failed = docker_failed
-        self._host_stopped = host_stopped
+        self._host_cut = host_stopped
+
+    def host_stopped(self) -> bool:
+        return self._host_cut()
 
     def work(self, assignment: Assignment) -> TaskResult:
         found = self._attempt(assignment, planning=False)
@@ -127,7 +130,7 @@ class LoopWorker:
             self._month_closed(month)
             raise AttemptHeldError(str(closed)) from closed
         except Exception as error:
-            if self._host_stopped():
+            if self._host_cut():
                 raise AttemptHeldError(HOST_STOPPED) from error
             if isinstance(error, SandboxError):
                 self._docker_failed()
@@ -141,7 +144,8 @@ class LoopWorker:
                 raise
             self._note_provider(gateway, scope)
             raise
-        if self._host_stopped():
+        has_candidate = isinstance(result, TaskResult) and result.candidate_commit is not None
+        if self._host_cut() and not has_candidate:
             raise AttemptHeldError(HOST_STOPPED)
         if isinstance(result, TaskResult) and result.candidate_commit is None:
             self._note_provider(gateway, scope)

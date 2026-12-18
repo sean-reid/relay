@@ -60,6 +60,13 @@ class AttemptHeldError(Exception):
     attempt is set aside and the task goes back to ready, with no count against it."""
 
 
+@runtime_checkable
+class HostStop(Protocol):
+    """A worker that knows when the host has cut its attempts off to stop."""
+
+    def host_stopped(self) -> bool: ...
+
+
 class BreakerCappedError(Exception):
     """The breaker's budget ran out before it reported."""
 

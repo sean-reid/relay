@@ -4,10 +4,10 @@ import contextlib
 import threading
 from collections.abc import Callable, Iterator
 
-from relay_controller.dockerio import SandboxError
 from relay_controller.orphans import Swept
 
 DRAIN_SECONDS = 240.0
+CLOSE_SECONDS = 300.0
 REMOVE_EVERY = 2.0
 
 
@@ -40,9 +40,14 @@ def draining(
             "containers are removed and it is set aside"
         )
         cut.set()
+        said = ""
         while True:
-            with contextlib.suppress(SandboxError):
+            try:
                 remove()
+            except Exception as error:
+                if (now := f"{type(error).__name__}: {error}") != said:
+                    warn(f"removing the containers failed, trying again: {now}")
+                    said = now
             if done.wait(every):
                 return
 
