@@ -118,3 +118,15 @@ def test_a_waiting_run_goes_from_the_beacon_through_the_file_to_the_store(tmp_pa
     stored = lifecycle.slots()
     assert stored is not None
     assert stored.waiting == waits
+
+
+def test_a_list_that_cannot_be_built_leaves_the_beat_written_without_it(tmp_path: Path) -> None:
+    def broken() -> tuple[RunningSlot, ...]:
+        raise RuntimeError("away")
+
+    said: list[str] = []
+    beacon = Beacon(tmp_path, lambda: NOW, said.append, 7, running=broken, waiting=broken)  # type: ignore[arg-type]
+    beacon.between(3, "carry")
+    seen = Heartbeat.model_validate_json((tmp_path / HEARTBEAT).read_text())
+    assert (seen.cycle, seen.slots, seen.waiting) == (3, (), ())
+    assert len(said) == 2

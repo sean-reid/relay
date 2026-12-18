@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -93,3 +94,12 @@ def test_a_wait_names_a_run_and_a_reason() -> None:
     assert made.waiting == (wait,)
     with pytest.raises(ValidationError):
         SlotWait(run_id="run-0001", reason="", since=T0)
+
+
+def test_a_newer_release_may_add_keys_at_every_level() -> None:
+    wait = {"run_id": "run-0002", "reason": "waiting", "since": T0, "queue": 3}
+    stored = record(running(1, lane="fast")) | {"waiting": [wait], "gpu": "none"}
+    text = json.dumps(stored, default=lambda value: value.isoformat())
+    loaded = RunningSlots.model_validate_json(text)
+    assert [slot.run_id for slot in loaded.slots] == ["run-0001"]
+    assert [each.run_id for each in loaded.waiting] == ["run-0002"]

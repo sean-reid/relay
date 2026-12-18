@@ -156,10 +156,20 @@ class Beacon:
     def _slots(self) -> tuple[RunningSlot, ...]:
         if self._running is None:
             return ()
-        return tuple(sorted(self._running(), key=lambda slot: slot.started_at))[:SLOT_LIMIT]
+        try:
+            return tuple(sorted(self._running(), key=lambda slot: slot.started_at))[:SLOT_LIMIT]
+        except Exception as error:
+            self._say(f"loop: the running slots were not listed ({type(error).__name__})")
+            return ()
 
     def _waits(self) -> tuple[SlotWait, ...]:
-        return () if self._waiting is None else self._waiting()[:WAIT_LIMIT]
+        if self._waiting is None:
+            return ()
+        try:
+            return self._waiting()[:WAIT_LIMIT]
+        except Exception as error:
+            self._say(f"loop: the waiting runs were not listed ({type(error).__name__})")
+            return ()
 
     def _write(
         self,

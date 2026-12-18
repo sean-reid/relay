@@ -7,7 +7,7 @@ every released reader of the lifecycle record loads that record unchanged.
 from datetime import datetime, timedelta
 from typing import Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from relay_domain.base import Contract
 from relay_domain.events import UtcDatetime
@@ -19,10 +19,14 @@ SLOT_LIMIT = 16
 WAIT_LIMIT = 64
 REASON_LENGTH = 120
 SLOT_SECONDS_LIMIT = 48 * 3600.0
+# A loop, the lifecycle function and the API are different releases; a key a newer one adds is skipped.
+READS_NEWER = ConfigDict(extra="ignore", frozen=True)
 
 
 class RunningSlot(Contract):
     """A step running in a slot: its run, its step, when it began, and how long it may take."""
+
+    model_config = READS_NEWER
 
     run_id: RunId = Field(max_length=RUN_ID_LENGTH)
     step: str = Field(pattern=STEP_PATTERN)
@@ -37,6 +41,8 @@ class RunningSlot(Contract):
 class SlotWait(Contract):
     """A run whose step waits for a slot since `since`, and why."""
 
+    model_config = READS_NEWER
+
     run_id: RunId = Field(max_length=RUN_ID_LENGTH)
     reason: str = Field(min_length=1, max_length=REASON_LENGTH)
     since: UtcDatetime
@@ -45,6 +51,8 @@ class SlotWait(Contract):
 class RunningSlots(Contract):
     """The steps running in the loop's slots on `host` as of `at`, oldest first, and the runs
     waiting for one, longest first."""
+
+    model_config = READS_NEWER
 
     schema_version: Literal["1.0"]
     at: UtcDatetime

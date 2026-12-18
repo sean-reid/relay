@@ -420,3 +420,17 @@ def test_a_run_refused_a_slot_is_listed_as_waiting_until_it_starts(shop: Shop) -
         gates.release(first, second)
         assert until(lambda: accepted(shop, third) and accepted(shop, fourth))
         assert until(lambda: bool(beats) and beats[-1].waiting == ())
+
+
+def test_a_run_paused_while_it_waits_leaves_the_waiting_list(shop: Shop) -> None:
+    first, second, third = submit_in_order(shop, "one", "two", "three")
+    gates = Gates()
+    gates.hold(first, second)
+    beats: list[Heartbeat] = []
+    with running(shop, gates, max_concurrent=2, capacity=lambda: ROOM, on_beat=beats.append):
+        assert gates.inside(first)
+        assert gates.inside(second)
+        assert until(lambda: any([w.run_id for w in beat.waiting] == [third] for beat in beats))
+        shop.backend.control.request(third, Wanted.PAUSED, OWNER, shop.wall())
+        assert until(lambda: bool(beats) and beats[-1].waiting == ())
+        assert beats[-1].slots != ()

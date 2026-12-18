@@ -29,6 +29,7 @@ from relay_store.backend import Backend
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_control import DynamoControl
 from relay_store.dynamo_lifecycle import DynamoLifecycle
+from relay_store.errors import StoreUnavailableError
 
 OWNER = Actor(kind=ActorKind.OWNER, id="owner")
 EMPTY: dict[str, Any] = dict.fromkeys(("since", "step", "wake_at", "reason", "last_seen", "alert"))
@@ -528,4 +529,19 @@ def test_a_sleeping_worker_shows_no_slots(served: tuple[str, Backend], idp: Fake
     backend.lifecycle.running_slots(listing(at, RUN_A))
     body = worker(api, idp)
     assert body["state"] == "asleep"
+    assert "slots" not in body
+
+
+def test_a_store_that_fails_to_read_the_list_shows_no_slots_and_no_error(
+    served: tuple[str, Backend], idp: FakeIdp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api, backend = served
+    backend.lifecycle.beat(beat(ago(seconds=10)))
+
+    def away(self: object) -> None:
+        raise StoreUnavailableError("the table did not answer")
+
+    monkeypatch.setattr(type(backend.lifecycle), "slots", away)
+    body = worker(api, idp)
+    assert body["state"] == "working"
     assert "slots" not in body
