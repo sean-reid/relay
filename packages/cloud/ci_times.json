@@ -18,6 +18,7 @@
  ],
  "pinned": {
   "tofu": "1.12.4",
+  "lanes": 5,
   "seconds": {
    "test_down.py": 736,
    "test_down_cancel.py": 560,

@@ -13,7 +13,8 @@ Files start longest first. The output of each is printed whole when it ends, and
 nonzero if any process failed. Nothing here changes a plain `pytest` run.
 
 --matrix prints the job matrix as JSON: the units of packages/cloud/ci_times.json packed into
-GROUPS jobs, the longest first into the lightest, and the newer OpenTofu's own units as one more.
+GROUPS jobs, the longest first into the lightest, and the newer OpenTofu's own units as one more. The pins are seconds with
+PINNED_SIDE_BY_SIDE files at once. Every run ends by printing each file's seconds, passing or not.
 An end-to-end file with no seconds there, or a list that cannot fill GROUPS jobs, is an error.
 """
 
@@ -36,8 +37,9 @@ ROOT = Path(__file__).resolve().parents[1]
 OWNS_THE_BUILD = "test_up_install.py"
 TIMES = ROOT / "packages" / "cloud" / "ci_times.json"
 TESTS = "packages/cloud/tests"
-SIDE_BY_SIDE = 5
+SIDE_BY_SIDE = 3
 SECONDS: dict[str, int] = json.loads(TIMES.read_text("utf-8"))["pinned"]["seconds"]
+PINNED_SIDE_BY_SIDE: int = json.loads(TIMES.read_text("utf-8"))["pinned"]["lanes"]
 REGISTRY: frozenset[str] = frozenset(json.loads(TIMES.read_text("utf-8"))["registry"])
 MIRROR_VARIABLE = "RELAY_TEST_PROVIDER_MIRROR"
 Running = tuple[str, "subprocess.Popen[bytes]", Path, float]
@@ -101,8 +103,10 @@ def end(process: "subprocess.Popen[bytes]") -> None:
 
 def show(
     path: str, process: "subprocess.Popen[bytes]", output: Path, began: float, note: str
-) -> None:
-    """A passing file's output is folded away; a failing file's is printed in the open."""
+) -> float:
+    """A passing file's output is folded away; a failing file's is printed in the open.
+
+    Returns the seconds the file took."""
     code = process.returncode
     took = time.monotonic() - began
     text = output.read_text(errors="replace")
@@ -111,6 +115,16 @@ def show(
         print(f"::group::{heading}\n{text}\n::endgroup::", flush=True)
     else:
         print(f"{heading}\n{text}\n", flush=True)
+    return took
+
+
+def timings(took: Sequence[tuple[str, float, int]], whole: float) -> str:
+    """One line a file, longest first, then the whole run, for reading how a run went."""
+    lines = [
+        f"timing {seconds:.0f} s exit {code} {path}"
+        for path, seconds, code in sorted(took, key=lambda item: -item[1])
+    ]
+    return "\n".join([*lines, f"timing {whole:.0f} s whole run"])
 
 
 def run(
@@ -156,9 +170,11 @@ def run(
         ordered.remove(owner)
         ordered.insert(0, owner)
     running: list[Running] = []
+    took: list[tuple[str, float, int]] = []
     failed = False
     index = 0
-    stop = time.monotonic() + deadline
+    started = time.monotonic()
+    stop = started + deadline
     previous = {
         number: signal.signal(number, _interrupted) for number in (signal.SIGINT, signal.SIGTERM)
     }
@@ -198,7 +214,8 @@ def run(
                 if process.poll() is None:
                     end(process)
                     note = f", ended at the deadline of {deadline:.0f} s"
-                show(path, process, output, began, note)
+                seconds = show(path, process, output, began, note)
+                took.append((path, seconds, process.returncode))
                 failed = failed or process.returncode != 0
                 running.remove(item)
             if late and index < len(ordered):
@@ -208,7 +225,9 @@ def run(
     finally:
         for path, process, output, began in running:
             end(process)
-            show(path, process, output, began, ", ended with the run")
+            seconds = show(path, process, output, began, ", ended with the run")
+            took.append((path, seconds, process.returncode))
+        print(timings(took, time.monotonic() - started), flush=True)
         for number, handler in previous.items():
             signal.signal(number, handler)
         if mirrored is not None:
