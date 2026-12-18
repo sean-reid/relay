@@ -104,7 +104,13 @@ class MonthClosedError(Exception):
     """The month's limit refused a request of an attempt that `month_ends_attempt` covers, and the
     attempt handed in no candidate. Only the month turning, or a larger limit, ends that, so the
     attempt is the infrastructure's and the owner is not asked. A candidate handed in before the
-    refusal is returned instead, and `month_closed` hears of the month."""
+    refusal is returned instead, and `month_closed` hears of the month. `settled_short` says
+    whether the spend already settled left too little for the refused request, rather than
+    funds that attempts running at the same time held."""
+
+    def __init__(self, message: str, settled_short: bool = True) -> None:
+        super().__init__(message)
+        self.settled_short = settled_short
 
 
 def month_closed_message(month: str) -> str:
@@ -356,7 +362,7 @@ class SdkWorker:
             and refusal is not None
             and refusal.scope == month_scope(binding.month)
         ):
-            closed = MonthClosedError(month_closed_message(binding.month))
+            closed = MonthClosedError(month_closed_message(binding.month), refusal.settled_short)
             facts |= {"outcome": "month_closed", "detail": str(closed), "commit": None}
             self._record(assignment, route, stem, facts)
             raise closed from failure
@@ -420,7 +426,8 @@ class SdkWorker:
             return None
         facts["detail"] = f"{_out_of_funds(refusal, binding).summary} after the candidate was in"
         if self._month_ends_attempt and refusal.scope == month_scope(binding.month):
-            self._month_closed(binding.month)
+            if refusal.settled_short:
+                self._month_closed(binding.month)
             return result
         return result.model_copy(update={"budget_spent": refusal.scope in binding.scopes[1:]})
 

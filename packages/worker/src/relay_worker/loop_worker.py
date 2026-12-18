@@ -135,8 +135,9 @@ class LoopWorker:
             else:
                 result = worker.work(assignment)
         except MonthClosedError as closed:
-            final = self._month_closed(month)
-            note = "" if final is not False else SHARED_NOTE
+            if closed.settled_short:
+                self._month_closed(month)
+            note = "" if closed.settled_short else SHARED_NOTE
             raise AttemptHeldError(f"{closed}{note}") from closed
         except Exception as error:
             if self._host_cut():

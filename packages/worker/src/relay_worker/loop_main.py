@@ -139,9 +139,11 @@ class _Gateway:
             return before_start
         return self._up[1].month_spent(month)
 
-    def month_reserved(self, month: str) -> int:
-        """What attempts running now hold of `month`: nothing before the gateway is up."""
-        return 0 if self._up is None else self._up[1].month_reserved(month)
+    def month_settled(self, month: str, before_start: int) -> int:
+        """The spend settled for `month`: the ledger's once the gateway is up, else `before_start`."""
+        if self._up is None:
+            return before_start
+        return self._up[1].month_settled(month)
 
     def close(self) -> None:
         """Stop serving now; the loop's exit would do it too."""
@@ -230,8 +232,8 @@ def work_loop(
 
     Zero after a clean stop (the first Ctrl-C finishes the attempts in progress, for at most
     `drain_seconds`, then removes their containers and sets them aside as held, with their spend
-    kept), 130 after an interrupt (SIGTERM, or a second Ctrl-C, leaves the attempts in progress
-    to be recovered at the next start), and 3 when the
+    kept), 130 after an interrupt (SIGTERM, or a second Ctrl-C, cuts the attempts in progress
+    and holds them as stopped by the host, which takes up to 30 seconds), and 3 when the
     gateway stopped serving, 4 after another loop took over the store's loop lock, 5 after
     that lock expired without a confirmed renewal, 11 when another loop already holds it at
     the start, and 12 when the lifecycle record could not be cleared at the start. A second
@@ -341,9 +343,8 @@ def work_loop(
                 notifier.path,
                 to_nanos(month_limit_usd),
                 0 if script is not None else least_request(routes),
-                lambda stamp: gateway.month_spent(stamp, totals.months.get(stamp, 0)),
+                lambda stamp: gateway.month_settled(stamp, totals.months.get(stamp, 0)),
                 warn,
-                gateway.month_reserved,
             )
             provider_hold = (
                 None

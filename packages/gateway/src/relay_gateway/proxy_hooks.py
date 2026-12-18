@@ -81,7 +81,15 @@ class RelayHooks(CustomLogger):
             self._audit("refused", binding, request_id, reason="too_large")
             raise HTTPException(status_code=400, detail=str(too_large)) from None
         except InsufficientFundsError as short:
-            self._audit("refused", binding, request_id, reason="funds", scope=short.scope)
+            held = gateway.ledger.allowance(short.scope)
+            self._audit(
+                "refused",
+                binding,
+                request_id,
+                reason="funds",
+                scope=short.scope,
+                settled_short=held.limit - held.settled < short.needed,
+            )
             raise HTTPException(status_code=402, detail=f"budget: {short}") from None
 
         self._admitted[request_id] = binding

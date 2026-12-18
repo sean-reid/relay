@@ -222,9 +222,10 @@ class Seeding:
         allowance = self._gateway.ledger.allowance(month_scope(month))
         return allowance.settled + allowance.reserved
 
-    def month_reserved(self, month: str) -> int:
-        """What attempts running now hold of `month` in the ledger."""
-        return self._gateway.ledger.allowance(month_scope(month)).reserved
+    def month_settled(self, month: str) -> int:
+        """What the ledger counts as settled in `month`, not counting what running attempts hold."""
+        self._seed_month(month)
+        return self._gateway.ledger.allowance(month_scope(month)).settled
 
     @synchronized
     def _seed_month(self, month: str) -> None:

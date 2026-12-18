@@ -7,14 +7,14 @@ from pathlib import Path
 from relay_controller.notices import FileNotifier
 from relay_store.backend import file_backend
 from relay_store.local import LocalStore
-from relay_worker.month_hold import SHARED_REASON, MonthHold
+from relay_worker.month_hold import MonthHold
 
 NOW = datetime(2026, 11, 20, tzinfo=UTC)
 MONTH = "2026-11"
 LIMIT = 10**9
 
 
-def hold_of(tmp_path: Path, reserved: list[int]) -> tuple[MonthHold, Callable[[], bool]]:
+def hold_of(tmp_path: Path, settled: list[int]) -> tuple[MonthHold, Callable[[], bool]]:
     control = file_backend(tmp_path).control
     hold = MonthHold(
         control,
@@ -22,33 +22,27 @@ def hold_of(tmp_path: Path, reserved: list[int]) -> tuple[MonthHold, Callable[[]
         tmp_path / "loop" / "notices.jsonl",
         LIMIT,
         1,
-        lambda month: LIMIT,
+        lambda month: settled[0],
         lambda line: None,
-        lambda month: reserved[0],
     )
     return hold, lambda: control.store_control().paused
 
 
-def test_a_refusal_while_another_attempt_holds_funds_is_not_remembered(
+def test_funds_other_attempts_hold_do_not_close_the_month(
     tmp_path: Path, store: LocalStore, submit_one: Callable[..., str]
 ) -> None:
     run = store.run(submit_one())
-    reserved = [5 * 10**8]
-    hold, paused = hold_of(tmp_path, reserved)
-    assert hold.refused(MONTH) is False
-    held = hold(run, NOW)
-    assert held is not None
-    assert held.reason == SHARED_REASON
+    hold, paused = hold_of(tmp_path, [LIMIT // 2])
+    assert hold(run, NOW) is None
     assert not paused()
 
 
-def test_a_refusal_with_nothing_else_held_pauses_the_store_for_the_month(
+def test_a_refusal_the_settled_spend_explains_pauses_the_store_for_the_month(
     tmp_path: Path, store: LocalStore, submit_one: Callable[..., str]
 ) -> None:
     run = store.run(submit_one())
-    hold, paused = hold_of(tmp_path, [0])
-    assert hold.refused(MONTH) is True
-    held = hold(run, NOW)
-    assert held is not None
-    assert held.reason != SHARED_REASON
+    settled = [LIMIT // 2]
+    hold, paused = hold_of(tmp_path, settled)
+    hold.refused(MONTH)
+    assert hold(run, NOW) is not None
     assert paused()

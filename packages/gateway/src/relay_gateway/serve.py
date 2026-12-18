@@ -65,6 +65,7 @@ class FundsRefusal(Contract):
 
     scope: str
     limit: int
+    settled_short: bool = True
 
 
 class Spent(Contract):
@@ -135,7 +136,11 @@ class Serving:
         scope = self.gateway.funds_refusals.get(binding.attempt_scope)
         if scope is None:
             return None
-        return FundsRefusal(scope=scope, limit=self.ledger.allowance(scope).limit)
+        return FundsRefusal(
+            scope=scope,
+            limit=self.ledger.allowance(scope).limit,
+            settled_short=self.gateway.settled_short.get(binding.attempt_scope, True),
+        )
 
     def provider_fault(self, attempt_scope: str) -> str | None:
         """The worst fault the provider caused the attempt, from the gateway's record: `refused`

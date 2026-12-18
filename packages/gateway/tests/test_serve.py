@@ -303,6 +303,34 @@ def test_a_funds_refusal_outlives_the_bounded_audit_trail(
         assert handle.spent(binding).refused == 9
 
 
+def test_a_refusal_met_through_funds_another_request_holds_is_not_short_on_settled_spend(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    _, api_base = upstream
+    binding = _binding("shared")
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        token = handle.issue(binding, LIMITS, timedelta(minutes=5))
+        handle.gateway.ledger.reserve("running-beside", (binding.scopes[0],), LIMITS.month - 1)
+        assert _post(handle, token).status_code == 402
+        refusal = handle.funds_refusal(binding)
+        assert refusal is not None
+        assert refusal.settled_short is False
+
+
+def test_a_refusal_the_settled_spend_explains_is_short_on_settled_spend(
+    upstream: tuple[FakeUpstream, str],
+) -> None:
+    _, api_base = upstream
+    binding = _binding("spent")
+    with serving(api_base=api_base, count_tokens=_count) as handle:
+        handle.seed(binding.scopes[0], LIMITS.month - 1)
+        token = handle.issue(binding, LIMITS, timedelta(minutes=5))
+        assert _post(handle, token).status_code == 402
+        refusal = handle.funds_refusal(binding)
+        assert refusal is not None
+        assert refusal.settled_short is True
+
+
 def test_seeded_spend_counts_against_the_limits_a_credential_is_issued_under(
     upstream: tuple[FakeUpstream, str],
 ) -> None:

@@ -113,12 +113,17 @@ class Carrying:
                 return
 
     def cut(self, remove: Callable[[], object], seconds: float) -> None:
-        """After an interrupt: call `remove` every `CUT_EVERY` seconds, for at most `seconds`,
-        until no slot's thread runs."""
+        """After an interrupt: call `remove` every `CUT_EVERY` seconds until no slot's thread
+        runs or `seconds` pass. A failure of `remove`, and a further interrupt, do not end it."""
         slots = self._loop.slots
         end = time.monotonic() + seconds
-        while not slots.drain(0.0):
-            with contextlib.suppress(Exception):
-                remove()
-            if time.monotonic() >= end or slots.drain(CUT_EVERY):
-                return
+        while time.monotonic() < end:
+            try:
+                if slots.drain(0.0):
+                    return
+                with contextlib.suppress(Exception):
+                    remove()
+                if slots.drain(min(CUT_EVERY, max(end - time.monotonic(), 0.0))):
+                    return
+            except KeyboardInterrupt:
+                continue
