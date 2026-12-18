@@ -19,6 +19,14 @@ def kept(attempt: AttemptRecord) -> bool:
 
 
 def awaiting_checks(record: TaskRecord, attempts: Sequence[AttemptRecord]) -> AttemptRecord | None:
-    """The task's latest attempt when it is a kept candidate."""
+    """The task's latest attempt when it handed in a candidate that has no verdict yet: a kept one,
+    or one whose checks the host cut off."""
     last = attempts[-1] if attempts else None
-    return last if last is not None and last.number == record.attempts and kept(last) else None
+    if last is None or last.number != record.attempts:
+        return None
+    unchecked = (
+        last.state is AttemptState.SUBMITTED
+        and last.result is not None
+        and last.result.candidate_commit is not None
+    )
+    return last if unchecked else None

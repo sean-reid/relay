@@ -9,7 +9,7 @@ from relay_controller.crashes import is_network_outage
 from relay_controller.dockerio import SandboxError
 from relay_controller.environments import Sandboxes
 from relay_controller.scripted import ModelDeniedError, OutageError
-from relay_controller.worker import Assignment, AttemptHeldError
+from relay_controller.worker import HOST_STOPPED, Assignment, AttemptHeldError
 from relay_domain.breaker import BreakerReport
 from relay_domain.results import TaskResult
 from relay_domain.splitting import SplitPlan
@@ -33,7 +33,7 @@ class LoopWorker:
     when the month's limit refused a request of an attempt, whether the attempt then ends or
     returns the candidate it had handed in, and `provider_failed` when an
     attempt that produced no candidate met a provider that was away or refused the key, or the
-    network was. `provider_limited` is told the kind of spend limit an attempt reached. `key_denied` says whether the provider now denies the key itself, which turns a model denial into an outage. `docker_failed` is told when an attempt ends in a Docker error.
+    network was. `provider_limited` is told the kind of spend limit an attempt reached. `key_denied` says whether the provider now denies the key itself, which turns a model denial into an outage. `docker_failed` is told when an attempt ends in a Docker error. `host_stopped` says the host cut the attempt off to stop, which ends it as held whatever it returned or raised.
     """
 
     isolated = True
@@ -57,6 +57,7 @@ class LoopWorker:
         key_denied: Callable[[str, datetime], bool] = lambda run_id, now: False,
         provider_served: Callable[[], None] = lambda: None,
         docker_failed: Callable[[], None] = lambda: None,
+        host_stopped: Callable[[], bool] = lambda: False,
     ) -> None:
         self._records = records
         self._inputs = inputs
@@ -74,6 +75,10 @@ class LoopWorker:
         self._key_denied = key_denied
         self._provider_served = provider_served
         self._docker_failed = docker_failed
+        self._host_cut = host_stopped
+
+    def host_stopped(self) -> bool:
+        return self._host_cut()
 
     def work(self, assignment: Assignment) -> TaskResult:
         found = self._attempt(assignment, planning=False)
@@ -125,6 +130,8 @@ class LoopWorker:
             self._month_closed(month)
             raise AttemptHeldError(str(closed)) from closed
         except Exception as error:
+            if self._host_cut():
+                raise AttemptHeldError(HOST_STOPPED) from error
             if isinstance(error, SandboxError):
                 self._docker_failed()
             if is_network_outage(error):
@@ -137,6 +144,9 @@ class LoopWorker:
                 raise
             self._note_provider(gateway, scope)
             raise
+        has_candidate = isinstance(result, TaskResult) and result.candidate_commit is not None
+        if self._host_cut() and not has_candidate:
+            raise AttemptHeldError(HOST_STOPPED)
         if isinstance(result, TaskResult) and result.candidate_commit is None:
             self._note_provider(gateway, scope)
         else:

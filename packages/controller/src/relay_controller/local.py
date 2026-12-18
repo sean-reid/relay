@@ -15,6 +15,7 @@ from relay_controller.control import CANCEL_ATTEMPT, Wishes
 from relay_controller.crashes import crash_detail
 from relay_controller.defaults import take_defaults
 from relay_controller.deps_types import DependencyError, DependencyOutageError, Prepare, refused
+from relay_controller.dockerio import SandboxError
 from relay_controller.enduring import Enduring
 from relay_controller.environments import note_of
 from relay_controller.held import read_store
@@ -209,9 +210,11 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             with self.installs() as installed:
                 self.bind(installed)
                 return self._carry_tasks()
-        except DependencyError as error:
-            return self._move_run(RunState.FAILED, refused(error))
-        except DependencyOutageError as error:
+        except (DependencyError, DependencyOutageError) as error:
+            if self._cut():
+                return self.record
+            if isinstance(error, DependencyError):
+                return self._move_run(RunState.FAILED, refused(error))
             raise RetryError(
                 f"dependencies could not be fetched: {error}", error.notice()
             ) from error
@@ -238,7 +241,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         while (task := self._next()) is not None or self._backing_off():
             if self._past_deadline():
                 return self._stop()
-            if self.wishes.blocked(self.record):
+            if self.wishes.blocked(self.record) or self._cut():
                 return self.record
             if task is None or (stepped and self._paused()):
                 return self.record
@@ -582,6 +585,11 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         except GitError as error:
             self._turn_down(record, attempt, error)
             return
+        except (SandboxError, OSError, DependencyOutageError):
+            if not self._cut():
+                raise
+            self._hold_for_cut(record)
+            return
         self._judge(record, attempt, result.candidate_commit, verdict)
 
     def _turn_down(self, record: TaskRecord, attempt: AttemptRecord, error: GitError) -> None:
@@ -600,6 +608,9 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
     def _judge(
         self, record: TaskRecord, attempt: AttemptRecord, candidate: str, verdict: Verdict
     ) -> None:
+        if not verdict.passed and self._cut():
+            self._hold_for_cut(record)
+            return
         if verdict.refuted:
             detail = self._ran_out(attempt, verdict.summary)
             self._reject(attempt, FailureCategory.SEMANTIC, detail, verdict)

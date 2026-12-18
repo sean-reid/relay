@@ -39,7 +39,7 @@ from relay_controller.scripted import (
     Step,
     WorkerCrashError,
 )
-from relay_controller.worker import Assignment, AttemptHeldError, Worker
+from relay_controller.worker import HOST_STOPPED, Assignment, AttemptHeldError, Worker
 from relay_controller.workspace import Workspace
 from relay_domain.quoted import without_quote
 from relay_domain.results import ResultStatus, TaskResult
@@ -296,6 +296,40 @@ def test_a_hold_between_two_crashes_is_passed_over(scene: Callable[..., Scene]) 
         AttemptState.CRASHED,
     ]
     assert run.task().blocker.startswith("the same failure ended the last 3 attempts")
+
+
+def test_attempts_the_host_cut_off_neither_count_nor_reset_the_crash_bound(
+    scene: Callable[..., Scene],
+) -> None:
+    errors: dict[int, Exception] = {
+        1: refused(1),
+        2: AttemptHeldError(HOST_STOPPED),
+        3: refused(3),
+        4: AttemptHeldError(HOST_STOPPED),
+        5: AttemptHeldError(HOST_STOPPED),
+        6: refused(6),
+    }
+    run = scene(lambda n: errors.get(n))
+    for _ in range(5):
+        run.go()
+    task = run.task()
+    assert (task.state, task.infrastructure_retries) == (TaskState.READY, 2)
+    run.go()
+    assert run.task().state is TaskState.FAILED
+    assert [a.state for a in run.attempts()].count(AttemptState.CANCELLED) == 3
+    assert run.task().blocker.startswith("the same failure ended the last 3 attempts")
+    assert all(passed_over(a) for a in run.attempts() if a.detail == HOST_STOPPED)
+
+
+def test_a_host_cut_off_costs_no_retry_and_sends_no_notice(scene: Callable[..., Scene]) -> None:
+    run = scene(lambda n: AttemptHeldError(HOST_STOPPED) if n <= 5 else None)
+    run.go()
+    task = run.task()
+    assert (task.state, task.infrastructure_retries) == (TaskState.ACCEPTED, 0)
+    assert run.heard.notices == []
+    cut = [a for a in run.attempts() if a.state is AttemptState.CANCELLED]
+    assert len(cut) == 5
+    assert all(a.failure_category is FailureCategory.INFRASTRUCTURE for a in cut)
 
 
 def dearer(run: dict[str, Any]) -> None:
