@@ -105,8 +105,8 @@ def run_loop(
     one attempt, or filing or making a publish request. An attempt runs in a slot of its own,
     so the loop goes on while it runs; a run has one step at a time, and a step starts only
     when `max_concurrent` and `capacity` (by default this machine's memory, CPUs and free disk,
-    against what the run's environments weigh, under `slot_ceiling` slots when given) leave room for it. A run that must wait for room
-    is tried again when a step ends. After a stop, and after a `once` cycle, the steps running
+    against what the run's environments weigh) and `slot_ceiling`, when given, leave room for it.
+    A run that must wait for room is tried again when a step ends. After a stop, and after a `once` cycle, the steps running
     are waited for. With `max_concurrent` of one the loop carries each run itself and is
     blocked while it does, as it was before slots. A `KeyboardInterrupt` calls `on_interrupt`
     every two seconds for at most `interrupt_seconds`, until no slot runs, before it goes on. The loop sleeps through `sleep` until

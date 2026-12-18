@@ -1,5 +1,6 @@
 """The gateway's process-wide state, shared by the proxy's auth handler and callbacks."""
 
+import logging
 from collections import Counter, defaultdict, deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -23,6 +24,9 @@ RATE_LIMIT_PREFIX = "anthropic-ratelimit-"
 PROVIDER_PREFIX = "llm_provider-"
 MAX_VALUE = 100
 TokenCounter = Callable[[Mapping[str, Any], tuple[str, ...]], Awaitable[int]]
+
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -91,7 +95,10 @@ class Gateway:
 
     def rate_limited(self) -> None:
         """Tell the worker the provider rate-limited a request."""
-        self.on_rate_limit()
+        try:
+            self.on_rate_limit()
+        except Exception:
+            _log.exception("the rate-limit hook failed")
 
     def rate_limit_waited(self, attempt: str) -> None:
         """Count one wait an attempt's request spent on the provider's rate limit."""

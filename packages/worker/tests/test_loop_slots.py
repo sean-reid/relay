@@ -193,3 +193,57 @@ def test_the_command_passes_the_slot_count_on_and_defaults_to_two(
     assert seen == [2, 5]
     with pytest.raises(SystemExit):
         main([*base, "--max-concurrent", "0"])
+
+
+def test_the_gateway_and_the_loop_share_one_ceiling(
+    machine: Machine, two_runs: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from relay_worker import loop_main
+
+    ceilings: list[Callable[[], int]] = []
+    run_loop = vars(loop_main)["run_loop"]
+
+    def spied(*args: Any, **named: Any) -> int:
+        ceilings.append(named["slot_ceiling"])
+        return int(run_loop(*args, **named))
+
+    monkeypatch.setattr(loop_main, "run_loop", spied)
+    seen: list[int] = []
+    limited = threading.Event()
+
+    def hit(call: dict[str, Any]) -> None:
+        if not limited.is_set():
+            limited.set()
+            machine.gateways[-1].gateway.rate_limited()
+        seen.append(ceilings[0]())
+
+    machine.before_post = hit
+    assert machine.run(max_concurrent=2) == 0
+    assert seen == [1, 1]
+
+
+def test_a_ceiling_of_one_keeps_two_attempts_from_overlapping(
+    machine: Machine, two_runs: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from relay_worker import loop_main
+
+    run_loop = vars(loop_main)["run_loop"]
+    monkeypatch.setattr(
+        loop_main, "run_loop", lambda *a, **k: run_loop(*a, **{**k, "slot_ceiling": lambda: 1})
+    )
+    lock = threading.Lock()
+    running = {"now": 0, "most": 0}
+
+    def enter(call: dict[str, Any]) -> None:
+        with lock:
+            running["now"] += 1
+            running["most"] = max(running["most"], running["now"])
+
+    def leave(call: dict[str, Any]) -> None:
+        with lock:
+            running["now"] -= 1
+
+    machine.before_post, machine.after_post = enter, leave
+    assert machine.run(max_concurrent=2) == 0
+    assert running["most"] == 1
+    assert sorted(machine.worked()) == sorted(two_runs)
