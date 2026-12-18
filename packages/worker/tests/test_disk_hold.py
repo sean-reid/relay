@@ -1,21 +1,27 @@
 """A full disk holds the store with one notice, costs no retry, and ends when space returns."""
 
+import contextlib
 import errno
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from loop_cycles import cycles, mid_machine, mid_submitter, notices
 from loop_harness import Machine, states
 from scripted import ScriptedSandbox
 
+from relay_controller.checks import LOCAL
+from relay_controller.container_checks import ContainerRunner
 from relay_controller.crashes import is_disk_full
+from relay_controller.deps_types import DependencyOutageError
 from relay_controller.dockerio import SandboxError
+from relay_controller.environments import Sandboxes
 from relay_controller.holds import Hold
 from relay_controller.notices import Notice
 from relay_domain.runs import RunRecord
-from relay_domain.states import AttemptState, RunState
+from relay_domain.states import AttemptState, FailureCategory, RunState
 from relay_gateway.fake_provider import FakeUpstream
 from relay_store.local import LocalStore
 from relay_worker import loop_main
@@ -159,6 +165,95 @@ def test_a_full_disk_holds_the_store_costs_no_retry_and_ends_when_space_returns(
     first, *rest = store.attempts(run_id, "api")
     assert (first.state, first.detail) == (AttemptState.CANCELLED, DISK_DETAIL)
     assert all(a.state is not AttemptState.CRASHED for a in [first, *rest])
+    (task,) = [t for t in store.tasks(run_id) if t.task_id == "api"]
+    assert task.infrastructure_retries == 0
+    assert states(machine, run_id) == [RunState.PUBLISHING]
+
+
+class NoRoom:
+    def set_up(self, tree: Path) -> None:
+        raise SandboxError(DOCKER_FULL)
+
+
+class ChecksOnAFullDisk(ContainerRunner):
+    """The container runner against a daemon with no room, until the volume has room again, then
+    checks run on this machine."""
+
+    def __init__(self, volume: Volume) -> None:
+        super().__init__(Sandboxes(NoRoom()))
+        self.volume = volume
+
+    def bound(self, installed: Any) -> "ChecksOnAFullDisk":
+        return self
+
+    def execute(self, definition: Any, tree: Path, log: Path) -> Any:
+        if self.volume.free < 0.2:
+            return super().execute(definition, tree, log)
+        return LOCAL.execute(definition, tree, log)
+
+
+def told(machine: Machine) -> int:
+    return len([n for n in notices(machine) if n["reason"] == DISK_REASON])
+
+
+def test_checks_that_cannot_run_for_want_of_room_hold_the_store_and_cost_no_retry(
+    machine: Machine, tmp_path: Path, store: LocalStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = mid_submitter(tmp_path, store)("one")
+    volume = Volume()
+    monkeypatch.setattr(loop_main, "free_fraction", lambda path: volume)
+    seen: dict[str, int] = {}
+
+    def each(number: int) -> None:
+        if number == 10:
+            seen["worked"], seen["told"] = len(machine.worked()), told(machine)
+            volume.free = 0.5
+
+    cycles(machine, 30, each, runner=ChecksOnAFullDisk(volume))
+    assert seen == {"worked": 1, "told": 1}
+    assert told(machine) == 1
+    (task,) = [t for t in store.tasks(run_id) if t.task_id == "api"]
+    assert task.infrastructure_retries == 0
+    first = store.attempts(run_id, "api")[0]
+    assert (first.state, first.failure_category) == (
+        AttemptState.REJECTED,
+        FailureCategory.INFRASTRUCTURE,
+    )
+    assert "disk is full" in first.detail
+    assert states(machine, run_id) == [RunState.PUBLISHING]
+
+
+@contextlib.contextmanager
+def _installing(volume: Volume, tried: list[int]) -> Iterator[dict[str, Any]]:
+    tried.append(1)
+    if volume.free < 0.2:
+        raise DependencyOutageError(f"pip install: {DOCKER_FULL}")
+    yield {}
+
+
+def test_an_install_that_cannot_write_for_want_of_room_holds_the_store_with_one_notice(
+    machine: Machine, tmp_path: Path, store: LocalStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = mid_submitter(tmp_path, store)("one")
+    volume = Volume()
+    tried: list[int] = []
+    monkeypatch.setattr(loop_main, "free_fraction", lambda path: volume)
+    monkeypatch.setattr(loop_main, "prepare_for", lambda *a: lambda *b: _installing(volume, tried))
+    monkeypatch.setattr(loop_main, "ContainerRunner", lambda sandboxes: LOCAL)
+    seen: dict[str, int] = {}
+
+    def each(number: int) -> None:
+        if number == 10:
+            seen["worked"], seen["told"], seen["tried"] = (
+                len(machine.worked()),
+                told(machine),
+                len(tried),
+            )
+            volume.free = 0.5
+
+    cycles(machine, 30, each, runner=None)
+    assert seen == {"worked": 0, "told": 1, "tried": 1}
+    assert told(machine) == 1
     (task,) = [t for t in store.tasks(run_id) if t.task_id == "api"]
     assert task.infrastructure_retries == 0
     assert states(machine, run_id) == [RunState.PUBLISHING]

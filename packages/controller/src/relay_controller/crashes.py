@@ -9,6 +9,7 @@ import errno
 import re
 import socket
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 
 from relay_controller.container import SetupError, SetupOutageError
@@ -16,8 +17,9 @@ from relay_controller.deps_types import DependencyOutageError
 from relay_controller.dockerio import Daemon, SandboxError, probe_daemon
 from relay_controller.sandbox_memory import MemoryUnreadableError
 from relay_controller.scripted import LimitLoweredError, OutageError, ProviderRefusedError
+from relay_domain.acceptance import CheckOutcome
 from relay_domain.states import AttemptState, FailureCategory
-from relay_domain.tasks import AttemptRecord
+from relay_domain.tasks import AttemptRecord, CheckRecord
 from relay_store.errors import StoreUnavailableError
 
 OUTAGES = (
@@ -71,13 +73,30 @@ def is_outage(error: Exception) -> bool:
     return isinstance(error, OSError) and error.errno in CLEARS_BY_ITSELF
 
 
-def is_disk_full(error: BaseException) -> bool:
-    """Whether the exception says the disk is out of space or quota: the errno of a write, or the
-    text a Docker build, a container or an install gives."""
-    if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):
-        return True
-    return isinstance(error, OSError | SandboxError | DependencyOutageError) and bool(
-        NO_SPACE.search(str(error))
+class DiskFullError(Exception):
+    """A step ended because the disk is full, after the task was set aside with nothing counted."""
+
+
+def is_disk_full(error: BaseException | None) -> bool:
+    """Whether the exception, or the one that caused it, says the disk is out of space or quota:
+    the errno of a write, or the text a Docker build, a container or an install gives."""
+    while error is not None:
+        if isinstance(error, DiskFullError):
+            return True
+        if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):
+            return True
+        if isinstance(error, OSError | SandboxError | DependencyOutageError) and NO_SPACE.search(
+            str(error)
+        ):
+            return True
+        error = error.__cause__
+    return False
+
+
+def disk_full_checks(checks: Iterable[CheckRecord]) -> bool:
+    """Whether a check that could not run says the disk is full."""
+    return any(
+        c.outcome is CheckOutcome.ENVIRONMENT_ERROR and NO_SPACE.search(c.detail) for c in checks
     )
 
 

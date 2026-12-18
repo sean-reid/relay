@@ -12,7 +12,7 @@ from relay_controller.check_result import is_sandbox_failure
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER
 from relay_controller.control import CANCEL_ATTEMPT, Wishes
-from relay_controller.crashes import crash_detail
+from relay_controller.crashes import DiskFullError, crash_detail, disk_full_checks
 from relay_controller.defaults import take_defaults
 from relay_controller.deps_types import DependencyError, DependencyOutageError, Prepare, refused
 from relay_controller.dockerio import SandboxError
@@ -592,6 +592,15 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             return
         self._judge(record, attempt, result.candidate_commit, verdict)
 
+    def _wait_for_disk(self, record: TaskRecord, attempt: AttemptRecord, verdict: Verdict) -> None:
+        """The checks could not run for want of disk space: the task goes back to ready with
+        nothing counted, a kept candidate stays open to be checked again, and the step ends."""
+        detail = f"the checks could not run because the disk is full: {verdict.summary}"
+        if not _spent(attempt):
+            self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail, verdict)
+        self._move(record, TaskState.READY, f"waiting: {detail}", blocker=detail)
+        raise DiskFullError(detail)
+
     def _turn_down(self, record: TaskRecord, attempt: AttemptRecord, error: GitError) -> None:
         detail = self._ran_out(attempt, f"git could not process the candidate: {error}")
         self._reject(attempt, FailureCategory.SEMANTIC, detail)
@@ -611,6 +620,8 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         if not verdict.passed and self._cut():
             self._hold_for_cut(record)
             return
+        if not verdict.passed and not verdict.refuted and disk_full_checks(verdict.checks):
+            self._wait_for_disk(record, attempt, verdict)
         if verdict.refuted:
             detail = self._ran_out(attempt, verdict.summary)
             self._reject(attempt, FailureCategory.SEMANTIC, detail, verdict)

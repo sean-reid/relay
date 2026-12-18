@@ -5,6 +5,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from relay_controller.crashes import is_disk_full
 from relay_controller.holds import Hold
 from relay_controller.notices import Notice, Notifier
 from relay_domain.runs import RunRecord
@@ -45,6 +46,13 @@ class DiskHold:
     def failed(self) -> None:
         """A step ended because the disk was full."""
         self._full = True
+
+    def step_failed(self, error: Exception) -> bool:
+        """A step of a run raised: arm the hold when the disk is full, and say it was handled."""
+        if not is_disk_full(error):
+            return False
+        self.failed()
+        return True
 
     def __call__(self, run: RunRecord, now: datetime) -> Hold | None:
         if not self._full:

@@ -16,7 +16,6 @@ from relay_controller.channels import Channel
 from relay_controller.checks import CheckRunner
 from relay_controller.container import SandboxError, available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
-from relay_controller.crashes import is_disk_full
 from relay_controller.deps import prepare_for
 from relay_controller.environments import Sandboxes, container_sandboxes, names_in
 from relay_controller.heartbeat_limits import START_LIMIT
@@ -431,7 +430,7 @@ def work_loop(
                     interval=interval,
                     channel=channel,
                     before_carry=first_hold(*holds),
-                    on_step_error=lambda error: disk_hold.failed() if is_disk_full(error) else None,
+                    on_step_error=disk_hold.step_failed,
                     idle=idle,
                     monotonic=monotonic,
                     on_beat=lifebeats,
