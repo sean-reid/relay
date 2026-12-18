@@ -4,7 +4,7 @@ import pytest
 
 from relay_controller import orphans
 from relay_controller.dockerio import SandboxError
-from relay_controller.orphans import Swept, sweep
+from relay_controller.orphans import Swept, remove_instance, sweep
 from relay_controller.sandbox_labels import INSTANCE, STORE
 
 MINE = "a" * 16
@@ -109,3 +109,35 @@ def test_the_listing_templates_name_the_two_labels() -> None:
     for template in (orphans.CONTAINERS, orphans.NETWORKS):
         assert STORE in template
         assert INSTANCE in template
+
+
+def test_removing_an_instance_takes_its_running_containers_and_leaves_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = Engine(
+        [
+            row("c1", "running", MINE, HERE),
+            row("c2", "created", MINE, HERE),
+            row("c3", "running", MINE, ELSEWHERE),
+            row("c4", "running", OTHER, HERE),
+            row("c5", "running", "", ""),
+        ],
+        [row("n1", "", MINE, HERE), row("n2", "", MINE, ELSEWHERE)],
+    )
+    monkeypatch.setattr(orphans, "docker", engine)
+    assert remove_instance(MINE, HERE) == Swept(2, 1, 0)
+    removed = [call[-1] for call in engine.calls if call[:3] == ("rm", "--force", "--volumes")]
+    assert removed == ["c1", "c2"]
+    assert ("network", "rm", "n1") in engine.calls
+    assert ("network", "rm", "n2") not in engine.calls
+
+
+@pytest.mark.parametrize(("store", "instance"), [("abc", HERE), (MINE, "")])
+def test_removing_an_instance_without_a_proper_label_is_refused_before_docker_is_asked(
+    monkeypatch: pytest.MonkeyPatch, store: str, instance: str
+) -> None:
+    engine = Engine([], [])
+    monkeypatch.setattr(orphans, "docker", engine)
+    with pytest.raises(ValueError, match="store label"):
+        remove_instance(store, instance)
+    assert engine.calls == []

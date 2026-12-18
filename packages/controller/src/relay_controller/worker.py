@@ -52,6 +52,9 @@ class Assignment:
     dependencies: Mapping[str, Installed] = field(default_factory=dict)
 
 
+HOST_STOPPED = "the host stopped before the attempt finished"
+
+
 class AttemptHeldError(Exception):
     """A worker ended its attempt for a reason that is neither the task's nor a fault: the
     attempt is set aside and the task goes back to ready, with no count against it."""

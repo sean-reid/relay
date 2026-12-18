@@ -6,7 +6,7 @@ from typing import NamedTuple
 from relay_controller.dockerio import SandboxError, docker
 from relay_controller.sandbox_labels import INSTANCE, SANDBOX, STORE
 
-__all__ = ["Swept", "sweep"]
+__all__ = ["Swept", "remove_instance", "sweep"]
 
 STORE_LABEL = re.compile("[0-9a-f]{16}")
 CONTAINERS = f'{{{{.ID}}}}\t{{{{.State}}}}\t{{{{.Label "{STORE}"}}}}\t{{{{.Label "{INSTANCE}"}}}}'
@@ -77,3 +77,23 @@ def sweep(store_label: str, instance: str, *, all_states: bool) -> Swept:
     gone = sum(_removed("rm", "--force", "--volumes", id) for id in doomed(containers))
     dropped = sum(_removed("network", "rm", id) for id in doomed(networks))
     return Swept(gone, dropped, unlabelled)
+
+
+def remove_instance(store_label: str, instance: str) -> Swept:
+    """Remove every container and network of this instance of the store, running or not.
+
+    Instances of the same store keep theirs. Raises ValueError for a `store_label` that is not 16
+    hex digits or an empty `instance`, and SandboxError when docker cannot list; a removal that
+    fails is skipped.
+    """
+    if not STORE_LABEL.fullmatch(store_label) or not instance:
+        raise ValueError("a removal needs a 16 hex digit store label and a non-empty instance")
+    containers = _list("ps", "--all", template=CONTAINERS)
+    networks = _list("network", "ls", template=NETWORKS)
+
+    def ours(items: list[_Found]) -> list[str]:
+        return [i.id for i in items if i.store == store_label and i.instance == instance]
+
+    gone = sum(_removed("rm", "--force", "--volumes", id) for id in ours(containers))
+    dropped = sum(_removed("network", "rm", id) for id in ours(networks))
+    return Swept(gone, dropped, 0)
