@@ -15,6 +15,7 @@ from relay_controller.control import CANCEL_ATTEMPT, Wishes
 from relay_controller.crashes import crash_detail
 from relay_controller.defaults import take_defaults
 from relay_controller.deps_types import DependencyError, DependencyOutageError, Prepare, refused
+from relay_controller.dockerio import SandboxError
 from relay_controller.enduring import Enduring
 from relay_controller.environments import note_of
 from relay_controller.held import read_store
@@ -584,7 +585,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         except GitError as error:
             self._turn_down(record, attempt, error)
             return
-        except Exception:
+        except (SandboxError, OSError, DependencyOutageError):
             if not self._cut():
                 raise
             self._hold_for_cut(record)

@@ -5,6 +5,7 @@ import os
 import re
 import signal
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -14,13 +15,14 @@ from loop_harness import ANSWERED, Machine, ask
 from loop_harness import machine as machine
 from loop_harness import submit as submit
 
+from relay_controller.checks import LOCAL
 from relay_controller.dockerio import SandboxError
 from relay_controller.orphans import Swept
 from relay_controller.worker import HOST_STOPPED
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_gateway.admission import month_scope
 from relay_worker import loop_main
-from relay_worker.loop_drain import CLOSE_SECONDS, DRAIN_SECONDS
+from relay_worker.loop_drain import CLOSE_SECONDS, DRAIN_SECONDS, JOIN_SECONDS, draining
 
 WINDOW = 0.3
 
@@ -36,6 +38,20 @@ class Removal:
         self.calls += 1
         self.released.set()
         return Swept(1, 1, 0)
+
+
+class Removed:
+    """A check runner whose containers are gone once the removal has run."""
+
+    isolated = False
+
+    def __init__(self, removal: Removal) -> None:
+        self.removal = removal
+
+    def execute(self, definition: Any, tree: Path, log: Path) -> Any:
+        if self.removal.calls:
+            raise SandboxError("No such container")
+        return LOCAL.execute(definition, tree, log)
 
 
 @pytest.fixture
@@ -84,11 +100,20 @@ def test_a_candidate_that_lands_after_the_cut_is_kept_and_checked(
 ) -> None:
     run_id = submit("one")
     stop_and_hang(machine, removal, finished)
-    assert machine.run(once=False, drain_seconds=WINDOW) == 0
+    assert machine.run(once=False, drain_seconds=WINDOW, runner=Removed(removal)) == 0
     (attempt,) = machine.store.attempts(run_id, "api")
-    assert attempt.state is AttemptState.ACCEPTED
+    assert attempt.state is AttemptState.SUBMITTED
+    (task,) = [t for t in machine.store.tasks(run_id) if t.task_id == "api"]
+    assert (task.state, task.infrastructure_retries) == (TaskState.READY, 0)
     (record,) = machine.evidence(run_id)
     assert (record["outcome"], record["ledger_nanos"]) == ("candidate", ANSWERED)
+
+    machine.after_post = lambda call: None
+    assert machine.run(once=True) == 0
+    (attempt,) = machine.store.attempts(run_id, "api")
+    assert attempt.state is AttemptState.ACCEPTED
+    assert machine.store.run(run_id).state is RunState.PUBLISHING
+    assert len(machine.evidence(run_id)) == 1
 
 
 def test_an_attempt_that_finishes_inside_the_window_is_left_alone(
@@ -175,3 +200,21 @@ def test_a_removal_that_fails_is_tried_again_and_the_attempt_is_still_held(
         machine_patch.undo()
     assert machine.store.attempts(run_id, "api")[-1].state is AttemptState.CANCELLED
     assert any("the engine is busy" in line for line in machine.said)
+
+
+def test_a_removal_that_hangs_does_not_hold_up_the_exit() -> None:
+    gate = threading.Event()
+    stopped = threading.Event()
+    cut = threading.Event()
+    stopped.set()
+
+    def hang() -> Swept:
+        gate.wait(30)
+        return Swept(0, 0, 0)
+
+    began = time.monotonic()
+    with draining(stopped, 0.0, hang, lambda line: None, cut, every=0.05):
+        time.sleep(0.3)
+    gate.set()
+    assert cut.is_set()
+    assert time.monotonic() - began < JOIN_SECONDS + 2

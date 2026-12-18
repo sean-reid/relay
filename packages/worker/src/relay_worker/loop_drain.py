@@ -9,6 +9,7 @@ from relay_controller.orphans import Swept
 DRAIN_SECONDS = 240.0
 CLOSE_SECONDS = 300.0
 REMOVE_EVERY = 2.0
+JOIN_SECONDS = 5.0
 
 
 @contextlib.contextmanager
@@ -57,4 +58,4 @@ def draining(
         yield
     finally:
         done.set()
-        thread.join()
+        thread.join(JOIN_SECONDS)
