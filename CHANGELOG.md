@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.13.0](https://github.com/sean-reid/relay/compare/v0.12.0...v0.13.0) (2026-12-18)
+
+
+### Features
+
+* carry the finished sub-tasks of a split task into a new run ([#474](https://github.com/sean-reid/relay/issues/474)) ([3acc2ef](https://github.com/sean-reid/relay/commit/3acc2ef43498dab8b1aad4ce71a5be671a1b6778))
+* **cloud:** update a running worker by draining it to the new release ([#532](https://github.com/sean-reid/relay/issues/532)) ([60ba692](https://github.com/sean-reid/relay/commit/60ba692802e23fd6c7f7e6e8832ad910e0897ae0))
+* **controller:** grade the tests a change adds against the base code ([#473](https://github.com/sean-reid/relay/issues/473)) ([b693d69](https://github.com/sean-reid/relay/commit/b693d696a47ce900ba27d59008a7a8a5b07aa80a))
+* **controller:** label each attempt's containers so cancel and the sweep can tell attempts apart ([#529](https://github.com/sean-reid/relay/issues/529)) ([e0011d1](https://github.com/sean-reid/relay/commit/e0011d1437bcc33cc0a1153df6040c79833cf627))
+* **controller:** name the failing test in Lean held-out feedback ([#539](https://github.com/sean-reid/relay/issues/539)) ([f90ac22](https://github.com/sean-reid/relay/commit/f90ac22495ebe5620258a981bb63fa7bab4f1a51))
+* **dashboard:** show what the breaker found on the run page ([#475](https://github.com/sean-reid/relay/issues/475)) ([dd37802](https://github.com/sean-reid/relay/commit/dd378027d544d18e695297a2f4716fa4e5191bf5))
+* **infra:** build sandbox images once in CodeBuild and pull them from ECR ([#470](https://github.com/sean-reid/relay/issues/470)) ([aa261b0](https://github.com/sean-reid/relay/commit/aa261b02e47c99650531a0148c49397d3473a99a))
+* lower the slot ceiling after a rate limit ([#548](https://github.com/sean-reid/relay/issues/548)) ([133b408](https://github.com/sean-reid/relay/commit/133b40836099dc76776cfb019a0fcdc28fe766ae))
+* **prove:** run every check on a reference solution with --reference ([#541](https://github.com/sean-reid/relay/issues/541)) ([bb21bfe](https://github.com/sean-reid/relay/commit/bb21bfee8139f7146edb09b16bcfd87c013f3753))
+* run Lean 4.37.0 code tasks in an environment without Mathlib ([#492](https://github.com/sean-reid/relay/issues/492)) ([eec1fc6](https://github.com/sean-reid/relay/commit/eec1fc6e5570207fa214462be58091771f5833ca))
+* run up to two attempts at once under an admission budget ([#546](https://github.com/sean-reid/relay/issues/546)) ([b61388d](https://github.com/sean-reid/relay/commit/b61388d785ce048f26af99f36d447ffa6e4a25e2))
+* show each slot and capacity waits on the dashboard ([#550](https://github.com/sean-reid/relay/issues/550)) ([3a65708](https://github.com/sean-reid/relay/commit/3a65708ed1de4a124332bb5c82fbd6b71bc61219))
+* show the owner which held-out tests a stuck task fails ([#540](https://github.com/sean-reid/relay/issues/540)) ([7804de0](https://github.com/sean-reid/relay/commit/7804de0978878eb80f751bbe4e58aa602efa78cf))
+* warn when feedback can name no test, and when feedback_shows_output is set ([#538](https://github.com/sean-reid/relay/issues/538)) ([2c43856](https://github.com/sean-reid/relay/commit/2c4385684614f34481681af0e5c0f381b9ffa8b9))
+* **worker:** publish host memory and disk metrics and alarm on them ([#525](https://github.com/sean-reid/relay/issues/525)) ([b9d7b6e](https://github.com/sean-reid/relay/commit/b9d7b6ef82b424b93a3aa49c01c235bd85742ff9))
+* **worker:** record each attempt's peak memory, CPU, tokens per minute and rate limits ([#526](https://github.com/sean-reid/relay/issues/526)) ([f3a35ed](https://github.com/sean-reid/relay/commit/f3a35ed834292db99dc0f99c50f04cffe6aef45c))
+
+
+### Bug Fixes
+
+* **controller:** cap sandbox CPUs and put every sandbox under one memory ceiling ([#523](https://github.com/sean-reid/relay/issues/523)) ([fe62542](https://github.com/sean-reid/relay/commit/fe62542ae13365398593e6e7b710b5fc624ec652))
+* **controller:** delete a run's workspace once the run is over ([#524](https://github.com/sean-reid/relay/issues/524)) ([e3712bd](https://github.com/sean-reid/relay/commit/e3712bd14e883d8e3a52cd0124879d9902206c3a))
+* **controller:** hold the store while the worker's disk is full instead of failing runs ([#527](https://github.com/sean-reid/relay/issues/527)) ([100e62e](https://github.com/sean-reid/relay/commit/100e62e247c00a3fc78dac9c93b1d15679184999))
+* **controller:** keep a candidate whose checks a kill interrupted, and skip backoff after a host stop ([#530](https://github.com/sean-reid/relay/issues/530)) ([e19da1d](https://github.com/sean-reid/relay/commit/e19da1db8f87cf91d41347fa458fd8b0baa84fbf))
+* **controller:** read mocha, jest and pytest failures correctly in prove ([#476](https://github.com/sean-reid/relay/issues/476)) ([f199431](https://github.com/sean-reid/relay/commit/f1994317d64af5ef873b0ff742265c390a88abb5))
+* count a slot past its step limit as hung ([#549](https://github.com/sean-reid/relay/issues/549)) ([86eb5af](https://github.com/sean-reid/relay/commit/86eb5afebdaa6b96345dfa9cde25234a383be004))
+* **doc:** count prose words and one claim per source sentence ([#471](https://github.com/sean-reid/relay/issues/471)) ([f884f50](https://github.com/sean-reid/relay/commit/f884f50d65d38d4b9cbec3afea8f6e8558d2d1f8))
+* **gateway:** wait out a provider rate limit inside the request instead of holding every run ([#531](https://github.com/sean-reid/relay/issues/531)) ([cf9044a](https://github.com/sean-reid/relay/commit/cf9044a87f3f77017577818039f6a3e55cc5f1b5))
+* **images:** take the base image from Docker Hub in CI and from ECR Public elsewhere ([#500](https://github.com/sean-reid/relay/issues/500)) ([40c53d6](https://github.com/sean-reid/relay/commit/40c53d6b71c684ee694c9e18e201b9be0cac527a))
+* **infra:** install uv outside pyenv in the image build ([#478](https://github.com/sean-reid/relay/issues/478)) ([bea7b40](https://github.com/sean-reid/relay/commit/bea7b404e5519f9722eee9b090114fe73064f486))
+* **infra:** pull the base image from Amazon's public registry ([#491](https://github.com/sean-reid/relay/issues/491)) ([819aee9](https://github.com/sean-reid/relay/commit/819aee9f424da37b348a98e34bed8c9f7e4bea64))
+* **infra:** stop the worker's wait when the image build fails, and say so in status ([#499](https://github.com/sean-reid/relay/issues/499)) ([318f803](https://github.com/sean-reid/relay/commit/318f803d0fcc8977ceecf6fc827758dad58f9531))
+* **worker:** drain a stop for four minutes, then hold the attempt instead of crashing it ([#522](https://github.com/sean-reid/relay/issues/522)) ([66adbbd](https://github.com/sean-reid/relay/commit/66adbbdb9c5016cb507b522a408efd80c7847425))
+* **worker:** keep the loop's temp files on the data volume instead of tmpfs ([#520](https://github.com/sean-reid/relay/issues/520)) ([a017cc5](https://github.com/sean-reid/relay/commit/a017cc555425952552eff5320caf34f2cf6695a9))
+* **worker:** report a bad build-args line instead of crashing the image pull ([#497](https://github.com/sean-reid/relay/issues/497)) ([da57cc8](https://github.com/sean-reid/relay/commit/da57cc8bbf0bc2215c0d21b8267af8ee051e2995))
+
 ## [0.12.0](https://github.com/sean-reid/relay/compare/v0.11.0...v0.12.0) (2026-12-16)
 
 
