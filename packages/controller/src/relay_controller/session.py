@@ -332,8 +332,9 @@ class Session:
         return isinstance(self.worker, HostStop) and self.worker.host_stopped()
 
     def _hold_for_cut(self, record: TaskRecord) -> None:
-        """Send a task whose attempt the host cut off back to ready, with nothing counted."""
-        self._move(record, TaskState.READY, f"waiting: {HOST_STOPPED}")
+        """Send a task whose attempt the host cut off back to ready, with nothing counted and no
+        backoff before it starts again."""
+        self._move(record, TaskState.READY, f"waiting: {HOST_STOPPED}", blocker=HOST_STOPPED)
 
     def _say(self, message: str) -> None:
         print(f"run {self.run_id}: {message}", file=sys.stderr)

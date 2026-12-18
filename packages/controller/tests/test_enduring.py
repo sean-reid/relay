@@ -20,7 +20,9 @@ from relay_controller.enduring import (
 )
 from relay_controller.notices import NOTICES, Notice
 from relay_controller.scripted import Step
-from relay_domain.states import RunState, TaskState
+from relay_controller.worker import HOST_STOPPED
+from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
+from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.local import LocalStore
 
 
@@ -188,3 +190,50 @@ def test_the_default_notifier_appends_one_line_per_notice_without_the_error_text
     assert "scripted crash" not in json.dumps(line)
     assert datetime.fromisoformat(line["at"]).tzinfo is not None
     assert api(store, run_id).state is TaskState.ACCEPTED
+
+
+def held_after(
+    store: LocalStore, run_id: str, spent: bool, blocker: str
+) -> tuple[TaskRecord, list[AttemptRecord]]:
+    """The api task as a stop or a failed check leaves it: ready, one retry counted, and its
+    latest attempt a submitted candidate beside a budget that is `spent` or not."""
+    (done,) = store.attempts(run_id, "api")
+    assert done.result is not None
+    result = done.result.model_copy(update={"budget_spent": spent})
+    held = done.model_copy(update={"state": AttemptState.SUBMITTED, "result": result})
+    task = api(store, run_id).model_copy(
+        update={"state": TaskState.READY, "infrastructure_retries": 1, "blocker": blocker}
+    )
+    return task, [held]
+
+
+@pytest.mark.parametrize("spent", [True, False])
+def test_a_candidate_held_by_a_host_stop_waits_no_backoff_spent_or_not(
+    store: LocalStore, submit_slice: Submit, spent: bool
+) -> None:
+    run_id = submit_slice(default_limits)
+    go(store, run_id, Ticking(), enduring=True)
+    task, attempts = held_after(store, run_id, spent, HOST_STOPPED)
+    assert not_before(task, attempts) is None
+
+
+@pytest.mark.parametrize("spent", [True, False])
+def test_a_candidate_whose_checks_failed_for_infrastructure_backs_off_spent_or_not(
+    store: LocalStore, submit_slice: Submit, spent: bool
+) -> None:
+    run_id = submit_slice(default_limits)
+    go(store, run_id, Ticking(), enduring=True)
+    task, attempts = held_after(store, run_id, spent, "docker went away")
+    assert not_before(task, attempts) == task.updated_at + FIRST_BACKOFF
+
+
+def test_an_attempt_that_failed_for_infrastructure_still_backs_off_after_a_host_stop(
+    store: LocalStore, submit_slice: Submit
+) -> None:
+    run_id = submit_slice(default_limits)
+    go(store, run_id, Ticking(), enduring=True)
+    task, attempts = held_after(store, run_id, False, "")
+    fenced = attempts[0].model_copy(
+        update={"state": AttemptState.FENCED, "failure_category": FailureCategory.INFRASTRUCTURE}
+    )
+    assert not_before(task, [fenced]) == task.updated_at + FIRST_BACKOFF

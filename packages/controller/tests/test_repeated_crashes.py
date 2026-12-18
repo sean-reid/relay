@@ -310,7 +310,7 @@ def test_attempts_the_host_cut_off_neither_count_nor_reset_the_crash_bound(
         6: refused(6),
     }
     run = scene(lambda n: errors.get(n))
-    for _ in range(5):
+    for _ in range(2):
         run.go()
     task = run.task()
     assert (task.state, task.infrastructure_retries) == (TaskState.READY, 2)
@@ -330,6 +330,19 @@ def test_a_host_cut_off_costs_no_retry_and_sends_no_notice(scene: Callable[..., 
     cut = [a for a in run.attempts() if a.state is AttemptState.CANCELLED]
     assert len(cut) == 5
     assert all(a.failure_category is FailureCategory.INFRASTRUCTURE for a in cut)
+
+
+def test_a_host_cut_off_after_a_crash_starts_again_without_a_backoff(
+    scene: Callable[..., Scene],
+) -> None:
+    errors: dict[int, Exception] = {1: refused(1), 2: AttemptHeldError(HOST_STOPPED)}
+    run = scene(lambda n: errors.get(n))
+    run.go()
+    assert run.task().state is TaskState.READY
+    run.go()
+    task = run.task()
+    assert (task.state, task.attempts, task.infrastructure_retries) == (TaskState.ACCEPTED, 3, 1)
+    assert task.blocker == ""
 
 
 def dearer(run: dict[str, Any]) -> None:

@@ -11,9 +11,10 @@ from relay_controller.crashes import (
     passed_over,
     quoted,
 )
-from relay_controller.kept import kept
+from relay_controller.kept import unchecked
 from relay_controller.notices import Notice
 from relay_controller.session import Session
+from relay_controller.worker import HOST_STOPPED
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.backoff import FIRST_BACKOFF as FIRST_BACKOFF
 from relay_domain.backoff import MAX_BACKOFF as MAX_BACKOFF
@@ -39,7 +40,7 @@ def failed_for_infrastructure(record: TaskRecord, attempts: Sequence[AttemptReco
     if record.attempts < 1:
         return False
     latest = next((a for a in attempts if a.number == record.attempts), None)
-    return latest is None or latest.failure_category in INFRASTRUCTURE or kept(latest)
+    return latest is None or latest.failure_category in INFRASTRUCTURE or unchecked(latest)
 
 
 def environment_error(attempt: AttemptRecord) -> bool:
@@ -120,10 +121,10 @@ def not_before(
     """
     if record.state is not TaskState.READY or record.infrastructure_retries < 1:
         return None
-    if not failed_for_infrastructure(record, attempts):
+    if record.blocker == HOST_STOPPED or not failed_for_infrastructure(record, attempts):
         return None
     latest = f"{record.task_id}-{record.attempts}"
-    held = any(a.number == record.attempts and kept(a) for a in attempts)
+    held = any(a.number == record.attempts and unchecked(a) for a in attempts)
     if not held and any(q.attempt_id == latest and not q.pending for q in questions):
         return None
     return record.updated_at + backoff(record.infrastructure_retries)

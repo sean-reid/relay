@@ -166,7 +166,7 @@ def test_an_old_rejection_is_not_counted_again_when_a_later_claim_has_no_attempt
     assert (task.semantic_attempts, task.infrastructure_retries) == (1, 1)
 
 
-def test_a_submitted_attempt_that_was_never_judged_is_fenced_on_resume(
+def test_a_submitted_attempt_that_was_never_judged_is_checked_on_resume(
     store: LocalStore, submit_slice: Submit, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     script = altered(api=(*GOOD.tasks["api"], *GOOD.tasks["api"]))
@@ -177,18 +177,19 @@ def test_a_submitted_attempt_that_was_never_judged_is_fenced_on_resume(
             carry(*seam(store), run_id, scripted(script), clock)
     (open_attempt,) = store.attempts(run_id, "api")
     assert open_attempt.state is AttemptState.SUBMITTED
+    assert open_attempt.result is not None
+    assert not open_attempt.result.budget_spent
     candidate = store.candidate(run_id)
     assert candidate is not None
     assert candidate.integrated == ()
 
     run = carry(*seam(store), run_id, scripted(script), clock)
     assert run.state is RunState.PUBLISHING
-    first, second = store.attempts(run_id, "api")
-    assert (first.state, first.failure_category) == (
-        AttemptState.FENCED,
-        FailureCategory.INFRASTRUCTURE,
-    )
-    assert second.state is AttemptState.ACCEPTED
+    (only,) = store.attempts(run_id, "api")
+    assert only.state is AttemptState.ACCEPTED
+    assert only.result == open_attempt.result
+    (task,) = [t for t in store.tasks(run_id) if t.task_id == "api"]
+    assert (task.attempts, task.infrastructure_retries) == (1, 0)
 
 
 def test_an_attempt_left_claimed_is_settled_as_crashed_on_resume(

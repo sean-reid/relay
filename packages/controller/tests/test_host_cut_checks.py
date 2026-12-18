@@ -1,6 +1,7 @@
 """A stop that removes the check containers sets the task aside with nothing counted, and the
 candidate is checked again once the loop starts."""
 
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,10 @@ from slice_support import GOOD, altered
 from relay_controller.container import SandboxError
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.container_start import Finished
+from relay_controller.enduring import not_before
 from relay_controller.environments import Sandboxes
+from relay_controller.session import Session
+from relay_controller.worker import HOST_STOPPED
 from relay_domain.states import AttemptState, RunState, TaskState
 
 SCRIPT = altered(api=(GOOD.tasks["api"][0],))
@@ -122,3 +126,60 @@ def test_only_the_errors_a_removed_container_makes_are_held_under_a_cut(
     else:
         with pytest.raises(KeyError):
             run.carry(SCRIPT, plain(cut), runner=runner, enduring=True)
+
+
+def test_a_cut_during_the_checks_of_a_retried_task_waits_no_backoff_and_the_next_claim_clears_it(
+    tmp_path: Path,
+) -> None:
+    run = scene(tmp_path, retries=2)
+    cut = Cut()
+    script = altered(api=(GOOD.tasks["api"][0],) * 2)
+
+    class Away(Shell):
+        def run_in_place(self, *args: Any, **named: Any) -> Finished:
+            raise SandboxError("docker went away")
+
+    def go(shell: Shell) -> Any:
+        return run.carry(
+            script, plain(cut), runner=ContainerRunner(Sandboxes(shell)), enduring=True
+        )
+
+    go(Away(cut, False))
+    assert run.task().infrastructure_retries == 1
+    run.clock.wait(timedelta(hours=2))
+    go(Shell(cut, True))
+    task = run.task()
+    assert (task.state, task.infrastructure_retries, task.blocker) == (
+        TaskState.READY,
+        1,
+        HOST_STOPPED,
+    )
+    assert not_before(task, run.attempts()) is None
+    cut.on = False
+    assert go(Shell(cut, False)).state is RunState.PUBLISHING
+    assert run.task().blocker == ""
+
+
+def test_a_restart_after_a_kill_checks_a_spent_candidate_and_counts_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = scene(tmp_path, retries=1)
+    real = Session._move
+
+    def move(self: Session, record: Any, target: Any, *args: Any, **kwargs: Any) -> Any:
+        moved = real(self, record, target, *args, **kwargs)
+        if target is AttemptState.SUBMITTED:
+            raise KeyboardInterrupt
+        return moved
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Session, "_move", move)
+        with pytest.raises(KeyboardInterrupt):
+            run.carry(SCRIPT, kept(Cut()))
+    (attempt,) = run.attempts()
+    assert attempt.result is not None
+    assert attempt.result.budget_spent
+    assert run.carry(SCRIPT, kept(Cut())).state is RunState.PUBLISHING
+    (attempt,) = run.attempts()
+    assert attempt.state is AttemptState.ACCEPTED
+    assert (run.task().attempts, run.task().infrastructure_retries) == (1, 0)
