@@ -87,6 +87,7 @@ def run_loop(
     on_beat: Callable[[Heartbeat], None] | None = None,
     release: str = "",
     dependencies: Prepare | None = None,
+    on_step_error: Callable[[str, Exception], bool] | None = None,
 ) -> int:
     """Work the store's live runs until `stop()` is true, or for one cycle with `once`.
 
@@ -95,7 +96,7 @@ def run_loop(
     the next thing is due, at most `interval` seconds. A step that raises backs its run off and
     never stops the loop. `before_carry` may hold a run back from its next carry until a time;
     a run a carry would stop for its deadline is carried regardless, and a hook that
-    raises fails that run's step. With a `channel` the loop tells the owner's phone what needs
+    raises fails that run's step, and `on_step_error` hears the run and the error of a step that raised and returns True when it handled it, which skips the backoff. With a `channel` the loop tells the owner's phone what needs
     him, once each, at most two messages a cycle. Returns 0 after a clean stop; a second loop
     on the store, or an unreadable state file, raises `ControllerError`.
 
@@ -129,6 +130,7 @@ def run_loop(
             on_beat,
             release,
             dependencies,
+            on_step_error,
         )
         idling = None if idle is None or once else Idling(idle, monotonic, say)
         while True:
@@ -191,7 +193,9 @@ class _Loop:
         on_beat: Callable[[Heartbeat], None] | None = None,
         release: str = "",
         dependencies: Prepare | None = None,
+        on_step_error: Callable[[str, Exception], bool] | None = None,
     ) -> None:
+        self.on_step_error = on_step_error
         self.dependencies = dependencies
         self.backend = backend
         self.state = state
@@ -341,6 +345,8 @@ class _Loop:
             done.last = f"skipped {run.run_id}, held by another controller"
         except Exception as error:
             done.stale.add(run.run_id)
+            if self._handled(run, error):
+                return
             self.damage.failed(run.run_id, run.version, error, self.clock())
             done.progress |= self._broke(run, error, controlling)
             self._wake_for_backoff(run, controlling, done)
@@ -366,6 +372,16 @@ class _Loop:
                 self.damage.seen(run.run_id, run.version, kind, now, cancellable(error))
             done.progress |= self._broke(run, error, True)
             self._wake_for_backoff(run, True, done)
+
+    def _handled(self, run: RunRecord, error: Exception) -> bool:
+        """Whether the caller's `on_step_error` took the step's error, so the run is not backed off."""
+        if self.on_step_error is None:
+            return False
+        try:
+            return self.on_step_error(run.run_id, error)
+        except Exception as hook:
+            self.say(f"loop: the step error hook failed ({type(hook).__name__})")
+            return False
 
     def _wake_for_backoff(self, run: RunRecord, controlling: bool, done: Cycle) -> None:
         """Add the end of the backoff a failed step just set to the cycle's wakes."""

@@ -20,6 +20,7 @@ from relay_controller.container import (
     SetupLimitError,
     SetupOutageError,
 )
+from relay_controller.crashes import DiskFullError, host_disk_full
 from relay_controller.deps import prepare_for
 from relay_controller.deps_types import Installed, Prepare
 from relay_controller.environments import Sandboxes
@@ -28,6 +29,12 @@ from relay_controller.lean_steps import Plan
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 
 ENVIRONMENT = {"LANG": "C.UTF-8", "PYTHONPYCACHEPREFIX": "/tmp/pycache"}
+
+
+def _full(error: Exception) -> None:
+    """Raise `DiskFullError` when relay's own call failed because this machine's disk is full."""
+    if host_disk_full(error):
+        raise DiskFullError(str(error)) from error
 
 
 class ContainerRunner:
@@ -59,6 +66,7 @@ class ContainerRunner:
             containers = LeanContainers(self._sandboxes.get(plan.environment))
             return containers.run(plan, definitions, tree, trusted, logs, reuse)
         except (SandboxError, ValueError, OSError) as error:
+            _full(error)
             detail = sandbox_failed_line(error)
             failed = Executed(CheckOutcome.ENVIRONMENT_ERROR, None, detail, Fault.SANDBOX)
             return dict.fromkeys(logs, failed)
@@ -76,6 +84,7 @@ class ContainerRunner:
                 return Executed(CheckOutcome.ENVIRONMENT_ERROR, None, str(error))
             return Executed(CheckOutcome.ENVIRONMENT_ERROR, None, str(error), Fault.SETUP)
         except (SandboxError, ValueError, OSError) as error:
+            _full(error)
             with contextlib.suppress(OSError):
                 log.touch()
             detail = sandbox_failed_line(error)

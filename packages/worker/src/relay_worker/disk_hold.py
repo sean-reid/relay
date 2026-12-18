@@ -1,0 +1,75 @@
+"""Holding every run while the worker's disk is full."""
+
+from collections.abc import Callable
+from datetime import datetime, timedelta
+
+from relay_controller.crashes import DISK_FULL_ATTEMPT, is_disk_full
+from relay_controller.holds import Hold
+from relay_controller.host_room import ENTER_BELOW, FREE_AGAIN
+from relay_controller.notices import Notice, Notifier
+from relay_domain.runs import RunRecord
+
+DISK_REASON = "the worker's disk is full, so runs wait until space is freed"
+DISK_DETAIL = DISK_FULL_ATTEMPT
+RECHECK = timedelta(minutes=1)
+TELL_AGAIN = timedelta(hours=6)
+
+Free = Callable[[], float]
+
+
+class DiskHold:
+    """Holds every run once a step ended because the disk was full, or a carry finds under 5
+    percent of a volume free, until at least a fifth of every volume is free.
+
+    `free` is the smallest free share among the volumes that can fill. It is read at each carry,
+    so a worker that restarted while the disk was full holds again before an attempt starts. The
+    owner hears when the hold begins and again every six hours while it lasts.
+    """
+
+    def __init__(self, notifier: Notifier, free: Free, say: Callable[[str], None]) -> None:
+        self._notifier = notifier
+        self._free = free
+        self._say = say
+        self._full = False
+        self._told: datetime | None = None
+
+    def failed(self) -> None:
+        """A step ended because the disk was full."""
+        self._full = True
+
+    def _low(self) -> bool:
+        return self._free() < FREE_AGAIN
+
+    def attempt_failed(self, error: Exception) -> bool:
+        """Whether an attempt's error says the disk is full while a volume is under the release
+        threshold, which arms the hold. Any other failure is counted as usual."""
+        if not self._low() or not is_disk_full(error, lambda: self._free() < ENTER_BELOW):
+            return False
+        self.failed()
+        return True
+
+    def step_failed(self, run_id: str, error: Exception) -> bool:
+        """Whether a run's step raised because the disk is full, which arms the hold and is
+        handled here, so the loop does not back the run off."""
+        if not self.attempt_failed(error):
+            return False
+        self._say(f"loop: run {run_id} stopped on a full disk ({type(error).__name__})")
+        return True
+
+    def __call__(self, run: RunRecord, now: datetime) -> Hold | None:
+        if not self._full and self._free() < ENTER_BELOW:
+            self._full = True
+        if not self._full:
+            return None
+        if not self._low():
+            self._full = False
+            self._say("loop: the worker's disk has room again")
+            return None
+        if self._told is None or now - self._told >= TELL_AGAIN:
+            self._told = now
+            self._say(f"loop: {DISK_REASON}")
+            try:
+                self._notifier.notify(Notice(run.run_id, "", DISK_REASON, 1, now))
+            except Exception as error:
+                self._say(f"loop: the notice was not delivered ({type(error).__name__})")
+        return Hold(DISK_REASON, now + RECHECK)

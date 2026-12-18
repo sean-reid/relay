@@ -9,10 +9,12 @@ import errno
 import re
 import socket
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from relay_controller.container import SetupError, SetupOutageError
 from relay_controller.dockerio import Daemon, SandboxError, probe_daemon
+from relay_controller.host_room import below_release, room_paths, scarce
 from relay_controller.sandbox_memory import MemoryUnreadableError
 from relay_controller.scripted import LimitLoweredError, OutageError, ProviderRefusedError
 from relay_domain.states import AttemptState, FailureCategory
@@ -35,7 +37,11 @@ CRASHED = "the worker crashed: "
 REFUSED = "the provider refused the worker's key: "
 CUT_OFF = "the worker was cut off by an outage: "
 LIMITED = "the machine's memory ended the attempt: "
+DISK_FULL_CHECKS = "the checks could not run because the disk is full"
+DISK_FULL_ATTEMPT = "the worker's disk is full, so the attempt was set aside until space is freed"
+MAX_DISK_HOLDS = 3
 QUOTE_CHARS = 300
+NO_SPACE = re.compile(r"no space left on device", re.IGNORECASE)
 UNITS = r"seconds?|secs?|ms|milliseconds?|minutes?|hours?|bytes|[KMG]i?B|tokens?"
 _AMOUNT = re.compile(r"\$\d[\d.,]*")
 _NUMBER = re.compile(rf"(?<![\w.$])(\d+(?:[.,]\d+)*)(?:(%|[A-Za-z]+)|\s(?:{UNITS})\b)?")
@@ -67,6 +73,38 @@ def is_outage(error: Exception) -> bool:
     if isinstance(error, SandboxError) and not isinstance(error, SetupError):
         return (error.daemon or probe_daemon()) is Daemon.DOWN
     return isinstance(error, OSError) and error.errno in CLEARS_BY_ITSELF
+
+
+class DiskFullError(Exception):
+    """A step ended because the disk is full, after the task was set aside with nothing counted."""
+
+
+def is_disk_full(error: BaseException | None, scarce: Callable[[], bool] = lambda: False) -> bool:
+    """Whether the exception, or the one that caused it, says this machine's disk is out of space
+    or quota: the errno of a write, which is this machine's, or the words of an error from relay's
+    own Docker call, which count only while `scarce` says a volume is nearly full. A setup's
+    output and a dependency tool's are the project's and never count."""
+    while error is not None:
+        if isinstance(error, DiskFullError):
+            return True
+        if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):
+            return True
+        if (
+            isinstance(error, SandboxError)
+            and not isinstance(error, SetupError)
+            and NO_SPACE.search(str(error))
+            and scarce()
+        ):
+            return True
+        error = error.__cause__
+    return False
+
+
+def host_disk_full(error: BaseException | None, *extra: Path) -> bool:
+    """Whether `error` says the disk is full while a volume that fills is under the release
+    threshold, which is the only time a failure is held and not counted."""
+    paths = room_paths(*extra)
+    return is_disk_full(error, lambda: scarce(*paths)) and below_release(*paths)
 
 
 def crash_detail(error: Exception) -> str:

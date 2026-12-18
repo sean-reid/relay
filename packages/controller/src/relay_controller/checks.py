@@ -26,6 +26,7 @@ from relay_controller.check_result import (
     sandbox_failed_line,
 )
 from relay_controller.copy_room import Took, keep
+from relay_controller.crashes import DiskFullError, host_disk_full
 from relay_controller.evidence import UNJUDGED_PREFIX, Mode, append_note, incomplete, mode
 from relay_controller.held_out import (
     HeldOutFiles,
@@ -39,6 +40,7 @@ from relay_controller.held_out import (
     unavailable,
 )
 from relay_controller.held_out_names import declared_names
+from relay_controller.host_room import below_release, room_paths
 from relay_controller.ran_tests import read_log
 from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.tasks import CheckRecord
@@ -279,6 +281,8 @@ def run_check(
     try:
         executed = Executed(*_execute_in(definition, tree, log, runner, held_out))
     except ShortOfRoomError as error:
+        if below_release(*room_paths(run_directory)):
+            raise DiskFullError(str(error)) from error
         with log.open("a", encoding="utf-8") as sink:
             sink.write(f"relay: {str(error)[:MAX_ERROR_CHARS]}\n")
         detail = (
@@ -288,6 +292,8 @@ def run_check(
         )
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
     except OverlayError as error:
+        if host_disk_full(error, run_directory):
+            raise DiskFullError(str(error)) from error
         what = (
             "the held-out files could not be laid over the tree"
             if definition.held_out

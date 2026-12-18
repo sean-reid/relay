@@ -32,7 +32,7 @@ class Boxed(LocalRunner):
 
 
 def small_disk(monkeypatch: pytest.MonkeyPatch, free: int) -> None:
-    monkeypatch.setattr(shutil, "disk_usage", lambda _path: Usage(10 << 30, 0, free))
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: Usage(2 * free, free, free))
 
 
 def only_entries(directory: Path) -> list[str]:

@@ -20,6 +20,7 @@ from relay_store.evidence import EVIDENCE_DIRECTORY, EvidenceStore
 from relay_store.inputs import Inputs
 from relay_store.records import Records
 from relay_store.scratch import Scratch
+from relay_worker.disk_hold import DISK_DETAIL
 from relay_worker.models import Route
 from relay_worker.sdk_worker import MonthClosedError, SdkWorker
 from relay_worker.spend import Seeding
@@ -33,7 +34,7 @@ class LoopWorker:
     when the month's limit refused a request of an attempt, whether the attempt then ends or
     returns the candidate it had handed in, and `provider_failed` when an
     attempt that produced no candidate met a provider that was away or refused the key, or the
-    network was. `provider_limited` is told the kind of spend limit an attempt reached. `key_denied` says whether the provider now denies the key itself, which turns a model denial into an outage. `docker_failed` is told when an attempt ends in a Docker error. `host_stopped` says the host cut the attempt off to stop, which ends it as held whatever it returned or raised.
+    network was. `provider_limited` is told the kind of spend limit an attempt reached. `key_denied` says whether the provider now denies the key itself, which turns a model denial into an outage. `docker_failed` is told when an attempt ends in a Docker error. `host_stopped` says the host cut the attempt off to stop, which ends it as held whatever it returned or raised, and `disk_full` is shown the error of an attempt and says whether the machine's disk is full, which sets the attempt aside.
     """
 
     isolated = True
@@ -58,6 +59,7 @@ class LoopWorker:
         provider_served: Callable[[], None] = lambda: None,
         docker_failed: Callable[[], None] = lambda: None,
         host_stopped: Callable[[], bool] = lambda: False,
+        disk_full: Callable[[Exception], bool] = lambda error: False,
     ) -> None:
         self._records = records
         self._inputs = inputs
@@ -76,6 +78,7 @@ class LoopWorker:
         self._provider_served = provider_served
         self._docker_failed = docker_failed
         self._host_cut = host_stopped
+        self._disk_full = disk_full
 
     def host_stopped(self) -> bool:
         return self._host_cut()
@@ -132,6 +135,8 @@ class LoopWorker:
         except Exception as error:
             if self._host_cut():
                 raise AttemptHeldError(HOST_STOPPED) from error
+            if self._disk_full(error):
+                raise AttemptHeldError(DISK_DETAIL) from error
             if isinstance(error, SandboxError):
                 self._docker_failed()
             if is_network_outage(error):

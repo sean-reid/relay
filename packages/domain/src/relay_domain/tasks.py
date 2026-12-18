@@ -93,6 +93,7 @@ class TaskRecord(Contract):
     attempts: int = Field(default=0, ge=0)
     semantic_attempts: int = Field(default=0, ge=0)
     infrastructure_retries: int = Field(default=0, ge=0)
+    disk_holds: int = Field(default=0, ge=0)
     lease: Lease | None = None
     accepted_commit: CommitId | None = None
     bundle: KeptBundle | None = None
@@ -106,12 +107,14 @@ class TaskRecord(Contract):
 
     @model_serializer(mode="wrap")
     def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A record with no kept bundle, origin, join or reopen reason serializes as before those
+        """A record with no kept bundle, origin, join, reopen reason or disk hold serializes as before those
         fields existed."""
         data: dict[str, Any] = handler(self)
         for name in ("bundle", "carried", "joined_by", "allowed_plan", "reopened"):
             if data.get(name) is None:
                 data.pop(name, None)
+        if not data.get("disk_holds"):
+            data.pop("disk_holds", None)
         return data
 
 

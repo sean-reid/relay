@@ -349,6 +349,12 @@
       ],
       "default": null
     },
+    "disk_holds": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Disk Holds",
+      "type": "integer"
+    },
     "infrastructure_retries": {
       "default": 0,
       "minimum": 0,
