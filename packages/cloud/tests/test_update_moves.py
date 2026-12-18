@@ -34,6 +34,7 @@ UPDATES = {
     "aws_iam_role_policy.controller": "policy",
     "aws_iam_role_policy.worker[0]": "policy",
     "aws_lambda_function.api": "environment",
+    "aws_lambda_function.broker[0]": "environment",
     "aws_lambda_function.lifecycle[0]": "environment",
     "aws_s3_bucket_lifecycle_configuration.evidence": "rule",
 }

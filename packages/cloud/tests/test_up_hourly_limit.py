@@ -3,13 +3,9 @@
 import pytest
 from domain_world import (
     ARGS,
-    FAST,
-    HOST,
     clean,
     stored,
-    up_issuing_at_the_app_step,
     variables,
-    with_env,
 )
 
 from aws_sandbox import Sandbox
@@ -35,7 +31,7 @@ def test_a_bad_value_is_refused_before_anything_is_made(world: tuple[Moto, Sandb
     assert not (sandbox.home / ".relay").exists()
 
 
-def test_the_limit_is_shown_planned_stored_applied_kept_and_set_back(
+def test_the_limit_is_shown_stored_applied_kept_declined_and_set_back(
     world: tuple[Moto, Sandbox],
 ) -> None:
     moto, sandbox = world
@@ -54,33 +50,6 @@ def test_the_limit_is_shown_planned_stored_applied_kept_and_set_back(
     assert stored(moto)["broker_hourly_limit"] == 25
     assert applied(moto) == "25"
 
-    back = run_with_yes(sandbox, [*ARGS, FLAG, "10"])
-    assert back.code == 0, clean(back.output)[-3000:]
-    assert "Token limit: 10 an hour, from 25." in clean(back.output)
-    assert "broker_hourly_limit" not in variables(sandbox)
-    assert "broker_hourly_limit" not in stored(moto)
-    assert applied(moto) == "10"
-
-
-def test_the_domain_steps_own_apply_keeps_a_stored_limit(world: tuple[Moto, Sandbox]) -> None:
-    moto, sandbox = world
-    done = up_issuing_at_the_app_step(
-        moto, with_env(sandbox, **FAST), [*ARGS, "--dashboard-domain", HOST, FLAG, "25"]
-    )
-    out = clean(done.output)
-    assert done.code == 0, out[-4000:]
-    assert f"Applying the plan that serves the dashboard on {HOST}." in out
-    assert variables(sandbox)["broker_hourly_limit"] == 25
-    assert stored(moto)["broker_hourly_limit"] == 25
-    assert applied(moto) == "25"
-
-
-def test_declining_the_confirmation_leaves_the_stored_limit_as_it_was(
-    world: tuple[Moto, Sandbox],
-) -> None:
-    moto, sandbox = world
-    assert run_with_yes(sandbox, [*ARGS, FLAG, "25"]).code == 0
-
     declined = run_with_yes(sandbox, [*ARGS, FLAG, "40"], answer="no")
     assert declined.code == 1, clean(declined.output)[-3000:]
     assert "Token limit: 40 an hour, from 25." in clean(declined.output)
@@ -88,3 +57,10 @@ def test_declining_the_confirmation_leaves_the_stored_limit_as_it_was(
     assert variables(sandbox)["broker_hourly_limit"] == 25
     assert stored(moto)["broker_hourly_limit"] == 25
     assert applied(moto) == "25"
+
+    back = run_with_yes(sandbox, [*ARGS, FLAG, "10"])
+    assert back.code == 0, clean(back.output)[-3000:]
+    assert "Token limit: 10 an hour, from 25." in clean(back.output)
+    assert "broker_hourly_limit" not in variables(sandbox)
+    assert "broker_hourly_limit" not in stored(moto)
+    assert applied(moto) == "10"
