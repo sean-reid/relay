@@ -32,6 +32,7 @@ from relay_controller.loop_view import Viewer, reached_publishing
 from relay_controller.notices import Notice, Notifier
 from relay_controller.notifying import Telling
 from relay_controller.publisher import Done, Late, Outcome, Publisher, Retry, RetryAfter, Stuck
+from relay_controller.reclaim import reclaim
 from relay_controller.session import ControllerError, RetryError
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
@@ -277,6 +278,7 @@ class _Loop:
 
     def _live(self, done: Cycle) -> list[RunRecord]:
         listed, damaged = list_runs(self.backend)
+        reclaim(self.backend.scratch, listed, self.say)
         runs = sorted((run for run in listed if not is_terminal(run.state)), key=sort_key)
         live = {run.run_id for run in runs}
         self.state.retry()
