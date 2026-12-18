@@ -46,8 +46,9 @@ class LifeBeats:
     stopped is not a beat, but the one marked idle is kept for `stopped`, which writes the beat
     that says the loop stopped for want of work. A write that fails never reaches the loop;
     each kind of failure is told to `say` once. A beat that is written also stores the slots the
-    heartbeat lists, in an item of their own, which the timer's beat never does. The first beat that is written also records `release`, the release the loop runs, in its own
-    item, and is tried again with the next beat until it is stored.
+    heartbeat lists, in an item of their own, which the timer's beat never does. The first beat
+    that is written also records `release`, the release the loop runs, in its own item, and is
+    tried again with the next beat until it is stored.
     """
 
     def __init__(

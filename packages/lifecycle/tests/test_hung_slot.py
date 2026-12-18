@@ -4,7 +4,15 @@ from datetime import UTC, datetime, timedelta
 
 from decide_fixture import record
 
-from relay_domain.lifecycle import Beat, HostUpdate, LifecycleRecord, Sleep, Stopped
+from relay_domain.lifecycle import (
+    Alert,
+    AlertKind,
+    Beat,
+    HostUpdate,
+    LifecycleRecord,
+    Sleep,
+    Stopped,
+)
 from relay_domain.recoveries import Action, Recoveries, Recovery
 from relay_domain.running_slots import RunningSlot, RunningSlots
 from relay_lifecycle.decide import State
@@ -98,17 +106,37 @@ def test_the_alert_key_names_the_set_of_runs_so_a_later_hang_is_told() -> None:
     assert slot_key(LAUNCHED, (one,)) == slot_key(LAUNCHED, (one,))
     assert slot_key(LAUNCHED, (one, two)) == slot_key(LAUNCHED, (two, one))
     assert slot_key(LAUNCHED, (one,)) != slot_key(LAUNCHED, (one, two))
-    assert len(slot_key(LAUNCHED, (one, two))) <= 96
+    assert len(slot_key(LAUNCHED, tuple(slot(NOW, run=f"run-{n:04d}") for n in range(30)))) <= 96
+
+
+def alert_for(key: str) -> Alert:
+    return Alert(kind=AlertKind.NO_HEARTBEAT, at=NOW, key=key)
+
+
+def test_a_set_that_gains_a_run_is_told_and_one_that_shrinks_or_repeats_is_not() -> None:
+    one = slot(NOW - 2 * HOUR)
+    two = slot(NOW - 100 * MIN, run="run-bbbb")
+    three = slot(NOW - 90 * MIN, run="run-cccc")
+    held = alert_for(slot_key(LAUNCHED, (one, two)))
+    same = plan_slot(State.RUNNING, LAUNCHED, (one, two), None, held, NOW)
+    assert same.notice is None
+    shrunk = plan_slot(State.RUNNING, LAUNCHED, (one,), None, held, NOW)
+    assert shrunk.notice is None
+    grown = plan_slot(State.RUNNING, LAUNCHED, (one, two, three), None, held, NOW)
+    assert grown.notice is not None
+    assert grown.notice.key == slot_key(LAUNCHED, (one, two, three))
+    other_boot = alert_for(slot_key(LAUNCHED - HOUR, (one, two)))
+    assert plan_slot(State.RUNNING, LAUNCHED, (one,), None, other_boot, NOW).notice is not None
 
 
 def test_a_slot_just_over_is_told_and_one_over_a_further_hour_is_stopped() -> None:
     just = slot(NOW - HOUR - SLOT_GRACE - MIN)
-    told = plan_slot(State.RUNNING, LAUNCHED, (just,), None, NOW)
+    told = plan_slot(State.RUNNING, LAUNCHED, (just,), None, None, NOW)
     assert (told.stop, told.record) == (False, None)
     assert told.notice is not None
     assert told.notice.key == slot_key(LAUNCHED, (just,))
     stuck = slot(NOW - HOUR - SLOT_GRACE - SLOT_ESCALATE_AFTER - MIN)
-    stopped = plan_slot(State.RUNNING, LAUNCHED, (stuck,), None, NOW)
+    stopped = plan_slot(State.RUNNING, LAUNCHED, (stuck,), None, None, NOW)
     assert (stopped.stop, stopped.force, stopped.record) == (True, False, Action.STOP)
     assert stopped.notice is not None
     assert stopped.notice.key.endswith(":stopped")
@@ -116,7 +144,7 @@ def test_a_slot_just_over_is_told_and_one_over_a_further_hour_is_stopped() -> No
 
 def test_a_machine_that_is_not_running_is_not_stopped_for_a_slot() -> None:
     stuck = slot(NOW - 5 * HOUR)
-    assert plan_slot(State.STOPPING, LAUNCHED, (stuck,), None, NOW).stop is False
+    assert plan_slot(State.STOPPING, LAUNCHED, (stuck,), None, None, NOW).stop is False
 
 
 def test_two_stops_in_a_day_leave_a_third_to_the_owner() -> None:
@@ -129,7 +157,7 @@ def test_two_stops_in_a_day_leave_a_third_to_the_owner() -> None:
             e.model_copy(update={"launched_at": LAUNCHED - HOUR}) for e in earlier.entries
         ),
     )
-    gave_up = plan_slot(State.RUNNING, LAUNCHED, (stuck,), earlier, NOW)
+    gave_up = plan_slot(State.RUNNING, LAUNCHED, (stuck,), earlier, None, NOW)
     assert (gave_up.stop, gave_up.record) == (False, Action.GAVE_UP)
     assert gave_up.notice is not None
     assert gave_up.notice.key.endswith(":gaveup")
@@ -138,9 +166,9 @@ def test_two_stops_in_a_day_leave_a_third_to_the_owner() -> None:
 def test_a_stop_that_does_not_take_is_forced_after_fifteen_minutes_then_failed() -> None:
     stuck = slot(NOW - 5 * HOUR)
     waiting = history((Action.STOP, NOW - 5 * MIN))
-    assert plan_slot(State.RUNNING, LAUNCHED, (stuck,), waiting, NOW).stop is False
+    assert plan_slot(State.RUNNING, LAUNCHED, (stuck,), waiting, None, NOW).stop is False
     forced = plan_slot(
-        State.RUNNING, LAUNCHED, (stuck,), history((Action.STOP, NOW - 16 * MIN)), NOW
+        State.RUNNING, LAUNCHED, (stuck,), history((Action.STOP, NOW - 16 * MIN)), None, NOW
     )
     assert (forced.stop, forced.force, forced.record) == (True, True, Action.FORCE)
     failed = plan_slot(
@@ -148,6 +176,7 @@ def test_a_stop_that_does_not_take_is_forced_after_fifteen_minutes_then_failed()
         LAUNCHED,
         (stuck,),
         history((Action.STOP, NOW - 40 * MIN), (Action.FORCE, NOW - 16 * MIN)),
+        None,
         NOW,
     )
     assert failed.record is Action.FAILED

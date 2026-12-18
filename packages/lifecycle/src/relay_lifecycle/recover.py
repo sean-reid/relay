@@ -136,7 +136,7 @@ def _recover(
     if quiet is not None:
         step = plan(instance.state, launched, quiet, ping, history, now)
     else:
-        step = plan_slot(instance.state, launched, stuck, history, now)
+        step = plan_slot(instance.state, launched, stuck, history, held, now)
     if step.stop and not _stopped(aws, instance_id, step):
         return Recovered(hold=hold)
     notice = step.notice

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final
 
-from relay_domain.lifecycle import AlertKind, Beat, LifecycleRecord
+from relay_domain.lifecycle import Alert, AlertKind, Beat, LifecycleRecord
 from relay_domain.owed_notices import Owed, OwedNotices
 from relay_domain.recoveries import Action, Recoveries
 from relay_domain.running_slots import RunningSlot, RunningSlots
@@ -32,6 +32,7 @@ RESEND_FOR: Final = timedelta(hours=1)
 MAX_RESENDS: Final = 4
 SLOT_GRACE: Final = timedelta(minutes=15)
 SLOT_ESCALATE_AFTER: Final = timedelta(hours=1)
+SLOT_KEYED: Final = 8
 
 
 @dataclass(frozen=True)
@@ -161,6 +162,7 @@ def plan_slot(
     launched_at: datetime,
     slots: tuple[RunningSlot, ...],
     history: Recoveries | None,
+    held: Alert | None,
     now: datetime,
 ) -> Plan:
     """The next step for a machine whose loop beats and whose `slots` are hung, the longest over
@@ -175,6 +177,8 @@ def plan_slot(
         return Plan()
     slot = slots[0]
     if now < slot.overdue_since(SLOT_GRACE) + SLOT_ESCALATE_AFTER:
+        if _told_of(launched_at, slots, held):
+            return Plan()
         return Plan(notice=_slot_over(launched_at, slots, now))
     earlier = [] if history is None else history.stops_since(now - WINDOW)
     if len(earlier) >= CAP:
@@ -255,9 +259,21 @@ def _slot_heard(slot: RunningSlot) -> str:
 
 
 def slot_key(launched_at: datetime, slots: tuple[RunningSlot, ...]) -> str:
-    """The alert key for this set of hung slots, so a run that hangs later is told as well."""
-    runs = ",".join(sorted(slot.run_id for slot in slots))
-    return _key(launched_at, f"slot:{hashlib.sha1(runs.encode()).hexdigest()[:12]}")
+    """The alert key for this set of hung slots: the tags of up to `SLOT_KEYED` runs."""
+    return _key(launched_at, f"slot:{'.'.join(_tags(slots))}")
+
+
+def _tags(slots: tuple[RunningSlot, ...]) -> list[str]:
+    return sorted({hashlib.sha256(s.run_id.encode()).hexdigest()[:6] for s in slots})[:SLOT_KEYED]
+
+
+def _told_of(launched_at: datetime, slots: tuple[RunningSlot, ...], held: Alert | None) -> bool:
+    """Whether the held alert already names every run of `slots`; a set that only shrank adds
+    nothing to tell."""
+    head = _key(launched_at, "slot:")
+    if held is None or not held.key.startswith(head):
+        return False
+    return set(_tags(slots)) <= set(held.key.removeprefix(head).split("."))
 
 
 def _slot_over(launched_at: datetime, slots: tuple[RunningSlot, ...], now: datetime) -> Raise:
