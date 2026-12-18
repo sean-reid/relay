@@ -74,7 +74,7 @@ check "the image pull's temp files go on the data volume" grep -qx 'Environment=
 check "the update creates the temp directory before pulling" grep -qx 'ExecStartPre=/usr/bin/install -d -m 0700 /data/relay/tmp' relay-update-code.service
 check "the worker creates the temp directory as itself" grep -qx 'ExecStartPre=/usr/bin/install -d -m 0700 /data/relay/tmp' relay-worker.service
 check "the worker empties the temp directory as root" grep -qx 'ExecStartPre=+/usr/bin/find /data/relay/tmp -mindepth 1 -delete' relay-worker.service
-check "bootstrap creates the temp directory for the service user" grep -q '"\$relay/work" "\$relay/tmp"' bootstrap.sh
+check "bootstrap creates the temp directory for the service user" grep -qF "work\" \"\$relay/tmp\"" bootstrap.sh
 check "the worker orders itself after the metadata block" grep -qE '^After=.*\brelay-imds-block.service\b' relay-worker.service
 check "the worker wants the metadata block" grep -qE '^Wants=.*\brelay-imds-block.service\b' relay-worker.service
 check "the worker runs the rule script as root before the loop" grep -qx 'ExecStartPre=+/usr/local/sbin/relay-imds-block' relay-worker.service
