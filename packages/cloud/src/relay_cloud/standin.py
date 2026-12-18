@@ -29,6 +29,8 @@ class StandIn:
     beat_poll_seconds: float | None = None
     certificate_wait_seconds: float | None = None
     certificate_poll_seconds: float | None = None
+    drain_wait_seconds: float | None = None
+    drain_poll_seconds: float | None = None
 
     def __post_init__(self) -> None:
         for name, address in (

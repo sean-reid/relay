@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from relay_domain.lifecycle import Alert, Beat, LifecycleRecord, Sleep
+from relay_domain.running_release import RunningRelease
 from relay_domain.start_request import StartRequest
 from relay_store.errors import DamagedLifecycleError
 from relay_store.fsio import replace
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
 FILE = "lifecycle.json"
 LOCK = "lifecycle.lock"
 START_FILE = "lifecycle-start.json"
+RELEASE_FILE = "lifecycle-release.json"
 
 
 class LocalLifecycle:
@@ -55,6 +57,19 @@ class LocalLifecycle:
     def requested_start(self) -> StartRequest | None:
         try:
             return StartRequest.model_validate_json((self._store.root / START_FILE).read_bytes())
+        except (OSError, ValueError):
+            return None
+
+    def running(self, running: RunningRelease) -> None:
+        root = self._store.root
+        root.mkdir(parents=True, exist_ok=True)
+        replace(root / RELEASE_FILE, (running.model_dump_json(indent=2) + "\n").encode())
+
+    def running_release(self) -> RunningRelease | None:
+        try:
+            return RunningRelease.model_validate_json(
+                (self._store.root / RELEASE_FILE).read_bytes()
+            )
         except (OSError, ValueError):
             return None
 

@@ -86,16 +86,16 @@ def parameter_name(spec: Environment) -> str:
     return f"{PARAMETER_PREFIX}/{spec.repository}"
 
 
-def aws(*args: str, check: bool = True) -> str:
-    """The aws command line. A failure raises RegistryError with the last line it printed; with
-    check off it returns the empty string instead."""
+def aws(*args: str, check: bool = True, seconds: float = AWS_SECONDS) -> str:
+    """The aws command line, ended after `seconds`. A failure raises RegistryError with the last
+    line it printed; with check off it returns the empty string instead."""
     try:
         done = subprocess.run(
             ["aws", *args, "--cli-connect-timeout", "10", "--cli-read-timeout", "30"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=AWS_SECONDS,
+            timeout=seconds,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as error:

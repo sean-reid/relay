@@ -33,8 +33,10 @@ _DETAILS = {
     ),
     "update": (
         "Pull relay's main branch first. It shows which parts move from which commit, and "
-        "changes nothing until you type yes. If the worker machine is running, it refuses, and "
-        "you try again later. If it stops halfway, run it again and it carries on.",
+        "changes nothing until you type yes. If the worker machine is running, it sets the "
+        "worker's release, which makes the worker finish what it is running and stop, waits for "
+        "that for up to three hours, and then moves the rest. If it stops halfway, or you press "
+        "Ctrl-C, run it again and it carries on.",
         "For an install in your own Terraform stack, set the commit in the module block and "
         "apply it first. Then run `update`, and it prints the command with --outputs to use.",
         "--worker-instance-type and --worker-volume-gb resize the worker. The machine's type "

@@ -6,7 +6,7 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -32,6 +32,7 @@ from relay_controller.scripted import Script
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest
+from relay_domain.lifecycle import HostUpdate
 from relay_domain.loading import load_json
 from relay_domain.money import to_nanos
 from relay_domain.routes import DEFAULT_ROUTES
@@ -55,6 +56,7 @@ from relay_worker.models import Route
 from relay_worker.month_hold import MonthHold, least_request
 from relay_worker.provider_hold import ProviderHold, provider_probe
 from relay_worker.recovery import recover_attempts
+from relay_worker.release_hold import Read, ReleaseHold, read_release_parameter, running_releases
 from relay_worker.request_journal import AttemptJournals
 from relay_worker.run import (
     StoreHeldError,
@@ -71,6 +73,7 @@ GATEWAY_DIED = 3
 STORE_HELD = 11
 WAKE_FAILED = 12
 INTERRUPTED = 130
+WATCHED = (HostUpdate.OK, HostUpdate.OS_FAILED)
 
 
 def _say(line: str) -> None:
@@ -208,6 +211,8 @@ def work_loop(
     min_uptime: float = 0.0,
     monotonic: Callable[[], float] = time.monotonic,
     drain_seconds: float = DRAIN_SECONDS,
+    read_release: Read = read_release_parameter,
+    running: Collection[str] | None = None,
 ) -> int:
     """Work the store's live runs until stopped; returns the exit status.
 
@@ -233,6 +238,12 @@ def work_loop(
     With a `channel` the owner's phone is told what needs them, as the controller's loop does.
     Runs wait, with a notice, while Docker is away, while the provider is away or refuses the
     key, and while the month's limit is reached, which pauses the store until the next month.
+    With `exit_when_idle`, a worker whose release parameter (`read_release`, asked at most every five
+    minutes) names another release than `running` stops carrying, finishes the attempts in
+    progress and exits idle so the boot flow installs it, unless this boot's code update failed or
+    its result is not known.
+    `running` defaults to the names of the release installed on the host.
+
     Between cycles, at most every ten minutes, containers and networks left by dead attempts
     are swept.
     """
@@ -260,7 +271,7 @@ def work_loop(
             contextlib.ExitStack() as stack,
             stopping(stopped, (signal.SIGINT,)),
         ):
-            lifebeats = LifeBeats(backend.lifecycle, clock, warn)
+            lifebeats = LifeBeats(backend.lifecycle, clock, warn, release_of(os.environ))
             starting = StartBeats(scratch.root, clock, warn, lifebeats)
             if not woke(backend.lifecycle, clock, warn, sleep or pause):
                 warn(
@@ -331,6 +342,9 @@ def work_loop(
                 holds.insert(2, provider_hold)
             if script is not None:
                 holds.insert(0, ScriptHold(backend.inputs, evidence, script, warn))
+            names = running_releases(os.environ) if running is None else running
+            if names and exit_when_idle is not None and host_update in WATCHED:
+                holds.insert(0, ReleaseHold(notifier, read_release, names, warn))
             starting("starting the gateway")
             if available():
                 gateway.get()
