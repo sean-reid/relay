@@ -17,6 +17,7 @@ from relay_controller.crashes import CUT_OFF, REFUSED
 from relay_controller.enduring import NOTICE_REASON, REPEATED_REASON
 from relay_controller.notices import NOTICES
 from relay_domain.states import AttemptState, TaskState
+from relay_gateway import provider_relay
 
 
 def _session(
@@ -101,8 +102,13 @@ AWAY_OR_REFUSED = [
 
 @pytest.mark.parametrize(("status", "kind"), AWAY_OR_REFUSED)
 def test_ten_attempts_whose_last_answer_was_a_provider_fault_do_not_fail_the_task(
-    machine: Machine, submit: Callable[..., str], status: int, kind: str
+    machine: Machine,
+    submit: Callable[..., str],
+    status: int,
+    kind: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(provider_relay, "TOTAL_WAIT", 0)
     run_id = submit("one")
     machine.sandbox = _gateway_then(
         machine, [((status, kind), 1)], ENDED | {"api_error_status": status}
