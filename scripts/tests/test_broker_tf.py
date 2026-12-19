@@ -94,6 +94,7 @@ def test_the_function_holds_no_key_in_its_environment_and_has_the_settings_asked
         "RELAY_BROKER_REPOSITORIES_PARAMETER",
         "RELAY_GITHUB_APP_ID_PARAMETER",
         "RELAY_GITHUB_APP_KEY_PARAMETER",
+        "RELAY_BROKER_HOURLY_LIMIT",
     }
     assert "local.broker_parameter_names[1]" in environment
     assert re.search(r'architectures\s*=\s*\["arm64"\]', function)
@@ -220,3 +221,21 @@ def test_the_list_is_a_parameter_the_owner_edits_and_the_worker_cannot_write() -
         assert action in {"ssm:GetParameter", "ssm:UpdateInstanceInformation"}, action
     assert "ssm:*" not in worker
     assert "ssm:GetParameter" in grants(worker)["ReadRelayParameters"]
+
+
+def test_the_hourly_limit_is_ten_until_the_owner_sets_it_and_is_bounded_in_both_modules() -> None:
+    for root in ("platform", "relay"):
+        text = "".join(path.read_text("utf-8") for path in (ROOT / "infra" / root).glob("*.tf"))
+        variable = text[text.index('variable "broker_hourly_limit"') :].split("\n}\n")[0]
+        assert "type        = number" in variable
+        assert re.search(r"default\s*=\s*10\n", variable)
+        assert "var.broker_hourly_limit >= 1 && var.broker_hourly_limit <= 60" in variable
+        assert "floor(var.broker_hourly_limit) == var.broker_hourly_limit" in variable
+        assert "whole number from 1 to 60" in variable
+    passed = (ROOT / "infra" / "platform" / "main.tf").read_text("utf-8")
+    assert "broker_hourly_limit        = var.broker_hourly_limit" in passed
+
+
+def test_the_function_gets_the_hourly_limit_as_text_in_its_environment() -> None:
+    function = block("resource", "aws_lambda_function", "broker")
+    assert "RELAY_BROKER_HOURLY_LIMIT           = tostring(var.broker_hourly_limit)" in function

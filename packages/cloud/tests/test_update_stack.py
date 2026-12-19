@@ -191,3 +191,24 @@ def test_advice_flags_are_refused_before_anything_is_written_on_a_stack_install(
     assert "this install belongs to your own" in " ".join(first.output.split())
     assert "Type yes" not in first.output
     assert installed.moto.writes()[mark:] == []
+
+
+def test_the_hourly_limit_flag_is_refused_before_anything_is_written_on_a_stack_install(
+    older: tuple[Installed, Applied],
+) -> None:
+    installed, applied = older
+    mark = len(installed.moto.writes())
+    flags = ["--github-hourly-limit", "25"]
+    changed = update(installed, *flags)
+    assert changed.code == 1, changed.output[-3000:]
+    assert "set in your block as broker_hourly_limit" in " ".join(changed.output.split())
+    assert "Type yes" not in changed.output
+    assert installed.moto.writes()[mark:] == []
+
+    first = run_without_terminal(
+        applied.sandbox,
+        ["--profile", "stand-in", "--region", REGION, "--email", "owner@example.com", *flags],
+    )
+    assert first.code == 1, first.output[-3000:]
+    assert "this install belongs to your own" in " ".join(first.output.split())
+    assert "Type yes" not in first.output

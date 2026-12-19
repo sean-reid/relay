@@ -4,7 +4,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from relay_cloud import advice, plans, worker_screen
+from relay_cloud import advice, hourly_limit, plans, worker_screen
 from relay_cloud.costs import cost_lines
 from relay_cloud.plans import Plan
 from relay_cloud.worker_screen import WorkerFacts
@@ -98,6 +98,8 @@ class Facts:
     dashboard_domain_live: bool = False
     advice: tuple[str, ...] = ()
     advice_was: tuple[str, ...] = ()
+    token_limit: int = hourly_limit.DEFAULT
+    token_limit_was: int = hourly_limit.DEFAULT
     app_lines: list[str] = field(default_factory=list)
 
 
@@ -265,6 +267,8 @@ def render(facts: Facts) -> str:
             )
             + "."
         )
+    if facts.token_limit != facts.token_limit_was:
+        lines.append(f"  Token limit: {facts.token_limit} an hour, from {facts.token_limit_was}.")
     if any(
         facts.plan.types[a] == "aws_acm_certificate" and "delete" in actions
         for a, actions in facts.plan.changes.items()

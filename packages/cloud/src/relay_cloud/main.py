@@ -167,6 +167,14 @@ def up_command(
     clear_advice_repositories: Annotated[
         bool, typer.Option(help="Empty the stored list before adding any --advice-repository.")
     ] = False,
+    github_hourly_limit: Annotated[
+        str | None,
+        typer.Option(
+            help="How many GitHub tokens the token function issues an hour in all, a whole "
+            "number from 1 to 60. Without it a first install uses 10 and one that is there "
+            "keeps its limit. 10 sets it back."
+        ),
+    ] = None,
 ) -> None:
     code = run_command(
         Options(
@@ -192,6 +200,7 @@ def up_command(
             worker_volume_gb,
             tuple(advice_repository or ()),
             clear_advice_repositories,
+            github_hourly_limit,
         )
     )
     raise typer.Exit(code)
@@ -252,6 +261,14 @@ def update_command(
     clear_advice_repositories: Annotated[
         bool, typer.Option(help="Empty the stored list before adding any --advice-repository.")
     ] = False,
+    github_hourly_limit: Annotated[
+        str | None,
+        typer.Option(
+            help="Change how many GitHub tokens the token function issues an hour in all, a "
+            "whole number from 1 to 60. Without it the install keeps its limit, and 10 sets it "
+            "back. An install with no worker, or in your own stack, refuses it."
+        ),
+    ] = None,
 ) -> None:
     raise typer.Exit(
         run_update(
@@ -265,6 +282,7 @@ def update_command(
                 worker_volume_gb,
                 tuple(advice_repository or ()),
                 clear_advice_repositories,
+                github_hourly_limit,
             )
         )
     )

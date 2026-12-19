@@ -12,6 +12,7 @@ from relay_cloud.identity import Identity
 from relay_cloud.layout import Layout
 from relay_cloud.prices import BUDGET_USD, Worker
 from relay_cloud.prompts import say
+from relay_cloud.settings import DEFAULT_HOURLY_LIMIT
 from relay_cloud.standin import StandIn
 from relay_cloud.tofu import Tofu
 
@@ -31,6 +32,7 @@ def platform_values(
     dashboard_domain: str = "",
     dashboard_domain_live: bool = False,
     advice_repositories: tuple[str, ...] = (),
+    hourly_limit: int = DEFAULT_HOURLY_LIMIT,
 ) -> dict[str, Any]:
     """The inputs of the platform, which `up` hands to infra/platform and `module` prints."""
     values: dict[str, Any] = {
@@ -53,6 +55,8 @@ def platform_values(
     if advice_repositories:
         values["routing_repositories"] = list(advice_repositories)
     if worker is not None:
+        if hourly_limit != DEFAULT_HOURLY_LIMIT:
+            values["broker_hourly_limit"] = hourly_limit
         values |= {
             "worker_release": worker.release,
             "worker_availability_zone": worker.zone,
@@ -80,6 +84,7 @@ class Run:
     dashboard_domain: str = ""
     dashboard_domain_live: bool = False
     advice_repositories: tuple[str, ...] = ()
+    hourly_limit: int = DEFAULT_HOURLY_LIMIT
 
     @property
     def env_tag(self) -> str:
@@ -122,6 +127,7 @@ class Run:
             dashboard_domain=self.dashboard_domain,
             dashboard_domain_live=self.dashboard_domain_live,
             advice_repositories=self.advice_repositories,
+            hourly_limit=self.hourly_limit,
         )
 
     def bootstrap_variables(self) -> dict[str, Any]:

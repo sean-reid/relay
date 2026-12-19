@@ -107,6 +107,7 @@ def main(argv: list[str]) -> int:
         worker_volume_gb: str | None = None,
         advice_repository: list[str] | None = None,
         clear_advice_repositories: bool = False,
+        github_hourly_limit: str | None = None,
     ) -> None:
         # Without the flag, the host name is empty unless RELAY_TEST_DASHBOARD_DOMAIN is "ask".
         asked = os.environ.get("RELAY_TEST_DASHBOARD_DOMAIN", "")
@@ -133,6 +134,7 @@ def main(argv: list[str]) -> int:
             worker_volume_gb,
             tuple(advice_repository or ()),
             clear_advice_repositories,
+            github_hourly_limit,
         )
         stopped(lambda: run_command(options, stand_in()))
 
@@ -212,6 +214,7 @@ def main(argv: list[str]) -> int:
         worker_volume_gb: str | None = None,
         advice_repository: list[str] | None = None,
         clear_advice_repositories: bool = False,
+        github_hourly_limit: str | None = None,
     ) -> None:
         options = UpdateOptions(
             profile,
@@ -223,6 +226,7 @@ def main(argv: list[str]) -> int:
             worker_volume_gb,
             tuple(advice_repository or ()),
             clear_advice_repositories,
+            github_hourly_limit,
         )
         stopped(lambda: run_update(options, stand_in()))
 

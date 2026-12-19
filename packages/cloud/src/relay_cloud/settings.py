@@ -13,6 +13,7 @@ KEY = "settings/platform.json"
 STATE_KEY = "platform/terraform.tfstate"
 REMOVING_KEY = "settings/removing.json"
 MARKER = "relay-cloud"
+DEFAULT_HOURLY_LIMIT = 10
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,7 @@ class Settings:
     worker_instance_type: str = ""
     worker_data_volume_gb: int = 0
     advice_repositories: list[str] = field(default_factory=list)
+    broker_hourly_limit: int = DEFAULT_HOURLY_LIMIT
     created_by: str = MARKER
     format: int = 1
 
@@ -111,7 +113,10 @@ def read(s3: Any, bucket: str, account: str) -> Settings | None:
 
 
 def write(s3: Any, bucket: str, settings: Settings) -> None:
-    put_json(s3, bucket, KEY, settings.account, asdict(settings))
+    document = asdict(settings)
+    if settings.broker_hourly_limit == DEFAULT_HOURLY_LIMIT:
+        del document["broker_hourly_limit"]
+    put_json(s3, bucket, KEY, settings.account, document)
 
 
 def state_text(s3: Any, bucket: str, account: str) -> str | None:

@@ -75,6 +75,15 @@ def test_up_refuses_to_add_a_worker_beside_an_api_at_another_commit(bare: Bare) 
     assert instances(bare.moto) == []
 
 
+def test_update_refuses_a_token_limit_for_an_install_with_no_worker(bare: Bare) -> None:
+    mark = len(bare.moto.writes())
+    done = run_with_yes(bare.sandbox, [*ARGS, "--github-hourly-limit", "20"], command="update")
+    assert done.code == 1, done.output[-3000:]
+    assert "no token function to limit" in " ".join(done.output.split())
+    assert "Type yes" not in done.output
+    assert bare.moto.writes()[mark:] == []
+
+
 def test_update_moves_an_install_with_no_worker(bare: Bare) -> None:
     current = lambdas.package_sha(build.package_api(bare.root, os.environ, reuse=True))
     assert live_api(bare.moto) != current

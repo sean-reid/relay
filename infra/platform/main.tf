@@ -36,4 +36,5 @@ module "relay" {
   pass_chance_enabled        = var.pass_chance_enabled
   pass_chance_daily_limit    = var.pass_chance_daily_limit
   broker_repositories        = var.broker_repositories
+  broker_hourly_limit        = var.broker_hourly_limit
 }
