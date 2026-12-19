@@ -102,6 +102,8 @@ class Basis:
     resize: worker_size.Resize | None = None
     advice_repositories: list[str] = field(default_factory=list)
     token_limit: int = hourly_limit.DEFAULT
+    advice_deployed: list[str] = field(default_factory=list)
+    token_limit_deployed: int = hourly_limit.DEFAULT
 
 
 STACK_FUNCTIONS = {
@@ -142,6 +144,8 @@ def _of_state(
         resize,
         list(stored.advice_repositories),
         stored.broker_hourly_limit,
+        states.deployed_advice(seen.state, stored.advice_repositories),
+        states.deployed_limit(seen.state, stored.broker_hourly_limit),
     )
 
 
@@ -1001,12 +1005,14 @@ def _update(
         basis.dashboard_domain,
         basis.dashboard_domain_live,
         basis.resize,
-        tuple(basis.advice_repositories),
+        tuple(basis.advice_deployed),
         tuple(listed),
-        basis.token_limit,
+        basis.token_limit_deployed,
         hourly,
     )
     if not update_screen.changes(facts):
+        if seen.settings is not None and not basis.stack:
+            _store_answers(connection, run, seen.settings)
         _note_current(connection, run, before, packages, root, plain, head)
         if not update_screen.failing(before) and not update_screen.unchecked(before):
             say(f"Nothing to change: every part is already at {head[:12]}.")
