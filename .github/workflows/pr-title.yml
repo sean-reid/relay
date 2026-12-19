@@ -7,6 +7,7 @@ on:
 jobs:
   conventional:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: require conventional commit title
         env:
