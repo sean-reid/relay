@@ -11,6 +11,7 @@ from typing import Any
 
 from relay_cloud import plans
 from relay_cloud.errors import CloudError
+from relay_cloud.settings import DEFAULT_HOURLY_LIMIT
 
 
 def _parse(text: str) -> list[dict[str, Any]]:
@@ -97,6 +98,35 @@ def worker_zone(text: str) -> str | None:
                 if zone:
                     return str(zone)
     return None
+
+
+def _function_variables(text: str | None, name: str) -> dict[str, Any] | None:
+    found = _attributes(text, "aws_lambda_function", name) if text else {}
+    if not found:
+        return None
+    blocks = found.get("environment") or [{}]
+    return dict(blocks[0].get("variables") or {})
+
+
+def deployed_limit(text: str | None, stored: int) -> int:
+    """The hourly limit the token function in the state runs with: 10 when the function has no
+    such variable, `stored` when the state has no token function."""
+    variables = _function_variables(text, "broker")
+    if variables is None:
+        return stored
+    value = str(variables.get("RELAY_BROKER_HOURLY_LIMIT", DEFAULT_HOURLY_LIMIT)).strip()
+    return int(value) if value.isdigit() else stored
+
+
+def deployed_advice(text: str | None, stored: list[str]) -> list[str]:
+    """The advice repositories the API function in the state runs with, `stored` when the state
+    has no API function."""
+    variables = _function_variables(text, "api")
+    if variables is None:
+        return list(stored)
+    return [
+        part for part in str(variables.get("RELAY_ROUTING_REPOSITORIES", "")).split(",") if part
+    ]
 
 
 def untainted(text: str) -> str:

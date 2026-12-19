@@ -31,6 +31,7 @@ from relay_cloud import (
     settings,
     signals,
     stack_owner,
+    states,
     tools,
     worker_size,
     worker_step,
@@ -568,8 +569,15 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
             f"Nothing to change: relay is already set up at {extra.outputs['dashboard_url']['value']}"
         )
         worker_step.say_kept(chosen)
-        if stored is not None and stored.dashboard_domain_live != live:
-            settings.write(s3, name, replace(stored, dashboard_domain_live=live))
+        if stored is not None:
+            kept = replace(
+                stored,
+                dashboard_domain_live=live,
+                advice_repositories=list(listed),
+                broker_hourly_limit=hourly,
+            )
+            if kept != stored:
+                settings.write(s3, name, kept)
         if run.dashboard_domain and run.dashboard_domain_live:
             domain_step.say_cname(run.dashboard_domain, extra.outputs)
         app = github_step.run_step(run, options.app)
@@ -617,9 +625,9 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
                 dashboard_domain=domain,
                 dashboard_domain_live=live,
                 advice=tuple(listed),
-                advice_was=tuple(was),
+                advice_was=tuple(states.deployed_advice(platform_state, was)),
                 token_limit=hourly,
-                token_limit_was=hourly_was,
+                token_limit_was=states.deployed_limit(platform_state, hourly_was),
                 app_lines=github_step.screen_lines(connection.client("ssm"), options.app),
             )
         )

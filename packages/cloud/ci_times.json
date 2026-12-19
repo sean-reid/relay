@@ -91,6 +91,8 @@
    "test_up_hourly_limit.py": 250,
    "test_up_hourly_limit_domain.py": 245,
    "test_update_hourly_limit.py": 442,
+   "test_deployed_limit_figure.py": 483,
+   "test_deployed_advice_figure.py": 312,
    "test_platform_moves_domain.py": 357,
    "test_up_install_runs.py": 532,
    "test_update_edges_checks.py": 548
