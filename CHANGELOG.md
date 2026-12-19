@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.14.0](https://github.com/sean-reid/relay/compare/v0.13.0...v0.14.0) (2026-12-19)
+
+
+### Features
+
+* let the owner set the token function's hourly limit ([#552](https://github.com/sean-reid/relay/issues/552)) ([40d5791](https://github.com/sean-reid/relay/commit/40d57910ea952f93ddfa4e5737ef2968cd59bfaa))
+
+
+### Bug Fixes
+
+* **cloud:** show what is deployed as the from figure of the limit and advice ([#557](https://github.com/sean-reid/relay/issues/557)) ([b009675](https://github.com/sean-reid/relay/commit/b0096751f5301327796b201d7c2beaca66fb024b))
+* keep admission waits across a worker restart ([#553](https://github.com/sean-reid/relay/issues/553)) ([ade204c](https://github.com/sean-reid/relay/commit/ade204c470c780d908a1eb4af03d0505a958ddb1))
+* **worker:** keep the error when a host stop cuts an attempt ([#551](https://github.com/sean-reid/relay/issues/551)) ([39f2e0b](https://github.com/sean-reid/relay/commit/39f2e0bedb1152cec1cf81a98f3aac391340d3ce))
+
 ## [0.13.0](https://github.com/sean-reid/relay/compare/v0.12.0...v0.13.0) (2026-12-18)
 
 
