@@ -192,9 +192,9 @@ NODE_BROWSER_NOTE = (
     "reporter alone. There is no network. CI, NO_COLOR, NODE_OPTIONS, NPM_CONFIG_CACHE, "
     "NPM_CONFIG_OFFLINE, NPM_CONFIG_IGNORE_SCRIPTS, NPM_CONFIG_UPDATE_NOTIFIER, NPM_CONFIG_FUND "
     "and NPM_CONFIG_AUDIT are set; leave them alone. The root filesystem is read-only. You can "
-    "write in the tree, where your task allows, and in /tmp (2 GB) and /home/sandbox (256 MB), "
+    "write in the tree, where your task allows, and in /tmp (512 MB) and /home/sandbox (256 MB), "
     "which start empty and are discarded when the attempt ends. Memory, counting what you put "
-    "in /tmp and home, is limited to 4 GB. The tree has no .git."
+    "in /tmp and home, is limited to 3 GB. The tree has no .git."
 ) + tree_limits(MAX_BYTES)
 
 NODE_SETUP = (
@@ -316,8 +316,8 @@ ENVIRONMENTS: dict[str, Environment] = {
         "node@26-browser",
         IMAGES / "node",
         "relay-node-browser",
-        "4g",
-        "2g",
+        "3g",
+        "512m",
         "256m",
         cpus=2,
         env=NODE_ENV,

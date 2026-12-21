@@ -197,13 +197,13 @@ def init_handoff(
     file the task may write, and __mocks__ are not covered: list them in protected_paths.
     node_modules is discarded when an attempt ends, and committing it is refused.
 
-    language: typescript@26-browser runs in node@26-browser, the same environment with 4 GB of
-    memory, 2 GB of /tmp and Chromium for Playwright. The Chromium builds the locked
-    playwright-core (1.63 or later) names are downloaded with the packages and checked against
-    the hash of their first download. A playwright.config that has a Firefox or WebKit project
-    is refused. A check that runs playwright test must be given the spec files by name to have
-    its tests listed; each such check runs a second time with Playwright's JSON reporter, and
-    one whose report is missing, cut short or does not show its tests fails.
+    language: typescript@26-browser runs in node@26-browser, the same environment with 3 GB of
+    memory and Chromium for Playwright. The Chromium builds the locked playwright-core (1.63 or
+    later) names are downloaded with the packages and checked against the hash of their first
+    download. A playwright.config that has a Firefox or WebKit project is refused. A check that
+    runs playwright test must be given the spec files by name to have its tests listed; each
+    such check runs a second time with Playwright's JSON reporter, and one whose report is
+    missing, cut short or does not show its tests fails.
 
     A code task with language: shell runs in ops@1 the same way, with bash, shellcheck, shfmt,
     bats, actionlint and zizmor, all offline. A check of such a task without protected_paths gets

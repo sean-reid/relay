@@ -557,8 +557,8 @@ BROWSER_NOTE = (
     "commands run through npx and npm scripts, not PATH. Node 26.14.0 and Python 3.12 are on PATH; "
     "there is no compiler, make, git, pandoc or network. The CI and NPM_CONFIG_ variables are "
     "set; leave them alone. The root filesystem is read-only. Write in the tree where your task "
-    "allows, and in /tmp (2 GB) and /home/sandbox (256 MB), which are discarded with the attempt. "
-    "Memory is limited to 4 GB. The tree has no .git."
+    "allows, and in /tmp (512 MB) and /home/sandbox (256 MB), which are discarded with the attempt. "
+    "Memory is limited to 3 GB. The tree has no .git."
 )
 
 NODE_BROWSER = replace(
