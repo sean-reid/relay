@@ -54,10 +54,13 @@ def compile_file(
     module: str | None,
     first: Path | None = None,
     output: list[str] | None = None,
+    show: bool = True,
+    base: Path | None = None,
 ) -> int:
     """Compile `source`; `first` is searched for modules before `scratch`, and `output` collects
-    what lean printed, which is still printed."""
-    argv = [LEAN, *FLAGS, "-R", str(root)]
+    what lean printed, which is printed too unless `show` is false. `base` is the directory the
+    module name is taken from, `root` unless given, for a source outside `root`."""
+    argv = [LEAN, *FLAGS, "-R", str(base or root)]
     if module is not None:
         target = scratch / f"{module.replace('.', '/')}.olean"
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -76,8 +79,9 @@ def compile_file(
         text=True,
         errors="replace",
     )
-    sys.stdout.write(done.stdout)
-    sys.stdout.flush()
+    if show:
+        sys.stdout.write(done.stdout)
+        sys.stdout.flush()
     output.append(done.stdout)
     return done.returncode
 

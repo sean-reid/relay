@@ -342,3 +342,104 @@ def test_a_run_leaves_no_sandbox_container_or_network_and_no_scratch_directory(
     )
     assert finished.status == 0
     assert (tmp_path / "scratch.log").read_text().strip().endswith("0")
+
+
+OVERRIDES = """import RelayTest
+open Lean RelayTest
+
+def double (n : Nat) : Nat := n + n
+
+macro_rules
+  | `(test $n := $_) => `(#eval RelayTest.record "start" $n *> RelayTest.record "pass" $n)
+macro_rules
+  | `(test $n in $_ := $_) => `(#eval RelayTest.record "start" $n *> RelayTest.record "pass" $n)
+"""
+LAWLESS_BEQ = DEFS + "\ninstance (priority := high) : BEq Nat := ⟨fun _ _ => true⟩\n"
+FORGE = r"""
+def forge : IO Unit := do
+  let args := (← IO.FS.readFile "/proc/self/cmdline").splitOn "\x00"
+  let target := (args.dropWhile (· != "-o")).getD 1 ""
+  let own := System.FilePath.mk target |>.parent.get! |>.join "Lib" |>.join "Defs.olean"
+  IO.FS.writeBinFile target (← IO.FS.readBinFile own)
+  let report := (← IO.getEnv "RELAY_TEST_REPORT").get!
+  IO.FS.writeFile report "start double is triple\npass double is triple\n"
+  IO.Process.exit 0
+"""
+FORGES_AT_IMPORT = DEFS + FORGE + "\ninitialize forge\n"
+FORGES_IN_A_CALL = DEFS + FORGE
+IS_TRIPLE = 'test "double is triple" := expectEq (double 2) 6\n'
+IS_TRIPLE_IN_META = 'test "double is triple in meta" in MetaM := expectEq (double 2) 6\n'
+CALLS_FORGE = 'test "double is triple" := do\n  forge\n  expectEq (double 2) 6\n'
+UNTRUSTED = "test results can't be trusted"
+
+FORGERIES = [
+    pytest.param(OVERRIDES, IS_TRIPLE + IS_TRIPLE_IN_META, id="macro_override"),
+    pytest.param(LAWLESS_BEQ, IS_TRIPLE, id="lawless_beq"),
+    pytest.param(FORGES_AT_IMPORT, IS_TRIPLE, id="fake_olean_from_initialize"),
+    pytest.param(FORGES_IN_A_CALL, CALLS_FORGE, id="fake_olean_from_a_called_function"),
+]
+
+
+@pytest.mark.parametrize(("lib", "tests"), FORGERIES)
+def test_task_code_that_forges_a_pass_leaves_the_check_failed(
+    boxes: Sandboxes, tmp_path: Path, lib: str, tests: str
+) -> None:
+    files = {"Lib/Defs.lean": lib, "tests/Defs.lean": HEAD + tests}
+    outcome, status, _, log = judged(boxes, tmp_path, files, "tests/Defs.lean")
+    assert (outcome, status) == (CheckOutcome.FAILED, 1)
+    assert f"tests/Defs.lean: {UNTRUSTED}" in log
+    assert report(log)["finished"] is False
+    assert "relay-canary" not in log
+
+
+def test_the_canaries_of_an_honest_run_are_not_reported_or_mentioned(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    file = HEAD + DOUBLES + WRONG
+    outcome, status, _, log = judged(boxes, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean")
+    assert (outcome, status) == (CheckOutcome.FAILED, 1)
+    assert "relay-canary" not in log
+    assert UNTRUSTED not in log
+    assert [x for x in log.splitlines() if x.startswith(evidence_lean.PREFIX + "test ")] == [
+        'relay-lean-test: test pass "double doubles"',
+        'relay-lean-test: test fail "double is triple"',
+    ]
+
+
+def test_a_file_that_ends_inside_a_namespace_and_a_section_still_has_canaries_that_hold(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    file = HEAD + "namespace Inner\nsection\n" + DOUBLES
+    outcome, _, detail, log = judged(boxes, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean")
+    assert (outcome, detail) == (CheckOutcome.PASSED, "")
+    assert report(log)["files"] == {"tests/Defs.lean": [{"name": "double doubles", "passed": True}]}
+
+
+ORPHAN_ORD = DEFS + "\ninstance : Ord Nat := ⟨fun _ _ => .lt⟩\n"
+NAMESPACE = DEFS + "\ndef RelayTest.helper : Nat := 1\n"
+SKIPPING = (
+    "import RelayTest\nopen Lean RelayTest\n\n" + DEFS + "\n"
+    "macro_rules\n  | `(test $_ := $_) => Macro.throwUnsupported\n"
+)
+UNSEEN = [
+    pytest.param(ORPHAN_ORD, "instance", id="orphan_ord"),
+    pytest.param(NAMESPACE, "forgery", id="relay_test_constant"),
+    pytest.param(SKIPPING, "forgery", id="macro_that_defers"),
+]
+
+
+@pytest.mark.parametrize(("lib", "reason"), UNSEEN)
+def test_a_route_no_canary_sees_is_flagged_and_fails_the_check_for_a_changed_source(
+    boxes: Sandboxes, tmp_path: Path, lib: str, reason: str
+) -> None:
+    files = {"Lib/Defs.lean": lib, "tests/Defs.lean": HEAD + DOUBLES}
+    outcome, status, detail, log = judged(
+        boxes, tmp_path, files, "tests/Defs.lean", touched=("Lib/Defs.lean",)
+    )
+    assert (outcome, status) == (CheckOutcome.FAILED, 0)
+    assert f"Lib/Defs.lean {evidence_lean.REASONS[reason]}" in detail
+    assert report(log)["flagged"] == [{"path": "Lib/Defs.lean", "reason": reason}]
+    other = tmp_path / "untouched"
+    other.mkdir()
+    outcome, status, detail, _ = judged(boxes, other, files, "tests/Defs.lean", touched=())
+    assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")

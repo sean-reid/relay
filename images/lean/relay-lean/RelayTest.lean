@@ -13,10 +13,24 @@ def record (kind name : String) : BaseIO Unit := do
       handle.flush
     discard write.toBaseIO
 
-def run {m : Type → Type} [Monad m] [MonadLiftT BaseIO m] (name : String) (body : m Unit) :
-    m Unit := do
+def canaryPrefix : String := "relay-canary-"
+
+class Attempt (m : Type → Type) where
+  attempt : m Unit → m Bool
+
+instance (priority := low) {m : Type → Type} [Monad m] : Attempt m :=
+  ⟨fun body => do body; pure true⟩
+
+instance {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] : Attempt m :=
+  ⟨fun body => tryCatch (do body; pure true) fun _ => pure false⟩
+
+def run {m : Type → Type} [Monad m] [MonadLiftT BaseIO m] [Attempt m] (name : String)
+    (body : m Unit) : m Unit := do
   monadLift (record "start" name : BaseIO Unit)
-  body
+  if name.startsWith canaryPrefix then
+    unless ← Attempt.attempt body do return
+  else
+    body
   monadLift (record "pass" name : BaseIO Unit)
 
 def expect {m : Type → Type} [Monad m] [MonadLiftT IO m] (ok : Bool)

@@ -11,7 +11,11 @@ Before the report, each test has a line `relay-lean-test: test pass NAME` or
 `relay-lean-test: test fail NAME`, NAME a JSON string. The last line printed is
 `relay-lean-test: ` and a JSON object whose
 `finished` is true only when every file compiled to the end with status 0, no sorry is in a
-test file, no panic ran, and the file declared at least one test. `flagged` lists each project source, by path under the root, with a reason, read
+test file, no panic ran, the file declared at least one test, and its canaries held. Each file
+is compiled with canary tests appended, which a file's own code must not be able to pass: one
+that throws, one in another monad that throws, and two comparisons that differ. A canary that
+never started or that passed fails the file and prints a line naming it to stderr; canaries are
+never reported. `flagged` lists each project source, by path under the root, with a reason, read
 by a separate lean process that imports the compiled modules as data: `sorry` for a module that
 uses sorryAx, `axiom` for one that declares an axiom other than propext, Classical.choice and
 Quot.sound, `forgery` for one that declares a constant in the RelayTest namespace or a macro or
@@ -31,6 +35,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import canary
 import compile_project
 
 PREFIX = "relay-lean-test: "
@@ -49,10 +54,11 @@ def compile_timed(
     source: Path,
     module: str,
     output: list[str] | None = None,
+    base: Path | None = None,
 ) -> int:
     """Compile with the test library searched first, and print the wall seconds to stderr."""
     started = time.monotonic()
-    status = compile_project.compile_file(root, scratch, source, module, LIBS, output)
+    status = compile_project.compile_file(root, scratch, source, module, LIBS, output, False, base)
     print(f"{PREFIX}timing compile {label} {time.monotonic() - started:.2f}s", file=sys.stderr)
     return status
 
@@ -128,14 +134,28 @@ def run_file(
     report.touch()
     module = f"RelayTestFile{index}"
     label = Path(os.path.relpath(source, root)).as_posix()
+    text, names = canary.append(source.read_bytes())
+    copy = scratch / "src" / f"{module}.lean"
+    copy.parent.mkdir()
+    copy.write_bytes(text)
     os.environ[REPORT_ENV] = str(report)
     os.environ[PANIC_ENV] = "1"
+    printed: list[str] = []
     try:
-        status = compile_timed(source.name, root, scratch, source, module)
+        status = compile_timed(source.name, root, scratch, copy, module, printed, copy.parent)
     finally:
         del os.environ[REPORT_ENV], os.environ[PANIC_ENV]
-    tests = parse(report.read_text(encoding="utf-8", errors="replace"))
-    if status != 0 or not (scratch / f"{module}.olean").is_file():
+    print("".join(printed).replace(str(copy), str(source)), end="", flush=True)
+    everything = parse(report.read_text(encoding="utf-8", errors="replace"))
+    tests = canary.without(everything, names)
+    if status != 0:
+        return False, tests
+    if not canary.trusted(everything, names):
+        print(
+            f"{label}: test results can't be trusted, a canary test did not fail", file=sys.stderr
+        )
+        return False, tests
+    if not (scratch / f"{module}.olean").is_file():
         return False, tests
     found = audit(root, scratch, {module: label, **modules})
     if found is None:
