@@ -42,7 +42,9 @@ def prove(
     directory = prepared(repo, acceptance=snapshot(files, **fields), files=files)
     main(["prove", str(directory), "--runner", "local", "--json"])
     document = json.loads(capsys.readouterr().out)
-    return {c["id"]: c for task in document["tasks"] for c in task["checks"]}["api-has-reach"]
+    found: dict[str, Any] = {c["id"]: c for t in document["tasks"] for c in t["checks"]}
+    result: dict[str, Any] = found["api-has-reach"]
+    return result
 
 
 def test_a_snapshot_check_whose_expected_change_is_not_made_fails_now(

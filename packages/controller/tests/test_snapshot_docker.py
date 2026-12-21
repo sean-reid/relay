@@ -5,6 +5,7 @@ import json
 import os
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from prove_support import prepared, replace
@@ -30,9 +31,16 @@ TABLE = (
     "    print(f'{name:<8}{count:>6}')\n"
 )
 STOCK = "apple 4\npear 7\nplum 9\n"
+
+
+def row(name: str, count: str) -> str:
+    return f"{name:<8}{count:>6}"
+
+
 EXPECTED = (
-    "--- stdout\n+++ stdout\n@@ -1,4 +1,4 @@\n item    count\n apple       4\n"
-    "-pear        7\n+pear       70\n plum        9\n"
+    "--- stdout\n+++ stdout\n@@ -1,4 +1,4 @@\n"
+    f" {row('item', 'count')}\n {row('apple', '4')}\n"
+    f"-{row('pear', '7')}\n+{row('pear', '70')}\n {row('plum', '9')}\n"
 )
 
 
@@ -46,10 +54,10 @@ def daemon() -> None:
 
 @pytest.fixture
 def handoff(repo: Repo) -> Handoff:
-    def edit(checks: dict[str, object]) -> None:
+    def edit(checks: dict[str, Any]) -> None:
         checks["schema_version"] = "1.2"
         replace(
-            checks,  # type: ignore[arg-type]
+            checks,
             "api-has-reach",
             adapter="snapshot",
             argv=["python3", "report.py"],
@@ -116,7 +124,7 @@ def test_a_candidate_that_changes_another_row_too_fails_and_is_shown_the_row(
     (record,) = verdict.checks
     assert record.outcome is CheckOutcome.FAILED
     assert "the output differs from the expected change in stdout" in record.detail
-    assert "+plum       90" in record.detail.splitlines()
+    assert f"+{row('plum', '90')}" in record.detail.splitlines()
     assert not verdict.passed
 
 
@@ -127,7 +135,7 @@ def test_a_candidate_that_leaves_the_output_as_it_was_fails(
     verdict = judged(handoff, workspace, docker_image, commit, tmp_path)
     (record,) = verdict.checks
     assert record.outcome is CheckOutcome.FAILED
-    assert "-pear       70" in record.detail.splitlines()
+    assert f"-{row('pear', '70')}" in record.detail.splitlines()
 
 
 def test_prove_runs_the_command_in_the_container_and_calls_the_check_adequate(
