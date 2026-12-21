@@ -128,23 +128,23 @@ jobs:
           - shard: sandbox 1/5
             split: --shard sandbox:1/5 --shard-record timings.json
             paths: ""
-            ignore: packages/worker
+            ignore: packages/worker packages/controller/tests/test_playwright_docker.py
           - shard: sandbox 2/5
             split: --shard sandbox:2/5 --shard-record timings.json
             paths: ""
-            ignore: packages/worker
+            ignore: packages/worker packages/controller/tests/test_playwright_docker.py
           - shard: sandbox 3/5
             split: --shard sandbox:3/5 --shard-record timings.json
             paths: ""
-            ignore: packages/worker
+            ignore: packages/worker packages/controller/tests/test_playwright_docker.py
           - shard: sandbox 4/5
             split: --shard sandbox:4/5 --shard-record timings.json
             paths: ""
-            ignore: packages/worker
+            ignore: packages/worker packages/controller/tests/test_playwright_docker.py
           - shard: sandbox 5/5
             split: --shard sandbox:5/5 --shard-record timings.json
             paths: ""
-            ignore: packages/worker
+            ignore: packages/worker packages/controller/tests/test_playwright_docker.py
             cap: 'yes'
           - shard: playwright
             paths: packages/controller/tests/test_playwright_docker.py

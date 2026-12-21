@@ -551,12 +551,11 @@ NODE = Ecosystem(
 BROWSER_NOTE = (
     "node_modules holds the {count} packages of the committed lock, installed before your attempt "
     "from registry tarballs checked against its integrity hashes. No package code ran. Chromium "
-    "and its headless shell, at the builds the locked playwright-core names, are installed beside "
-    "them and found through PLAYWRIGHT_BROWSERS_PATH; there is no Firefox or WebKit. You cannot "
-    "add or change packages. Packages are read-only links; do not write inside one. Locked "
-    "commands run through npx and npm scripts, not PATH. Node 26.14.0 and Python 3.12 are on PATH; "
-    "there is no compiler, make, git, pandoc or network. The CI and NPM_CONFIG_ variables are "
-    "set; leave them alone. The root filesystem is read-only. Write in the tree where your task "
+    "and its headless shell, at the builds the locked playwright-core names, are found through "
+    "PLAYWRIGHT_BROWSERS_PATH; there is no Firefox or WebKit. You cannot add or change packages. "
+    "Packages are read-only links; do not write inside one. Locked commands run through npx and "
+    "npm scripts, not PATH. Node 26.14.0 and Python 3.12 are on PATH; there is no compiler, make, "
+    "git, pandoc or network. The CI and NPM_CONFIG_ variables are set; leave them alone. The root filesystem is read-only. Write in the tree where your task "
     "allows, and in /tmp (512 MB) and /home/sandbox (256 MB), which are discarded with the attempt. "
     "Memory is limited to 3 GB. The tree has no .git."
 )

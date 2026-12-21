@@ -84,7 +84,11 @@ def test_each_shard_runs_one_command_and_the_cap_test_runs_alone_in_one() -> Non
     main = next(step for step in steps if "-m docker" in step["run"])
     cap = [step for step in steps if step["run"].rstrip().endswith(CAP)]
     assert main["run"] == COMMAND
-    assert main["env"] == {"IGNORE": "${{ matrix.ignore }}"}
+    assert main["env"] == {
+        "IGNORE": "${{ matrix.ignore }}",
+        "RELAY_REAL_REGISTRY": "${{ matrix.registry }}",
+        "RELAY_PLAYWRIGHT_CACHE": "/home/runner/.cache/relay-playwright",
+    }
     assert len(cap) == 1
     assert cap[0]["if"] == "matrix.cap == 'yes'"
     assert len([entry for entry in entries() if entry.get("cap") == "yes"]) == 1

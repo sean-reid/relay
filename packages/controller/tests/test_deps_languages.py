@@ -30,6 +30,7 @@ from relay_controller.environments import ENVIRONMENTS, Sandboxes, note_of
 NAMES = [eco.name for eco in ECOSYSTEMS]
 PROGRAMS = {
     "node": "deps_node_run.py",
+    "node-browser": "deps_node_run.py",
     "go": "deps_go_fetch.py",
     "rust": "deps_crates.py",
     "tofu": "deps_tofu_fetch.py",
@@ -334,8 +335,12 @@ def test_an_install_leaves_the_worker_the_tree_limits_of_its_environment(case: C
 
 
 def test_no_two_languages_read_the_same_file() -> None:
-    reads = [path for eco in ECOSYSTEMS for path in eco.reads]
+    others = [eco for eco in ECOSYSTEMS if eco.name != "node-browser"]
+    reads = [path for eco in others for path in eco.reads]
     assert len(reads) == len(set(reads))
+    node = {eco.name: eco for eco in ECOSYSTEMS}
+    assert node["node-browser"].reads == node["node"].reads
+    assert not node["node-browser"].environments & node["node"].environments
 
 
 SIZES = {"256m": "256 MB", "512m": "512 MB", "1g": "1 GB", "2g": "2 GB", "3g": "3 GB"}
@@ -352,7 +357,7 @@ def test_each_note_states_the_limits_and_names_of_its_environment(case: Case) ->
     for name, value in ecosystem.variables.items():
         if name + "=" in note:
             assert f"{name}={value}" in note
-    assert ecosystem.mount in note or ecosystem.name in ("python", "node", "rust")
+    assert ecosystem.mount in note or ecosystem.name in ("python", "node", "node-browser", "rust")
 
 
 def test_the_variables_a_note_tells_the_agent_to_leave_alone_are_set() -> None:

@@ -38,13 +38,20 @@ def test_the_node_environment_has_its_own_image_and_the_default_limits() -> None
     )
 
 
-def test_only_the_node_environment_has_a_setup_and_paths_to_discard() -> None:
+def test_only_the_two_node_environments_have_a_setup_and_paths_to_discard() -> None:
     with_setup = {name: spec for name, spec in ENVIRONMENTS.items() if spec.setup}
-    assert list(with_setup) == ["node@26"]
+    assert list(with_setup) == ["node@26", "node@26-browser"]
     for name, spec in ENVIRONMENTS.items():
-        if name != "node@26":
+        if name not in with_setup:
             assert (spec.setup, spec.setup_reads, spec.discard) == ((), (), ())
-    assert environment("node@26").discard == ("**/node_modules/**",)
+    for name in with_setup:
+        assert environment(name).discard == ("**/node_modules/**",)
+    plain, browser = environment("node@26"), environment("node@26-browser")
+    assert (browser.setup, browser.setup_reads, browser.env) == (
+        plain.setup,
+        plain.setup_reads,
+        plain.env,
+    )
 
 
 def test_the_setup_installs_from_the_committed_cache_offline_and_without_install_scripts() -> None:

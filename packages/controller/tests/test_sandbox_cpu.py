@@ -47,7 +47,7 @@ def value(args: tuple[str, ...], flag: str) -> str:
 
 def test_the_environment_table_weighs_each_environment() -> None:
     weights = {name: spec.cpus for name, spec in ENVIRONMENTS.items()}
-    heavy = {"go@1.27", "rust@1.100", "lean@4.36.0", "lean@4.37.0"}
+    heavy = {"go@1.27", "rust@1.100", "node@26-browser", "lean@4.36.0", "lean@4.37.0"}
     assert {name for name, weight in weights.items() if weight == 2} == heavy
     assert {weight for name, weight in weights.items() if name not in heavy} == {1}
 
