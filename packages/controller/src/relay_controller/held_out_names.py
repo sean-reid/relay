@@ -24,7 +24,8 @@ MAX_NAMES = 10_000
 MAX_TEMPLATES = 200
 MIN_TEMPLATE_CHARS = 3
 PLACEHOLDER = re.compile(r"%%|%[sdifjoOp#]|\$[A-Za-z_][\w.]*|\$\d+")
-SEPARATORS = {Runner.PYTEST: "::", Runner.VITEST: " > "}
+ARROW = " \u203a "
+SEPARATORS = {Runner.PYTEST: "::", Runner.VITEST: " > ", Runner.PLAYWRIGHT: ARROW}
 FORBIDDEN_BEFORE = {Runner.CARGO: "::"}
 
 Literal = tuple[str, int, tuple[str, ...]]
@@ -91,6 +92,9 @@ def _in_file(runner: Runner, landing: str, source: str, lean: bool) -> list[Name
     extension = landing.rpartition(".")[2]
     if runner is Runner.VITEST and extension in EXTENSIONS:
         return [Name(f"{landing} > {n}", n, landing, t) for n, t in declared_names_in(source)]
+    if runner is Runner.PLAYWRIGHT and extension in EXTENSIONS:
+        shown = [(n.replace(" > ", ARROW), t) for n, t in declared_names_in(source)]
+        return [Name(f"{landing}{ARROW}{n}", n, landing, t) for n, t in shown]
     if runner is Runner.NODE_TEST and extension in EXTENSIONS:
         return [Name(n, n, landing) for n in node_names(source, nested=False, certain=False)]
     return []

@@ -11,7 +11,7 @@ from relay_domain.acceptance import CheckDefinition
 from relay_domain.environments import GO, NODE_ENVIRONMENTS, RUST
 
 JS_RUNNER_PROGRAMS = ("npm", "pnpm", "yarn")
-JS_TEST_PROGRAMS = ("vitest", "jest", "mocha")
+JS_TEST_PROGRAMS = ("vitest", "jest", "mocha", "playwright")
 JS_TEST_SCRIPT = re.compile(r"test(?::.*)?")
 PYTEST_PROGRAMS = ("pytest", "py.test")
 PYTHONS = re.compile(r"python[0-9.]*")
@@ -27,6 +27,7 @@ class Runner(StrEnum):
     CARGO = "cargo"
     NODE_TEST = "node-test"
     VITEST = "vitest"
+    PLAYWRIGHT = "playwright"
     UNKNOWN = "unknown"
 
 
@@ -197,11 +198,17 @@ def _vitest(args: tuple[str, ...]) -> Invocation:
     return Invocation(Runner.VITEST, args)
 
 
-def _npx_vitest(argv: tuple[str, ...]) -> Invocation:
+def _playwright(args: tuple[str, ...]) -> Invocation:
+    return Invocation(Runner.PLAYWRIGHT, args[1:]) if args[:1] == ("test",) else UNKNOWN
+
+
+def _npx(argv: tuple[str, ...]) -> Invocation:
     rest = argv[1:]
     for at, token in enumerate(rest):
         if not token.startswith("-"):
-            return _vitest(rest[at + 1 :]) if token == "vitest" else UNKNOWN
+            if token == "vitest":
+                return _vitest(rest[at + 1 :])
+            return _playwright(rest[at + 1 :]) if token == "playwright" else UNKNOWN
     return UNKNOWN
 
 
@@ -221,8 +228,10 @@ def invocation(definition: CheckDefinition) -> Invocation:
     if definition.environment in NODE_ENVIRONMENTS:
         if program == "vitest":
             return _vitest(argv[1:])
+        if program == "playwright":
+            return _playwright(argv[1:])
         if program == "npx":
-            return _npx_vitest(argv)
+            return _npx(argv)
         if program == "node" and "--test" in argv[1:]:
             return Invocation(Runner.NODE_TEST, tuple(a for a in argv[1:] if a != "--test"))
     return UNKNOWN

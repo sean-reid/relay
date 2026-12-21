@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from relay_controller.expected_files import ExpectedTest, Reader, Trust
 from relay_domain.identifiers import glob_matches
 
-MODULES = frozenset({"vitest", "node:test"})
+MODULES = frozenset({"vitest", "node:test", "@playwright/test"})
 CALLS = {"it": "test", "test": "test", "describe": "describe", "suite": "describe"}
 REGEX_AFTER_WORDS = frozenset(
     [
@@ -463,7 +463,9 @@ def _scan(source: str, nested: bool, certain: bool) -> list[tuple[str, bool]]:
             role = bound[text]
             width = _member_width(tokens, closes, at)
             table = tokens[at + 1 : at + 3] == [("sym", "."), ("id", "each")]
-            if width is None or (width and certain):
+            if role == "test" and tokens[at + 1 : at + 4] == _TEST_DESCRIBE:
+                role, width = "describe", 2
+            elif width is None or (width and certain):
                 continue
             title, comma = (
                 tokens[at + width + 2 : at + width + 3],
@@ -518,6 +520,9 @@ def declared_names_in(source: str, nested: bool = True) -> list[tuple[str, bool]
     """The names `names_in` gives without `certain`, each with whether its title is a table's,
     so its `%s` and `$name` stand for values."""
     return _scan(source, nested, False)
+
+
+_TEST_DESCRIBE = [("sym", "."), ("id", "describe"), ("sym", "(")]
 
 
 def _statement(tokens: Sequence[Token], at: int) -> bool:
