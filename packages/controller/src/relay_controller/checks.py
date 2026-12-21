@@ -366,7 +366,11 @@ def _execute_in(
         files = (held_out or {}).get(definition.id)
         if not files:
             raise OverlayError("no held-out files were given")
-        with laid_over(tree, files, report) as copy:
+        if definition.adapter is CheckAdapter.SNAPSHOT:
+            from relay_controller.snapshot_checks import command_files
+
+            files = command_files(definition, files)
+        with laid_over(tree, files, report) if files else copied(tree, report) as copy:
             executed = runner.execute(definition, copy, log)
     for item in took:
         with contextlib.suppress(OSError):

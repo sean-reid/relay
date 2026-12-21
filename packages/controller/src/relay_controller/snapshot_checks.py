@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from relay_controller.check_result import Executed
+from relay_controller.check_result import Executed, Fault, handoff_error_line
 from relay_controller.checks import CheckRunner, is_regular
 from relay_controller.held_out import copied, laid_over
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
@@ -65,14 +65,23 @@ def capture(
 ) -> Captured:
     """Run the command on a copy of `tree`, with the check's held-out `files` laid over it, and
     read its outputs before the copy goes."""
+    shown = command_files(definition, files)
     with tempfile.TemporaryDirectory() as scratch:
         log = Path(scratch) / "log"
-        with laid_over(tree, files) if files else copied(tree) as copy:
+        with laid_over(tree, shown) if shown else copied(tree) as copy:
             executed = Executed(*runner.execute(definition, copy, log))
             log.touch()
             if executed.outcome is not CheckOutcome.PASSED:
                 return Captured(executed, {})
             return Captured(executed, read_outputs(definition, copy, log))
+
+
+def command_files(
+    definition: CheckDefinition, files: Mapping[str, Path] | None
+) -> Mapping[str, Path]:
+    """The held-out `files` laid over the tree a snapshot command runs in: all but the expected
+    diff, which is read for the comparison and never put where the command can read it."""
+    return {name: path for name, path in (files or {}).items() if name != definition.expected_diff}
 
 
 def diff_text(
@@ -135,12 +144,19 @@ class SnapshotRunner:
             return ran
         try:
             actual = read_outputs(definition, tree, log)
+        except OutputTooLargeError as error:
+            return Executed(CheckOutcome.FAILED, 0, f"an output is too large to compare: {error}")
+        try:
             base = capture(definition, self._base, self._runner, self._files)
             diff = diff_text(definition, self._base, self._files)
         except OutputTooLargeError as error:
-            return Executed(CheckOutcome.FAILED, 0, f"an output is too large to compare: {error}")
+            return _handoff(f"an output of the base tree is too large to compare: {error}")
         if base.executed.outcome is not CheckOutcome.PASSED:
-            return _handoff(f"the command did not pass on the base tree: {base.executed.detail}")
+            if base.executed.outcome is CheckOutcome.FAILED and base.executed.fault is None:
+                return _handoff(
+                    f"the command did not pass on the base tree: {base.executed.detail}"
+                )
+            return base.executed
         if diff is None:
             return _handoff(f"the expected diff {definition.expected_diff} is missing")
         try:
@@ -159,4 +175,4 @@ class SnapshotRunner:
 
 
 def _handoff(detail: str) -> Executed:
-    return Executed(CheckOutcome.ENVIRONMENT_ERROR, None, f"handoff error: {detail}")
+    return Executed(CheckOutcome.ENVIRONMENT_ERROR, None, handoff_error_line(detail), Fault.HANDOFF)

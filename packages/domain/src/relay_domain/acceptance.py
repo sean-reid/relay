@@ -396,6 +396,7 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
                 f"{task.trusted_target}"
             )
     problems += _guard_problems(manifest, defined)
+    problems += _snapshot_dependency_problems(manifest, defined)
     problems += _unexecutable_problems(acceptance)
     problems += _route_problems(manifest)
     problems += _unwritable_problems(manifest, defined)
@@ -427,6 +428,22 @@ def _guard_problems(manifest: RunManifest, defined: dict[str, CheckDefinition]) 
             check_id in defined and defined[check_id].regression_guard
             for check_id in task.acceptance_checks
         )
+    ]
+
+
+def _snapshot_dependency_problems(
+    manifest: RunManifest, defined: dict[str, CheckDefinition]
+) -> list[str]:
+    """One problem for each task with a snapshot check that depends on another task: the base the
+    check compares with merges what the dependencies delivered, so its expected diff would be
+    applied to different output than the source commit prints."""
+    return [
+        f"task {task.id} depends on other tasks and has the snapshot check {check_id}, whose "
+        "expected diff is written against the source commit's output"
+        for task in manifest.tasks
+        if task.depends_on
+        for check_id in task.acceptance_checks
+        if check_id in defined and defined[check_id].adapter is CheckAdapter.SNAPSHOT
     ]
 
 

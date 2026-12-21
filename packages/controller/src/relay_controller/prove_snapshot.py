@@ -18,8 +18,13 @@ from relay_controller.snapshot_checks import (
 )
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
+from relay_domain.manifest import Task
 from relay_domain.snapshot import SnapshotDiffError, expected_outputs
 
+DEPENDENT = (
+    "the task depends on other tasks, whose work the base of its attempts includes, so its "
+    "expected diff would be applied to different output than the source commit prints"
+)
 EXPECTED_CHANGE_MISSING = "the pinned commit does not make the expected change yet"
 
 
@@ -59,6 +64,7 @@ def _verdict(
 
 
 def prove_snapshot(
+    task: Task,
     definition: CheckDefinition,
     workspace: Workspace,
     commit: str,
@@ -69,6 +75,8 @@ def prove_snapshot(
     """The verdict on `definition` at `commit` and the seconds it took: the command is run twice
     on the commit, and the expected diff is applied to what it printed."""
     started = time.monotonic()
+    if task.depends_on:
+        return _refused(DEPENDENT), 0.0
     tree = workspace.export(commit, name)
     try:
         files = held_out.get(definition.id)

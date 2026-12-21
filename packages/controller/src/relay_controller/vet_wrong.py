@@ -91,6 +91,15 @@ def has_snapshot(handoff: Handoff, task: Task) -> bool:
     )
 
 
+def snapshot_tasks(handoff: Handoff, have: set[str]) -> list[Task]:
+    """The tasks not in `have` that vet leaves out because one of their checks is a snapshot."""
+    return [
+        task
+        for task in handoff.manifest.tasks
+        if task.id not in have and has_snapshot(handoff, task)
+    ]
+
+
 def commands_of(handoff: Handoff, task: Task) -> list[CheckDefinition]:
     """The checks of a code task that run as commands, none for any other task and none for a
     task with a snapshot check, whose wrong implementations would be judged by part of its checks."""

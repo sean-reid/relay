@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from relay_controller.candidate_scan import CandidateScan, printable, scan_candidate
+from relay_controller.check_result import is_handoff_error
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.environments import ENVIRONMENTS
 from relay_controller.held_out import HeldOutFiles, held_paths
@@ -48,6 +49,15 @@ class Verdict:
             not self.refuted
             and any(check.outcome is CheckOutcome.INCONCLUSIVE for check in self.checks)
             and not any(check.outcome is CheckOutcome.ENVIRONMENT_ERROR for check in self.checks)
+        )
+
+    @property
+    def handoff_error(self) -> bool:
+        """A check could not judge the candidate because the handoff itself is wrong, which no
+        attempt can change."""
+        return any(
+            check.outcome is CheckOutcome.ENVIRONMENT_ERROR and is_handoff_error(check.detail)
+            for check in self.checks
         )
 
     @property

@@ -226,6 +226,7 @@ def _prove_task(
             lines.append(_lean_line(task, item, structure[item.id]))
         elif item.adapter is CheckAdapter.SNAPSHOT:
             found, seconds = prove_snapshot(
+                task,
                 item,
                 workspace,
                 handoff.commit,

@@ -3,8 +3,8 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from test_init import CHECK, run_init, task
 from test_init import origin as origin
-from test_init import run_init, task
 from test_init_held_out import acceptance_of
 
 from relay_cli.init_spec import CheckSpec
@@ -128,3 +128,17 @@ def test_a_held_out_snapshot_check_without_its_diff_among_the_files_is_a_problem
 def test_a_malformed_snapshot_spec_is_refused(fields: dict[str, Any], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         CheckSpec.model_validate(SNAPSHOT | fields)
+
+
+def test_a_snapshot_check_on_a_task_that_depends_on_another_is_a_problem(
+    origin: Repo, tmp_path: Path
+) -> None:
+    fields = {
+        "checks": [CHECK, SNAPSHOT],
+        "tasks": [task("a"), task("b", checks=["table"], depends_on=["a"])],
+    }
+    _, result = run_init(tmp_path, committed(origin), **fields)
+    assert any(
+        "task b depends on other tasks and has the snapshot check table" in problem
+        for problem in result.problems
+    )

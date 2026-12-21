@@ -14,7 +14,7 @@ from relay_controller.candidate_scan import printable
 from relay_controller.held_out import HeldOutFiles, held_paths
 from relay_controller.runners import PYTHONS, SHELLS, is_pytest
 from relay_controller.verify import tree_path
-from relay_domain.acceptance import CheckDefinition
+from relay_domain.acceptance import CheckAdapter, CheckDefinition
 from relay_domain.identifiers import glob_covers, is_reserved, may_write
 from relay_domain.manifest import Task
 
@@ -106,6 +106,17 @@ def _under(path: str, tracked: Collection[str]) -> list[str] | None:
     return inside + [f"{prefix}{probe}" for probe in PROBES]
 
 
+def _snapshot_paths(item: CheckDefinition) -> list[str]:
+    """The files a snapshot check is judged against: its snapshot files, and its expected diff
+    unless the diff is held out."""
+    if item.adapter is not CheckAdapter.SNAPSHOT:
+        return []
+    return [
+        *([item.expected_diff] if item.held_out is None and item.expected_diff else []),
+        *item.snapshot_files,
+    ]
+
+
 def exposure(
     task: Task,
     item: CheckDefinition,
@@ -124,6 +135,15 @@ def exposure(
     protected = [pattern for other in protecting for pattern in other.protected_paths]
     seen = False
     covered = True
+    for path in _snapshot_paths(item):
+        if held_paths(held_out, path):
+            continue
+        seen = True
+        pinned = any(glob_covers(pattern, path) for pattern in protected)
+        covered = covered and pinned
+        if not pinned and may_write(task.writable_paths, path) and not is_reserved(path):
+            reason = f"it compares {printable(path)}, which the worker may write"
+            return Exposure(reason, unknown, False)
     for path in dict.fromkeys(named):
         if held_paths(held_out, path):
             continue
