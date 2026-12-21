@@ -5,14 +5,17 @@ and judged by their report."""
 import json
 import os
 import shutil
+import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from box_support import sandbox_for
 from deps_support import MapSource
+from node_support import cache_root
 from sandbox_fixtures import leftovers, remove_leftovers
 
+from relay_controller import deps_browsers
 from relay_controller.checks import run_check
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.deps import Dependencies
@@ -20,6 +23,8 @@ from relay_controller.deps_browsers import RECORD
 from relay_controller.deps_node import NODE_BROWSER
 from relay_controller.deps_types import DependencyError, Installed
 from relay_controller.environments import Sandboxes
+from relay_controller.held_out import limited_feedback
+from relay_controller.held_out_names import declared_names
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.environments import NODE_BROWSER as ENV
 from relay_domain.tasks import CheckRecord
@@ -77,7 +82,8 @@ def source() -> MapSource:
 def test_a_passing_and_a_failing_playwright_test_are_judged_from_a_real_lock(
     tmp_path: Path,
 ) -> None:
-    deps = Dependencies(tmp_path / "cache", (NODE_BROWSER,))
+    cache = cache_root() / "playwright"
+    deps = Dependencies(cache, (NODE_BROWSER,))
     with deps.prepare(Sandboxes(), source(), [ENV]) as found:
         installed: Installed = found[ENV]
         assert len(installed.also) == 1
@@ -85,11 +91,13 @@ def test_a_passing_and_a_failing_playwright_test_are_judged_from_a_real_lock(
             "chromium-1260",
             "chromium_headless_shell-1260",
         ]
-        record = json.loads((tmp_path / "cache" / RECORD).read_text())
+        record = json.loads((cache / RECORD).read_text())
         assert sorted(record) == [
             f"chromium-1260-161.0.8219.4-{ARCH}",
             f"chromium-headless-shell-1260-161.0.8219.4-{ARCH}",
         ]
+        settings = Sandboxes().bound(found).get(ENV).settings()
+        assert settings["also"] == [[installed.also[0].key, installed.also[0].digest]]
         runner = ContainerRunner(Sandboxes()).bound(found)
         tree = tree_of(tmp_path)
         passing = run_check(
@@ -141,6 +149,22 @@ def test_a_passing_and_a_failing_playwright_test_are_judged_from_a_real_lock(
     assert "relay: evidence" not in text(passing)
     assert failing.outcome is CheckOutcome.FAILED, failing
     assert "1 failed" in text(failing)
+    held = tmp_path / "held.spec.js"
+    held.write_bytes((tree / "tests" / "broken.spec.js").read_bytes())
+    declared = declared_names(
+        check("held", "npx", "playwright", "test", "tests/broken.spec.js"),
+        {"tests/broken.spec.js": held},
+    )
+    feedback = limited_feedback(
+        "held",
+        r"\[chromium\] \u203a \S+ \u203a [^\u2500\n]+",
+        text(failing).encode(),
+        declared,
+        frozenset(),
+    )
+    assert feedback.split("\n")[1:] == [
+        "failed: tests/broken.spec.js \u203a the cart counts two items after one click"
+    ]
     assert unreported.outcome is CheckOutcome.FAILED, unreported
     assert "failed: playwright passed without writing a JSON report" in text(unreported)
     assert "chromium_headless_shell-1260" in text(shown)
@@ -159,3 +183,21 @@ def test_a_build_whose_download_differs_from_its_first_one_is_refused_as_a_depen
         deps.prepare(Sandboxes(), source(), [ENV]),
     ):
         pass
+
+
+def test_both_architectures_have_their_chromium_and_headless_shell_on_the_host() -> None:
+    cache = cache_root() / "playwright"
+    with Dependencies(cache, (NODE_BROWSER,)).prepare(Sandboxes(), source(), [ENV]) as found:
+        base = found[ENV].path / "node_modules" / "playwright-core"
+        browsers = (base / "browsers.json").read_bytes()
+        package = (base / "package.json").read_bytes()
+    urls = [
+        entry["url"]
+        for platform in ("linux/x86_64", "linux/aarch64")
+        for entry in deps_browsers.entries(browsers, package, platform)
+    ]
+    assert len(urls) == 4
+    for url in urls:
+        request = urllib.request.Request(str(url), method="HEAD")
+        with urllib.request.urlopen(request, timeout=60) as response:
+            assert response.status == 200, url

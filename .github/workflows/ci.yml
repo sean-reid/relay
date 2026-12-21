@@ -146,6 +146,11 @@ jobs:
             paths: ""
             ignore: packages/worker
             cap: 'yes'
+          - shard: playwright
+            paths: packages/controller/tests/test_playwright_docker.py
+            split: ""
+            ignore: ""
+            registry: "1"
           - shard: worker-loop
             paths: packages/worker/tests/test_loop_container.py
             split: ""
@@ -155,7 +160,6 @@ jobs:
             split: ""
     env:
       RELAY_REQUIRE_DOCKER: "1"
-      RELAY_REAL_REGISTRY: "1"
       RELAY_S3_ENDPOINT: http://127.0.0.1:9000
       RELAY_TEST_CACHE: /home/runner/.cache/relay-tests
     services:
@@ -186,8 +190,14 @@ jobs:
           path: /home/runner/.cache/relay-tests/node-worker
           key: node-worker-v1-${{ hashFiles('packages/controller/tests/support/node_worker/tree/package-lock.json') }}
       - run: uv run python -c "from relay_controller.container import build_image; print(build_image())"
+      - uses: actions/cache@v6
+        if: matrix.registry == '1'
+        with:
+          path: /home/runner/.cache/relay-tests/playwright
+          key: playwright-v1-${{ hashFiles('packages/controller/tests/support/playwright_real/package-lock.json') }}
       - env:
           IGNORE: ${{ matrix.ignore }}
+          RELAY_REAL_REGISTRY: ${{ matrix.registry }}
         run: uv run pytest -q -rs --durations=30 -m docker --deselect packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound $(for path in $IGNORE; do echo "--ignore=$path"; done) ${{ matrix.split }} ${{ matrix.paths }}
       - if: matrix.cap == 'yes'
         run: uv run pytest -q -rP packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound
