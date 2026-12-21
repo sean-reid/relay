@@ -60,7 +60,7 @@ def compile_timed(
     source: Path,
     module: str,
     output: list[str] | None = None,
-    text: str | None = None,
+    text: bytes | None = None,
 ) -> int:
     """Compile with the test library searched first, and print the wall seconds to stderr."""
     started = time.monotonic()
@@ -143,7 +143,7 @@ def run_file(
     report.touch()
     module = f"RelayTestFile{index}"
     label = Path(os.path.relpath(source, root)).as_posix()
-    text, names, done = canary.append(source.read_text(encoding="utf-8", errors="replace"))
+    text, names, done = canary.append(source.read_bytes())
     os.environ[REPORT_ENV] = str(report)
     os.environ[PANIC_ENV] = "1"
     printed: list[str] = []

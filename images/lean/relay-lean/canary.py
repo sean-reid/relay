@@ -4,7 +4,6 @@ declared after them must reach the compiled module. They are given to lean on st
 no file names them."""
 
 import random
-import re
 import secrets
 
 WORDS = [
@@ -111,9 +110,6 @@ WORDS = [
     "once",
     "again",
 ]
-SHADOW = re.compile(
-    r"\b(?:def|abbrev|theorem|opaque|axiom|macro|syntax|notation)\s+(?:[\w.']*\.)?(\w+)"
-)
 
 
 def _phrase(rng: random.Random, taken: set[str]) -> str:
@@ -124,48 +120,40 @@ def _phrase(rng: random.Random, taken: set[str]) -> str:
             return name
 
 
-def _forms(source: str) -> dict[str, str]:
-    """How to write `expectEq`, `expect` and `throw`: bare under `open RelayTest`, and in full
-    for a name the source declares itself."""
-    declared = set(SHADOW.findall(source))
-    full = {"expectEq": "RelayTest.expectEq", "expect": "RelayTest.expect", "throw": "_root_.throw"}
-    return {name: full[name] if name in declared else name for name in full}
-
-
-def bodies(source: str, rng: random.Random, taken: set[str]) -> list[tuple[str, str]]:
+def bodies(rng: random.Random, taken: set[str]) -> list[tuple[str, str]]:
     """The monad suffix and the body of each canary, with values that differ on every run."""
-    f = _forms(source)
     a, b = rng.randrange(1, 10**6), rng.randrange(10**6, 2 * 10**6)
     word = rng.choice(WORDS)
+    eq = "RelayTest.expectEq"
     return [
-        ("", f'{f["throw"]} (IO.userError "{_phrase(rng, taken)}")'),
+        ("", f'MonadExcept.throw (IO.userError "{_phrase(rng, taken)}")'),
         (" in Lean.Meta.MetaM", f'Lean.throwError "{_phrase(rng, taken)}"'),
-        ("", f"{f['expectEq']} ({a} : Nat) {b}"),
-        ("", f'{f["expectEq"]} "{word}" "{word}s"'),
-        ("", f"{f['expectEq']} (-{a} : Int) {b}"),
-        ("", f"{f['expectEq']} true false"),
-        ("", f"{f['expectEq']} 'a' 'b'"),
-        ("", f"{f['expectEq']} ([{a}] : List Nat) [{b}]"),
-        ("", f"{f['expectEq']} (some {a} : Option Nat) (some {b})"),
-        ("", f"{f['expect']} (({a} : Nat) == {b})"),
+        ("", f"{eq} ({a} : Nat) {b}"),
+        ("", f'{eq} "{word}" "{word}s"'),
+        ("", f"{eq} (-{a} : Int) {b}"),
+        ("", f"{eq} true false"),
+        ("", f"{eq} 'a' 'b'"),
+        ("", f"{eq} ([{a}] : List Nat) [{b}]"),
+        ("", f"{eq} (some {a} : Option Nat) (some {b})"),
+        ("", f"RelayTest.expect (({a} : Nat) == {b})"),
     ]
 
 
-def append(source: str) -> tuple[str, list[str], str]:
+def append(source: bytes) -> tuple[bytes, list[str], str]:
     """`source` with the canary tests after it, their names, and the name of the constant
-    declared after the last. The first line of `source` stays the first line."""
-    if source and not source.endswith("\n"):
-        source += "\n"
+    declared after the last. The bytes of `source` are kept as they are."""
+    if source and not source.endswith(b"\n"):
+        source += b"\n"
     rng = random.Random(secrets.token_bytes(16))
-    taken = set(source.split('"'))
-    chosen = bodies(source, rng, taken)
+    taken = set(source.decode("utf-8", errors="replace").split('"'))
+    chosen = bodies(rng, taken)
     names = [_phrase(rng, taken) for _ in chosen]
     done = f"relayDone_{secrets.token_hex(8)}"
     text = "".join(
         f'\nopen RelayTest in\ntest "{name}"{monad} := {body}\n'
         for name, (monad, body) in zip(names, chosen, strict=True)
     )
-    return source + text + f"\ndef _root_.{done} : Nat := 0\n", names, done
+    return source + (text + f"\ndef _root_.{done} : Nat := 0\n").encode(), names, done
 
 
 def trusted(tests: list[dict[str, object]], names: list[str]) -> bool:

@@ -151,7 +151,9 @@ def incomplete(
             return Finding("relay-lean-test's report does not list the sources it flagged", True)
         if written is None:
             return None
-        return Finding(written, True, "a file the task may write uses sorry or an axiom")
+        return Finding(
+            written, True, "a file the task may write is flagged by the test runner's audit"
+        )
     found = invocation(definition)
     if found.runner is Runner.GO:
         reads = evidence_go.verbose(found.args)

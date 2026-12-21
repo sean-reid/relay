@@ -2,6 +2,7 @@ import Lean.Environment
 import Lean.Util.FoldConsts
 import Lean.Meta.Instances
 import Lean.Elab.Command
+import Lean.Parser.Extension
 open Lean
 
 def allowed : Array Name := #[`propext, `Classical.choice, `Quot.sound]
@@ -57,16 +58,48 @@ def orphan (own : NameSet) (infos : NameMap ConstantInfo) (entry : Meta.Instance
 def forgery (data : ModuleData) : Bool :=
   data.constNames.any (`RelayTest).isPrefixOf
 
-unsafe def overridesUnsafe (own : NameSet) (data : ModuleData) : Bool := Id.run do
+unsafe def hooksUnsafe (own : NameSet) (data : ModuleData) : Array Name := Id.run do
+  let mut found : Array Name := #[]
   for (ext, entries) in data.entries do
     if keyed.contains ext then
       for entry in entries do
         let entry : ScopedEnvExtension.Entry KeyedDeclsAttribute.OLeanEntry := unsafeCast entry
         let key := match entry with | .global a => a.key | .scoped _ a => a.key
-        if !own.contains key then return true
+        if !own.contains key then found := found.push key
+  return found
+
+@[implemented_by hooksUnsafe] opaque hooks (own : NameSet) (data : ModuleData) : Array Name
+
+unsafe def tokensUnsafe (data : ModuleData) : Bool := Id.run do
+  for (ext, entries) in data.entries do
+    if ext == ``Lean.Parser.parserExtension then
+      for entry in entries do
+        let entry : ScopedEnvExtension.Entry Parser.ParserExtension.OLeanEntry := unsafeCast entry
+        let found := match entry with | .global a => a | .scoped _ a => a
+        match found with
+        | .token t => if t == "test" then return true
+        | _ => pure ()
   return false
 
-@[implemented_by overridesUnsafe] opaque overrides (own : NameSet) (data : ModuleData) : Bool
+@[implemented_by tokensUnsafe] opaque tokens (data : ModuleData) : Bool
+
+def core : List String := ["Init", "Lean", "Std", "Lake", "RelayTest"]
+
+partial def libraryNames (todo : List Name) (seen : NameSet) (acc : NameSet) : IO NameSet := do
+  match todo with
+  | [] => return acc
+  | module :: rest =>
+    if seen.contains module || core.contains module.getRoot.toString then
+      libraryNames rest seen acc
+    else
+      let data? ← (do
+        let (data, _) ← readModuleData (← findOLean module)
+        pure (some data) : IO (Option ModuleData)).catchExceptions fun _ => pure none
+      match data? with
+      | none => libraryNames rest (seen.insert module) acc
+      | some data =>
+        let acc := data.constNames.foldl (·.insert ·) acc
+        libraryNames (data.imports.toList.map (·.module) ++ rest) (seen.insert module) acc
 
 unsafe def orphansUnsafe (own : NameSet) (infos : NameMap ConstantInfo) (data : ModuleData) : Bool := Id.run do
   for (ext, entries) in data.entries do
@@ -101,6 +134,15 @@ def main (args : List String) : IO UInt32 := do
       for info in data.constants do
         own := own.insert info.name
         infos := infos.insert info.name info
+  let mut strange : Array Name := #[]
+  for (file, datas) in loaded do
+    for data in datas do
+      if file != tests then strange := strange ++ hooks own data
+  let mut library : NameSet := {}
+  if !strange.isEmpty then
+    let imported := loaded.toList.flatMap fun (_, datas) =>
+      datas.toList.flatMap fun data => data.imports.toList.map (·.module)
+    library ← libraryNames imported {} {}
   for (file, datas) in loaded do
     for data in datas do
       for reason in reasons data do
@@ -108,6 +150,6 @@ def main (args : List String) : IO UInt32 := do
       if file == tests && !(data.constNames.contains done.toName) then
         IO.println s!"{file} unfinished"
       if file != tests then
-        if forgery data || overrides own data then IO.println s!"{file} forgery"
+        if forgery data || tokens data || (hooks own data).any (!library.contains ·) then IO.println s!"{file} forgery"
         if orphans own infos data then IO.println s!"{file} instance"
   return 0

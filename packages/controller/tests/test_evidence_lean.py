@@ -215,7 +215,8 @@ def test_the_forgery_and_instance_reasons_each_read_as_their_own_message() -> No
     listed = '[{"path": "Lib/A.lean", "reason": "forgery"}, {"path": "Lib/B.lean", "reason": "instance"}]'
     both = ("Lib/A.lean", "Lib/B.lean")
     assert evidence_lean.flagged(line(listed), both) == (
-        "Lib/A.lean declares a constant or a macro that stands in for the test library, "
+        "Lib/A.lean hooks syntax it does not declare (a macro, elaborator or parser on a "
+        "built-in or the test library's syntax) or declares a RelayTest name, "
         "Lib/B.lean declares an instance for a type it does not define"
     )
     assert evidence_lean.flagged(line(listed), ("Lib/C.lean",)) is None

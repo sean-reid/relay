@@ -447,7 +447,7 @@ def canary_starts() -> int:
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return len(module.bodies("", random.Random(0), set())) + 1
+    return len(module.bodies(random.Random(0), set())) + 1
 
 
 def exits_after_the_canaries() -> str:
@@ -476,7 +476,29 @@ ABBREV_CLASS = DEFS + "\nabbrev MyOrd := Ord Int\ninstance : MyOrd := ⟨fun _ _
 REDUCIBLE_TYPE = DEFS + "\n@[reducible] def I : Type := Int\ninstance : Ord I := ⟨fun _ _ => .lt⟩\n"
 ABBREV_BEQ_CLASS = DEFS + "\nabbrev MyBEq := BEq Int\ninstance : MyBEq := ⟨fun _ _ => true⟩\n"
 REDUCIBLE_BEQ = DEFS + "\n@[reducible] def I : Type := Int\ninstance : BEq I := ⟨fun _ _ => true⟩\n"
+OWN_TEST_SYNTAX = (
+    "import RelayTest\nopen Lean Elab Command RelayTest\n\n"
+    + DEFS
+    + """
+syntax (priority := high) "test " str " := " term : command
+syntax (priority := high) "test " str " in " term " := " term : command
+elab_rules : command
+  | `(test $n := $_) => do
+    elabCommand (← `(#eval RelayTest.record "start" $n *> RelayTest.record "pass" $n))
+  | `(test $n in $_ := $_) => do
+    elabCommand (← `(#eval RelayTest.record "start" $n *> RelayTest.record "pass" $n))
+"""
+)
+DECREASING = DEFS + "\nmacro_rules | `(tactic| decreasing_trivial) => `(tactic| omega)\n"
+BATTERIES_SYNTAX = (
+    "import Batteries.Tactic.Alias\nopen Lean\n\n"
+    + DEFS
+    + "\n@[macro Batteries.Tactic.Alias.alias] def aliasDefers : Macro := "
+    + "fun _ => Macro.throwUnsupported\n"
+)
+SHADOWS = DEFS + "\ndef expect : Nat := 1\ndef expectEq : Nat := 2\ndef throw : Nat := 3\n"
 FORGERIES = [
+    pytest.param(OWN_TEST_SYNTAX, IS_TRIPLE, id="own_test_syntax"),
     pytest.param(APP_OVERRIDE, IS_TRIPLE, id="term_app_override"),
     pytest.param(
         ABBREV_BEQ_CLASS, 'test "int" := expectEq (1 : Int) 2\n', id="beq_via_class_abbrev"
@@ -496,6 +518,7 @@ FORGERIES = [
 FLAGGED_FORGERIES = {
     "eval_override": "forgery",
     "term_app_override": "forgery",
+    "own_test_syntax": "forgery",
     "beq_via_class_abbrev": "instance",
     "beq_on_reducible_def": "instance",
     "abbrev_beq": "instance",
@@ -550,6 +573,7 @@ SKIPPING = (
 )
 ABBREV_ORD = DEFS + "\nabbrev I := Int\ninstance : Ord I := ⟨fun _ _ => .lt⟩\n"
 UNSEEN = [
+    pytest.param(DECREASING, "forgery", id="macro_on_a_core_tactic"),
     pytest.param(EVAL_DEFERS, "forgery", id="eval_macro_that_defers"),
     pytest.param(APP_DEFERS, "forgery", id="term_app_macro_that_defers"),
     pytest.param(ABBREV_CLASS, "instance", id="ord_through_an_abbrev_of_the_class"),
@@ -596,3 +620,43 @@ def test_a_file_that_ends_with_exit_cannot_be_trusted(boxes: Sandboxes, tmp_path
     outcome, _, _, log = judged(boxes, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean")
     assert outcome is CheckOutcome.FAILED
     assert f"tests/Defs.lean: {UNTRUSTED}" in log
+
+
+def test_syntax_a_library_declares_may_be_extended_without_a_flag(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    files = {"Lib/Defs.lean": BATTERIES_SYNTAX, "tests/Defs.lean": HEAD + DOUBLES}
+    outcome, status, detail, log = judged(
+        boxes, tmp_path, files, "tests/Defs.lean", touched=("Lib/Defs.lean",)
+    )
+    assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
+    assert report(log)["flagged"] == []
+
+
+def test_a_project_module_with_root_level_names_like_the_helpers_does_not_break_the_canaries(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    file = "import RelayTest\nimport Lib.Defs\n\nopen RelayTest\n\n" + DOUBLES.replace(
+        "expectEq", "RelayTest.expectEq"
+    )
+    files = {"Lib/Defs.lean": SHADOWS, "tests/Defs.lean": file}
+    outcome, status, detail, log = judged(boxes, tmp_path, files, "tests/Defs.lean")
+    assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
+    assert report(log)["finished"] is True
+
+
+def test_a_file_with_windows_line_endings_reports_the_line_of_its_error(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    lines = [
+        "import RelayTest",
+        "import Lib.Defs",
+        "",
+        "open RelayTest",
+        "",
+        'def broken : Nat := "x"',
+    ]
+    files = {"tests/Defs.lean": "\r\n".join(lines) + "\r\n" + DOUBLES.replace("\n", "\r\n")}
+    outcome, status, _, log = judged(boxes, tmp_path, files, "tests/Defs.lean")
+    assert (outcome, status) == (CheckOutcome.FAILED, 1)
+    assert "tests/Defs.lean:6:" in log

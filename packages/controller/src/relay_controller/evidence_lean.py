@@ -69,7 +69,10 @@ def incomplete(text: str, files: Sequence[str]) -> str | None:
 REASONS = {
     "sorry": "uses sorry",
     "axiom": "declares an axiom",
-    "forgery": "declares a constant or a macro that stands in for the test library",
+    "forgery": (
+        "hooks syntax it does not declare (a macro, elaborator or parser on a built-in or the "
+        "test library's syntax) or declares a RelayTest name"
+    ),
     "instance": "declares an instance for a type it does not define",
 }
 

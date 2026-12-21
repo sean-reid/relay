@@ -55,7 +55,7 @@ def compile_file(
     first: Path | None = None,
     output: list[str] | None = None,
     show: bool = True,
-    text: str | None = None,
+    text: bytes | None = None,
 ) -> int:
     """Compile `source`; `first` is searched for modules before `scratch`, and `output` collects
     what lean printed, which is printed too unless `show` is false. With `text`, lean reads that
@@ -69,9 +69,7 @@ def compile_file(
     env = dict(os.environ, LEAN_PATH_EXTRA=extra)
     argv.append("--stdin" if text is not None else str(source))
     if output is None:
-        return subprocess.run(
-            argv, env=env, cwd=root, check=False, input=text, text=True, encoding="utf-8"
-        ).returncode
+        return subprocess.run(argv, env=env, cwd=root, check=False, input=text).returncode
     done = subprocess.run(
         argv,
         input=text,
@@ -80,14 +78,12 @@ def compile_file(
         check=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
     )
+    printed = done.stdout.decode("utf-8", errors="replace")
     if show:
-        sys.stdout.write(done.stdout)
+        sys.stdout.write(printed)
         sys.stdout.flush()
-    output.append(done.stdout)
+    output.append(printed)
     return done.returncode
 
 
