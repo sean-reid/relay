@@ -51,6 +51,8 @@ CHECK_FIELDS = (
     "upstream",
     "normalize",
     "known_diffs",
+    "expected_diff",
+    "snapshot_files",
 )
 NOT_DECIDING = (
     "feedback_pattern",
