@@ -327,6 +327,15 @@ def _clear_failures(run: Aws) -> None:
         _err(f"earlier failures not cleared: {error}")
 
 
+def _build_with_base(
+    spec: Environment, build: Callable[[Path, str, float, Mapping[str, str]], str]
+) -> None:
+    """Build the image of `spec`, after the image it starts from when it has one."""
+    if spec.base:
+        _build_with_base(ENVIRONMENTS[spec.base], build)
+    build(spec.image_dir / "Dockerfile", spec.image_name, spec.build_seconds, spec.build_args)
+
+
 def publish_images(
     out: Callable[[str], None] = _out,
     err: Callable[[str], None] = _err,
@@ -361,12 +370,7 @@ def publish_images(
                 content = tag.split(":", 1)[1]
                 digest = _digest(uri, content, run)
                 if not digest:
-                    build(
-                        spec.image_dir / "Dockerfile",
-                        spec.image_name,
-                        spec.build_seconds,
-                        spec.build_args,
-                    )
+                    _build_with_base(spec, build)
                     registry = uri.split("/", 1)[0]
                     _login(registry, run)
                     dockerio.docker("tag", tag, f"{uri}:{content}")
