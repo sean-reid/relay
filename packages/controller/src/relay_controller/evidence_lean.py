@@ -1,9 +1,9 @@
 """The report `relay-lean-test` prints: its last line, written after every Lean process it
 started has ended, so code that ran inside one cannot print what follows it.
 
-Code that runs inside the test process can still write the report file, exit 0 with a forged
-report, or redefine the test syntax or an instance, so the report is only as trustworthy as the
-checks of the other runners; a held-out check is the defence. The runner refuses a panic and a sorry in the test file, and
+The runner appends canary tests that must fail to each file, so code that writes the report file,
+redefines the test syntax or an instance, or ends the run early is refused; code that recognises
+the real test names can still pass, and a held-out check is the defence. The runner also refuses a panic and a sorry in the test file, and
 lists the project sources whose compiled module uses a sorry or an axiom under `flagged`.
 
 The report line is `relay-lean-test: ` and a JSON object whose `finished` is true when every file

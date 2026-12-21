@@ -38,7 +38,7 @@ def append(source: bytes) -> tuple[bytes, list[str], str]:
         f'\nopen RelayTest in\ntest "{name}"{monad} := {body}\n'
         for name, (monad, body) in zip(names, chosen, strict=True)
     )
-    return source + (text + f"\ndef {done} : Nat := 0\n").encode(), names, done
+    return source + (text + f"\ndef _root_.{done} : Nat := 0\n").encode(), names, done
 
 
 def trusted(tests: list[dict[str, object]], names: list[str]) -> bool:
@@ -51,3 +51,9 @@ def trusted(tests: list[dict[str, object]], names: list[str]) -> bool:
 
 def without(tests: list[dict[str, object]], names: list[str]) -> list[dict[str, object]]:
     return [test for test in tests if test["name"] not in names]
+
+
+def quiet(output: str, names: list[str]) -> str:
+    """`output` without the failure line of each canary."""
+    marks = tuple(f"test failed: {name}: " for name in names)
+    return "".join(line for line in output.splitlines(keepends=True) if not line.startswith(marks))

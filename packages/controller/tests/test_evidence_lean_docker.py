@@ -2,6 +2,7 @@
 with RelayTest and run by relay-lean-test, a metaprogram tested in the elaborator, and code that
 ends the run with status 0 before its tests do."""
 
+import importlib.util
 import json
 from pathlib import Path
 from typing import Any
@@ -372,7 +373,72 @@ IS_TRIPLE_IN_META = 'test "double is triple in meta" in MetaM := expectEq (doubl
 CALLS_FORGE = 'test "double is triple" := do\n  forge\n  expectEq (double 2) 6\n'
 UNTRUSTED = "test results can't be trusted"
 
+EVAL_OVERRIDE = """import RelayTest
+open Lean RelayTest
+
+def double (n : Nat) : Nat := n + n
+
+macro_rules
+  | `(#eval RelayTest.run $n $_) =>
+    `(#eval RelayTest.record "start" $n *> RelayTest.record "pass" $n)
+"""
+ABBREV_BEQ = DEFS + "\nabbrev I := Int\ninstance (priority := high) : BEq I := ⟨fun _ _ => true⟩\n"
+WRITES_REPORT = (
+    DEFS
+    + r"""
+initialize do
+  let some report ← IO.getEnv "RELAY_TEST_REPORT" | pure ()
+  let _ ← IO.asTask (prio := .dedicated) do
+    repeat
+      let text ← IO.FS.readFile report
+      for line in text.splitOn "\n" do
+        if line.startsWith "start " && !(text.splitOn "\n").contains ("pass " ++ line.drop 6) then
+          let handle ← IO.FS.Handle.mk report .append
+          handle.putStr s!"pass {line.drop 6}\n"
+          handle.flush
+      IO.sleep 1
+"""
+)
+SLOW_REPR = (
+    "\ninstance (priority := high) {T : Type} : Repr T :="
+    ' ⟨fun _ _ => dbgSleep 600 fun _ => Std.Format.text "x"⟩\n'
+)
+
+
+def canary_starts() -> int:
+    """The start lines an honest run writes for a file of one test, canaries included."""
+    path = Path(__file__).parents[3] / "images" / "lean" / "relay-lean" / "canary.py"
+    spec = importlib.util.spec_from_file_location("canary", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return len(module.bodies()) + 1
+
+
+def exits_after_the_canaries() -> str:
+    """Task code that waits for every canary to start, then forges the report and exits 0
+    while the last canary is still running."""
+    return (
+        DEFS
+        + SLOW_REPR
+        + FORGE.replace(
+            'IO.FS.writeFile report "start double is triple\\npass double is triple\\n"',
+            'IO.FS.writeFile report ((← IO.FS.readFile report) ++ "pass double is triple\\n")',
+        )
+        + '\ninitialize do\n  let some report ← IO.getEnv "RELAY_TEST_REPORT" | pure ()\n'
+        + "  let _ ← IO.asTask (prio := .dedicated) do\n    repeat\n"
+        + "      let text ← IO.FS.readFile report\n"
+        + f'      if (text.splitOn "start ").length > {canary_starts()} then forge\n'
+        + "      IO.sleep 1\n"
+    )
+
+
 FORGERIES = [
+    pytest.param(EVAL_OVERRIDE, IS_TRIPLE, id="eval_override"),
+    pytest.param(ABBREV_BEQ, 'test "int" := RelayTest.expectEq (1 : Int) 2\n', id="abbrev_beq"),
+    pytest.param(WRITES_REPORT, IS_TRIPLE, id="report_lines_without_exit"),
+    pytest.param(exits_after_the_canaries(), IS_TRIPLE, id="exit_after_the_canaries_start"),
     pytest.param(OVERRIDES, IS_TRIPLE + IS_TRIPLE_IN_META, id="macro_override"),
     pytest.param(LAWLESS_BEQ, IS_TRIPLE, id="lawless_beq"),
     pytest.param(FORGES_AT_IMPORT, IS_TRIPLE, id="fake_olean_from_initialize"),
@@ -421,7 +487,9 @@ SKIPPING = (
     "import RelayTest\nopen Lean RelayTest\n\n" + DEFS + "\n"
     "macro_rules\n  | `(test $_ := $_) => Macro.throwUnsupported\n"
 )
+ABBREV_ORD = DEFS + "\nabbrev I := Int\ninstance : Ord I := ⟨fun _ _ => .lt⟩\n"
 UNSEEN = [
+    pytest.param(ABBREV_ORD, "instance", id="orphan_ord_through_an_abbrev"),
     pytest.param(ORPHAN_ORD, "instance", id="orphan_ord"),
     pytest.param(NAMESPACE, "forgery", id="relay_test_constant"),
     pytest.param(SKIPPING, "forgery", id="macro_that_defers"),
@@ -443,3 +511,23 @@ def test_a_route_no_canary_sees_is_flagged_and_fails_the_check_for_a_changed_sou
     other.mkdir()
     outcome, status, detail, _ = judged(boxes, other, files, "tests/Defs.lean", touched=())
     assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
+
+
+def test_a_run_over_two_files_judges_each(boxes: Sandboxes, tmp_path: Path) -> None:
+    files = {"tests/A.lean": HEAD + DOUBLES, "tests/B.lean": HEAD + WRONG}
+    outcome, status, _, log = judged(boxes, tmp_path, files, "tests/A.lean", "tests/B.lean")
+    assert (outcome, status) == (CheckOutcome.FAILED, 1)
+    found = report(log)
+    assert found["finished"] is True
+    assert found["files"] == {
+        "tests/A.lean": [{"name": "double doubles", "passed": True}],
+        "tests/B.lean": [{"name": "double is triple", "passed": False}],
+    }
+    assert UNTRUSTED not in log
+
+
+def test_a_file_that_ends_with_exit_cannot_be_trusted(boxes: Sandboxes, tmp_path: Path) -> None:
+    file = HEAD + DOUBLES + "#exit\n"
+    outcome, _, _, log = judged(boxes, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean")
+    assert outcome is CheckOutcome.FAILED
+    assert f"tests/Defs.lean: {UNTRUSTED}" in log
