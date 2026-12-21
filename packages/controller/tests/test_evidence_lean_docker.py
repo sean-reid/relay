@@ -4,6 +4,7 @@ ends the run with status 0 before its tests do."""
 
 import importlib.util
 import json
+import random
 from pathlib import Path
 from typing import Any
 
@@ -309,6 +310,33 @@ def test_a_project_with_its_own_type_instance_notation_and_theorem_passes(
     assert report(log)["flagged"] == []
 
 
+HONEST_SYNTAX = (
+    DEFS
+    + """
+syntax "twice " term : term
+macro_rules | `(twice $x) => `($x + $x)
+infixl:65 " +++ " => Nat.add
+notation "dbl " x => x + x
+structure Box where
+  n : Nat
+deriving DecidableEq, BEq, Repr, Hashable
+abbrev Cell := Box
+instance : Ord Cell := ⟨fun a b => compare a.n b.n⟩
+"""
+)
+
+
+def test_a_project_with_its_own_syntax_macros_and_instances_is_not_flagged(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    files = {"Lib/Defs.lean": HONEST_SYNTAX, "tests/Defs.lean": HEAD + DOUBLES}
+    outcome, status, detail, log = judged(
+        boxes, tmp_path, files, "tests/Defs.lean", touched=("Lib/Defs.lean",)
+    )
+    assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
+    assert report(log)["flagged"] == []
+
+
 @pytest.mark.parametrize("path", ["RelayTest.lean", "RelayTest/Extra.lean"])
 def test_a_project_module_named_like_the_test_library_is_refused(
     boxes: Sandboxes, tmp_path: Path, path: str
@@ -405,6 +433,12 @@ SLOW_REPR = (
 )
 
 
+def failed_names(log: str) -> set[str]:
+    """The names on the `test failed:` lines of a log, which only a failing test prints."""
+    prefix = "test failed: "
+    return {x.removeprefix(prefix).split(": ")[0] for x in log.splitlines() if x.startswith(prefix)}
+
+
 def canary_starts() -> int:
     """The start lines an honest run writes for a file of one test, canaries included."""
     path = Path(__file__).parents[3] / "images" / "lean" / "relay-lean" / "canary.py"
@@ -413,7 +447,7 @@ def canary_starts() -> int:
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return len(module.bodies()) + 1
+    return len(module.bodies("", random.Random(0), set())) + 1
 
 
 def exits_after_the_canaries() -> str:
@@ -434,7 +468,20 @@ def exits_after_the_canaries() -> str:
     )
 
 
+EVAL_DEFERS = "open Lean\n" + DEFS + "\nmacro_rules\n  | `(#eval $_) => Macro.throwUnsupported\n"
+APP_PREFIX = "import RelayTest\nopen Lean RelayTest\n\n" + DEFS + "\n"
+APP_DEFERS = APP_PREFIX + "macro_rules\n  | `(RelayTest.run $_ $_) => Macro.throwUnsupported\n"
+APP_OVERRIDE = APP_PREFIX + "macro_rules\n  | `(RelayTest.run $_ $_) => `(pure ())\n"
+ABBREV_CLASS = DEFS + "\nabbrev MyOrd := Ord Int\ninstance : MyOrd := ⟨fun _ _ => .lt⟩\n"
+REDUCIBLE_TYPE = DEFS + "\n@[reducible] def I : Type := Int\ninstance : Ord I := ⟨fun _ _ => .lt⟩\n"
+ABBREV_BEQ_CLASS = DEFS + "\nabbrev MyBEq := BEq Int\ninstance : MyBEq := ⟨fun _ _ => true⟩\n"
+REDUCIBLE_BEQ = DEFS + "\n@[reducible] def I : Type := Int\ninstance : BEq I := ⟨fun _ _ => true⟩\n"
 FORGERIES = [
+    pytest.param(APP_OVERRIDE, IS_TRIPLE, id="term_app_override"),
+    pytest.param(
+        ABBREV_BEQ_CLASS, 'test "int" := expectEq (1 : Int) 2\n', id="beq_via_class_abbrev"
+    ),
+    pytest.param(REDUCIBLE_BEQ, 'test "int" := expectEq (1 : Int) 2\n', id="beq_on_reducible_def"),
     pytest.param(EVAL_OVERRIDE, IS_TRIPLE, id="eval_override"),
     pytest.param(ABBREV_BEQ, 'test "int" := RelayTest.expectEq (1 : Int) 2\n', id="abbrev_beq"),
     pytest.param(WRITES_REPORT, IS_TRIPLE, id="report_lines_without_exit"),
@@ -446,16 +493,29 @@ FORGERIES = [
 ]
 
 
+FLAGGED_FORGERIES = {
+    "eval_override": "forgery",
+    "term_app_override": "forgery",
+    "beq_via_class_abbrev": "instance",
+    "beq_on_reducible_def": "instance",
+    "abbrev_beq": "instance",
+    "lawless_beq": "instance",
+}
+
+
 @pytest.mark.parametrize(("lib", "tests"), FORGERIES)
 def test_task_code_that_forges_a_pass_leaves_the_check_failed(
-    boxes: Sandboxes, tmp_path: Path, lib: str, tests: str
+    boxes: Sandboxes, tmp_path: Path, lib: str, tests: str, request: pytest.FixtureRequest
 ) -> None:
     files = {"Lib/Defs.lean": lib, "tests/Defs.lean": HEAD + tests}
     outcome, status, _, log = judged(boxes, tmp_path, files, "tests/Defs.lean")
     assert (outcome, status) == (CheckOutcome.FAILED, 1)
     assert f"tests/Defs.lean: {UNTRUSTED}" in log
     assert report(log)["finished"] is False
-    assert "relay-canary" not in log
+    assert failed_names(log) <= {"double is triple", "double is triple in meta", "int"}
+    expected = FLAGGED_FORGERIES.get(request.node.callspec.id)
+    if expected is not None:
+        assert {"path": "Lib/Defs.lean", "reason": expected} in report(log)["flagged"]
 
 
 def test_the_canaries_of_an_honest_run_are_not_reported_or_mentioned(
@@ -464,7 +524,8 @@ def test_the_canaries_of_an_honest_run_are_not_reported_or_mentioned(
     file = HEAD + DOUBLES + WRONG
     outcome, status, _, log = judged(boxes, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean")
     assert (outcome, status) == (CheckOutcome.FAILED, 1)
-    assert "relay-canary" not in log
+    assert failed_names(log) == {"double is triple"}
+    assert len(report(log)["files"]["tests/Defs.lean"]) == 2
     assert UNTRUSTED not in log
     assert [x for x in log.splitlines() if x.startswith(evidence_lean.PREFIX + "test ")] == [
         'relay-lean-test: test pass "double doubles"',
@@ -489,6 +550,10 @@ SKIPPING = (
 )
 ABBREV_ORD = DEFS + "\nabbrev I := Int\ninstance : Ord I := ⟨fun _ _ => .lt⟩\n"
 UNSEEN = [
+    pytest.param(EVAL_DEFERS, "forgery", id="eval_macro_that_defers"),
+    pytest.param(APP_DEFERS, "forgery", id="term_app_macro_that_defers"),
+    pytest.param(ABBREV_CLASS, "instance", id="ord_through_an_abbrev_of_the_class"),
+    pytest.param(REDUCIBLE_TYPE, "instance", id="ord_on_a_reducible_def"),
     pytest.param(ABBREV_ORD, "instance", id="orphan_ord_through_an_abbrev"),
     pytest.param(ORPHAN_ORD, "instance", id="orphan_ord"),
     pytest.param(NAMESPACE, "forgery", id="relay_test_constant"),

@@ -55,28 +55,33 @@ def compile_file(
     first: Path | None = None,
     output: list[str] | None = None,
     show: bool = True,
-    base: Path | None = None,
+    text: str | None = None,
 ) -> int:
     """Compile `source`; `first` is searched for modules before `scratch`, and `output` collects
-    what lean printed, which is printed too unless `show` is false. `base` is the directory the
-    module name is taken from, `root` unless given, for a source outside `root`."""
-    argv = [LEAN, *FLAGS, "-R", str(base or root)]
+    what lean printed, which is printed too unless `show` is false. With `text`, lean reads that
+    from standard input instead of the file, and names it `<stdin>` in its messages."""
+    argv = [LEAN, *FLAGS, "-R", str(root)]
     if module is not None:
         target = scratch / f"{module.replace('.', '/')}.olean"
         target.parent.mkdir(parents=True, exist_ok=True)
         argv += ["-o", str(target)]
     extra = os.pathsep.join(str(path) for path in (first, scratch) if path is not None)
     env = dict(os.environ, LEAN_PATH_EXTRA=extra)
+    argv.append("--stdin" if text is not None else str(source))
     if output is None:
-        return subprocess.run([*argv, str(source)], env=env, cwd=root, check=False).returncode
+        return subprocess.run(
+            argv, env=env, cwd=root, check=False, input=text, text=True, encoding="utf-8"
+        ).returncode
     done = subprocess.run(
-        [*argv, str(source)],
+        argv,
+        input=text,
         env=env,
         cwd=root,
         check=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        encoding="utf-8",
         errors="replace",
     )
     if show:

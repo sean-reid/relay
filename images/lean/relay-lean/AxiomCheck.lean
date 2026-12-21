@@ -8,11 +8,9 @@ def allowed : Array Name := #[`propext, `Classical.choice, `Quot.sound]
 
 def classes : List Name := [``BEq, ``Repr, ``DecidableEq, ``Hashable, ``Ord]
 
-def keyed : List Name := [``Lean.Elab.macroAttribute, ``Lean.Elab.Command.commandElabAttribute]
-
-def kinds : List Name :=
-  [`RelayTest.relayTest, `RelayTest.relayTestIn, `Lean.Parser.Command.eval,
-    `Lean.Parser.Command.evalBang]
+def keyed : List Name :=
+  [``Lean.Elab.macroAttribute, ``Lean.Elab.Term.termElabAttribute,
+    ``Lean.Elab.Command.commandElabAttribute, ``Lean.Elab.Tactic.tacticElabAttribute]
 
 def reasons (data : ModuleData) : List String := Id.run do
   let mut found : List String := []
@@ -37,32 +35,38 @@ def target (type : Expr) : Option Expr :=
     | _, _ => none
   else if body.getAppFn.constName?.any classes.contains then body.getAppArgs.back? else none
 
-def orphan (own : NameSet) (infos : NameMap ConstantInfo) (entry : Meta.InstanceEntry) : Bool :=
+def byType (own : NameSet) (infos : NameMap ConstantInfo) (entry : Meta.InstanceEntry) : Bool :=
   match entry.globalName?.bind infos.find? with
   | some info =>
     match target info.type with
     | some ty => !((unfold infos 8 ty).getAppFn.constName?.any own.contains)
     | none => false
-  | none =>
-    match entry.keys.toList with
-    | .const c _ :: rest => classes.contains c && !(rest.head?.any fun
+  | none => false
+
+def orphan (own : NameSet) (infos : NameMap ConstantInfo) (entry : Meta.InstanceEntry) : Bool :=
+  match entry.keys.toList with
+  | .const c _ :: rest =>
+    if classes.contains c then
+      !(rest.head?.any fun
         | .const n _ => own.contains n
         | _ => false)
-    | _ => false
+    else c == ``Decidable && byType own infos entry
+  | .other :: _ | .arrow :: _ => byType own infos entry
+  | _ => false
 
 def forgery (data : ModuleData) : Bool :=
   data.constNames.any (`RelayTest).isPrefixOf
 
-unsafe def overridesUnsafe (data : ModuleData) : Bool := Id.run do
+unsafe def overridesUnsafe (own : NameSet) (data : ModuleData) : Bool := Id.run do
   for (ext, entries) in data.entries do
     if keyed.contains ext then
       for entry in entries do
         let entry : ScopedEnvExtension.Entry KeyedDeclsAttribute.OLeanEntry := unsafeCast entry
         let key := match entry with | .global a => a.key | .scoped _ a => a.key
-        if kinds.contains key then return true
+        if !own.contains key then return true
   return false
 
-@[implemented_by overridesUnsafe] opaque overrides (data : ModuleData) : Bool
+@[implemented_by overridesUnsafe] opaque overrides (own : NameSet) (data : ModuleData) : Bool
 
 unsafe def orphansUnsafe (own : NameSet) (infos : NameMap ConstantInfo) (data : ModuleData) : Bool := Id.run do
   for (ext, entries) in data.entries do
@@ -104,6 +108,6 @@ def main (args : List String) : IO UInt32 := do
       if file == tests && !(data.constNames.contains done.toName) then
         IO.println s!"{file} unfinished"
       if file != tests then
-        if forgery data || overrides data then IO.println s!"{file} forgery"
+        if forgery data || overrides own data then IO.println s!"{file} forgery"
         if orphans own infos data then IO.println s!"{file} instance"
   return 0
