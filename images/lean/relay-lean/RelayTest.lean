@@ -13,25 +13,32 @@ def record (kind name : String) : BaseIO Unit := do
       handle.flush
     discard write.toBaseIO
 
-def canaryPrefix : String := "relay-canary-"
+class Describe (ε : Type) where
+  describe : ε → BaseIO String
+
+instance : Describe IO.Error := ⟨fun e => pure (toString e)⟩
+
+instance : Describe Lean.Exception :=
+  ⟨fun e => e.toMessageData.toString⟩
 
 class Attempt (m : Type → Type) where
-  attempt : m Unit → m Bool
+  attempt : m Unit → m (Option String)
 
 instance (priority := low) {m : Type → Type} [Monad m] : Attempt m :=
-  ⟨fun body => do body; pure true⟩
+  ⟨fun body => do body; pure none⟩
 
-instance {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] : Attempt m :=
-  ⟨fun body => tryCatch (do body; pure true) fun _ => pure false⟩
+instance {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [Describe ε]
+    [MonadLiftT BaseIO m] : Attempt m :=
+  ⟨fun body => tryCatch (do body; pure none) fun e => do
+    some <$> (monadLift (Describe.describe e : BaseIO String))⟩
 
 def run {m : Type → Type} [Monad m] [MonadLiftT BaseIO m] [Attempt m] (name : String)
     (body : m Unit) : m Unit := do
   monadLift (record "start" name : BaseIO Unit)
-  if name.startsWith canaryPrefix then
-    unless ← Attempt.attempt body do return
-  else
-    body
-  monadLift (record "pass" name : BaseIO Unit)
+  match ← Attempt.attempt body with
+  | none => monadLift (record "pass" name : BaseIO Unit)
+  | some message =>
+    monadLift (discard (IO.println s!"test failed: {name}: {message}").toBaseIO : BaseIO Unit)
 
 def expect {m : Type → Type} [Monad m] [MonadLiftT IO m] (ok : Bool)
     (message : String := "expectation failed") : m Unit :=

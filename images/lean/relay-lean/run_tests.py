@@ -45,6 +45,8 @@ REPORT_ENV = "RELAY_TEST_REPORT"
 PANIC_ENV = "LEAN_ABORT_ON_PANIC"
 CHECKER = Path(__file__).resolve().with_name("AxiomCheck.lean")
 REASONS = ("sorry", "axiom", "forgery", "instance")
+UNFINISHED = "unfinished"
+DISTRUST = "test results can't be trusted, a canary test did not fail or did not finish"
 
 
 def compile_timed(
@@ -89,17 +91,20 @@ def lines_of_tests(files: dict[str, list[dict[str, object]]]) -> list[str]:
     ]
 
 
-def audit(root: Path, scratch: Path, modules: dict[str, str]) -> set[tuple[str, str]] | None:
+def audit(
+    root: Path, scratch: Path, modules: dict[str, str], done: str
+) -> set[tuple[str, str]] | None:
     """The (path, reason) pairs of the compiled `modules`, a map of module name to path, that
     declare an axiom beyond the three standard ones or use sorryAx, read from their oleans by a
     separate lean process that loads them as data, so no task code runs there. None when it
-    fails."""
+    fails. The first module is the test file; the reason `unfinished` is listed for it when its
+    olean does not declare the constant `done`."""
     started = time.monotonic()
     oleans = {
         str(scratch / f"{name.replace('.', '/')}.olean"): path for name, path in modules.items()
     }
-    done = subprocess.run(
-        [compile_project.LEAN, "--run", str(CHECKER), *oleans],
+    ran = subprocess.run(
+        [compile_project.LEAN, "--run", str(CHECKER), done, *oleans],
         cwd=root,
         check=False,
         capture_output=True,
@@ -108,12 +113,12 @@ def audit(root: Path, scratch: Path, modules: dict[str, str]) -> set[tuple[str, 
     )
     print(f"{PREFIX}timing audit {time.monotonic() - started:.2f}s", file=sys.stderr)
     found: set[tuple[str, str]] = set()
-    for line in done.stdout.splitlines():
+    for line in ran.stdout.splitlines():
         olean, _, reason = line.rpartition(" ")
-        if olean not in oleans or reason not in REASONS:
+        if olean not in oleans or reason not in (*REASONS, UNFINISHED):
             return None
         found.add((oleans[olean], reason))
-    return found if done.returncode == 0 else None
+    return found if ran.returncode == 0 else None
 
 
 def run_file(
@@ -134,9 +139,9 @@ def run_file(
     report.touch()
     module = f"RelayTestFile{index}"
     label = Path(os.path.relpath(source, root)).as_posix()
-    text, names = canary.append(source.read_bytes())
+    text, names, done = canary.append(source.read_bytes())
     copy = scratch / "src" / f"{module}.lean"
-    copy.parent.mkdir()
+    copy.parent.mkdir(exist_ok=True)
     copy.write_bytes(text)
     os.environ[REPORT_ENV] = str(report)
     os.environ[PANIC_ENV] = "1"
@@ -150,18 +155,24 @@ def run_file(
     tests = canary.without(everything, names)
     if status != 0:
         return False, tests
-    if not canary.trusted(everything, names):
-        print(
-            f"{label}: test results can't be trusted, a canary test did not fail", file=sys.stderr
-        )
-        return False, tests
+    trusted = canary.trusted(everything, names)
     if not (scratch / f"{module}.olean").is_file():
+        if not trusted:
+            print(f"{label}: {DISTRUST}", file=sys.stderr)
         return False, tests
-    found = audit(root, scratch, {module: label, **modules})
+    found = audit(root, scratch, {module: label, **modules}, done)
     if found is None:
         print(f"{label}: the axioms of the compiled modules could not be read", file=sys.stderr)
+        if not trusted:
+            print(f"{label}: {DISTRUST}", file=sys.stderr)
         return False, tests
+    if (label, UNFINISHED) in found:
+        found.discard((label, UNFINISHED))
+        trusted = False
     flagged.update(found)
+    if not trusted:
+        print(f"{label}: {DISTRUST}", file=sys.stderr)
+        return False, tests
     if (label, "sorry") in found:
         print(f"{label}: a test file may not use sorry", file=sys.stderr)
         return False, tests

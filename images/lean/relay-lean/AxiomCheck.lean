@@ -10,7 +10,9 @@ def classes : List Name := [``BEq, ``Repr, ``DecidableEq, ``Hashable, ``Ord]
 
 def keyed : List Name := [``Lean.Elab.macroAttribute, ``Lean.Elab.Command.commandElabAttribute]
 
-def kinds : List Name := [`RelayTest.relayTest, `RelayTest.relayTestIn]
+def kinds : List Name :=
+  [`RelayTest.relayTest, `RelayTest.relayTestIn, `Lean.Parser.Command.eval,
+    `Lean.Parser.Command.evalBang]
 
 def reasons (data : ModuleData) : List String := Id.run do
   let mut found : List String := []
@@ -20,6 +22,13 @@ def reasons (data : ModuleData) : List String := Id.run do
     if info.getUsedConstantsAsSet.contains ``sorryAx then found := "sorry" :: found
   return found.eraseDups
 
+partial def unfold (infos : NameMap ConstantInfo) (fuel : Nat) (ty : Expr) : Expr :=
+  match fuel, ty.getAppFn.constName?.bind infos.find? with
+  | fuel + 1, some (.defnInfo info) =>
+    if info.hints matches .abbrev then unfold infos fuel (Expr.beta info.value ty.getAppArgs)
+    else ty
+  | _, _ => ty
+
 def target (type : Expr) : Option Expr :=
   let body := type.getForallBody
   if body.isAppOf ``Decidable then
@@ -28,11 +37,11 @@ def target (type : Expr) : Option Expr :=
     | _, _ => none
   else if body.getAppFn.constName?.any classes.contains then body.getAppArgs.back? else none
 
-def orphan (own : NameSet) (types : NameMap Expr) (entry : Meta.InstanceEntry) : Bool :=
-  match entry.globalName?.bind types.find? with
-  | some type =>
-    match target type with
-    | some ty => !(ty.getAppFn.constName?.any own.contains)
+def orphan (own : NameSet) (infos : NameMap ConstantInfo) (entry : Meta.InstanceEntry) : Bool :=
+  match entry.globalName?.bind infos.find? with
+  | some info =>
+    match target info.type with
+    | some ty => !((unfold infos 8 ty).getAppFn.constName?.any own.contains)
     | none => false
   | none =>
     match entry.keys.toList with
@@ -55,17 +64,17 @@ unsafe def overridesUnsafe (data : ModuleData) : Bool := Id.run do
 
 @[implemented_by overridesUnsafe] opaque overrides (data : ModuleData) : Bool
 
-unsafe def orphansUnsafe (own : NameSet) (types : NameMap Expr) (data : ModuleData) : Bool := Id.run do
+unsafe def orphansUnsafe (own : NameSet) (infos : NameMap ConstantInfo) (data : ModuleData) : Bool := Id.run do
   for (ext, entries) in data.entries do
     if ext == ``Lean.Meta.instanceExtension then
       for entry in entries do
         let entry : ScopedEnvExtension.Entry Meta.InstanceEntry := unsafeCast entry
         let found := match entry with | .global a => a | .scoped _ a => a
-        if orphan own types found then return true
+        if orphan own infos found then return true
   return false
 
 @[implemented_by orphansUnsafe]
-opaque orphans (own : NameSet) (types : NameMap Expr) (data : ModuleData) : Bool
+opaque orphans (own : NameSet) (infos : NameMap ConstantInfo) (data : ModuleData) : Bool
 
 def parts (file : String) : IO (Array ModuleData) := do
   let path : System.FilePath := file
@@ -75,23 +84,26 @@ def parts (file : String) : IO (Array ModuleData) := do
     return all.extract (all.size - 1) all.size |>.map (·.1)
   return #[(← readModuleData path).1]
 
-def main (files : List String) : IO UInt32 := do
+def main (args : List String) : IO UInt32 := do
+  let some (done :: files) := some args | return 2
   let some tests := files.head? | return 2
   let mut loaded : Array (String × Array ModuleData) := #[]
   let mut own : NameSet := {}
-  let mut types : NameMap Expr := {}
+  let mut infos : NameMap ConstantInfo := {}
   for file in files do
     let datas ← parts file
     loaded := loaded.push (file, datas)
     for data in datas do
       for info in data.constants do
         own := own.insert info.name
-        types := types.insert info.name info.type
+        infos := infos.insert info.name info
   for (file, datas) in loaded do
     for data in datas do
       for reason in reasons data do
         IO.println s!"{file} {reason}"
+      if file == tests && !(data.constNames.contains done.toName) then
+        IO.println s!"{file} unfinished"
       if file != tests then
         if forgery data || overrides data then IO.println s!"{file} forgery"
-        if orphans own types data then IO.println s!"{file} instance"
+        if orphans own infos data then IO.println s!"{file} instance"
   return 0

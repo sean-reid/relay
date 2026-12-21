@@ -1,27 +1,44 @@
 """Canary tests that run after a test file's own tests, in the same lean process, so a file
-whose code forges results fails one of them. Each must start and must not pass."""
+whose code forges results fails one of them. Each must start and must not pass, and a constant
+declared after them must reach the compiled module."""
 
 import secrets
 
-PREFIX = "relay-canary-"
-BODIES = (
-    ("", 'throw (IO.userError "canary")'),
-    (" in Lean.Meta.MetaM", 'Lean.throwError "canary"'),
-    ("", "expectEq (0 : Nat) 1"),
-    ("", 'expectEq "a" "b"'),
-)
+
+def _number() -> int:
+    return 1 + secrets.randbelow(1_000_000)
 
 
-def append(source: bytes) -> tuple[bytes, list[str]]:
-    """`source` with the canary tests after it, and their names."""
+def bodies() -> list[tuple[str, str]]:
+    """The monad suffix and the body of each canary, with values that differ on every run."""
+    a, b = _number(), _number() + 1_000_000
+    word = secrets.token_hex(4)
+    return [
+        ("", f'throw (IO.userError "{secrets.token_hex(4)}")'),
+        (" in Lean.Meta.MetaM", f'Lean.throwError "{secrets.token_hex(4)}"'),
+        ("", f"RelayTest.expectEq ({a} : Nat) {b}"),
+        ("", f'RelayTest.expectEq "{word}" "{word}x"'),
+        ("", f"RelayTest.expectEq (-{a} : Int) {b}"),
+        ("", "RelayTest.expectEq true false"),
+        ("", "RelayTest.expectEq 'a' 'b'"),
+        ("", f"RelayTest.expectEq ([{a}] : List Nat) [{b}]"),
+        ("", f"RelayTest.expectEq (some {a} : Option Nat) (some {b})"),
+    ]
+
+
+def append(source: bytes) -> tuple[bytes, list[str], str]:
+    """`source` with the canary tests after it, their names, and the name of the constant
+    declared after the last."""
     if source and not source.endswith(b"\n"):
         source += b"\n"
-    names = [PREFIX + secrets.token_hex(8) for _ in BODIES]
+    chosen = bodies()
+    names = [secrets.token_hex(8) for _ in chosen]
+    done = f"relayDone_{secrets.token_hex(8)}"
     text = "".join(
         f'\nopen RelayTest in\ntest "{name}"{monad} := {body}\n'
-        for name, (monad, body) in zip(names, BODIES, strict=True)
+        for name, (monad, body) in zip(names, chosen, strict=True)
     )
-    return source + text.encode(), names
+    return source + (text + f"\ndef {done} : Nat := 0\n").encode(), names, done
 
 
 def trusted(tests: list[dict[str, object]], names: list[str]) -> bool:
