@@ -28,6 +28,7 @@
         "**/.babelrc*",
         "**/.swcrc",
         "**/vitest.setup.*",
+        "**/playwright.config.*",
         "**/*.test.ts",
         "**/test/**"
       ]
@@ -60,6 +61,7 @@
         "**/.babelrc*",
         "**/.swcrc",
         "**/vitest.setup.*",
+        "**/playwright.config.*",
         "**/*.test.ts",
         "**/test/**"
       ],

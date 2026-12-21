@@ -15,6 +15,7 @@ from typing import Any
 import yaml
 
 from relay_cli.held_out import held_out_problems
+from relay_cli.init_browsers import browser_problems
 from relay_cli.init_closes import closing_issues
 from relay_cli.init_files import (
     DEPENDENCY_PATHS,
@@ -832,6 +833,7 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
     problems, notes = pin_findings(repo, spec)
     result.problems += problems
     result.warnings += notes
+    result.problems += browser_problems(repo, spec)
     result.warnings += _ignored_output_flag(spec)
     held, statements, problems = _held_out(spec_path, spec, repo, result.warnings)
     result.problems += problems

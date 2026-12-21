@@ -436,3 +436,66 @@ def test_a_package_that_linux_will_not_install_is_not_named_for_its_install_scri
     assert said == [
         "task toy runs in node@26, and the lock lists both, esbuild: its install script won't run"
     ]
+
+
+CHROMIUM_ONLY = """import { defineConfig, devices } from "@playwright/test";
+
+export default defineConfig({
+  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+});
+"""
+ALL_THREE = CHROMIUM_ONLY.replace(
+    '{ name: "chromium", use: { ...devices["Desktop Chrome"] } }',
+    '{ name: "chromium", use: { ...devices["Desktop Chrome"] } },\n'
+    '    { name: "firefox", use: { ...devices["Desktop Firefox"] } },\n'
+    '    { name: "webkit", use: { ...devices["Desktop Safari"] } }',
+)
+
+
+def browser_task(data: dict[str, Any]) -> None:
+    for task in data["tasks"]:
+        task["language"] = "typescript@26-browser"
+
+
+def test_a_config_with_only_chromium_is_accepted_in_the_browser_environment(
+    node: Repo, tmp_path: Path
+) -> None:
+    node.write("playwright.config.ts", CHROMIUM_ONLY)
+    node.commit("add the config")
+    made = initialize(spec_in(tmp_path, browser_task), tmp_path / "handoff", node.root)
+    assert made.problems == []
+    environments = {c["environment"] for c in acceptance_checks(tmp_path / "handoff")}
+    assert environments == {"node@26-browser"}
+
+
+def test_a_config_with_firefox_or_webkit_projects_is_refused_naming_each(
+    node: Repo, tmp_path: Path
+) -> None:
+    node.write("playwright.config.ts", ALL_THREE)
+    node.commit("add the config")
+    made = initialize(spec_in(tmp_path, browser_task), tmp_path / "handoff", node.root)
+    tail = "remove the project, or its task cannot run its tests (toy)"
+    assert made.problems == [
+        f"playwright.config.ts has a project that needs {name}, and node@26-browser has only "
+        f"Chromium: {tail}"
+        for name in ("Firefox", "WebKit")
+    ]
+
+
+def test_a_commented_out_browser_project_is_not_refused(node: Repo, tmp_path: Path) -> None:
+    commented = CHROMIUM_ONLY.replace(
+        "  projects:", '  // { name: "firefox", use: devices["Desktop Firefox"] },\n  projects:'
+    )
+    node.write("playwright.config.ts", commented)
+    node.commit("add the config")
+    made = initialize(spec_in(tmp_path, browser_task), tmp_path / "handoff", node.root)
+    assert made.problems == []
+
+
+def test_the_same_config_is_not_looked_at_for_a_task_in_plain_node(
+    node: Repo, tmp_path: Path
+) -> None:
+    node.write("playwright.config.ts", ALL_THREE)
+    node.commit("add the config")
+    made = initialize(spec_in(tmp_path), tmp_path / "handoff", node.root)
+    assert made.problems == []
