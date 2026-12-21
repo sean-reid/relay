@@ -499,3 +499,35 @@ def test_the_same_config_is_not_looked_at_for_a_task_in_plain_node(
     node.commit("add the config")
     made = initialize(spec_in(tmp_path), tmp_path / "handoff", node.root)
     assert made.problems == []
+
+
+def playwright_check(data: dict[str, Any]) -> None:
+    data["checks"][0]["argv"] = ["npx", "playwright", "test", "tests/cart.spec.js"]
+
+
+def test_a_playwright_check_in_plain_node_is_refused_naming_the_browser_language(
+    node: Repo, tmp_path: Path
+) -> None:
+    made = initialize(spec_in(tmp_path, playwright_check), tmp_path / "handoff", node.root)
+    assert made.problems == [
+        "check unit runs playwright test, and node@26 has no browser: give task toy "
+        "language: typescript@26-browser"
+    ]
+
+
+def test_a_playwright_check_in_the_browser_language_is_accepted(node: Repo, tmp_path: Path) -> None:
+    def change(data: dict[str, Any]) -> None:
+        browser_task(data)
+        playwright_check(data)
+
+    made = initialize(spec_in(tmp_path, change), tmp_path / "handoff", node.root)
+    assert made.problems == []
+
+
+def test_the_install_warnings_name_the_environment_the_task_runs_in(
+    node: Repo, tmp_path: Path
+) -> None:
+    node.git("rm", "--quiet", "package-lock.json")
+    node.git("commit", "--quiet", "--message", "drop the lock")
+    made = initialize(spec_in(tmp_path, browser_task), tmp_path / "handoff", node.root)
+    assert any("task toy runs in node@26-browser, but" in w for w in made.warnings)

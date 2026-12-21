@@ -11,7 +11,6 @@ those that ran.
 import json
 import re
 import secrets
-from collections import Counter
 from collections.abc import Sequence
 
 from relay_controller.expected_files import ExpectedTest
@@ -89,6 +88,14 @@ def _accounted(report: dict[str, object]) -> list[list[str]] | None:
     return tests
 
 
+def _same(test: ExpectedTest, file: str, title: str) -> bool:
+    """Whether a test of the report is the listed one: the same title in a file whose path, which
+    the report gives relative to the test directory, ends the listed path."""
+    return test.name.strip() == title and (
+        test.group == file or test.group.endswith(f"/{file.removeprefix('./')}")
+    )
+
+
 def incomplete(text: str, token: str, expected: Sequence[ExpectedTest] = ()) -> str | None:
     """What the second run lacks when it passed: a report that accounts for its tests, none
     failed or left out by an error, one ran, and every listed test is among those that did."""
@@ -100,11 +107,16 @@ def incomplete(text: str, token: str, expected: Sequence[ExpectedTest] = ()) -> 
     assert isinstance(stats, dict)
     if report.get("errors") or stats["unexpected"]:
         return "playwright passed, but its report shows a failed test or an error"
-    ran = Counter(title for _, title, status in tests if status in PASSED)
+    ran = [(file, title) for file, title, status in tests if status in PASSED]
     if not ran:
         return "playwright's report shows no test that ran"
-    wanted = Counter(test.name.strip() for test in expected)
-    missing = [test for test in expected if ran[test.name.strip()] < wanted[test.name.strip()]]
+    missing = []
+    for test in expected:
+        found = next((at for at, item in enumerate(ran) if _same(test, *item)), None)
+        if found is None:
+            missing.append(test)
+        else:
+            del ran[found]
     if not missing:
         return None
     shown = ", ".join(f"{test.name} in {test.group}" for test in missing[:SHOWN])

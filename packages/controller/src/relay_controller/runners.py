@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from relay_domain.acceptance import CheckDefinition
-from relay_domain.environments import GO, NODE_ENVIRONMENTS, RUST
+from relay_domain.environments import GO, NODE_BROWSER, NODE_ENVIRONMENTS, RUST
 
 JS_RUNNER_PROGRAMS = ("npm", "pnpm", "yarn")
 JS_TEST_PROGRAMS = ("vitest", "jest", "mocha", "playwright")
@@ -202,13 +202,13 @@ def _playwright(args: tuple[str, ...]) -> Invocation:
     return Invocation(Runner.PLAYWRIGHT, args[1:]) if args[:1] == ("test",) else UNKNOWN
 
 
-def _npx(argv: tuple[str, ...]) -> Invocation:
+def _npx(argv: tuple[str, ...], browser: bool) -> Invocation:
     rest = argv[1:]
     for at, token in enumerate(rest):
         if not token.startswith("-"):
             if token == "vitest":
                 return _vitest(rest[at + 1 :])
-            return _playwright(rest[at + 1 :]) if token == "playwright" else UNKNOWN
+            return _playwright(rest[at + 1 :]) if token == "playwright" and browser else UNKNOWN
     return UNKNOWN
 
 
@@ -228,10 +228,10 @@ def invocation(definition: CheckDefinition) -> Invocation:
     if definition.environment in NODE_ENVIRONMENTS:
         if program == "vitest":
             return _vitest(argv[1:])
-        if program == "playwright":
+        if program == "playwright" and definition.environment == NODE_BROWSER:
             return _playwright(argv[1:])
         if program == "npx":
-            return _npx(argv)
+            return _npx(argv, definition.environment == NODE_BROWSER)
         if program == "node" and "--test" in argv[1:]:
             return Invocation(Runner.NODE_TEST, tuple(a for a in argv[1:] if a != "--test"))
     return UNKNOWN

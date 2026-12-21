@@ -14,7 +14,7 @@ from relay_controller.expected_files import ExpectedTest
 from relay_controller.expected_tests import expected_tests
 from relay_controller.runners import Runner, invocation
 from relay_domain.acceptance import CheckDefinition
-from relay_domain.environments import NODE_BROWSER
+from relay_domain.environments import NODE, NODE_BROWSER
 
 SAMPLE = Path(__file__).parent / "support" / "playwright_report.json"
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
@@ -180,3 +180,34 @@ def test_a_passed_check_whose_second_run_has_no_report_fails_where_no_honest_run
     assert isinstance(found, Finding)
     assert found.fatal
     assert "without writing a JSON report" in found
+
+
+def test_a_playwright_command_in_plain_node_is_not_a_playwright_run() -> None:
+    plain = definition("npx", "playwright", "test", "a.spec.js", environment=NODE)
+    assert invocation(plain).runner is Runner.UNKNOWN
+    assert runs(plain) == 1
+
+
+def test_a_listed_test_is_not_masked_by_a_same_titled_test_in_another_spec(
+    tmp_path: Path,
+) -> None:
+    def suite(file: str, status: str) -> dict[str, object]:
+        return {
+            "title": file,
+            "file": file,
+            "specs": [{"title": "same", "file": file, "tests": [{"status": status}]}],
+        }
+
+    data = {
+        "stats": {"expected": 1, "skipped": 1, "unexpected": 0, "flaky": 0},
+        "errors": [],
+        "suites": [suite("a.spec.js", "skipped"), suite("b.spec.js", "expected")],
+    }
+    changed = tmp_path / "same.json"
+    changed.write_text(json.dumps(data))
+    text = second_run(tmp_path, writes(changed))
+    note = report.incomplete(text, "n0nce", (ExpectedTest("tests/a.spec.js", "same"),))
+    assert note == (
+        "playwright's report has no result for 1 of 1 listed test: same in tests/a.spec.js"
+    )
+    assert report.incomplete(text, "n0nce", (ExpectedTest("tests/b.spec.js", "same"),)) is None

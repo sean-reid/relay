@@ -494,14 +494,14 @@ def _packages(spec: HandoffSpec, repo: Path) -> list[str]:
             continue
         if missing:
             found.append(
-                f"task {task.id} runs in node@26, but the pinned commit lacks "
+                f"task {task.id} runs in {task_environment(task)}, but the pinned commit lacks "
                 f"{' and '.join(missing)}, so its dependencies are not installed and the worker "
                 f"cannot add them{why}"
             )
         if scripts:
             names = ", ".join(scripts[:8]) + (" and more" if len(scripts) > 8 else "")
             found.append(
-                f"task {task.id} runs in node@26, and the lock lists {names}: "
+                f"task {task.id} runs in {task_environment(task)}, and the lock lists {names}: "
                 "its install script won't run"
             )
     return found
