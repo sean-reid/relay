@@ -3,6 +3,7 @@
     "CheckAdapter": {
       "enum": [
         "command",
+        "snapshot",
         "lean_build",
         "lean_axioms",
         "lean_challenge",
@@ -49,6 +50,19 @@
           "pattern": "^[a-z0-9][a-z0-9-]{0,62}@[a-z0-9][a-z0-9.-]{0,62}$",
           "title": "Environment",
           "type": "string"
+        },
+        "expected_diff": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A snapshot check's expected change: a unified diff, in a file of the tree or of the held-out files, with one section for stdout and one for each snapshot file it changes. The candidate's output must equal the base output with the diff applied. Nothing is normalized except a final newline, which an output may lack. Stdout is what the command's log records, stdout and stderr together.",
+          "title": "Expected Diff"
         },
         "expected_failure": {
           "anyOf": [
@@ -163,6 +177,16 @@
             "type": "string"
           },
           "title": "Required Outputs",
+          "type": "array"
+        },
+        "snapshot_files": {
+          "default": [],
+          "description": "Files the snapshot command writes, compared like stdout; a file the command does not write is an absent output.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Snapshot Files",
           "type": "array"
         },
         "source": {
@@ -361,7 +385,8 @@
     "schema_version": {
       "enum": [
         "1.0",
-        "1.1"
+        "1.1",
+        "1.2"
       ],
       "title": "Schema Version",
       "type": "string"

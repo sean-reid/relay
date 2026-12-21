@@ -6,6 +6,7 @@ from pydantic import Field
 
 from relay_domain.acceptance import (
     LEAN_ADAPTERS,
+    RUNS_ARGV,
     AcceptanceManifest,
     CheckAdapter,
     CheckDefinition,
@@ -65,7 +66,8 @@ def withheld(definition: CheckDefinition) -> CheckDefinition:
     if definition.held_out is None:
         return definition
     return CheckDefinition(
-        argv=(HELD_OUT_ARGV,) if definition.adapter is CheckAdapter.COMMAND else (),
+        argv=(HELD_OUT_ARGV,) if definition.adapter in RUNS_ARGV else (),
+        expected_diff=HELD_OUT_ARGV if definition.adapter is CheckAdapter.SNAPSHOT else None,
         id=definition.id,
         adapter=definition.adapter,
         version=definition.version,
