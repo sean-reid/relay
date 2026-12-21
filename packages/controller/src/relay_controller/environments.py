@@ -164,6 +164,39 @@ NODE_NOTE = (
     "limited to 2 GB. The tree has no .git."
 ) + tree_limits(MAX_BYTES)
 
+NODE_ENV = {
+    "CI": "1",
+    "NO_COLOR": "1",
+    "NODE_OPTIONS": "--max-old-space-size=1024",
+    "NPM_CONFIG_CACHE": "/tmp/npm-cache",
+    "NPM_CONFIG_OFFLINE": "true",
+    "NPM_CONFIG_IGNORE_SCRIPTS": "true",
+    "NPM_CONFIG_UPDATE_NOTIFIER": "false",
+    "NPM_CONFIG_FUND": "false",
+    "NPM_CONFIG_AUDIT": "false",
+}
+
+NODE_SETUP_READS = (
+    "**/package.json",
+    "**/package-lock.json",
+    "**/npm-shrinkwrap.json",
+    "**/.npmrc",
+    ".npm-cache/**",
+)
+
+NODE_BROWSER_NOTE = (
+    "Node 26.14.0 (node, npm, npx) and Python 3.12 are on PATH, and Chromium for Playwright "
+    "is installed (PLAYWRIGHT_BROWSERS_PATH); there is no Firefox, WebKit, compiler, make, git "
+    "or pandoc. The lock's packages are installed beforehand, so no install script has run. "
+    "Start the app on localhost and run npx playwright test; its report is read, so leave the "
+    "reporter alone. There is no network. CI, NO_COLOR, NODE_OPTIONS, NPM_CONFIG_CACHE, "
+    "NPM_CONFIG_OFFLINE, NPM_CONFIG_IGNORE_SCRIPTS, NPM_CONFIG_UPDATE_NOTIFIER, NPM_CONFIG_FUND "
+    "and NPM_CONFIG_AUDIT are set; leave them alone. The root filesystem is read-only. You can "
+    "write in the tree, where your task allows, and in /tmp (2 GB) and /home/sandbox (256 MB), "
+    "which start empty and are discarded when the attempt ends. Memory, counting what you put "
+    "in /tmp and home, is limited to 4 GB. The tree has no .git."
+) + tree_limits(MAX_BYTES)
+
 NODE_SETUP = (
     "sh",
     "-c",
@@ -273,27 +306,26 @@ ENVIRONMENTS: dict[str, Environment] = {
         "2g",
         "512m",
         "256m",
-        env={
-            "CI": "1",
-            "NO_COLOR": "1",
-            "NODE_OPTIONS": "--max-old-space-size=1024",
-            "NPM_CONFIG_CACHE": "/tmp/npm-cache",
-            "NPM_CONFIG_OFFLINE": "true",
-            "NPM_CONFIG_IGNORE_SCRIPTS": "true",
-            "NPM_CONFIG_UPDATE_NOTIFIER": "false",
-            "NPM_CONFIG_FUND": "false",
-            "NPM_CONFIG_AUDIT": "false",
-        },
+        env=NODE_ENV,
         note=NODE_NOTE,
         setup=NODE_SETUP,
-        setup_reads=(
-            "**/package.json",
-            "**/package-lock.json",
-            "**/npm-shrinkwrap.json",
-            "**/.npmrc",
-            ".npm-cache/**",
-        ),
+        setup_reads=NODE_SETUP_READS,
         discard=("**/node_modules/**",),
+    ),
+    "node@26-browser": declare(
+        "node@26-browser",
+        IMAGES / "node",
+        "relay-node-browser",
+        "4g",
+        "2g",
+        "256m",
+        cpus=2,
+        env=NODE_ENV,
+        note=NODE_BROWSER_NOTE,
+        setup=NODE_SETUP,
+        setup_reads=NODE_SETUP_READS,
+        discard=("**/node_modules/**",),
+        args_dir=IMAGES / "node-browser",
     ),
     "ops@1": declare(
         "ops@1",

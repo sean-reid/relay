@@ -9,7 +9,7 @@ from relay_controller.evidence_lean import arguments as lean_arguments
 from relay_controller.held_out import try_matches
 from relay_controller.runners import Runner, invocation, is_cargo, is_js_test_run, is_pytest
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
-from relay_domain.environments import NODE
+from relay_domain.environments import NODE_ENVIRONMENTS
 
 REASON_CHARS = 200
 PYTEST_FAILED = 1
@@ -199,7 +199,7 @@ def classify(
     found = None
     wrong = None
     broken = False
-    if definition.environment == NODE and NPM_NO_PACKAGE.search(output):
+    if definition.environment in NODE_ENVIRONMENTS and NPM_NO_PACKAGE.search(output):
         wrong = "npm could not find a package to run"
         broken = True
     elif NO_TEST_RAN.search(output) and not (cargo and TESTS_RAN.search(output)):

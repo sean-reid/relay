@@ -25,6 +25,7 @@ def test_only_the_go_rust_node_ops_and_tofu_environments_declare_variables() -> 
         "go@1.27",
         "rust@1.100",
         "node@26",
+        "node@26-browser",
         "ops@1",
         "tofu@1",
     ]

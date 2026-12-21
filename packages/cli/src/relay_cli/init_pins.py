@@ -17,6 +17,7 @@ from relay_domain.environments import (
     LEAN_CORE_VERSION,
     LEAN_VERSION,
     NODE,
+    NODE_BROWSER,
     NODE_VERSION,
     PYTHON_VERSION,
     RUST,
@@ -307,7 +308,12 @@ RULES = {
     ),
     _family(GO): Rule("Go", ("go.mod",), go_pin, go_admits, {GO: GO_VERSION}, True),
     _family(NODE): Rule(
-        "Node", ("package.json",), node_pin, node_admits, {NODE: NODE_VERSION}, False
+        "Node",
+        ("package.json",),
+        node_pin,
+        node_admits,
+        {NODE: NODE_VERSION, NODE_BROWSER: NODE_VERSION},
+        False,
     ),
     _family(SHELL): Rule(
         "Python", ("pyproject.toml",), python_pin, python_admits, {SHELL: PYTHON_VERSION}, False

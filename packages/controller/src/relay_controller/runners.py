@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from relay_domain.acceptance import CheckDefinition
-from relay_domain.environments import GO, NODE, RUST
+from relay_domain.environments import GO, NODE_ENVIRONMENTS, RUST
 
 JS_RUNNER_PROGRAMS = ("npm", "pnpm", "yarn")
 JS_TEST_PROGRAMS = ("vitest", "jest", "mocha")
@@ -161,7 +161,7 @@ def _words(argv: tuple[str, ...]) -> list[str]:
 def is_js_test_run(definition: CheckDefinition) -> bool:
     """Whether the check runs vitest, jest, mocha or node --test in the Node environment, directly
     or through an npm test script. A type check or a linter there reads as any other command."""
-    if definition.environment != NODE or is_pytest(definition.argv):
+    if definition.environment not in NODE_ENVIRONMENTS or is_pytest(definition.argv):
         return False
     words = _words(definition.argv)
     if any(runner in words for runner in JS_TEST_PROGRAMS) or (
@@ -218,7 +218,7 @@ def invocation(definition: CheckDefinition) -> Invocation:
         return _go(argv)
     if definition.environment == RUST and program == "cargo":
         return _cargo(argv)
-    if definition.environment == NODE:
+    if definition.environment in NODE_ENVIRONMENTS:
         if program == "vitest":
             return _vitest(argv[1:])
         if program == "npx":
