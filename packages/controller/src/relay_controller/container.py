@@ -202,6 +202,8 @@ class DockerSandbox:
             eco = self._installed.ecosystem
             front = "".join(f"{eco.mount}/{name}:" for name in eco.path_dirs)
             found = {**found, **eco.variables, "PATH": f"{front}{found['PATH']}"}
+            for each in self._installed.also:
+                found.update(each.ecosystem.variables)
         return found
 
     def image_id(self) -> str | None:
@@ -238,6 +240,8 @@ class DockerSandbox:
         }
         if self._installed is not None:
             found["dependencies"] = {"key": self._installed.key, "list": self._installed.digest}
+            if self._installed.also:
+                found["also"] = [[each.key, each.digest] for each in self._installed.also]
         return found
 
     def run(
@@ -472,8 +476,12 @@ class DockerSandbox:
         preface = b""
         if self._installed is not None and not plain:
             eco = self._installed.ecosystem
-            mounts = [*mounts, Mount(self._installed.path, eco.mount, False)]
-            preface = f"{self._installed.line()}\n".encode()
+            mounts = [
+                *mounts,
+                Mount(self._installed.path, eco.mount, False),
+                *(Mount(each.path, each.ecosystem.mount, False) for each in self._installed.also),
+            ]
+            preface = self._installed.lines().encode()
 
         def asked() -> None:
             nonlocal creating

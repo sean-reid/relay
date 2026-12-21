@@ -11,12 +11,13 @@ import json
 import posixpath
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
+from typing import Any
 
 from relay_controller.container import DockerSandbox
 from relay_controller.deps_build import Builder
 from relay_controller.deps_cache import FORMAT, TREE, Cache
 from relay_controller.deps_go import GO
-from relay_controller.deps_node import NODE
+from relay_controller.deps_node import NODE, NODE_BROWSER
 from relay_controller.deps_proxy import Egress
 from relay_controller.deps_python import PYTHON
 from relay_controller.deps_rust import RUST
@@ -43,7 +44,7 @@ from relay_controller.sandbox_memory import MEMORY_KILLED
 
 __all__ = ["Dependencies", "DependencyError", "DependencyOutageError", "Installed"]
 
-ECOSYSTEMS = (PYTHON, NODE, GO, RUST, TOFU)
+ECOSYSTEMS = (PYTHON, NODE, NODE_BROWSER, GO, RUST, TOFU)
 CACHE_BYTES = 4 << 30
 TIMEOUT_LIMIT = 3
 WORKER_PLATFORM = "linux/aarch64"
@@ -228,7 +229,7 @@ class Dependencies:
         with contextlib.ExitStack() as stack:
             for ecosystem in self._ecosystems:
                 found |= self._ecosystem(stack, sandboxes, ecosystem, source, wanted, found.kept)
-            self.cache.prune(frozenset(i.key for i in found.values()))
+            self.cache.prune(frozenset(each.key for i in found.values() for each in (i, *i.also)))
             yield found
 
     def _ecosystem(
@@ -284,6 +285,32 @@ class Dependencies:
         except SandboxError as error:
             raise DependencyOutageError(str(error)) from error
         key = cache_key(ecosystem, environment, image, where, files, chosen)
+        manifest = self._acquire(stack, sandbox, ecosystem, key, chosen, files, where)
+        if manifest.get("empty"):
+            return None
+        tree = self.cache.entry(key) / TREE
+        digest = install_digest(ecosystem, files, manifest["digest"])
+        also = self._companion(stack, sandbox, ecosystem, environment, image, where, chosen, tree)
+        if also:
+            digest = hashlib.sha256(
+                json.dumps([digest, [each.dependency_digest for each in also]]).encode()
+            ).hexdigest()
+        return Installed(
+            ecosystem, key, manifest["digest"], manifest["count"], tree, digest, also=also
+        )
+
+    def _acquire(
+        self,
+        stack: contextlib.ExitStack,
+        sandbox: DockerSandbox,
+        ecosystem: Ecosystem,
+        key: str,
+        chosen: Chosen,
+        files: Mapping[str, bytes],
+        where: str,
+    ) -> dict[str, Any]:
+        """The manifest of the entry for `key`, built when there is none; a build that fails is
+        counted and worded as `_one` has always done."""
         builder = Builder(sandbox, ecosystem, self._egress.get(ecosystem.name), where, tuple(files))
         count, last = self.cache.timeouts(key)
         if count >= TIMEOUT_LIMIT:
@@ -307,15 +334,43 @@ class Dependencies:
             )
             raise DependencyError(f"{error}{note}") from error
         self.cache.succeeded(key)
+        return manifest
+
+    def _companion(
+        self,
+        stack: contextlib.ExitStack,
+        sandbox: DockerSandbox,
+        ecosystem: Ecosystem,
+        environment: str,
+        image: str,
+        where: str,
+        chosen: Chosen,
+        tree: Path,
+    ) -> tuple[Installed, ...]:
+        """The install that follows `ecosystem`'s, made from what that one left in `tree`."""
+        if ecosystem.companion is None:
+            return ()
+        made = guarded(
+            ecosystem.name,
+            lambda: ecosystem.companion.inputs(chosen, tree, where),  # type: ignore[union-attr]
+        )
+        if made is None:
+            return ()
+        inner, files = made
+        second = ecosystem.companion.ecosystem(self.cache.root)
+        key = cache_key(second, environment, image, where, files, inner)
+        manifest = self._acquire(stack, sandbox, second, key, inner, files, where)
         if manifest.get("empty"):
-            return None
-        return Installed(
-            ecosystem,
-            key,
-            manifest["digest"],
-            manifest["count"],
-            self.cache.entry(key) / TREE,
-            install_digest(ecosystem, files, manifest["digest"]),
+            return ()
+        return (
+            Installed(
+                second,
+                key,
+                manifest["digest"],
+                manifest["count"],
+                self.cache.entry(key) / TREE,
+                install_digest(second, files, manifest["digest"]),
+            ),
         )
 
 

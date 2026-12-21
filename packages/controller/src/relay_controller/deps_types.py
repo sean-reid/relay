@@ -127,6 +127,17 @@ class FetchContext:
 
 
 @dataclass(frozen=True)
+class Companion:
+    """A second install that follows the first in the same environment, decided by what the first
+    left: `inputs` reads the first install's tree under the platform and gives what to install,
+    with the files that decide it for the cache key, or None when there is nothing to add.
+    `ecosystem` makes the companion's ecosystem for the cache root."""
+
+    ecosystem: Callable[[Path], "Ecosystem"]
+    inputs: Callable[[Chosen, Path, str], tuple[Chosen, Mapping[str, bytes]] | None]
+
+
+@dataclass(frozen=True)
 class Ecosystem:
     """One ecosystem's whole part: the files it reads from the source commit, the hosts it may
     reach, how a list is made, fetched, checked and installed, how its failures read, and what a
@@ -149,7 +160,8 @@ class Ecosystem:
 
     `locks` are the names of the files read that are locks, and `copies` the names of directories
     that, when committed, are used as they are. They are what a run records of its dependencies
-    besides the list; a manifest edit that leaves the list alone changes nothing recorded."""
+    besides the list; a manifest edit that leaves the list alone changes nothing recorded.
+    A `companion` is installed after this ecosystem's install, into its own cache entry."""
 
     name: str
     environments: frozenset[str]
@@ -179,6 +191,7 @@ class Ecosystem:
     )
     locks: tuple[str, ...] = ()
     copies: tuple[str, ...] = ()
+    companion: Companion | None = None
 
 
 @dataclass(frozen=True)
@@ -192,9 +205,13 @@ class Installed:
     count: int
     path: Path
     dependency_digest: str
+    also: tuple["Installed", ...] = ()
 
     def line(self) -> str:
         return f"relay: dependencies key={self.key} list={self.digest} packages={self.count}"
+
+    def lines(self) -> str:
+        return "".join(f"{each.line()}\n" for each in (self, *self.also))
 
 
 NO_DEPENDENCIES = hashlib.sha256(b"").hexdigest()
