@@ -155,6 +155,7 @@ jobs:
             split: ""
     env:
       RELAY_REQUIRE_DOCKER: "1"
+      RELAY_REAL_REGISTRY: "1"
       RELAY_S3_ENDPOINT: http://127.0.0.1:9000
       RELAY_TEST_CACHE: /home/runner/.cache/relay-tests
     services:
