@@ -25,6 +25,7 @@ from relay_controller.prove_handoff import Handoff
 from relay_controller.prove_recording import Recording
 from relay_controller.prove_report import CheckLine, Report, TaskLine
 from relay_controller.prove_runner import command_environments
+from relay_controller.prove_snapshot import prove_snapshot
 from relay_controller.prove_strength import Facts, judge_task
 from relay_controller.verify import checked
 from relay_controller.workspace import Workspace
@@ -223,6 +224,20 @@ def _prove_task(
     for item in definitions:
         if item.adapter in LEAN_ADAPTERS:
             lines.append(_lean_line(task, item, structure[item.id]))
+        elif item.adapter is CheckAdapter.SNAPSHOT:
+            found, seconds = prove_snapshot(
+                item,
+                workspace,
+                handoff.commit,
+                f"prove-{task.id}-{item.id}",
+                runner,
+                handoff.held_out,
+            )
+            if found.environment:
+                environment_problem(
+                    f"Check {item.id} could not run in {item.environment}: {found.reason}"
+                )
+            lines.append(_line(task, item, found, seconds))
         else:
             seen = recording.seen.get(item.id)
             verdict = classify(

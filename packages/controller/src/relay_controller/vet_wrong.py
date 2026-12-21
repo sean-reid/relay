@@ -83,9 +83,18 @@ def task_bytes(checks: int) -> int:
     return len(KINDS) * (KIND_BASE_BYTES + KIND_CHECK_BYTES * checks)
 
 
+def has_snapshot(handoff: Handoff, task: Task) -> bool:
+    """Whether a check of the task is a snapshot, which vet does not run."""
+    return any(
+        handoff.acceptance.check(name).adapter is CheckAdapter.SNAPSHOT
+        for name in task.acceptance_checks
+    )
+
+
 def commands_of(handoff: Handoff, task: Task) -> list[CheckDefinition]:
-    """The checks of a code task that run as commands, none for any other task."""
-    if task.kind is not TaskKind.CODE:
+    """The checks of a code task that run as commands, none for any other task and none for a
+    task with a snapshot check, whose wrong implementations would be judged by part of its checks."""
+    if task.kind is not TaskKind.CODE or has_snapshot(handoff, task):
         return []
     definitions = [handoff.acceptance.check(name) for name in task.acceptance_checks]
     return [item for item in definitions if item.adapter is CheckAdapter.COMMAND]

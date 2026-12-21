@@ -10,7 +10,7 @@ from relay_controller.container_checks import ContainerRunner
 from relay_controller.environments import container_sandboxes
 from relay_controller.prove_handoff import Handoff
 from relay_controller.sandbox_labels import sandbox_labels
-from relay_domain.acceptance import CheckAdapter
+from relay_domain.acceptance import RUNS_ARGV
 from relay_domain.proof import Runner
 
 CONTAINER: Runner = "container"
@@ -29,14 +29,14 @@ def cache_root() -> Path:
 
 
 def command_environments(handoff: Handoff) -> list[str]:
-    """The environments of the command checks that some task runs, sorted. Lean checks are
+    """The environments of the command and snapshot checks that some task runs, sorted. Lean checks are
     not run by prove, so a Lean image is never among them."""
     wanted = {check for task in handoff.manifest.tasks for check in task.acceptance_checks}
     return sorted(
         {
             check.environment
             for check in handoff.acceptance.checks
-            if check.id in wanted and check.adapter is CheckAdapter.COMMAND
+            if check.id in wanted and check.adapter in RUNS_ARGV
         }
     )
 

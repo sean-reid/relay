@@ -21,6 +21,7 @@ from relay_controller.vet_wrong import (
     DEFAULT_TURNS,
     WrongAttack,
     commands_of,
+    has_snapshot,
     task_bytes,
     wrong_key,
 )
@@ -125,6 +126,8 @@ def tried(
     wanted = []
     for item in handoff.manifest.tasks:
         commands = commands_of(handoff, item)
+        if item.id not in have and has_snapshot(handoff, item):
+            say(f"task {item.id}: wrong implementations skipped: it has a snapshot check")
         if item.id in have or not commands:
             continue
         need = task_bytes(len(commands))

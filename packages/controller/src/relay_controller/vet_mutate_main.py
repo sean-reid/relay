@@ -36,7 +36,7 @@ from relay_controller.vet_runner import (
     remove_ours,
     say,
 )
-from relay_controller.vet_wrong import commands_of
+from relay_controller.vet_wrong import commands_of, has_snapshot
 from relay_controller.workspace import Workspace
 from relay_domain.manifest import Task, TaskKind
 from relay_domain.money import format_usd
@@ -312,6 +312,9 @@ def mutating(
         args,
     )
     have = {item.task for item in standing}
+    for task in handoff.manifest.tasks:
+        if task.id not in have and has_snapshot(handoff, task):
+            say(f"task {task.id}: mutations left out: it has a snapshot check")
     wanted = [
         task
         for task in handoff.manifest.tasks
