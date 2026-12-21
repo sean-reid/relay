@@ -54,6 +54,13 @@ def clean() -> Iterator[None]:
     assert found == []
 
 
+def playwright_cache() -> Path:
+    """Where the dependency cache of these tests lives, outside the cache CI restores for the
+    other node tests."""
+    explicit = os.environ.get("RELAY_PLAYWRIGHT_CACHE")
+    return Path(explicit) if explicit else cache_root() / "playwright"
+
+
 def check(name: str, *argv: str, **fields: object) -> CheckDefinition:
     return CheckDefinition.model_validate(
         {
@@ -82,7 +89,7 @@ def source() -> MapSource:
 def test_a_passing_and_a_failing_playwright_test_are_judged_from_a_real_lock(
     tmp_path: Path,
 ) -> None:
-    cache = cache_root() / "playwright"
+    cache = playwright_cache()
     deps = Dependencies(cache, (NODE_BROWSER,))
     with deps.prepare(Sandboxes(), source(), [ENV]) as found:
         installed: Installed = found[ENV]
@@ -186,7 +193,7 @@ def test_a_build_whose_download_differs_from_its_first_one_is_refused_as_a_depen
 
 
 def test_both_architectures_have_their_chromium_and_headless_shell_on_the_host() -> None:
-    cache = cache_root() / "playwright"
+    cache = playwright_cache()
     with Dependencies(cache, (NODE_BROWSER,)).prepare(Sandboxes(), source(), [ENV]) as found:
         base = found[ENV].path / "node_modules" / "playwright-core"
         browsers = (base / "browsers.json").read_bytes()

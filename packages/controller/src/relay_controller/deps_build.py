@@ -210,6 +210,8 @@ class Builder:
         fetched, tree = work / "fetched", work / deps_cache.TREE
         fetched.mkdir()
         tree.mkdir()
+        if self._eco.reuse is not None:
+            guarded("the kept browsers", lambda: self._eco.reuse(resolved, fetched))  # type: ignore[misc]
         self._fetch(resolved, fetched)
         count = guarded(
             f"the packages downloaded for {self._what}",

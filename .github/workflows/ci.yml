@@ -193,11 +193,12 @@ jobs:
       - uses: actions/cache@v6
         if: matrix.registry == '1'
         with:
-          path: /home/runner/.cache/relay-tests/playwright
-          key: playwright-v1-${{ hashFiles('packages/controller/tests/support/playwright_real/package-lock.json') }}
+          path: /home/runner/.cache/relay-playwright/browser-downloads
+          key: playwright-v2-${{ hashFiles('packages/controller/tests/support/playwright_real/package-lock.json') }}
       - env:
           IGNORE: ${{ matrix.ignore }}
           RELAY_REAL_REGISTRY: ${{ matrix.registry }}
+          RELAY_PLAYWRIGHT_CACHE: /home/runner/.cache/relay-playwright
         run: uv run pytest -q -rs --durations=30 -m docker --deselect packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound $(for path in $IGNORE; do echo "--ignore=$path"; done) ${{ matrix.split }} ${{ matrix.paths }}
       - if: matrix.cap == 'yes'
         run: uv run pytest -q -rP packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound

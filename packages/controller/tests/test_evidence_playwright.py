@@ -211,3 +211,45 @@ def test_a_listed_test_is_not_masked_by_a_same_titled_test_in_another_spec(
         "playwright's report has no result for 1 of 1 listed test: same in tests/a.spec.js"
     )
     assert report.incomplete(text, "n0nce", (ExpectedTest("tests/b.spec.js", "same"),)) is None
+
+
+def shared_basename_report(tmp_path: Path, root: str | None) -> str:
+    def suite(file: str, status: str) -> dict[str, object]:
+        return {
+            "title": file,
+            "file": file,
+            "specs": [{"title": "same", "file": file, "tests": [{"status": status}]}],
+        }
+
+    data: dict[str, object] = {
+        "stats": {"expected": 1, "skipped": 1, "unexpected": 0, "flaky": 0},
+        "errors": [],
+        "suites": [suite("a/x.spec.js", "expected"), suite("b/x.spec.js", "skipped")],
+    }
+    if root is not None:
+        data["config"] = {"rootDir": root}
+    changed = tmp_path / "shared.json"
+    changed.write_text(json.dumps(data))
+    return second_run(tmp_path, writes(changed))
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+@pytest.mark.parametrize("root", ["/work/tests", None])
+def test_two_listed_tests_with_one_title_in_files_with_one_basename_are_told_apart(
+    tmp_path: Path, root: str | None, backwards: bool
+) -> None:
+    text = shared_basename_report(tmp_path, root)
+    listed = [ExpectedTest("tests/a/x.spec.js", "same"), ExpectedTest("tests/b/x.spec.js", "same")]
+    note = report.incomplete(text, "n0nce", listed[::-1] if backwards else listed)
+    assert note == (
+        "playwright's report has no result for 1 of 2 listed tests: same in tests/b/x.spec.js"
+    )
+
+
+def test_a_test_directory_that_is_not_the_one_listed_is_not_matched_by_its_end(
+    tmp_path: Path,
+) -> None:
+    text = shared_basename_report(tmp_path, "/work/other")
+    note = report.incomplete(text, "n0nce", (ExpectedTest("tests/a/x.spec.js", "same"),))
+    assert note is not None
+    assert "tests/a/x.spec.js" in note

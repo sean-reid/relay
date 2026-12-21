@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import uuid
 import zipfile
 from collections.abc import Mapping
@@ -31,6 +32,7 @@ HOSTS = ("cdn.playwright.dev", "storage.googleapis.com")
 MOUNT = "/opt/relay-browsers"
 MIN_VERSION = (1, 63, 0)
 RECORD = "browser-hashes.json"
+DOWNLOADS = "browser-downloads"
 SCRIPT = Path(__file__).with_name("deps_browsers_run.py")
 BROWSERS = ("chromium", "chromium-headless-shell")
 FOLDERS = {"x86_64": "linux64", "aarch64": "linux-arm64"}
@@ -295,10 +297,36 @@ def verify_in(record: Path, resolved: Resolved, fetched: Path) -> int:
     return len(found)
 
 
-def accept_in(record: Path, resolved: Resolved, fetched: Path) -> None:
-    """Keep the hash of each archive as the first one of its build, once its install worked."""
+def _kept_path(downloads: Path, entry: dict[str, Any]) -> Path:
+    return downloads / f"{_build(entry)}.zip"
+
+
+def accept_in(record: Path, downloads: Path, resolved: Resolved, fetched: Path) -> None:
+    """Keep the hash of each archive as the first one of its build, once its install worked, and
+    the archive itself in `downloads` in place of an older one of the same browser and
+    architecture, so the next build of it downloads nothing."""
     for path, entry in _archives(resolved, fetched):
         trust(record, _build(entry), _digest(path))
+        target = _kept_path(downloads, entry)
+        if target.exists():
+            continue
+        downloads.mkdir(parents=True, exist_ok=True)
+        scratch = target.with_suffix(f".{uuid.uuid4().hex[:6]}.part")
+        shutil.copyfile(path, scratch)
+        os.replace(scratch, target)
+        for older in downloads.glob(f"{entry['name']}-*-{entry['arch']}.zip"):
+            if older != target:
+                older.unlink(missing_ok=True)
+
+
+def reuse_in(downloads: Path, resolved: Resolved, fetched: Path) -> None:
+    """Put each archive an earlier build kept into the empty download folder. verify still
+    opens each and checks its hash against the record."""
+    for line in resolved.text.splitlines():
+        entry = json.loads(line)
+        kept = _kept_path(downloads, entry)
+        if kept.is_file() and not kept.is_symlink():
+            shutil.copyfile(kept, fetched / f"{entry['dir']}.zip")
 
 
 def _tail(text: str, lines: int = 6) -> str:
@@ -330,7 +358,8 @@ NOTE = "Chromium for Playwright is installed from the locked playwright-core."
 
 def ecosystem(record: Path, environments: frozenset[str]) -> Ecosystem:
     """The ecosystem of the browser archives for `environments`, checked against the hashes
-    kept in `record`."""
+    kept in `record`, with the archives themselves kept beside it."""
+    downloads = record.parent / DOWNLOADS
     return Ecosystem(
         name="playwright-browsers",
         environments=environments,
@@ -344,7 +373,8 @@ def ecosystem(record: Path, environments: frozenset[str]) -> Ecosystem:
         fetch=fetch,
         install=install,
         verify=lambda resolved, fetched: verify_in(record, resolved, fetched),
-        accept=lambda resolved, fetched: accept_in(record, resolved, fetched),
+        accept=lambda resolved, fetched: accept_in(record, downloads, resolved, fetched),
+        reuse=lambda resolved, fetched: reuse_in(downloads, resolved, fetched),
         fetch_failed=fetch_failed,
         install_failed=install_failed,
         oversize=oversize,

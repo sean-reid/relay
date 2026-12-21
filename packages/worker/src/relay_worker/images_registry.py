@@ -327,6 +327,19 @@ def _clear_failures(run: Aws) -> None:
         _err(f"earlier failures not cleared: {error}")
 
 
+def _depth(spec: Environment) -> int:
+    """How many images the one of `spec` starts from, so a base is published before what is built
+    on it."""
+    return 0 if not spec.base else 1 + _depth(ENVIRONMENTS[spec.base])
+
+
+def _tag_or(name: str, spec: Environment) -> str:
+    try:
+        return spec.tag
+    except Exception:
+        return name
+
+
 def _build_with_base(
     spec: Environment, build: Callable[[Path, str, float, Mapping[str, str]], str]
 ) -> None:
@@ -356,13 +369,24 @@ def publish_images(
         return 1
     status = 0
     registry = ""
+    failed: set[str] = set()
     _clear_failures(run)
     try:
-        for name, spec in sorted(ENVIRONMENTS.items()):
+        for name, spec in sorted(ENVIRONMENTS.items(), key=lambda item: _depth(item[1])):
+            if spec.base in failed:
+                tag = _tag_or(name, spec)
+                err(f"{tag} not built: {spec.base} did not publish")
+                _record_failure(
+                    spec, tag, RegistryError(f"the image it starts from, {spec.base}, failed"), run
+                )
+                failed.add(name)
+                status = 1
+                continue
             try:
                 tag = spec.tag
             except Exception as error:
                 err(f"{name} failed: its tag cannot be computed: {error}")
+                failed.add(name)
                 status = 1
                 continue
             try:
@@ -389,11 +413,13 @@ def publish_images(
             except KeyError:
                 err(f"{tag} failed: no repository for {spec.repository}")
                 _record_failure(spec, tag, RegistryError("no repository for the image"), run)
+                failed.add(name)
                 status = 1
                 continue
             except (RegistryError, SandboxError) as error:
                 err(f"{tag} failed: {error}")
                 _record_failure(spec, tag, error, run)
+                failed.add(name)
                 status = 1
                 continue
             out(f"{tag} published as {digest}")

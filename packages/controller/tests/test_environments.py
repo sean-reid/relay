@@ -481,13 +481,17 @@ def test_the_notes_say_where_the_tools_are_and_are_not() -> None:
         assert "where your task allows" in note
 
 
+BASE_LINE = re.compile(r"^ARG BASE_IMAGE\nFROM \$\{BASE_IMAGE\}", re.MULTILINE)
+
+
 def test_every_image_makes_the_bundled_cli_unreadable_to_the_sandbox_user() -> None:
     dockerfiles = sorted(IMAGES.glob("*/Dockerfile"))
     assert len(dockerfiles) >= 6
+    bases = {spec.image_dir / "Dockerfile": spec.base for spec in ENVIRONMENTS.values()}
     for dockerfile in dockerfiles:
+        while BASE_LINE.search(dockerfile.read_text()):
+            dockerfile = environment(bases[dockerfile]).image_dir / "Dockerfile"
         text = dockerfile.read_text()
-        if text.startswith("ARG BASE_IMAGE\nFROM ${BASE_IMAGE}"):
-            continue
         assert re.search(r"chmod 0711 [^\n]*_bundled", text), dockerfile
         assert text.index("chmod 0711") < text.index("USER sandbox"), dockerfile
 
@@ -501,3 +505,63 @@ def test_a_bad_build_args_line_is_refused_with_the_file_and_the_line(tmp_path: P
     (tmp_path / "build-args").write_text("A=1\nnot a pair\n")
     with pytest.raises(ValueError, match=r"build-args.*'not a pair'"):
         read_build_args(tmp_path)
+
+
+def copied_images(tmp_path: Path) -> Path:
+    images = tmp_path / "images"
+    for name in ("node", "node-browser"):
+        shutil.copytree(IMAGES / name, images / name)
+    return images
+
+
+def test_the_browser_image_tag_changes_with_the_node_dockerfile_it_starts_from(
+    tmp_path: Path,
+) -> None:
+    images = copied_images(tmp_path)
+    browser, plain = environment("node@26-browser"), environment("node@26")
+    before = browser.tag_in(images), plain.tag_in(images)
+    assert browser.build_args["BASE_IMAGE"] == plain.tag
+    (images / "node" / "Dockerfile").write_text(
+        (images / "node" / "Dockerfile").read_text() + "\nRUN true\n"
+    )
+    after = browser.tag_in(images), plain.tag_in(images)
+    assert after[0] != before[0]
+    assert after[1] != before[1]
+
+
+def test_the_browser_image_tag_changes_with_its_own_dockerfile_and_leaves_node_alone(
+    tmp_path: Path,
+) -> None:
+    images = copied_images(tmp_path)
+    browser, plain = environment("node@26-browser"), environment("node@26")
+    before = browser.tag_in(images), plain.tag_in(images)
+    (images / "node-browser" / "Dockerfile").write_text(
+        (images / "node-browser" / "Dockerfile").read_text() + "\nRUN true\n"
+    )
+    assert browser.tag_in(images) != before[0]
+    assert plain.tag_in(images) == before[1]
+
+
+def test_the_sandbox_of_the_browser_environment_builds_the_node_image_first() -> None:
+    built: list[tuple[str, dict[str, str]]] = []
+
+    def build(dockerfile: Path, name: str, seconds: float, args: Mapping[str, str]) -> str:
+        built.append((name, dict(args)))
+        return f"{name}:fake"
+
+    Sandboxes(build=build).get("node@26-browser")
+    assert [name for name, _ in built] == ["relay-node", "relay-node-browser"]
+    assert built[1][1] == {"BASE_IMAGE": environment("node@26").tag}
+
+
+def test_asking_for_node_and_the_browser_environment_builds_the_base_once() -> None:
+    built: list[str] = []
+
+    def build(dockerfile: Path, name: str, seconds: float, args: Mapping[str, str]) -> str:
+        built.append(name)
+        return f"{name}:fake"
+
+    sandboxes = Sandboxes(build=build)
+    sandboxes.get("node@26")
+    sandboxes.get("node@26-browser")
+    assert built == ["relay-node", "relay-node-browser"]

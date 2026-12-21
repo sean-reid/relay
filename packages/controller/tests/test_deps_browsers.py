@@ -167,7 +167,7 @@ def test_a_fetched_archive_is_checked_against_the_record_and_nothing_is_kept_unt
     fetched = fetched_with(tmp_path, zipped("one"), zipped("two"))
     assert deps_browsers.verify_in(record, resolved, fetched) == 2
     assert not record.exists()
-    deps_browsers.accept_in(record, resolved, fetched)
+    deps_browsers.accept_in(record, tmp_path / "kept", resolved, fetched)
     assert len(json.loads(record.read_text())) == 2
     (fetched / "chromium-1260.zip").write_bytes(zipped("changed"))
     with pytest.raises(DependencyError, match=r"chromium-1260-161\.0\.8219\.4-x86_64"):
@@ -190,7 +190,7 @@ def test_a_truncated_archive_leaves_no_record_and_a_later_good_download_is_accep
     assert not record.exists()
     fetched = fetched_with(tmp_path, good, zipped("two"))
     assert deps_browsers.verify_in(record, resolved, fetched) == 2
-    deps_browsers.accept_in(record, resolved, fetched)
+    deps_browsers.accept_in(record, tmp_path / "kept", resolved, fetched)
     assert len(json.loads(record.read_text())) == 2
 
 
@@ -292,3 +292,44 @@ def test_dependencies_make_no_companion_for_an_ecosystem_without_one(tmp_path: P
             Chosen("npm", text=""), tmp_path,
         )  # fmt: skip
     assert made == ()
+
+
+def test_an_accepted_archive_is_kept_and_put_back_so_the_next_build_downloads_nothing(
+    tmp_path: Path,
+) -> None:
+    record, kept = tmp_path / "record.json", tmp_path / "kept"
+    resolved = deps_browsers.render(made())
+    first = fetched_with(tmp_path, zipped("one"), zipped("two"))
+    deps_browsers.accept_in(record, kept, resolved, first)
+    assert sorted(path.name for path in kept.iterdir()) == [
+        "chromium-1260-161.0.8219.4-x86_64.zip",
+        "chromium-headless-shell-1260-161.0.8219.4-x86_64.zip",
+    ]
+    again = tmp_path / "again"
+    again.mkdir()
+    deps_browsers.reuse_in(kept, resolved, again)
+    assert (again / "chromium-1260.zip").read_bytes() == zipped("one")
+    assert (again / "chromium_headless_shell-1260.zip").read_bytes() == zipped("two")
+    assert deps_browsers.verify_in(record, resolved, again) == 2
+
+
+def test_a_newer_revision_replaces_the_kept_archive_of_the_older_one(tmp_path: Path) -> None:
+    record, kept = tmp_path / "record.json", tmp_path / "kept"
+    older = deps_browsers.render(made())
+    deps_browsers.accept_in(record, kept, older, fetched_with(tmp_path, zipped("a"), zipped("b")))
+    newer_browsers = {
+        "browsers": [
+            {**item, "revision": "1261", "browserVersion": "161.0.8219.5"}
+            for item in BROWSERS["browsers"][:2]
+        ]
+    }
+    newer = deps_browsers.render(made(browsers=newer_browsers))
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    (fresh / "chromium-1261.zip").write_bytes(zipped("c"))
+    (fresh / "chromium_headless_shell-1261.zip").write_bytes(zipped("d"))
+    deps_browsers.accept_in(record, kept, newer, fresh)
+    assert sorted(path.name for path in kept.iterdir()) == [
+        "chromium-1261-161.0.8219.5-x86_64.zip",
+        "chromium-headless-shell-1261-161.0.8219.5-x86_64.zip",
+    ]

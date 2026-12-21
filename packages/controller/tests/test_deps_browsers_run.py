@@ -322,3 +322,19 @@ def test_install_fails_when_the_browser_has_no_runnable_executable(
     assert (
         "relay-install: chromium 1 has no runnable chrome-linux64/chrome" in capsys.readouterr().err
     )
+
+
+def test_an_archive_put_there_before_the_fetch_is_not_downloaded_and_a_broken_one_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with serving(tmp_path, monkeypatch) as server:
+        good = archive()
+        server.body("/a.zip", good)
+        fetching(tmp_path, monkeypatch, entry(server, "/a.zip"))
+        (tmp_path / "fetched" / "chromium-1.zip").write_bytes(archive({"kept": b"x"}))
+        assert run.fetch() == 0
+        assert server.seen == []
+        (tmp_path / "fetched" / "chromium-1.zip").write_bytes(b"broken")
+        assert run.fetch() == 0
+        assert server.seen == ["/a.zip"]
+        assert (tmp_path / "fetched" / "chromium-1.zip").read_bytes() == good

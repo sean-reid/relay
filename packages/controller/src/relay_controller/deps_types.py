@@ -161,7 +161,8 @@ class Ecosystem:
     `locks` are the names of the files read that are locks, and `copies` the names of directories
     that, when committed, are used as they are. They are what a run records of its dependencies
     besides the list; a manifest edit that leaves the list alone changes nothing recorded.
-    `accept` is called with the download once its install has worked.
+    `reuse` is called with the empty download folder before the fetch, to put there what an
+    earlier build kept, and `accept` with the download once its install has worked.
     A `companion` is installed after this ecosystem's install, into its own cache entry."""
 
     name: str
@@ -194,6 +195,7 @@ class Ecosystem:
     copies: tuple[str, ...] = ()
     companion: Companion | None = None
     accept: Callable[[Resolved, Path], None] | None = None
+    reuse: Callable[[Resolved, Path], None] | None = None
 
 
 @dataclass(frozen=True)

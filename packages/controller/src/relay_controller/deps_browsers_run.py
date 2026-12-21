@@ -134,6 +134,15 @@ def download(entry: dict[str, Any], target: Path) -> int:
     return size
 
 
+def kept(entry: dict[str, Any]) -> bool:
+    """Whether the archive of `entry` is already there as a whole zip, put there before the fetch."""
+    try:
+        with zipfile.ZipFile(archive_path(entry)) as bundle:
+            return bundle.testzip() is None
+    except (zipfile.BadZipFile, OSError, EOFError):
+        return False
+
+
 def fetch_one(entry: dict[str, Any]) -> int:
     for attempt in range(ATTEMPTS):
         try:
@@ -149,7 +158,11 @@ def fetch_one(entry: dict[str, Any]) -> int:
 
 def fetch() -> int:
     total = 0
+    reused = 0
     for entry in entries():
+        if kept(entry):
+            reused += 1
+            continue
         try:
             total += fetch_one(entry)
         except RefusalError as error:
@@ -158,7 +171,7 @@ def fetch() -> int:
         except OSError as error:
             print(f"relay-fetch: {entry['name']} {entry['revision']}: {error}", file=sys.stderr)
             return OUTAGE
-    print(f"{len(entries())} archives, {total} bytes")
+    print(f"{len(entries()) - reused} archives downloaded, {total} bytes, {reused} kept")
     return 0
 
 

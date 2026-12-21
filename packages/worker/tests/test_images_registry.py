@@ -4,6 +4,7 @@ the same Aws and Docker the real commands use."""
 import dataclasses
 import json
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -430,3 +431,34 @@ def test_pull_makes_room_unless_told_not_to(fake: FakeAws, monkeypatch: pytest.M
     pull_images(quiet, quiet, fake.aws)
     pull_images(quiet, quiet, fake.aws, room=False)
     assert rooms == [1]
+
+
+def test_an_image_is_built_after_the_image_it_starts_from_with_that_images_tag() -> None:
+    calls: list[tuple[str, dict[str, str]]] = []
+
+    def record(dockerfile: Path, name: str, seconds: float, args: Mapping[str, str]) -> str:
+        calls.append((name, dict(args)))
+        return f"{name}:built"
+
+    images_registry._build_with_base(ENVIRONMENTS["node@26-browser"], record)
+    assert [name for name, _ in calls] == ["relay-node", "relay-node-browser"]
+    assert calls[0][1] == {}
+    assert calls[1][1] == {"BASE_IMAGE": ENVIRONMENTS["node@26"].tag}
+
+
+def test_an_image_whose_base_failed_to_build_is_skipped_and_its_failure_recorded(
+    fake: FakeAws, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = "a" * 40
+    fake.parameters[RELEASE_PARAMETER] = release
+    monkeypatch.setenv(RELEASE_ENV, release)
+    fake.failing = {"relay-node"}
+    errors: list[str] = []
+    assert publish_images(quiet, errors.append, fake.aws) == 1
+    assert not [call for call in fake.builds if "relay-node-browser" in " ".join(call)]
+    assert isinstance(images_registry.parse(fake.parameters["/relay/images/node"]), Failure)
+    browser = images_registry.parse(fake.parameters["/relay/images/node-browser"])
+    assert isinstance(browser, Failure)
+    assert "node@26, failed" in browser.reason
+    assert any("node@26 did not publish" in line for line in errors)
+    assert len(fake.parameters) == len(dirs()) + 1

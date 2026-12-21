@@ -9,6 +9,7 @@ those that ran.
 """
 
 import json
+import posixpath
 import re
 import secrets
 from collections.abc import Sequence
@@ -16,13 +17,14 @@ from collections.abc import Sequence
 from relay_controller.expected_files import ExpectedTest
 
 MARKER = "relay-playwright"
+TREE = "/work"
 SUMMARY = (
     "const r = JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')); const out = []; "
     "const walk = (s, path) => { for (const p of s.specs || []) for (const t of p.tests) "
     "out.push([p.file, [...path, p.title].join(' > '), t.status]); "
     "for (const c of s.suites || []) walk(c, [...path, c.title]); }; "
     "for (const s of r.suites || []) walk(s, []); "
-    "console.log(JSON.stringify({stats: r.stats, errors: (r.errors || []).length, tests: out}));"
+    "console.log(JSON.stringify({stats: r.stats, errors: (r.errors || []).length, root: (r.config || {}).rootDir, tests: out}));"
 )
 SCRIPT = f"""
 n=$1; shift
@@ -88,12 +90,15 @@ def _accounted(report: dict[str, object]) -> list[list[str]] | None:
     return tests
 
 
-def _same(test: ExpectedTest, file: str, title: str) -> bool:
-    """Whether a test of the report is the listed one: the same title in a file whose path, which
-    the report gives relative to the test directory, ends the listed path."""
-    return test.name.strip() == title and (
-        test.group == file or test.group.endswith(f"/{file.removeprefix('./')}")
-    )
+def _same(test: ExpectedTest, root: object, file: str, title: str) -> bool:
+    """Whether a test of the report is the listed one: the same title, in the file the report
+    names relative to the config's test directory. With that directory under the tree it is
+    compared as a whole path; when it cannot be read, by the end of the listed path."""
+    if test.name.strip() != title:
+        return False
+    if isinstance(root, str) and (root == TREE or root.startswith(f"{TREE}/")):
+        return posixpath.normpath(f"{root}/{file}") == posixpath.normpath(f"{TREE}/{test.group}")
+    return test.group == file or test.group.endswith(f"/{file.removeprefix('./')}")
 
 
 def incomplete(text: str, token: str, expected: Sequence[ExpectedTest] = ()) -> str | None:
@@ -110,13 +115,16 @@ def incomplete(text: str, token: str, expected: Sequence[ExpectedTest] = ()) -> 
     ran = [(file, title) for file, title, status in tests if status in PASSED]
     if not ran:
         return "playwright's report shows no test that ran"
-    missing = []
-    for test in expected:
-        found = next((at for at, item in enumerate(ran) if _same(test, *item)), None)
+    root = report.get("root")
+    absent: set[int] = set()
+    order = sorted(range(len(expected)), key=lambda at: (-len(expected[at].group), expected[at]))
+    for at in order:
+        found = next((n for n, item in enumerate(ran) if _same(expected[at], root, *item)), None)
         if found is None:
-            missing.append(test)
+            absent.add(at)
         else:
             del ran[found]
+    missing = [test for at, test in enumerate(expected) if at in absent]
     if not missing:
         return None
     shown = ", ".join(f"{test.name} in {test.group}" for test in missing[:SHOWN])
