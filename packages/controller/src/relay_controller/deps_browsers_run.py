@@ -121,6 +121,15 @@ def download(entry: dict[str, Any], target: Path) -> int:
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
+    try:
+        with zipfile.ZipFile(temporary) as bundle:
+            bad = bundle.testzip()
+    except (zipfile.BadZipFile, OSError, EOFError) as error:
+        temporary.unlink(missing_ok=True)
+        raise AwayError(f"{label} ended early: {error}") from error
+    if bad is not None:
+        temporary.unlink(missing_ok=True)
+        raise AwayError(f"{label} has a damaged member {bad}")
     temporary.rename(target)
     return size
 

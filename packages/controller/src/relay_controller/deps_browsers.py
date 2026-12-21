@@ -13,6 +13,7 @@ import json
 import os
 import re
 import uuid
+import zipfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, NoReturn
@@ -215,9 +216,9 @@ def _locked(record: Path):  # type: ignore[no-untyped-def]
         os.close(descriptor)
 
 
-def trust(record: Path, build: str, digest: str) -> None:
+def trust(record: Path, build: str, digest: str, write: bool = True) -> None:
     """Keep `digest` as the hash of `build` when it is the first download of it. A later one with
-    another hash raises DependencyError."""
+    another hash raises DependencyError. With `write` false nothing is kept."""
     with _locked(record):
         try:
             held = json.loads(record.read_text("utf-8"))
@@ -231,6 +232,8 @@ def trust(record: Path, build: str, digest: str) -> None:
             raise DependencyError("the record of browser hashes is not a JSON object")
         was = held.get(build)
         if was is None:
+            if not write:
+                return
             held[build] = digest
             scratch = record.with_suffix(f".{uuid.uuid4().hex[:6]}")
             scratch.write_text(json.dumps(held, sort_keys=True, indent=1), encoding="utf-8")
@@ -242,29 +245,60 @@ def trust(record: Path, build: str, digest: str) -> None:
             )
 
 
-def verify_in(record: Path, resolved: Resolved, fetched: Path) -> int:
-    """Check every file of `fetched`: one archive per listed browser and nothing else, each
-    against the record of its build. Return how many came."""
+def _checked(path: Path, entry: dict[str, Any], record: Path) -> str:
+    """The sha256 of the archive at `path` once it opens as a zip whose members all read, and is
+    not another hash than the one kept for its build. Nothing is written."""
+    try:
+        with zipfile.ZipFile(path) as bundle:
+            bad = bundle.testzip()
+    except (zipfile.BadZipFile, OSError, EOFError) as error:
+        raise DependencyError(
+            f"the download of {entry['name']} is not a whole zip: {error}"
+        ) from error
+    if bad is not None:
+        raise DependencyError(f"the download of {entry['name']} has a damaged member: {bad}")
+    digest = _digest(path)
+    trust(record, _build(entry), digest, write=False)
+    return digest
+
+
+def _build(entry: dict[str, Any]) -> str:
+    return f"{entry['name']}-{entry['revision']}-{entry['version']}-{entry['arch']}"
+
+
+def _archives(resolved: Resolved, fetched: Path) -> list[tuple[Path, dict[str, Any]]]:
     listed = {e["dir"]: e for e in map(json.loads, resolved.text.splitlines())}
-    count = 0
+    found: list[tuple[Path, dict[str, Any]]] = []
     for path in sorted(fetched.rglob("*")):
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
             raise DependencyError(f"{path.name} is not a plain file")
         if path.is_dir():
             raise DependencyError(f"{path.relative_to(fetched)} is a folder in the download")
-        found = FILE.fullmatch(path.name) if path.parent == fetched else None
-        entry = listed.get(path.name.removesuffix(".zip")) if found else None
-        if entry is None:
+        entry = listed.get(path.name.removesuffix(".zip")) if path.parent == fetched else None
+        if entry is None or not FILE.fullmatch(path.name):
             raise DependencyError(f"{path.relative_to(fetched)} is not a browser the lock names")
-        trust(
-            record,
-            f"{entry['name']}-{entry['revision']}-{entry['version']}-{entry['arch']}",
-            _digest(path),
+        found.append((path, entry))
+    if len(found) != len(listed):
+        raise DependencyError(
+            f"{len(listed) - len(found)} of the listed browsers were not downloaded"
         )
-        count += 1
-    if count != len(listed):
-        raise DependencyError(f"{len(listed) - count} of the listed browsers were not downloaded")
-    return count
+    return found
+
+
+def verify_in(record: Path, resolved: Resolved, fetched: Path) -> int:
+    """Check every file of `fetched`: one whole zip per listed browser and nothing else, none
+    with another hash than the record keeps for its build. Nothing is recorded yet. Return how
+    many came."""
+    found = _archives(resolved, fetched)
+    for path, entry in found:
+        _checked(path, entry, record)
+    return len(found)
+
+
+def accept_in(record: Path, resolved: Resolved, fetched: Path) -> None:
+    """Keep the hash of each archive as the first one of its build, once its install worked."""
+    for path, entry in _archives(resolved, fetched):
+        trust(record, _build(entry), _digest(path))
 
 
 def _tail(text: str, lines: int = 6) -> str:
@@ -310,6 +344,7 @@ def ecosystem(record: Path, environments: frozenset[str]) -> Ecosystem:
         fetch=fetch,
         install=install,
         verify=lambda resolved, fetched: verify_in(record, resolved, fetched),
+        accept=lambda resolved, fetched: accept_in(record, resolved, fetched),
         fetch_failed=fetch_failed,
         install_failed=install_failed,
         oversize=oversize,

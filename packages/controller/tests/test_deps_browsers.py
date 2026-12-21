@@ -1,7 +1,10 @@
 """The browser list a locked playwright-core makes, the hashes kept for each build, and the cost
 of the environment that runs them."""
 
+import contextlib
+import io
 import json
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -9,9 +12,12 @@ import pytest
 
 from relay_controller import deps_browsers
 from relay_controller.admission import cost_of_environments
+from relay_controller.container import DockerSandbox
+from relay_controller.deps import Dependencies
+from relay_controller.deps_browsers import RECORD
 from relay_controller.deps_cache import Cache
-from relay_controller.deps_node import NODE_BROWSER
-from relay_controller.deps_types import Chosen, DependencyError
+from relay_controller.deps_node import NODE, NODE_BROWSER
+from relay_controller.deps_types import Chosen, DependencyError, Installed
 
 BROWSERS = {
     "browsers": [
@@ -138,29 +144,60 @@ def test_the_record_survives_a_prune_that_removes_every_entry(tmp_path: Path) ->
     assert json.loads(record.read_text()) == {"chromium-1260-161.0.8219.4-x86_64": "a" * 64}
 
 
-def test_a_fetched_archive_is_checked_against_the_record_and_nothing_else_is_accepted(
+def zipped(text: str) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        bundle.writestr("chrome-linux64/chrome", text * 2000)
+    return buffer.getvalue()
+
+
+def fetched_with(tmp_path: Path, first: bytes, second: bytes) -> Path:
+    fetched = tmp_path / "fetched"
+    fetched.mkdir(exist_ok=True)
+    (fetched / "chromium-1260.zip").write_bytes(first)
+    (fetched / "chromium_headless_shell-1260.zip").write_bytes(second)
+    return fetched
+
+
+def test_a_fetched_archive_is_checked_against_the_record_and_nothing_is_kept_until_accepted(
     tmp_path: Path,
 ) -> None:
     record = tmp_path / "record.json"
     resolved = deps_browsers.render(made())
-    fetched = tmp_path / "fetched"
-    fetched.mkdir()
-    (fetched / "chromium-1260.zip").write_bytes(b"one")
-    (fetched / "chromium_headless_shell-1260.zip").write_bytes(b"two")
+    fetched = fetched_with(tmp_path, zipped("one"), zipped("two"))
     assert deps_browsers.verify_in(record, resolved, fetched) == 2
-    (fetched / "chromium-1260.zip").write_bytes(b"changed")
+    assert not record.exists()
+    deps_browsers.accept_in(record, resolved, fetched)
+    assert len(json.loads(record.read_text())) == 2
+    (fetched / "chromium-1260.zip").write_bytes(zipped("changed"))
     with pytest.raises(DependencyError, match=r"chromium-1260-161\.0\.8219\.4-x86_64"):
         deps_browsers.verify_in(record, resolved, fetched)
-    (fetched / "chromium-1260.zip").write_bytes(b"one")
+    (fetched / "chromium-1260.zip").write_bytes(zipped("one"))
     (fetched / "extra.zip").write_bytes(b"x")
     with pytest.raises(DependencyError, match="not a browser the lock names"):
         deps_browsers.verify_in(record, resolved, fetched)
 
 
+def test_a_truncated_archive_leaves_no_record_and_a_later_good_download_is_accepted(
+    tmp_path: Path,
+) -> None:
+    record = tmp_path / "record.json"
+    resolved = deps_browsers.render(made())
+    good = zipped("one")
+    fetched = fetched_with(tmp_path, good[: len(good) // 2], zipped("two"))
+    with pytest.raises(DependencyError, match="not a whole zip"):
+        deps_browsers.verify_in(record, resolved, fetched)
+    assert not record.exists()
+    fetched = fetched_with(tmp_path, good, zipped("two"))
+    assert deps_browsers.verify_in(record, resolved, fetched) == 2
+    deps_browsers.accept_in(record, resolved, fetched)
+    assert len(json.loads(record.read_text())) == 2
+
+
 def test_a_missing_archive_is_refused(tmp_path: Path) -> None:
     fetched = tmp_path / "fetched"
     fetched.mkdir()
-    (fetched / "chromium-1260.zip").write_bytes(b"one")
+    (fetched / "chromium-1260.zip").write_bytes(zipped("one"))
     with pytest.raises(DependencyError, match="1 of the listed browsers were not downloaded"):
         deps_browsers.verify_in(tmp_path / "record.json", deps_browsers.render(made()), fetched)
 
@@ -171,3 +208,87 @@ def test_the_environment_with_a_browser_costs_more_to_admit_than_plain_node() ->
     assert browser.memory > plain.memory
     assert browser.cpus >= plain.cpus
     assert NODE_BROWSER.environments == frozenset({"node@26-browser"})
+
+
+def installed(path: Path, *also: Installed) -> Installed:
+    return Installed(NODE_BROWSER, "key-one", "list-one", 3, path, "digest", also=also)
+
+
+def test_an_install_with_a_companion_says_both_installs_at_the_top_of_a_log(tmp_path: Path) -> None:
+    second = Installed(
+        deps_browsers.ecosystem(tmp_path / RECORD, frozenset({"node@26-browser"})),
+        "key-two",
+        "list-two",
+        2,
+        tmp_path,
+        "digest-two",
+    )
+    assert installed(tmp_path, second).lines() == (
+        "relay: dependencies key=key-one list=list-one packages=3\n"
+        "relay: dependencies key=key-two list=list-two packages=2\n"
+    )
+    assert installed(tmp_path).lines() == installed(tmp_path).line() + "\n"
+
+
+def test_a_sandbox_with_the_companion_sets_the_browsers_path_and_keeps_its_own_variables(
+    tmp_path: Path,
+) -> None:
+    second = Installed(
+        deps_browsers.ecosystem(tmp_path / RECORD, frozenset({"node@26-browser"})),
+        "key-two",
+        "list-two",
+        2,
+        tmp_path,
+        "digest-two",
+    )
+    sandbox = DockerSandbox("image:x", variables={"CI": "1"})
+    plain = sandbox.with_dependencies(installed(tmp_path))
+    both = sandbox.with_dependencies(installed(tmp_path, second))
+    assert "PLAYWRIGHT_BROWSERS_PATH" not in plain._env({}, {})
+    found = both._env({}, {})
+    assert found["PLAYWRIGHT_BROWSERS_PATH"] == "/opt/relay-browsers"
+    assert found["CI"] == "1"
+
+
+def lock_text(path: str = "node_modules/playwright-core") -> str:
+    entry = {"name": "playwright-core", "path": path, "url": "https://x.test/p.tgz"}
+    return json.dumps(entry) + "\n"
+
+
+def test_a_lock_without_playwright_core_adds_no_companion(tmp_path: Path) -> None:
+    chosen = Chosen("npm", text='{"name":"left-pad","path":"node_modules/left-pad","url":"u"}\n')
+    assert deps_browsers.playwright_inputs(chosen, tmp_path, "linux/x86_64") is None
+
+
+def test_the_companion_reads_the_browsers_of_the_playwright_core_nearest_the_root(
+    tmp_path: Path,
+) -> None:
+    for where, revision in (("node_modules", "1260"), ("app/node_modules", "9999")):
+        base = tmp_path / where / "playwright-core"
+        base.mkdir(parents=True)
+        browsers = {"browsers": [{**BROWSERS["browsers"][0], "revision": revision}]}
+        (base / "browsers.json").write_text(json.dumps(browsers))
+        (base / "package.json").write_text('{"version": "1.66.1"}')
+    text = lock_text("app/node_modules/playwright-core") + lock_text()
+    found = deps_browsers.playwright_inputs(Chosen("npm", text=text), tmp_path, "linux/x86_64")
+    assert found is not None
+    chosen, files = found
+    assert '"revision":"1260"' in str(chosen.text)
+    assert set(files) == {"browsers.json"}
+
+
+def test_a_locked_playwright_core_missing_from_the_install_is_a_dependency_error(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(DependencyError, match=r"has no browsers\.json and package\.json"):
+        deps_browsers.playwright_inputs(Chosen("npm", text=lock_text()), tmp_path, "linux/x86_64")
+
+
+def test_dependencies_make_no_companion_for_an_ecosystem_without_one(tmp_path: Path) -> None:
+    deps = Dependencies(tmp_path / "cache", (NODE,))
+    with contextlib.ExitStack() as stack:
+        made = deps._companion(
+            stack, DockerSandbox("image:x"), NODE, "node@26", "image", "linux/x86_64",
+            Chosen("npm", text=""), tmp_path,
+        )  # fmt: skip
+    assert made == ()
