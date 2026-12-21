@@ -66,7 +66,12 @@ def incomplete(text: str, files: Sequence[str]) -> str | None:
     return None
 
 
-REASONS = {"sorry": "uses sorry", "axiom": "declares an axiom"}
+REASONS = {
+    "sorry": "uses sorry",
+    "axiom": "declares an axiom",
+    "forgery": "declares a constant or a macro that stands in for the test library",
+    "instance": "declares an instance for a type it does not define",
+}
 
 
 def root(args: Sequence[str]) -> str:
@@ -76,7 +81,7 @@ def root(args: Sequence[str]) -> str:
 
 
 def flagged(text: str, touched: Collection[str], base: str = ".") -> str | None:
-    """The sources the report lists as using a sorry or an axiom that are among `touched`, the
+    """The sources the report lists as flagged that are among `touched`, the
     paths the attempt changed that its task may write, or None when there are none. The report
     names sources under the `-R` root, `base`, which may be given as an absolute path
     under the directory the sandbox mounts the tree at. Raises ValueError when the report has no list of

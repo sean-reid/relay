@@ -211,6 +211,16 @@ def test_only_the_flagged_sources_the_attempt_touched_are_named() -> None:
     assert evidence_lean.flagged(FLAGGED, ("src/C.lean",)) is None
 
 
+def test_the_forgery_and_instance_reasons_each_read_as_their_own_message() -> None:
+    listed = '[{"path": "Lib/A.lean", "reason": "forgery"}, {"path": "Lib/B.lean", "reason": "instance"}]'
+    both = ("Lib/A.lean", "Lib/B.lean")
+    assert evidence_lean.flagged(line(listed), both) == (
+        "Lib/A.lean declares a constant or a macro that stands in for the test library, "
+        "Lib/B.lean declares an instance for a type it does not define"
+    )
+    assert evidence_lean.flagged(line(listed), ("Lib/C.lean",)) is None
+
+
 def test_flagged_paths_are_placed_under_the_root_the_runner_was_given() -> None:
     assert (
         evidence_lean.flagged(FLAGGED, ("lean/Lib/B.lean",), "lean/")

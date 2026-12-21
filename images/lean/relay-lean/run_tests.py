@@ -11,12 +11,14 @@ Before the report, each test has a line `relay-lean-test: test pass NAME` or
 `relay-lean-test: test fail NAME`, NAME a JSON string. The last line printed is
 `relay-lean-test: ` and a JSON object whose
 `finished` is true only when every file compiled to the end with status 0, no sorry is in a
-test file, no panic ran, and the file declared at least one test. `flagged` lists each project
-source, by path under the root, whose compiled module uses sorryAx or declares an axiom other
-than propext, Classical.choice and Quot.sound, with the reason `sorry` or `axiom`, read by a
-separate lean process that imports the compiled modules as data; it does not change the exit status, since only the reader of the
-report knows which of those files the task wrote. The exit status is 0 only when finished and
-every test passed.
+test file, no panic ran, and the file declared at least one test. `flagged` lists each project source, by path under the root, with a reason, read
+by a separate lean process that imports the compiled modules as data: `sorry` for a module that
+uses sorryAx, `axiom` for one that declares an axiom other than propext, Classical.choice and
+Quot.sound, `forgery` for one that declares a constant in the RelayTest namespace or a macro or
+elaborator for the test syntax, and `instance` for one that declares a BEq, Repr, DecidableEq,
+Hashable or Ord instance for a type no project module declares. It does not change the exit
+status, since only the reader of the report knows which of those files the task wrote. The exit
+status is 0 only when finished and every test passed.
 The RelayTest library is read from /opt/relay-lean-lib, built with the image.
 """
 
@@ -37,7 +39,7 @@ MODULE = "RelayTest"
 REPORT_ENV = "RELAY_TEST_REPORT"
 PANIC_ENV = "LEAN_ABORT_ON_PANIC"
 CHECKER = Path(__file__).resolve().with_name("AxiomCheck.lean")
-REASONS = ("sorry", "axiom")
+REASONS = ("sorry", "axiom", "forgery", "instance")
 
 
 def compile_timed(
@@ -135,7 +137,7 @@ def run_file(
     tests = parse(report.read_text(encoding="utf-8", errors="replace"))
     if status != 0 or not (scratch / f"{module}.olean").is_file():
         return False, tests
-    found = audit(root, scratch, {**modules, module: label})
+    found = audit(root, scratch, {module: label, **modules})
     if found is None:
         print(f"{label}: the axioms of the compiled modules could not be read", file=sys.stderr)
         return False, tests
