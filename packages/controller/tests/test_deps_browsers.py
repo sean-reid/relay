@@ -3,6 +3,7 @@ of the environment that runs them."""
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -10,7 +11,7 @@ from relay_controller import deps_browsers
 from relay_controller.admission import cost_of_environments
 from relay_controller.deps_cache import Cache
 from relay_controller.deps_node import NODE_BROWSER
-from relay_controller.deps_types import DependencyError
+from relay_controller.deps_types import Chosen, DependencyError
 
 BROWSERS = {
     "browsers": [
@@ -23,8 +24,8 @@ BROWSERS = {
 
 
 def made(
-    platform: str = "linux/x86_64", version: str = "1.66.1", browsers: dict | None = None
-) -> list[dict]:
+    platform: str = "linux/x86_64", version: str = "1.66.1", browsers: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
     return deps_browsers.entries(
         json.dumps(browsers or BROWSERS).encode(),
         json.dumps({"name": "playwright-core", "version": version}).encode(),
@@ -94,7 +95,7 @@ def test_a_list_that_is_not_what_relay_makes_is_not_resolved() -> None:
     assert deps_browsers.resolve(chosen, text).text == text
     forged = text.replace("cdn.playwright.dev", "example.test")
     with pytest.raises(DependencyError, match="does not make"):
-        deps_browsers.resolve(deps_browsers.Chosen("playwright", text=forged), forged)
+        deps_browsers.resolve(Chosen("playwright", text=forged), forged)
 
 
 def test_the_first_download_of_a_build_is_kept_and_the_same_hash_is_accepted_again(
