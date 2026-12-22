@@ -15,7 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from relay_controller import copy_room
-from relay_controller.check_result import Fault, held_out_sandbox_line, held_out_setup_line
+from relay_controller.check_result import (
+    Fault,
+    held_out_handoff_line,
+    held_out_sandbox_line,
+    held_out_setup_line,
+)
 from relay_controller.held_out_names import Declared
 from relay_controller.sandbox_tree import open_up
 from relay_domain.acceptance import AcceptanceManifest, CheckOutcome
@@ -388,6 +393,8 @@ def unavailable(check_id: str, outcome: CheckOutcome, fault: Fault | None) -> st
         return held_out_sandbox_line(check_id)
     if fault is Fault.SETUP:
         return held_out_setup_line(check_id)
+    if fault is Fault.HANDOFF:
+        return held_out_handoff_line(check_id)
     if fault is Fault.TIMED_OUT:
         return f"held-out check {check_id} timed out"
     if outcome is CheckOutcome.INCONCLUSIVE:

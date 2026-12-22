@@ -15,6 +15,7 @@ class Fault(StrEnum):
     UNSTARTABLE = "unstartable"
     SANDBOX = "sandbox"
     SETUP = "setup"
+    HANDOFF = "handoff"
 
 
 class Executed(NamedTuple):
@@ -60,6 +61,23 @@ def held_out_sandbox_line(check_id: str) -> str:
 def is_sandbox_failure(detail: str) -> bool:
     """Whether a stored detail says the sandbox, and not the check, failed."""
     return detail.startswith(SANDBOX_FAILED) or detail.endswith(f": {SANDBOX_FAILED}")
+
+
+HANDOFF_ERROR = "handoff error: "
+HELD_OUT_HANDOFF_ERROR = " has a handoff error"
+
+
+def handoff_error_line(detail: str) -> str:
+    return f"{HANDOFF_ERROR}{detail}"
+
+
+def held_out_handoff_line(check_id: str) -> str:
+    return f"held-out check {check_id}{HELD_OUT_HANDOFF_ERROR}"
+
+
+def is_handoff_error(detail: str) -> bool:
+    """Whether a stored detail says the handoff, and not the candidate, is wrong."""
+    return detail.startswith(HANDOFF_ERROR) or detail.endswith(HELD_OUT_HANDOFF_ERROR)
 
 
 def unstartable_line(check_id: str) -> str:

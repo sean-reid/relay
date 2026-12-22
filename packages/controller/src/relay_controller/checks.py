@@ -42,7 +42,7 @@ from relay_controller.held_out import (
 from relay_controller.held_out_names import declared_names
 from relay_controller.host_room import below_release, room_paths
 from relay_controller.ran_tests import read_log
-from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
+from relay_domain.acceptance import RUNS_ARGV, CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.tasks import CheckRecord
 
 
@@ -237,8 +237,10 @@ def run_check(
     candidate_signals: bool = True,
     candidate_setup: bool = False,
     touched: tuple[str, ...] | None = None,
+    base_tree: Path | None = None,
 ) -> CheckRecord:
-    """Run one check and record it.
+    """Run one check and record it. A snapshot check also runs on `base_tree`, the tree its
+    candidate's outputs are compared with.
 
     A check that runs out of time is the candidate's failure. So is one killed by a signal,
     unless `candidate_signals` is false, one whose program could not start, when
@@ -267,9 +269,15 @@ def run_check(
             held_out=definition.held_out is not None,
         )
 
-    if definition.adapter is not CheckAdapter.COMMAND:
+    if definition.adapter not in RUNS_ARGV:
         detail = f"no local verifier for the {definition.adapter.value} adapter"
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail)
+    if definition.adapter is CheckAdapter.SNAPSHOT:
+        if base_tree is None:
+            return record(CheckOutcome.ENVIRONMENT_ERROR, "a snapshot check was given no base tree")
+        from relay_controller.snapshot_checks import SnapshotRunner
+
+        runner = SnapshotRunner(runner, base_tree, (held_out or {}).get(definition.id))
     problem = _target_problem(definition, tree)
     if problem:
         if definition.held_out is None:
@@ -308,7 +316,7 @@ def run_check(
         )
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
     outcome, status, detail, fault = executed[:4]
-    if outcome is CheckOutcome.PASSED:
+    if outcome is CheckOutcome.PASSED and definition.adapter is CheckAdapter.COMMAND:
         refused = _note_evidence(definition, tree, log, runner, held_out, touched)
         if refused is not None:
             return record(CheckOutcome.FAILED, refused, status, relative, _sha256(log))
@@ -358,7 +366,11 @@ def _execute_in(
         files = (held_out or {}).get(definition.id)
         if not files:
             raise OverlayError("no held-out files were given")
-        with laid_over(tree, files, report) as copy:
+        if definition.adapter is CheckAdapter.SNAPSHOT:
+            from relay_controller.snapshot_checks import command_files
+
+            files = command_files(definition, files)
+        with laid_over(tree, files, report) if files else copied(tree, report) as copy:
             executed = runner.execute(definition, copy, log)
     for item in took:
         with contextlib.suppress(OSError):
@@ -453,6 +465,7 @@ def run_checks(
     candidate_programs: frozenset[str] = frozenset(),
     candidate_setups: frozenset[str] = frozenset(),
     touched: tuple[str, ...] | None = None,
+    base_tree: Path | None = None,
 ) -> tuple[CheckRecord, ...]:
     return tuple(
         run_check(
@@ -466,6 +479,7 @@ def run_checks(
             candidate_program=item.id in candidate_programs,
             candidate_setup=item.id in candidate_setups,
             touched=touched,
+            base_tree=base_tree,
         )
         for item in definitions
     )

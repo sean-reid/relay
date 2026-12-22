@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from relay_controller.candidate_scan import CandidateScan, printable, scan_candidate
+from relay_controller.check_result import is_handoff_error
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.environments import ENVIRONMENTS
 from relay_controller.held_out import HeldOutFiles, held_paths
@@ -14,7 +15,7 @@ from relay_controller.lean_checks import run_all_checks
 from relay_controller.lean_reuse import Reuse
 from relay_controller.sandbox_tree import discarded
 from relay_controller.workspace import Workspace
-from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
+from relay_domain.acceptance import RUNS_ARGV, CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.identifiers import glob_covers, globs_overlap, is_reserved, may_write
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
@@ -48,6 +49,15 @@ class Verdict:
             not self.refuted
             and any(check.outcome is CheckOutcome.INCONCLUSIVE for check in self.checks)
             and not any(check.outcome is CheckOutcome.ENVIRONMENT_ERROR for check in self.checks)
+        )
+
+    @property
+    def handoff_error(self) -> bool:
+        """A check could not judge the candidate because the handoff itself is wrong, which no
+        attempt can change."""
+        return any(
+            check.outcome is CheckOutcome.ENVIRONMENT_ERROR and is_handoff_error(check.detail)
+            for check in self.checks
         )
 
     @property
@@ -211,12 +221,18 @@ def checked(
     reuse: Reuse | None = None,
     overlay: Callable[[Path], None] | None = None,
     touched: tuple[str, ...] | None = None,
+    base: str | None = None,
 ) -> tuple[CheckRecord, ...]:
     """Run checks on an export of `commit` with no repository in it, removed after. `overlay`
     changes the export before any check runs. `touched` is the paths
-    the attempt changed that its task may write, which a Lean check judges flagged sources by."""
+    the attempt changed that its task may write, which a Lean check judges flagged sources by.
+    A snapshot check compares with an export of `base`, by default `commit` before `overlay`."""
     tree = workspace.export(commit, name)
+    base_tree = None
     try:
+        if any(item.adapter is CheckAdapter.SNAPSHOT for item in definitions):
+            same = base in (None, commit) and overlay is None
+            base_tree = tree if same else workspace.export(base or commit, f"{name}-base")
         if overlay is not None:
             overlay(tree)
         return run_all_checks(
@@ -232,9 +248,12 @@ def checked(
             candidate_setups,
             reuse,
             touched,
+            base_tree,
         )
     finally:
         workspace.remove(tree)
+        if base_tree is not None and base_tree != tree:
+            workspace.remove(base_tree)
 
 
 def candidate_programs(
@@ -251,7 +270,7 @@ def candidate_programs(
     protected = [pattern for item in protecting for pattern in item.protected_paths]
     found: set[str] = set()
     for item in definitions:
-        command = item.adapter is CheckAdapter.COMMAND and item.held_out is None
+        command = item.adapter in RUNS_ARGV and item.held_out is None
         path = tree_path(item.argv[0]) if command and item.argv else None
         if (
             path is not None
@@ -327,6 +346,7 @@ def verify(
                 held_out,
                 candidate_programs(task, definitions, protecting, held_out or {}),
                 touched=(),
+                base=base,
             )
         )
         if unchanged.passed:
@@ -359,5 +379,6 @@ def verify(
             candidate_programs(task, definitions, protecting, held_out or {}),
             candidate_setups=candidate_setups(definitions, changed),
             touched=touched_by(task, changed),
+            base=base,
         )
     )

@@ -99,6 +99,7 @@ class Combining(Breaking):
                 self.held_out,
                 owners=self._owners(),
                 reuse=self._reuse(candidate),
+                base=self.record.source_commit,
                 touched=tuple(
                     path
                     for path in changed

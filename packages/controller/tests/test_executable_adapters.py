@@ -13,13 +13,15 @@ from relay_domain.acceptance import (
     CheckOutcome,
 )
 
+needs = {CheckAdapter.SNAPSHOT: {"expected_diff": "expected.diff"}}
+
 
 def runs_in_the_controller(adapter: CheckAdapter, tmp_path: Path) -> bool:
     tree = tmp_path / f"tree-{adapter.value}"
     tree.mkdir()
     (tree / "ok").write_text("x\n")
     record = run_all_checks(
-        [definition("true", adapter=adapter.value)],
+        [definition("true", adapter=adapter.value, **needs.get(adapter, {}))],
         tree,
         "c" * 40,
         tmp_path / f"run-{adapter.value}",
