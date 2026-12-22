@@ -28,13 +28,21 @@ from relay_controller.notices import FileNotifier, Notice
 from relay_controller.questions import heal, workability
 from relay_controller.sandbox_labels import sandbox_labels
 from relay_controller.scripted import Script
-from relay_controller.worker import Assignment, AttemptHeldError, Breaker, Planner, Worker
+from relay_controller.worker import (
+    Assignment,
+    AttemptHeldError,
+    Breaker,
+    Planner,
+    Reviewer,
+    Worker,
+)
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.breaker import BreakerReport
 from relay_domain.catalog import load_catalog
 from relay_domain.loading import load_json
 from relay_domain.results import TaskResult
+from relay_domain.review import ReviewVerdict
 from relay_domain.routes import DEFAULT_ROUTES
 from relay_domain.runs import RunRecord
 from relay_domain.splitting import SplitPlan
@@ -241,6 +249,8 @@ class _MonthWatch:
         self.isolated = getattr(inner, "isolated", False)
         if isinstance(inner, Breaker):
             self.break_result = self._break_result
+        if isinstance(inner, Reviewer):
+            self.review = self._review
 
     def work(self, assignment: Assignment) -> TaskResult:
         try:
@@ -254,6 +264,15 @@ class _MonthWatch:
         assert isinstance(planner, Planner)
         try:
             return planner.plan(assignment)
+        except MonthClosedError as error:
+            self._closed.append(str(error))
+            raise AttemptHeldError(str(error)) from error
+
+    def _review(self, assignment: Assignment) -> ReviewVerdict:
+        reviewer = self._inner
+        assert isinstance(reviewer, Reviewer)
+        try:
+            return reviewer.review(assignment)
         except MonthClosedError as error:
             self._closed.append(str(error))
             raise AttemptHeldError(str(error)) from error
