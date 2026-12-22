@@ -319,7 +319,7 @@ def test_a_source_or_closed_issues_need_schema_version_1_2_and_1_2_needs_one(
 
 def test_a_version_after_the_last_one_is_said_to_be_newer(run_data: dict[str, Any]) -> None:
     with pytest.raises(ValidationError, match="newer format than this version of relay reads"):
-        RunManifest.model_validate({**run_data, "schema_version": "1.5"})
+        RunManifest.model_validate({**run_data, "schema_version": "1.6"})
 
 
 def with_default_wait(run_data: dict[str, Any], version: str, **extra: Any) -> dict[str, Any]:
@@ -428,3 +428,67 @@ def test_manifests_of_the_earlier_versions_keep_the_hash_the_release_before_the_
         "13f739dc8ca0e56d60a95ac2ee2515268f15b72525bffbec271f689616ddb46f",
         "8f5231b4fe578a0178452e82e3ef646ae74d39174e9c6b58e4f7f34e6dbc0bd7",
     ]
+
+
+def with_change(run_data: dict[str, Any], version: str = "1.5") -> dict[str, Any]:
+    tasks = [{**run_data["tasks"][0], "change": True}, *run_data["tasks"][1:]]
+    return {**run_data, "schema_version": version, "tasks": tasks}
+
+
+def test_a_change_task_needs_schema_version_1_5_and_1_5_needs_one(run_data: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError, match=r"change task is schema_version 1\.5"):
+        RunManifest.model_validate(with_change(run_data, "1.1"))
+    with pytest.raises(ValidationError, match=r"change task is schema_version 1\.5"):
+        RunManifest.model_validate({**run_data, "schema_version": "1.5"})
+    manifest = RunManifest.model_validate(with_change(run_data))
+    assert manifest.tasks[0].change is True
+    assert manifest.model_dump(mode="json")["tasks"][0]["change"] is True
+
+
+def test_a_change_task_is_a_code_task_that_is_not_a_refactor_and_does_not_split(
+    run_data: dict[str, Any],
+) -> None:
+    data = with_change(run_data)
+    data["tasks"][1]["change"] = True
+    with pytest.raises(ValidationError, match="is a change but is not a code task"):
+        RunManifest.model_validate(data)
+    for flag, message in (("refactor", "both a refactor and a change"), ("may_split", "may split")):
+        data = with_change(run_data)
+        data["tasks"][0][flag] = True
+        with pytest.raises(ValidationError, match=message):
+            RunManifest.model_validate(data)
+
+
+def test_a_change_may_sit_beside_a_breaker_budget_and_an_answer_default(
+    run_data: dict[str, Any],
+) -> None:
+    data = with_breaker(with_default_wait(with_change(run_data), "1.5"), "1.5")
+    manifest = RunManifest.model_validate(data)
+    assert manifest.budget.breaker_model_usd == Decimal("0.40")
+    with pytest.raises(ValidationError, match=r"breaker budget is schema_version 1\.4 or 1\.5"):
+        RunManifest.model_validate(with_breaker(with_change(run_data, "1.3"), "1.3"))
+    with pytest.raises(ValidationError, match=r"1\.5 is for it only"):
+        RunManifest.model_validate(with_breaker(run_data, "1.5"))
+
+
+def test_a_task_that_is_not_a_change_serializes_without_the_flag_and_keeps_its_hash(
+    run_data: dict[str, Any],
+) -> None:
+    manifest = RunManifest.model_validate(run_data)
+    assert all("change" not in task for task in manifest.model_dump(mode="json")["tasks"])
+    assert manifest_hash(manifest) == PLAIN_HASH
+    unset = {
+        **run_data,
+        "tasks": [{**run_data["tasks"][0], "change": False}, *run_data["tasks"][1:]],
+    }
+    assert manifest_hash(RunManifest.model_validate(unset)) == PLAIN_HASH
+
+
+def test_a_reader_that_knows_only_1_4_refuses_a_change_manifest_by_saying_it_is_newer(
+    run_data: dict[str, Any],
+) -> None:
+    older = ("1.0", "1.1", "1.2", "1.3", "1.4")
+    from relay_domain.base import known_version
+
+    with pytest.raises(ValueError, match="newer format than this version of relay reads"):
+        known_version(with_change(run_data)["schema_version"], older)

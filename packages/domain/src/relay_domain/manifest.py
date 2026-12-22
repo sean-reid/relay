@@ -208,13 +208,20 @@ class Task(Contract):
             "planned sub-tasks inside its paths and budget instead of failing it."
         ),
     )
+    change: bool = Field(
+        default=False,
+        description=(
+            "A small change judged by regression guards, a snapshot check that fails now, and a "
+            "review of the diff by a model in a fresh context, which must approve it."
+        ),
+    )
 
     @model_serializer(mode="wrap")
     def _omit_what_is_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A task that is not a refactor and may not split serializes as it did before those
-        flags existed, so the hash of every earlier manifest holds."""
+        """A task that is not a refactor, may not split and is not a change serializes as it did
+        before those flags existed, so the hash of every earlier manifest holds."""
         data: dict[str, Any] = handler(self)
-        for name in ("refactor", "may_split"):
+        for name in ("refactor", "may_split", "change"):
             if not data.get(name):
                 data.pop(name, None)
         return data
@@ -223,6 +230,12 @@ class Task(Contract):
     def _shape(self) -> Self:
         if self.refactor and self.kind is not TaskKind.CODE:
             raise ValueError(f"task {self.id} is a refactor but is not a code task")
+        if self.change and self.kind is not TaskKind.CODE:
+            raise ValueError(f"task {self.id} is a change but is not a code task")
+        if self.change and self.may_split:
+            raise ValueError(f"task {self.id} is a change and may split")
+        if self.change and self.refactor:
+            raise ValueError(f"task {self.id} is both a refactor and a change")
         if self.may_split and self.kind not in (TaskKind.CODE, TaskKind.LEAN_PROOF):
             raise ValueError(f"task {self.id} may split but is not a code or proof task")
         if len(set(self.depends_on)) != len(self.depends_on):
@@ -246,7 +259,7 @@ class Acceptance(Contract):
 
 
 class RunManifest(Contract):
-    schema_version: Literal["1.0", "1.1", "1.2", "1.3", "1.4"]
+    schema_version: Literal["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"]
     project_id: Slug
     source: Source
     brief: RelativePath
@@ -266,7 +279,7 @@ class RunManifest(Contract):
     @field_validator("schema_version", mode="before")
     @classmethod
     def _readable(cls, value: object) -> object:
-        return known_version(value, ("1.0", "1.1", "1.2", "1.3", "1.4"))
+        return known_version(value, ("1.0", "1.1", "1.2", "1.3", "1.4", "1.5"))
 
     @model_serializer(mode="wrap")
     def _omit_what_is_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -286,13 +299,16 @@ class RunManifest(Contract):
         names_source = self.work_source is not None or bool(self.closes)
         waits = self.execution.answer_default_hours is not None
         breaks = self.budget.breaker_model_usd is not None
-        if breaks != (self.schema_version == "1.4"):
-            raise ValueError("a breaker budget is schema_version 1.4, and only that version")
-        if waits and self.schema_version not in ("1.3", "1.4"):
-            raise ValueError("an answer default is schema_version 1.3 or 1.4")
+        changes = any(task.change for task in self.tasks)
+        if breaks != (self.schema_version == "1.4" or (breaks and self.schema_version == "1.5")):
+            raise ValueError("a breaker budget is schema_version 1.4 or 1.5, and no other")
+        if changes != (self.schema_version == "1.5"):
+            raise ValueError("a change task is schema_version 1.5, and 1.5 is for it only")
+        if waits and self.schema_version not in ("1.3", "1.4", "1.5"):
+            raise ValueError("an answer default is schema_version 1.3, 1.4 or 1.5")
         if self.schema_version == "1.3" and not waits:
             raise ValueError("an answer default is schema_version 1.3, and 1.3 is for it only")
-        if names_source and self.schema_version not in ("1.2", "1.3", "1.4"):
+        if names_source and self.schema_version not in ("1.2", "1.3", "1.4", "1.5"):
             raise ValueError("a source or closed issues need schema_version 1.2")
         if breaks and any(task.id == BREAKER_TASK for task in self.tasks):
             raise ValueError(f"a run with a breaker budget has no task named {BREAKER_TASK}")

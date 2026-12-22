@@ -397,6 +397,7 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
             )
     problems += _guard_problems(manifest, defined)
     problems += _snapshot_dependency_problems(manifest, defined)
+    problems += _change_problems(manifest, defined)
     problems += _unexecutable_problems(acceptance)
     problems += _route_problems(manifest)
     problems += _unwritable_problems(manifest, defined)
@@ -444,6 +445,20 @@ def _snapshot_dependency_problems(
         if task.depends_on
         for check_id in task.acceptance_checks
         if check_id in defined and defined[check_id].adapter is CheckAdapter.SNAPSHOT
+    ]
+
+
+def _change_problems(manifest: RunManifest, defined: dict[str, CheckDefinition]) -> list[str]:
+    """One problem for each change task with no snapshot check, the check that holds the change
+    to the diff it names."""
+    return [
+        f"task {task.id} is a change but has no snapshot check"
+        for task in manifest.tasks
+        if task.change
+        and not any(
+            check_id in defined and defined[check_id].adapter is CheckAdapter.SNAPSHOT
+            for check_id in task.acceptance_checks
+        )
     ]
 
 
