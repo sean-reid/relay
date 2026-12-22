@@ -50,6 +50,7 @@ from relay_cli.init_lean import (
 from relay_cli.init_pins import pin_findings
 from relay_cli.init_pytest import PytestReach
 from relay_cli.init_rust import manifest_protected
+from relay_cli.init_snapshot import snapshot_problems, snapshot_protected
 from relay_cli.init_spec import (
     CODE_ROUTES,
     ESCALATION_MAX_ATTEMPTS,
@@ -348,6 +349,8 @@ def _protection(
                 bare = default_protected(paths, None, check.argv, root, False)
                 soft[check.id] = set(found[check.id]) - set(bare)
             warnings += _doctest_imports(spec, check.id, reach)
+        if check.kind == "snapshot":
+            found[check.id] = (*found.get(check.id, ()), *snapshot_protected(check, left_out))
         warnings += _opened_locks(spec, check.id, found, problems)
         if found.get(check.id):
             warnings += _left_unprotected(spec, check.id, found, derived)
@@ -652,7 +655,7 @@ def _acceptance(
     for check in spec.checks:
         item: dict[str, Any] = {
             "id": check.id,
-            "adapter": CheckAdapter.COMMAND.value,
+            "adapter": CheckAdapter(check.kind).value,
             "version": 1,
             "environment": check_environment(spec, check.id),
             "argv": list(check.argv),
@@ -676,6 +679,10 @@ def _acceptance(
             item["known_diffs"] = list(check.known_diffs)
         if check.covers:
             item["covers"] = list(check.covers)
+        if check.expected_diff is not None:
+            item["expected_diff"] = check.expected_diff
+        if check.snapshot_files:
+            item["snapshot_files"] = list(check.snapshot_files)
         checks.append(item)
     for task in spec.tasks:
         derived: list[dict[str, Any]] = []
@@ -688,7 +695,9 @@ def _acceptance(
                 item["covers"] = list(task.covers)
         checks += derived
     newer = any("normalize" in item or "known_diffs" in item for item in checks)
-    found: dict[str, Any] = {"schema_version": "1.1" if newer else "1.0", "checks": checks}
+    snapshots = any(item["adapter"] == CheckAdapter.SNAPSHOT.value for item in checks)
+    version = "1.2" if snapshots else "1.1" if newer else "1.0"
+    found: dict[str, Any] = {"schema_version": version, "checks": checks}
     if spec.requirements:
         found["requirements"] = [item.model_dump() for item in spec.requirements]
     return found
@@ -826,6 +835,7 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
     result.warnings += _ignored_output_flag(spec)
     held, statements, problems = _held_out(spec_path, spec, repo, result.warnings)
     result.problems += problems
+    result.problems += snapshot_problems(spec, repo, held)
     upstream, copies, problems = upstream_files(repo, spec, statements)
     held |= copies
     result.problems += problems

@@ -14,6 +14,7 @@ from relay_domain.acceptance import (
     MAX_PATTERN_CHARS,
     MAX_PATTERNS,
     MAX_REQUIREMENTS,
+    MAX_SNAPSHOT_FILES,
     MAX_SOURCE_CHARS,
     Requirement,
     StatementInstance,
@@ -163,6 +164,8 @@ class CheckSpec(Contract):
     normalize: tuple[str, ...] = Field(default=(), max_length=MAX_PATTERNS)
     known_diffs: tuple[str, ...] = Field(default=(), max_length=MAX_PATTERNS)
     covers: tuple[Slug, ...] = ()
+    expected_diff: RelativePath | None = None
+    snapshot_files: tuple[RelativePath, ...] = Field(default=(), max_length=MAX_SNAPSHOT_FILES)
 
     @model_validator(mode="after")
     def _supported(self) -> Self:
@@ -170,8 +173,14 @@ class CheckSpec(Contract):
             raise ValueError(
                 f"check {self.id}: Lean checks are derived from a lean_proof task, not listed"
             )
-        if self.kind != "command":
+        if self.kind not in ("command", "snapshot"):
             raise ValueError(f"check {self.id}: unknown check kind {self.kind}")
+        if self.kind == "snapshot":
+            self._snapshot()
+        elif self.expected_diff is not None or self.snapshot_files:
+            raise ValueError(
+                f"check {self.id}: expected_diff and snapshot_files are for kind: snapshot"
+            )
         if self.feedback_pattern is not None and self.held_out is None:
             raise ValueError(f"check {self.id}: a feedback pattern needs held-out files")
         if self.feedback_shows_output and self.feedback_pattern is None:
@@ -209,6 +218,20 @@ class CheckSpec(Contract):
                         f"check {self.id}: a {name} pattern does not compile: {error}"
                     ) from error
         return self
+
+    def _snapshot(self) -> None:
+        if self.expected_diff is None:
+            raise ValueError(f"check {self.id}: a snapshot check needs expected_diff")
+        if self.regression_guard or self.expected_failure is not None:
+            raise ValueError(
+                f"check {self.id}: a snapshot check fails now by its expected change, so it is "
+                "no regression guard and has no expected_failure"
+            )
+        if self.normalize or self.known_diffs or self.feedback_pattern is not None:
+            raise ValueError(
+                f"check {self.id}: a snapshot check compares exactly, with no normalize, "
+                "known_diffs or feedback_pattern"
+            )
 
 
 class DocumentSpec(Contract):

@@ -21,8 +21,8 @@ from relay_cli.repository import repository_problems
 from relay_cli.source import Capture, capture, write_bundle
 from relay_cli.unenforced import unenforced_warnings
 from relay_domain.acceptance import (
+    RUNS_ARGV,
     AcceptanceManifest,
-    CheckAdapter,
     bundle_problems,
     bundle_warnings,
 )
@@ -343,7 +343,7 @@ def _path_warnings(acceptance: AcceptanceManifest) -> list[str]:
         f"check {check.id} runs {check.argv[0]}, which is not on this PATH; "
         "relay-controller prove --runner local will not be able to start it"
         for check in acceptance.checks
-        if check.adapter is CheckAdapter.COMMAND
+        if check.adapter in RUNS_ARGV
         and check.environment != GENERIC
         and check.argv
         and "/" not in check.argv[0]

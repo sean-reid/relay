@@ -696,6 +696,8 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail, verdict)
             if verdict.transient:
                 self._retry_infrastructure(record, detail)
+            elif verdict.handoff_error:
+                self._block(record, detail)
             else:
                 self._unfit(record, detail)
             return

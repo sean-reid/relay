@@ -3,6 +3,7 @@
     "CheckAdapter": {
       "enum": [
         "command",
+        "snapshot",
         "lean_build",
         "lean_axioms",
         "lean_challenge",

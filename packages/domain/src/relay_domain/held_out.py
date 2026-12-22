@@ -66,6 +66,7 @@ def held_out_problems(
         if not found:
             problems.append(f"check {check.id} holds out {check.held_out}, which has no files")
         problems += _argv_problems(check, found)
+        problems += _snapshot_problems(check, found)
         problems += _trusted_problems(check, found)
         problems += _case_problems(check, found)
         for entry in found.values():
@@ -109,6 +110,18 @@ def _argv_problems(check: CheckDefinition, found: dict[str, BundleFile]) -> list
         return [
             f"check {check.id} runs {check.argv[0]}, one of its own held-out files; "
             "a held-out script must be run through an interpreter"
+        ]
+    return []
+
+
+def _snapshot_problems(check: CheckDefinition, found: dict[str, BundleFile]) -> list[str]:
+    """A held-out snapshot check holds out its expected diff, which the worker must not read."""
+    if check.adapter is not CheckAdapter.SNAPSHOT or not found:
+        return []
+    if check.expected_diff not in found:
+        return [
+            f"snapshot check {check.id} holds out files but not its expected diff "
+            f"{check.expected_diff}"
         ]
     return []
 

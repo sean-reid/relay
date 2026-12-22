@@ -2,11 +2,17 @@
 
 import re
 from enum import StrEnum
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import (
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
-from relay_domain.base import Contract
+from relay_domain.base import Contract, known_version
 from relay_domain.environments import FORBIDDEN_AXIOMS, environment_problem
 from relay_domain.identifiers import (
     RESERVED_PATHS,
@@ -23,6 +29,7 @@ from relay_domain.lean_args import args_problem
 from relay_domain.lean_imports import MAX_UPSTREAM_FILES, UpstreamFile
 from relay_domain.manifest import RunManifest, Task, TaskKind
 from relay_domain.routes import route_policy_problem
+from relay_domain.snapshot import STDOUT
 
 
 class CheckOutcome(StrEnum):
@@ -35,6 +42,7 @@ class CheckOutcome(StrEnum):
 
 class CheckAdapter(StrEnum):
     COMMAND = "command"
+    SNAPSHOT = "snapshot"
     LEAN_BUILD = "lean_build"
     LEAN_AXIOMS = "lean_axioms"
     LEAN_CHALLENGE = "lean_challenge"
@@ -53,7 +61,8 @@ LEAN_ADAPTERS = frozenset(
 )
 
 
-EXECUTABLE_ADAPTERS = frozenset({CheckAdapter.COMMAND}) | LEAN_ADAPTERS
+RUNS_ARGV = frozenset({CheckAdapter.COMMAND, CheckAdapter.SNAPSHOT})
+EXECUTABLE_ADAPTERS = RUNS_ARGV | LEAN_ADAPTERS
 
 
 MAX_THEOREM_CHARS = 512
@@ -82,7 +91,8 @@ def theorem_name(value: str) -> str:
     return value
 
 
-HOLDS_OUT = frozenset({CheckAdapter.COMMAND, CheckAdapter.LEAN_CHALLENGE})
+HOLDS_OUT = frozenset({CheckAdapter.COMMAND, CheckAdapter.SNAPSHOT, CheckAdapter.LEAN_CHALLENGE})
+MAX_SNAPSHOT_FILES = 20
 MAX_PATTERNS = 20
 MAX_PATTERN_CHARS = 200
 
@@ -162,6 +172,25 @@ class CheckDefinition(Contract):
         ),
     )
 
+    expected_diff: RelativePath | None = Field(
+        default=None,
+        description=(
+            "A snapshot check's expected change: a unified diff, in a file of the tree or of the "
+            "held-out files, with one section for stdout and one for each snapshot file it "
+            "changes. The candidate's output must equal the base output with the diff applied. "
+            "Nothing is normalized except a final newline, which an output may lack. Stdout is "
+            "what the command's log records, stdout and stderr together."
+        ),
+    )
+    snapshot_files: tuple[RelativePath, ...] = Field(
+        default=(),
+        max_length=MAX_SNAPSHOT_FILES,
+        description=(
+            "Files the snapshot command writes, compared like stdout; a file the command does "
+            "not write is an absent output."
+        ),
+    )
+
     normalize: tuple[str, ...] = Field(
         default=(),
         max_length=MAX_PATTERNS,
@@ -181,15 +210,46 @@ class CheckDefinition(Contract):
         ),
     )
 
+    @model_serializer(mode="wrap")
+    def _omit_what_is_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A check that is not a snapshot serializes as it did before snapshots existed, so the
+        hash of every earlier record holds."""
+        data: dict[str, Any] = handler(self)
+        for name in ("expected_diff", "snapshot_files"):
+            if not data.get(name):
+                data.pop(name, None)
+        return data
+
     @field_validator("theorem")
     @classmethod
     def _name_the_driver_can_find(cls, value: str | None) -> str | None:
         return None if value is None else theorem_name(value)
 
+    def _snapshot_shape(self) -> None:
+        if self.adapter is not CheckAdapter.SNAPSHOT:
+            if self.expected_diff is not None or self.snapshot_files:
+                raise ValueError(
+                    f"check {self.id} has an expected diff or snapshot files but is not a snapshot"
+                )
+            return
+        if self.expected_diff is None:
+            raise ValueError(f"snapshot check {self.id} needs an expected_diff")
+        if not self.argv:
+            raise ValueError(f"snapshot check {self.id} has no argv")
+        if len(set(self.snapshot_files)) != len(self.snapshot_files):
+            raise ValueError(f"snapshot check {self.id} lists a snapshot file twice")
+        if STDOUT in self.snapshot_files or self.expected_diff in self.snapshot_files:
+            raise ValueError(
+                f"snapshot check {self.id} lists stdout or its expected diff as a snapshot file"
+            )
+        if self.expected_failure is not None:
+            raise ValueError(f"snapshot check {self.id} cannot expect a failure")
+
     @model_validator(mode="after")
     def _shape(self) -> Self:
         if self.regression_guard and self.adapter is not CheckAdapter.COMMAND:
             raise ValueError(f"check {self.id} is a regression guard but is not a command check")
+        self._snapshot_shape()
         if self.held_out is not None and self.adapter not in HOLDS_OUT:
             raise ValueError(f"check {self.id} holds out files but is not a command or challenge")
         if self.adapter is CheckAdapter.LEAN_CHALLENGE and self.held_out is None:
@@ -242,7 +302,7 @@ class CheckDefinition(Contract):
             raise ValueError(f"check {self.id} lists allowed axioms but is not an axioms check")
         if forbidden := sorted(set(self.allowed_axioms) & set(FORBIDDEN_AXIOMS)):
             raise ValueError(f"check {self.id} allows {', '.join(forbidden)}, which proves nothing")
-        if self.adapter is CheckAdapter.COMMAND and not self.argv:
+        if self.adapter in RUNS_ARGV and not self.argv:
             raise ValueError(f"command check {self.id} has no argv")
         if self.adapter is CheckAdapter.LEAN_CHALLENGE and not (self.target and self.target_sha256):
             raise ValueError(f"challenge check {self.id} needs a target and its sha256")
@@ -273,14 +333,23 @@ class Requirement(Contract):
 
 
 class AcceptanceManifest(Contract):
-    schema_version: Literal["1.0", "1.1"]
+    schema_version: Literal["1.0", "1.1", "1.2"]
     checks: tuple[CheckDefinition, ...] = Field(min_length=1)
     requirements: tuple[Requirement, ...] = Field(default=(), max_length=MAX_REQUIREMENTS)
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def _readable(cls, value: object) -> object:
+        return known_version(value, ("1.0", "1.1", "1.2"))
 
     @model_validator(mode="after")
     def _unique(self) -> Self:
         if self.schema_version == "1.0" and any(c.normalize or c.known_diffs for c in self.checks):
             raise ValueError("normalize and known_diffs need schema_version 1.1")
+        if self.schema_version != "1.2" and any(
+            c.adapter is CheckAdapter.SNAPSHOT for c in self.checks
+        ):
+            raise ValueError("a snapshot check needs schema_version 1.2")
         ids = [check.id for check in self.checks]
         duplicates = sorted({check_id for check_id in ids if ids.count(check_id) > 1})
         if duplicates:
@@ -327,6 +396,7 @@ def bundle_problems(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
                 f"{task.trusted_target}"
             )
     problems += _guard_problems(manifest, defined)
+    problems += _snapshot_dependency_problems(manifest, defined)
     problems += _unexecutable_problems(acceptance)
     problems += _route_problems(manifest)
     problems += _unwritable_problems(manifest, defined)
@@ -358,6 +428,22 @@ def _guard_problems(manifest: RunManifest, defined: dict[str, CheckDefinition]) 
             check_id in defined and defined[check_id].regression_guard
             for check_id in task.acceptance_checks
         )
+    ]
+
+
+def _snapshot_dependency_problems(
+    manifest: RunManifest, defined: dict[str, CheckDefinition]
+) -> list[str]:
+    """One problem for each task with a snapshot check that depends on another task: the base the
+    check compares with merges what the dependencies delivered, so its expected diff would be
+    applied to different output than the source commit prints."""
+    return [
+        f"task {task.id} depends on other tasks and has the snapshot check {check_id}, whose "
+        "expected diff is written against the source commit's output"
+        for task in manifest.tasks
+        if task.depends_on
+        for check_id in task.acceptance_checks
+        if check_id in defined and defined[check_id].adapter is CheckAdapter.SNAPSHOT
     ]
 
 
@@ -485,6 +571,7 @@ def _check_problems(acceptance: AcceptanceManifest, known: list[str]) -> list[st
             ("proof file", check.proof_file),
             ("target", check.target),
             ("held-out directory", check.held_out),
+            ("expected diff", check.expected_diff),
         ):
             if path is not None and UNMOUNTABLE & set(path):
                 problems.append(
@@ -596,9 +683,18 @@ def bundle_warnings(manifest: RunManifest, acceptance: AcceptanceManifest) -> li
     warnings = [
         f"check {check.id} runs a command and protects no paths, so nothing pins the files it runs"
         for check in acceptance.checks
-        if check.adapter is CheckAdapter.COMMAND
-        and not check.protected_paths
-        and check.held_out is None
+        if check.adapter in RUNS_ARGV and not check.protected_paths and check.held_out is None
+    ]
+    warnings += [
+        f"snapshot check {check.id} does not protect {path}, so a task may rewrite what it "
+        "is judged against"
+        for check in acceptance.checks
+        if check.adapter is CheckAdapter.SNAPSHOT
+        for path in (
+            *([check.expected_diff] if check.held_out is None else []),
+            *check.snapshot_files,
+        )
+        if path is not None and not any(glob_covers(pin, path) for pin in check.protected_paths)
     ]
     warnings += [
         f"task {task.id} is a refactor but none of its checks is a regression guard"
