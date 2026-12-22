@@ -7,7 +7,7 @@ from pydantic import Field, model_validator
 from relay_domain.base import Contract
 from relay_domain.identifiers import CommitId
 
-MAX_FINDINGS = 20
+MAX_FINDINGS = 10
 MAX_FILE = 300
 MAX_PROBLEM = 600
 SHOWN_PROBLEM = 300

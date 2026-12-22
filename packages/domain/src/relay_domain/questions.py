@@ -30,6 +30,7 @@ STOP = "Stop this task"
 LEGACY_DROP = "Drop the task"
 RUN_PLAN = "Run the plan"
 RUN_AS_WRITTEN = "Run the task as written"
+ACCEPT_AS_IS = "Accept it as it is"
 QUESTION_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,79}$"
 QuestionId = Annotated[str, StringConstraints(pattern=QUESTION_ID_PATTERN)]
 
@@ -225,7 +226,9 @@ def _plain(label: str) -> str:
     return " ".join(shown.split()).casefold()
 
 
-_RESERVED = frozenset(_plain(label) for label in (RUN_PLAN, RUN_AS_WRITTEN, LEGACY_DROP))
+_RESERVED = frozenset(
+    _plain(label) for label in (RUN_PLAN, RUN_AS_WRITTEN, ACCEPT_AS_IS, LEGACY_DROP)
+)
 
 
 def link_answerable(question: Question) -> bool:
