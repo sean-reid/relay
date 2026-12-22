@@ -8,10 +8,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from relay_domain.acceptance import CheckDefinition
-from relay_domain.environments import GO, NODE, RUST
+from relay_domain.environments import GO, NODE_BROWSER, NODE_ENVIRONMENTS, RUST
 
 JS_RUNNER_PROGRAMS = ("npm", "pnpm", "yarn")
-JS_TEST_PROGRAMS = ("vitest", "jest", "mocha")
+JS_TEST_PROGRAMS = ("vitest", "jest", "mocha", "playwright")
 JS_TEST_SCRIPT = re.compile(r"test(?::.*)?")
 PYTEST_PROGRAMS = ("pytest", "py.test")
 PYTHONS = re.compile(r"python[0-9.]*")
@@ -27,6 +27,7 @@ class Runner(StrEnum):
     CARGO = "cargo"
     NODE_TEST = "node-test"
     VITEST = "vitest"
+    PLAYWRIGHT = "playwright"
     UNKNOWN = "unknown"
 
 
@@ -161,7 +162,7 @@ def _words(argv: tuple[str, ...]) -> list[str]:
 def is_js_test_run(definition: CheckDefinition) -> bool:
     """Whether the check runs vitest, jest, mocha or node --test in the Node environment, directly
     or through an npm test script. A type check or a linter there reads as any other command."""
-    if definition.environment != NODE or is_pytest(definition.argv):
+    if definition.environment not in NODE_ENVIRONMENTS or is_pytest(definition.argv):
         return False
     words = _words(definition.argv)
     if any(runner in words for runner in JS_TEST_PROGRAMS) or (
@@ -197,11 +198,17 @@ def _vitest(args: tuple[str, ...]) -> Invocation:
     return Invocation(Runner.VITEST, args)
 
 
-def _npx_vitest(argv: tuple[str, ...]) -> Invocation:
+def _playwright(args: tuple[str, ...]) -> Invocation:
+    return Invocation(Runner.PLAYWRIGHT, args[1:]) if args[:1] == ("test",) else UNKNOWN
+
+
+def _npx(argv: tuple[str, ...], browser: bool) -> Invocation:
     rest = argv[1:]
     for at, token in enumerate(rest):
         if not token.startswith("-"):
-            return _vitest(rest[at + 1 :]) if token == "vitest" else UNKNOWN
+            if token == "vitest":
+                return _vitest(rest[at + 1 :])
+            return _playwright(rest[at + 1 :]) if token == "playwright" and browser else UNKNOWN
     return UNKNOWN
 
 
@@ -218,11 +225,13 @@ def invocation(definition: CheckDefinition) -> Invocation:
         return _go(argv)
     if definition.environment == RUST and program == "cargo":
         return _cargo(argv)
-    if definition.environment == NODE:
+    if definition.environment in NODE_ENVIRONMENTS:
         if program == "vitest":
             return _vitest(argv[1:])
+        if program == "playwright" and definition.environment == NODE_BROWSER:
+            return _playwright(argv[1:])
         if program == "npx":
-            return _npx_vitest(argv)
+            return _npx(argv, definition.environment == NODE_BROWSER)
         if program == "node" and "--test" in argv[1:]:
             return Invocation(Runner.NODE_TEST, tuple(a for a in argv[1:] if a != "--test"))
     return UNKNOWN

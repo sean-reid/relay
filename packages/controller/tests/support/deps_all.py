@@ -2,7 +2,7 @@
 that a test can be run over every registered ecosystem."""
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from deps_go_lock import SYNC, TEXT, gomod, sums
 from deps_node_support import lock as npm_lock
@@ -39,27 +39,29 @@ class Case:
 def cases() -> dict[str, Case]:
     by_name = {eco.name: eco for eco in ECOSYSTEMS}
     built = wheel("relaytest_pkg")
+    node = Case(
+        by_name["node"],
+        {
+            "package.json": json.dumps(
+                {"name": "app", "dependencies": {"left-pad": "1.0.0"}}
+            ).encode(),
+            "package-lock.json": npm_lock(
+                {"node_modules/left-pad": npm_package("left-pad")},
+                {"dependencies": {"left-pad": "1.0.0"}},
+            ),
+        },
+        committed={".npm-cache/index.txt": b"x"},
+        foreign={"yarn.lock": b"x"},
+        strict=("package-lock.json", "npm-shrinkwrap.json"),
+    )
     return {
         "python": Case(
             by_name["python"],
             {"uv.lock": uv_lock({"relaytest-pkg": built}), "pyproject.toml": PYPROJECT},
             strict=("uv.lock",),
         ),
-        "node": Case(
-            by_name["node"],
-            {
-                "package.json": json.dumps(
-                    {"name": "app", "dependencies": {"left-pad": "1.0.0"}}
-                ).encode(),
-                "package-lock.json": npm_lock(
-                    {"node_modules/left-pad": npm_package("left-pad")},
-                    {"dependencies": {"left-pad": "1.0.0"}},
-                ),
-            },
-            committed={".npm-cache/index.txt": b"x"},
-            foreign={"yarn.lock": b"x"},
-            strict=("package-lock.json", "npm-shrinkwrap.json"),
-        ),
+        "node": node,
+        "node-browser": replace(node, ecosystem=by_name["node-browser"]),
         "go": Case(
             by_name["go"],
             {

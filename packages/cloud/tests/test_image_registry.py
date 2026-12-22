@@ -18,7 +18,18 @@ from stand_in_world import Moto, require_programs
 
 pytestmark = pytest.mark.tofu
 
-IMAGES = ["generic", "go", "lean", "lean-core", "node", "ops", "python", "rust", "tofu"]
+IMAGES = [
+    "generic",
+    "go",
+    "lean",
+    "lean-core",
+    "node",
+    "node-browser",
+    "ops",
+    "python",
+    "rust",
+    "tofu",
+]
 
 
 def test_the_module_has_a_repository_for_each_environment_image() -> None:

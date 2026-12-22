@@ -28,6 +28,7 @@ from relay_controller import (
     evidence_go,
     evidence_lean,
     evidence_node,
+    evidence_playwright,
     evidence_pytest,
 )
 from relay_controller.cargo_harness import harness_off
@@ -43,7 +44,7 @@ UNJUDGED_PREFIX = "relay: evidence not judged: "
 NOTE_CHARS = 500
 HELP = (
     "RELAY_EVIDENCE=off|warn|enforce (default enforce) a passed go test, cargo test, pytest, "
-    "node --test or relay-lean-test check whose test report is incomplete fails where no "
+    "playwright test, node --test or relay-lean-test check whose test report is incomplete fails where no "
     "honest run ends without one, and is noted in its stored log where one can; warn only "
     "notes, off reads nothing"
 )
@@ -218,6 +219,19 @@ def incomplete(
             return None
         note = evidence_pytest.incomplete(repeated, token)
         return None if note is None else Finding(note, True)
+    if found.runner is Runner.PLAYWRIGHT:
+        if not evidence_playwright.known(found.args):
+            _unjudged(why, "an option changes what playwright reports")
+            return None
+        token = evidence_playwright.nonce()
+        argv = evidence_playwright.with_report(definition.argv, token)
+        repeated = _text(again(definition.model_copy(update={"argv": argv})))
+        if repeated is None:
+            _unjudged(why, "the run that writes a JSON report did not pass or was cut")
+            return None
+        expected = evidence_node.listed(definition, tree, files)
+        note = evidence_playwright.incomplete(repeated, token, expected or ())
+        return None if note is None else Finding(note, True)
     if found.runner is Runner.NODE_TEST:
         if not evidence_node.known(found.args):
             _unjudged(why, "an option changes what node --test prints")
@@ -252,6 +266,8 @@ def runs(definition: CheckDefinition) -> int:
         args = evidence_pytest.arguments(definition.argv)
         if args is not None and evidence_pytest.known(args):
             return 2
+    if found.runner is Runner.PLAYWRIGHT and evidence_playwright.known(found.args):
+        return 2
     return 1
 
 

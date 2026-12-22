@@ -23,6 +23,7 @@ from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.manifest import RunManifest
 
 LEAN_OUTPUT_BYTES = 2 << 30
+BASE_ARG = "BASE_IMAGE"
 
 
 def tree_limits(max_bytes: int) -> str:
@@ -69,6 +70,7 @@ class Environment:
     setup_seconds: int = 600
     discard: tuple[str, ...] = ()
     args_dir: Path | None = None
+    base: str = ""
 
     def __post_init__(self) -> None:
         check_variables(self.env)
@@ -81,7 +83,15 @@ class Environment:
 
     @property
     def build_args(self) -> Mapping[str, str]:
-        return read_build_args(self.args_dir) if self.args_dir else {}
+        return self.args_in(self.image_dir.parent)
+
+    def args_in(self, images: Path) -> dict[str, str]:
+        """The build arguments for the files under `images`: the args file, and the tag of the
+        base environment's image when this image starts from one."""
+        args = read_build_args(images / self.args_dir.name) if self.args_dir else {}
+        if self.base:
+            args[BASE_ARG] = ENVIRONMENTS[self.base].tag_in(images)
+        return args
 
     @property
     def tag(self) -> str:
@@ -90,8 +100,9 @@ class Environment:
 
     def tag_in(self, images: Path) -> str:
         """The tag this environment's image has for the files under `images`."""
-        args = read_build_args(images / self.args_dir.name) if self.args_dir else {}
-        return image_tag(images / self.image_dir.name / "Dockerfile", self.image_name, args)
+        return image_tag(
+            images / self.image_dir.name / "Dockerfile", self.image_name, self.args_in(images)
+        )
 
 
 def declare(name: str, *args: Any, **options: Any) -> Environment:
@@ -162,6 +173,39 @@ NODE_NOTE = (
     "where your task allows, and in /tmp (512 MB) and /home/sandbox (256 MB), which start empty "
     "and are discarded when the attempt ends. Memory, counting what you put in /tmp and home, is "
     "limited to 2 GB. The tree has no .git."
+) + tree_limits(MAX_BYTES)
+
+NODE_ENV = {
+    "CI": "1",
+    "NO_COLOR": "1",
+    "NODE_OPTIONS": "--max-old-space-size=1024",
+    "NPM_CONFIG_CACHE": "/tmp/npm-cache",
+    "NPM_CONFIG_OFFLINE": "true",
+    "NPM_CONFIG_IGNORE_SCRIPTS": "true",
+    "NPM_CONFIG_UPDATE_NOTIFIER": "false",
+    "NPM_CONFIG_FUND": "false",
+    "NPM_CONFIG_AUDIT": "false",
+}
+
+NODE_SETUP_READS = (
+    "**/package.json",
+    "**/package-lock.json",
+    "**/npm-shrinkwrap.json",
+    "**/.npmrc",
+    ".npm-cache/**",
+)
+
+NODE_BROWSER_NOTE = (
+    "Node 26.14.0 (node, npm, npx) and Python 3.12 are on PATH, and Chromium for Playwright "
+    "is installed (PLAYWRIGHT_BROWSERS_PATH); there is no Firefox, WebKit, compiler, make, git "
+    "or pandoc. The lock's packages are installed beforehand, so no install script has run. "
+    "Start the app on localhost and run npx playwright test; its report is read, so leave the "
+    "reporter alone. There is no network. CI, NO_COLOR, NODE_OPTIONS, NPM_CONFIG_CACHE, "
+    "NPM_CONFIG_OFFLINE, NPM_CONFIG_IGNORE_SCRIPTS, NPM_CONFIG_UPDATE_NOTIFIER, NPM_CONFIG_FUND "
+    "and NPM_CONFIG_AUDIT are set; leave them alone. The root filesystem is read-only. You can "
+    "write in the tree, where your task allows, and in /tmp (512 MB) and /home/sandbox (256 MB), "
+    "which start empty and are discarded when the attempt ends. Memory, counting what you put "
+    "in /tmp and home, is limited to 3 GB. The tree has no .git."
 ) + tree_limits(MAX_BYTES)
 
 NODE_SETUP = (
@@ -273,27 +317,26 @@ ENVIRONMENTS: dict[str, Environment] = {
         "2g",
         "512m",
         "256m",
-        env={
-            "CI": "1",
-            "NO_COLOR": "1",
-            "NODE_OPTIONS": "--max-old-space-size=1024",
-            "NPM_CONFIG_CACHE": "/tmp/npm-cache",
-            "NPM_CONFIG_OFFLINE": "true",
-            "NPM_CONFIG_IGNORE_SCRIPTS": "true",
-            "NPM_CONFIG_UPDATE_NOTIFIER": "false",
-            "NPM_CONFIG_FUND": "false",
-            "NPM_CONFIG_AUDIT": "false",
-        },
+        env=NODE_ENV,
         note=NODE_NOTE,
         setup=NODE_SETUP,
-        setup_reads=(
-            "**/package.json",
-            "**/package-lock.json",
-            "**/npm-shrinkwrap.json",
-            "**/.npmrc",
-            ".npm-cache/**",
-        ),
+        setup_reads=NODE_SETUP_READS,
         discard=("**/node_modules/**",),
+    ),
+    "node@26-browser": declare(
+        "node@26-browser",
+        IMAGES / "node-browser",
+        "relay-node-browser",
+        "3g",
+        "512m",
+        "256m",
+        cpus=2,
+        env=NODE_ENV,
+        note=NODE_BROWSER_NOTE,
+        setup=NODE_SETUP,
+        setup_reads=NODE_SETUP_READS,
+        discard=("**/node_modules/**",),
+        base="node@26",
     ),
     "ops@1": declare(
         "ops@1",
@@ -421,6 +464,8 @@ class Sandboxes:
     def _build_once(self, name: str) -> None:
         if name not in self._built:
             spec = environment(name)
+            if spec.base:
+                self.get(spec.base)
             tag = self._build(
                 spec.image_dir / "Dockerfile", spec.image_name, spec.build_seconds, spec.build_args
             )

@@ -69,7 +69,7 @@ def tick():
 def word(char):
     return char.isalnum() or char == "_"
 def compatible(left, right):
-    left, right = left.removeprefix("./"), right.removeprefix("./")
+    left, right = re.sub(r":[0-9]+(?::[0-9]+)?$", "", left.removeprefix("./")), right.removeprefix("./")
     return left == right or left.endswith("/" + right) or right.endswith("/" + left)
 prepared = []
 for separator, literals, templates, forbidden in tiers:

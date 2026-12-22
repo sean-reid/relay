@@ -195,7 +195,11 @@ def build_image(
         "build",
         "--quiet",
         *(f"--build-arg={key}={value}" for key, value in sorted((build_args or {}).items())),
-        *([f"--build-arg={BASE_REGISTRY}"] if os.environ.get(BASE_REGISTRY) else []),
+        *(
+            [f"--build-arg={BASE_REGISTRY}"]
+            if os.environ.get(BASE_REGISTRY) and f"ARG {BASE_REGISTRY}" in dockerfile.read_text()
+            else []
+        ),
         "--tag",
         tag,
         "--file",

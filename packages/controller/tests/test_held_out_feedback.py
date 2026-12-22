@@ -9,7 +9,7 @@ from check_support import definition
 from relay_controller import feedback, held_out
 from relay_controller.held_out_names import Declared, declared_names
 from relay_controller.worker import Feedback
-from relay_domain.environments import GO, NODE, RUST, SHELL
+from relay_domain.environments import GO, NODE, NODE_BROWSER, RUST, SHELL
 
 GO_PATTERN = r"^--- FAIL: Test\w+"
 PYTEST_PATTERN = r"FAILED checks/test_x\.py::test_[a-z_]+"
@@ -29,6 +29,12 @@ VITEST_SOURCE = (
     'import { describe, it } from "vitest";\n'
     'describe("lib", () => {\n  it("adds", () => {});\n  it("subtracts", () => {});\n});\n'
 )
+PLAYWRIGHT_SOURCE = (
+    'import { expect, test } from "@playwright/test";\n'
+    'test("opens the page", async ({ page }) => {});\n'
+    'test.describe("cart", () => {\n  test("starts empty", async ({ page }) => {});\n});\n'
+)
+PLAYWRIGHT_FILE = "tests/held/cart.spec.js"
 RUST_SOURCE = "#[test]\nfn total_of_nothing() {}\n#[test]\nfn total_counts_negatives() {}\n"
 VITEST_FILE = "test/held/holdout.test.ts"
 
@@ -139,6 +145,28 @@ def test_a_failing_vitest_test_is_shown_by_its_file_and_its_nested_title(vitest:
         HEADER,
         f"failed: {VITEST_FILE} > lib > adds",
         f"failed: {VITEST_FILE} > lib > subtracts",
+    ]
+
+
+def test_a_failing_playwright_test_is_shown_by_its_file_and_its_describe_titles(
+    tmp_path: Path,
+) -> None:
+    declared = names(
+        tmp_path,
+        ("npx", "playwright", "test", PLAYWRIGHT_FILE),
+        NODE_BROWSER,
+        PLAYWRIGHT_FILE,
+        PLAYWRIGHT_SOURCE,
+    )
+    log = (
+        f"  1) [chromium] \u203a {PLAYWRIGHT_FILE}:4:3 \u203a cart \u203a starts empty \u2500\u2500\n"
+        f"  2) [chromium] \u203a {PLAYWRIGHT_FILE}:2:1 \u203a opens the page \u2500\u2500\n"
+    )
+    pattern = r"\d+\) \[chromium\] \u203a \S+ \u203a [^\u2500]+"
+    assert told(pattern, log, declared) == [
+        HEADER,
+        f"failed: {PLAYWRIGHT_FILE} \u203a opens the page",
+        f"failed: {PLAYWRIGHT_FILE} \u203a cart \u203a starts empty",
     ]
 
 

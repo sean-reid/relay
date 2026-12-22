@@ -210,12 +210,16 @@ class Builder:
         fetched, tree = work / "fetched", work / deps_cache.TREE
         fetched.mkdir()
         tree.mkdir()
+        if self._eco.reuse is not None:
+            guarded("the kept browsers", lambda: self._eco.reuse(resolved, fetched))  # type: ignore[misc]
         self._fetch(resolved, fetched)
         count = guarded(
             f"the packages downloaded for {self._what}",
             lambda: self._eco.verify(resolved, fetched),
         )
         self._install(resolved, fetched, tree)
+        if self._eco.accept is not None:
+            guarded("the browsers downloaded", lambda: self._eco.accept(resolved, fetched))  # type: ignore[misc]
         found = deps_cache.describe(tree)
         size = sum(item[1] for item in found.values() if item[0] == "f")
         if size > MAX_INSTALLED_BYTES or len(found) > MAX_FILES:

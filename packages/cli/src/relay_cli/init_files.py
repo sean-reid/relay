@@ -227,6 +227,7 @@ TYPESCRIPT_PROJECT_FILES = (
     "**/.babelrc*",
     "**/.swcrc",
     "**/vitest.setup.*",
+    "**/playwright.config.*",
 )
 
 

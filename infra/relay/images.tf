@@ -1,5 +1,5 @@
 locals {
-  image_names = toset(["generic", "go", "lean", "lean-core", "node", "ops", "python", "rust", "tofu"])
+  image_names = toset(["generic", "go", "lean", "lean-core", "node", "node-browser", "ops", "python", "rust", "tofu"])
   image_repositories = {
     for name, repository in aws_ecr_repository.image : name => repository.repository_url
   }

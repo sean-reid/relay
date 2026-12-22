@@ -15,6 +15,7 @@ from typing import Any
 import yaml
 
 from relay_cli.held_out import held_out_problems
+from relay_cli.init_browsers import browser_problems
 from relay_cli.init_closes import closing_issues
 from relay_cli.init_files import (
     DEPENDENCY_PATHS,
@@ -67,7 +68,7 @@ from relay_cli.repository import origin_url, repository_name
 from relay_cli.source import Capture, looks_secret
 from relay_domain.acceptance import CheckAdapter, certainly_covers
 from relay_domain.bundle import BRIEF_FILE, DECISIONS_FILE, RUN_FILE
-from relay_domain.environments import GO, LEAN_ENVIRONMENTS, NODE, OPS, RUST, TOFU
+from relay_domain.environments import GO, LEAN_ENVIRONMENTS, NODE_ENVIRONMENTS, OPS, RUST, TOFU
 from relay_domain.held_out import held_out_prefixes
 from relay_domain.identifiers import fold, glob_covers, glob_matches, globs_overlap, may_write
 from relay_domain.loading import load_yaml
@@ -332,7 +333,7 @@ def _protection(
             defaults = rust_protected(paths, left_out)
             derived = manifest_protected(repo, paths, left_out, notes, defaults)
             found[check.id] = (*defaults, *derived)
-        elif language == NODE:
+        elif language in NODE_ENVIRONMENTS:
             found[check.id] = typescript_protected(paths)
         elif language == OPS:
             found[check.id] = ops_protected(paths)
@@ -493,14 +494,14 @@ def _packages(spec: HandoffSpec, repo: Path) -> list[str]:
             continue
         if missing:
             found.append(
-                f"task {task.id} runs in node@26, but the pinned commit lacks "
+                f"task {task.id} runs in {task_environment(task)}, but the pinned commit lacks "
                 f"{' and '.join(missing)}, so its dependencies are not installed and the worker "
                 f"cannot add them{why}"
             )
         if scripts:
             names = ", ".join(scripts[:8]) + (" and more" if len(scripts) > 8 else "")
             found.append(
-                f"task {task.id} runs in node@26, and the lock lists {names}: "
+                f"task {task.id} runs in {task_environment(task)}, and the lock lists {names}: "
                 "its install script won't run"
             )
     return found
@@ -832,6 +833,7 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
     problems, notes = pin_findings(repo, spec)
     result.problems += problems
     result.warnings += notes
+    result.problems += browser_problems(repo, spec)
     result.warnings += _ignored_output_flag(spec)
     held, statements, problems = _held_out(spec_path, spec, repo, result.warnings)
     result.problems += problems

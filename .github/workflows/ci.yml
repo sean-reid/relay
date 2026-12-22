@@ -128,24 +128,29 @@ jobs:
           - shard: sandbox 1/5
             split: --shard sandbox:1/5 --shard-record timings.json
             paths: ""
-            ignore: packages/worker
+            ignore: packages/worker packages/controller/tests/test_playwright_docker.py
           - shard: sandbox 2/5
             split: --shard sandbox:2/5 --shard-record timings.json
             paths: ""
-            ignore: packages/worker
+            ignore: packages/worker packages/controller/tests/test_playwright_docker.py
           - shard: sandbox 3/5
             split: --shard sandbox:3/5 --shard-record timings.json
             paths: ""
-            ignore: packages/worker
+            ignore: packages/worker packages/controller/tests/test_playwright_docker.py
           - shard: sandbox 4/5
             split: --shard sandbox:4/5 --shard-record timings.json
             paths: ""
-            ignore: packages/worker
+            ignore: packages/worker packages/controller/tests/test_playwright_docker.py
           - shard: sandbox 5/5
             split: --shard sandbox:5/5 --shard-record timings.json
             paths: ""
-            ignore: packages/worker
+            ignore: packages/worker packages/controller/tests/test_playwright_docker.py
             cap: 'yes'
+          - shard: playwright
+            paths: packages/controller/tests/test_playwright_docker.py
+            split: ""
+            ignore: ""
+            registry: "1"
           - shard: worker-loop
             paths: packages/worker/tests/test_loop_container.py
             split: ""
@@ -185,8 +190,15 @@ jobs:
           path: /home/runner/.cache/relay-tests/node-worker
           key: node-worker-v1-${{ hashFiles('packages/controller/tests/support/node_worker/tree/package-lock.json') }}
       - run: uv run python -c "from relay_controller.container import build_image; print(build_image())"
+      - uses: actions/cache@v6
+        if: matrix.registry == '1'
+        with:
+          path: /home/runner/.cache/relay-playwright/browser-downloads
+          key: playwright-v2-${{ hashFiles('packages/controller/tests/support/playwright_real/package-lock.json') }}
       - env:
           IGNORE: ${{ matrix.ignore }}
+          RELAY_REAL_REGISTRY: ${{ matrix.registry }}
+          RELAY_PLAYWRIGHT_CACHE: /home/runner/.cache/relay-playwright
         run: uv run pytest -q -rs --durations=30 -m docker --deselect packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound $(for path in $IGNORE; do echo "--ignore=$path"; done) ${{ matrix.split }} ${{ matrix.paths }}
       - if: matrix.cap == 'yes'
         run: uv run pytest -q -rP packages/api/tests/test_cap.py::test_finalize_at_the_cap_finishes_inside_the_bound

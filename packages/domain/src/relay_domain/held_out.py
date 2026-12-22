@@ -14,7 +14,7 @@ from relay_domain.bundle import (
     SOURCE_FILE,
     BundleFile,
 )
-from relay_domain.environments import GO, NODE, OPS, RUST, TOFU
+from relay_domain.environments import GO, NODE, NODE_BROWSER, OPS, RUST, TOFU
 from relay_domain.identifiers import fold, glob_covers
 from relay_domain.lean_imports import held_landing
 from relay_domain.manifest import RunManifest
@@ -186,6 +186,7 @@ def held_out_warnings(acceptance: AcceptanceManifest) -> list[str]:
                 GO: "go.mod or go.work",
                 RUST: "Cargo.toml or .cargo/config.toml",
                 NODE: "package.json or vitest.config.ts",
+                NODE_BROWSER: "package.json or playwright.config.ts",
                 OPS: ".shellcheckrc or .editorconfig",
                 TOFU: ".tflint.hcl or .terraform.lock.hcl",
             }.get(check.environment, "conftest.py or pyproject.toml")

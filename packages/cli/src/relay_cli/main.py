@@ -191,11 +191,19 @@ def init_handoff(
     is named in a warning; a committed .npm-cache is used as it is with npm ci --offline
     --ignore-scripts. init warns when the commit has no package-lock.json. A check of such a task without
     protected_paths gets package.json, package-lock.json, npm-shrinkwrap.json, .npm-cache/**,
-    .npmrc, tsconfig*.json and the vitest, vite, jest, mocha, babel and swc configuration files
-    at any depth, and the test files, snapshots and fixture directories the commit has. A
-    setupFiles or globalSetup target under another name, a tsconfig extends to a file the task
-    may write, and __mocks__ are not covered: list them in protected_paths. node_modules is
-    discarded when an attempt ends, and committing it is refused.
+    .npmrc, tsconfig*.json and the vitest, vite, jest, mocha, playwright, babel and swc
+    configuration files at any depth, and the test files, snapshots and fixture directories the
+    commit has. A setupFiles or globalSetup target under another name, a tsconfig extends to a
+    file the task may write, and __mocks__ are not covered: list them in protected_paths.
+    node_modules is discarded when an attempt ends, and committing it is refused.
+
+    language: typescript@26-browser runs in node@26-browser, the same environment with 3 GB of
+    memory and Chromium for Playwright. The Chromium builds the locked playwright-core (1.63 or
+    later) names are downloaded with the packages and checked against the hash of their first
+    download. A playwright.config that has a Firefox or WebKit project is refused. A check that
+    runs playwright test must be given the spec files by name to have its tests listed; each
+    such check runs a second time with Playwright's JSON reporter, and one whose report is
+    missing, cut short or does not show its tests fails.
 
     A code task with language: shell runs in ops@1 the same way, with bash, shellcheck, shfmt,
     bats, actionlint and zizmor, all offline. A check of such a task without protected_paths gets

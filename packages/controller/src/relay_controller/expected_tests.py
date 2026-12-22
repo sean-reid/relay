@@ -6,6 +6,7 @@ from pathlib import Path
 from relay_controller.expected_files import ExpectedTest, Reader, Trust
 from relay_controller.expected_go import go_tests
 from relay_controller.expected_node import node_test_tests, vitest_tests
+from relay_controller.expected_playwright import playwright_tests
 from relay_controller.expected_pytest import pytest_tests
 from relay_controller.expected_rust import rust_tests
 from relay_controller.runners import Runner, invocation
@@ -44,6 +45,8 @@ def expected_tests(
                 return pytest_tests(reader, trust, call.args)
             case Runner.VITEST:
                 return vitest_tests(reader, trust, call.args)
+            case Runner.PLAYWRIGHT:
+                return playwright_tests(reader, trust, call.args)
             case Runner.NODE_TEST:
                 return node_test_tests(reader, trust, call.args)
     except Exception:
