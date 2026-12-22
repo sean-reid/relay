@@ -216,6 +216,8 @@ def _context(repo: Path, spec: HandoffSpec) -> tuple[dict[str, list[dict[str, st
 
 
 def _version(spec: HandoffSpec, closed: tuple[int, ...]) -> str:
+    if any(task.change for task in spec.tasks):
+        return "1.5"
     if spec.breaker is not None:
         return "1.4"
     if spec.answer_default_hours is not None:
@@ -250,6 +252,8 @@ def _manifest(
         item["acceptance_checks"] = list(task.check_ids)
         if task.refactor:
             item["refactor"] = True
+        if task.change:
+            item["change"] = True
         if task.may_split:
             item["may_split"] = True
         tasks.append(item)

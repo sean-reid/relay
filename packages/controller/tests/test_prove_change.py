@@ -8,10 +8,13 @@ from typing import Any
 
 import pytest
 from prove_support import command, prepared, replace
+from typer.testing import CliRunner
 
+from relay_cli.main import app
 from relay_controller.main import main
 from repo_fixture import Repo
 
+runner = CliRunner()
 REPORT = "import pathlib\nfor row in pathlib.Path('rows.txt').read_text().splitlines():\n    print(row)\n"
 ROWS = "alpha 1\nbeta 2\ngamma 3\n"
 DIFF = "--- stdout\n+++ stdout\n@@ -2 +2 @@\n-beta 2\n+beta 20\n"
@@ -77,3 +80,25 @@ def test_a_change_whose_snapshot_does_not_fail_now_is_unproven_and_its_guard_wit
     assert checks["api-has-reach"]["ok"] is False
     assert checks["api-guard"]["ok"] is False
     assert checks["api-guard"]["advice"] == "fix another check of the task so it fails now"
+
+
+def test_review_prints_the_level_of_a_change_the_way_it_prints_a_refactor(
+    repo: Repo, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    directory = prepared(repo, acceptance=acceptance, files=FILES, touch=edited)
+    main(["prove", str(directory), "--runner", "local", "--json"])
+    document = json.loads(capsys.readouterr().out)
+    tasks = [task for task in document["tasks"] if task["id"] == "api"]
+    assert tasks[0]["strength"] == "adequate"
+    proof = tmp_path / "proof.json"
+    proof.write_text(json.dumps(document))
+    done = runner.invoke(app, ["scope", str(directory), "--proof", str(proof), "--allow-unproven"])
+    assert done.exit_code == 0, done.output
+    done = runner.invoke(app, ["prepare", str(directory), "--repo", str(repo.root)])
+    assert done.exit_code == 0, done.output
+    done = runner.invoke(app, ["review", str(directory), "--repo", str(repo.root)])
+    assert "change: 1 guard, snapshot of 2 lines, reviewed on acceptance" in done.output
+    done = runner.invoke(app, ["review", str(directory), "--repo", str(repo.root), "--json"])
+    shown = {item["id"]: item for item in json.loads(done.output)["tasks"]}
+    assert (shown["api"]["change"], shown["api"]["snapshot_lines"]) == (True, 2)
+    assert shown["cli"]["change"] is False

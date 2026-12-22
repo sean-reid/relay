@@ -24,6 +24,7 @@ from relay_domain.review import REVIEW_REJECTED, ReviewVerdict
 from relay_domain.routes import TOP_CODE
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_store.local import LocalStore
+from relay_store.report import build, status
 from repo_fixture import Repo
 
 DIFF = (
@@ -339,3 +340,19 @@ def test_a_held_out_check_reaches_the_reviewer_only_as_an_id_and_a_result(
     )
     told = [line for entry in kept[0].worked[-1].feedback for line in entry.lines]
     assert SECRET not in "\n".join(told)
+
+
+def test_the_status_shows_the_level_of_the_task_and_what_each_review_found(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    script = scripted(REJECT, APPROVE, seconds=(SECOND,))
+    run_id, _, _ = run_once(repo, store, clock, script)
+    report = build(store, store, file_evidence(store), run_id)
+    (task,) = [item for item in report["tasks"] if item["id"] == "api"]
+    assert task["change"] is True
+    assert all("change" not in item for item in report["tasks"] if item["id"] != "api")
+    shown = status(report).splitlines()
+    assert "    change: reviewed on acceptance" in shown
+    assert "    review of api-1 by claude-opus-5-5: rejected" in shown
+    assert "      src/api.txt:1: The note does not say what reach returns." in shown
+    assert "    review of api-3 by claude-opus-5-5: approved" in shown
