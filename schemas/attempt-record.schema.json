@@ -781,7 +781,7 @@
           "items": {
             "$ref": "#/$defs/ReviewFinding"
           },
-          "maxItems": 20,
+          "maxItems": 10,
           "title": "Findings",
           "type": "array"
         },
