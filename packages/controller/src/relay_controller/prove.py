@@ -276,6 +276,7 @@ def _facts(
         unknown=found.unknown,
         caution=line.caution is not None,
         accepted=line.rejects.accepted if line.rejects else (),
+        snapshot=item.adapter is CheckAdapter.SNAPSHOT,
     )
 
 
@@ -292,7 +293,7 @@ def _judged(
         (line.check, _facts(task, handoff, item, line, tracked))
         for item, line in zip(definitions, lines, strict=True)
     ]
-    judgements, strength, reason = judge_task(facts, task.refactor)
+    judgements, strength, reason = judge_task(facts, task.refactor, task.change)
     judged = [
         replace(
             line,

@@ -134,7 +134,7 @@ def _with_task(**fields: object) -> RunManifest:
     first = {**base, "id": "first"}
     return RunManifest.model_validate(
         {
-            "schema_version": "1.1",
+            "schema_version": "1.5" if fields.get("change") else "1.1",
             "project_id": "demo",
             "source": {"repository": "OWNER/REPO", "commit": "1" * 40, "target_branch": "main"},
             "brief": "brief.md",
@@ -186,6 +186,7 @@ FIELD_VARIANTS: dict[str, tuple[dict[str, object], dict[str, object]]] = {
         LEAN | {"trusted_target": "challenges/b.lean"},
     ),
     "acceptance_checks": ({}, {"acceptance_checks": ["api-held-out", "other"]}),
+    "change": ({}, {"change": True}),
 }
 
 
@@ -242,3 +243,10 @@ def test_a_narrow_note_changes_the_fingerprint_and_an_inform_note_does_not() -> 
     assert protect(narrowed, _attached(("tests/**", NoteKind.NARROW))).checks[
         0
     ].protected_paths == ("tests/**", "docs/**", "src/billing/**")
+
+
+def test_a_change_flag_changes_the_digest() -> None:
+    acceptance = AcceptanceManifest(schema_version="1.0", checks=(CHECK, _other_check()))
+    plain = task_fingerprints(_with_task(), acceptance, FILES)
+    flagged = task_fingerprints(_with_task(change=True), acceptance, FILES)
+    assert plain != flagged

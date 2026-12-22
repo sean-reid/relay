@@ -12,6 +12,7 @@ from relay_controller.scripted import WorkerCrashError
 from relay_domain.breaker import MAX_COMMAND, MAX_DETAIL, MAX_EXPECTED, BreakerReport
 from relay_domain.loading import load_json
 from relay_domain.options import lifted
+from relay_domain.review import ReviewVerdict
 from relay_domain.splitting import SplitPlan
 from relay_worker.models import Report, SessionFile
 
@@ -131,6 +132,15 @@ def _plan(out: Path) -> SplitPlan:
     except (ValueError, RecursionError) as error:
         detail = str(error).splitlines()[0] if isinstance(error, ValidationError) else str(error)
         raise WorkerCrashError(f"the agent's plan is invalid: {detail}") from error
+
+
+def _review(out: Path) -> ReviewVerdict:
+    data = read_untrusted(out / "result.json", MAX_RESULT_BYTES)
+    try:
+        return ReviewVerdict.model_validate(load_json(data.decode("utf-8")))
+    except (ValueError, RecursionError) as error:
+        detail = str(error).splitlines()[0] if isinstance(error, ValidationError) else str(error)
+        raise WorkerCrashError(f"the agent's verdict is invalid: {detail}") from error
 
 
 def _breaker(out: Path) -> BreakerReport:

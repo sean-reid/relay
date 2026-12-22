@@ -94,3 +94,22 @@ DEFAULT_ROUTES: Mapping[str, Route] = {
     SMALL_CODE: SMALL_ROUTE,
     TOP_CODE: TOP_ROUTE,
 }
+
+
+REVIEW_ORDER = (STANDARD_CODE, TOP_CODE, SMALL_CODE)
+
+
+def review_policy(policy: str, routes: Mapping[str, Route] = DEFAULT_ROUTES) -> str:
+    """The route policy a review of an attempt that ran on `policy` runs on: the first of
+    standard, top and small whose model is not the attempt's, else the attempt's own."""
+    own = routes.get(policy)
+    for name in REVIEW_ORDER:
+        route = routes.get(name)
+        if route is not None and (own is None or route.model != own.model):
+            return name
+    return policy
+
+
+def model_of(policy: str, routes: Mapping[str, Route] = DEFAULT_ROUTES) -> str | None:
+    found = routes.get(policy)
+    return None if found is None else found.model

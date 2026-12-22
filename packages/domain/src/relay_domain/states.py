@@ -50,6 +50,7 @@ class FailureCategory(StrEnum):
     PROVIDER = "provider"
     BUDGET = "budget"
     TIMEOUT = "timeout"
+    REVIEW = "review"
 
 
 RUN_TRANSITIONS: dict[RunState, frozenset[RunState]] = {

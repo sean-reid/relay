@@ -144,3 +144,35 @@ def test_a_refactor_with_a_failing_check_takes_that_checks_strength() -> None:
     both = [("g", Facts(Kind.PASSES, guard=True)), ("f", Facts(Kind.FAILS, covered=True))]
     _, strength, _ = judge_task(both, refactor=True)
     assert strength is Strength.ADEQUATE
+
+
+def test_a_change_is_held_by_its_guards_beside_a_snapshot_that_fails_now() -> None:
+    checks = [
+        ("g", Facts(Kind.PASSES, guard=True)),
+        ("s", Facts(Kind.FAILS, snapshot=True, covered=True)),
+    ]
+    judged, strength, _ = judge_task(checks, change=True)
+    assert [(item.strength, item.ok) for item in judged] == [
+        (Strength.GUARD, True),
+        (Strength.ADEQUATE, True),
+    ]
+    assert strength is Strength.ADEQUATE
+
+
+def test_another_failing_check_does_not_stand_in_for_the_snapshot_of_a_change() -> None:
+    checks = [
+        ("g", Facts(Kind.PASSES, guard=True)),
+        ("s", Facts(Kind.WRONG_REASON, snapshot=True)),
+        ("o", Facts(Kind.FAILS, covered=True)),
+    ]
+    judged, _, _ = judge_task(checks, change=True)
+    assert [(item.strength, item.ok) for item in judged[:2]] == [
+        (Strength.UNPROVEN, False),
+        (Strength.UNPROVEN, False),
+    ]
+
+
+def test_a_change_with_no_check_that_fails_names_the_snapshot() -> None:
+    checks = [("g", Facts(Kind.PASSES, guard=True)), ("s", Facts(Kind.WRONG_REASON, snapshot=True))]
+    _, strength, reason = judge_task(checks, change=True)
+    assert (strength, reason) == (Strength.UNPROVEN, "no snapshot check of the change fails now")

@@ -380,3 +380,30 @@ def test_only_a_command_check_may_normalize(acceptance_data: dict[str, Any]) -> 
     acceptance_data["checks"][1]["known_diffs"] = ["x"]
     with pytest.raises(ValidationError, match="is not a command check"):
         AcceptanceManifest.model_validate(acceptance_data)
+
+
+def test_a_change_task_needs_a_snapshot_check(
+    run_data: dict[str, Any], acceptance_data: dict[str, Any]
+) -> None:
+    run_data["schema_version"] = "1.5"
+    run_data["tasks"][0]["change"] = True
+    manifest = RunManifest.model_validate(run_data)
+    found = bundle_problems(manifest, AcceptanceManifest.model_validate(acceptance_data))
+    assert "task rust-implementation is a change but has no snapshot check" in found
+    acceptance_data["schema_version"] = "1.2"
+    acceptance_data["checks"].append(
+        {
+            "id": "table",
+            "adapter": "snapshot",
+            "version": 1,
+            "environment": "shell@project",
+            "argv": ["python3", "report.py"],
+            "timeout_seconds": 30,
+            "expected_diff": "table.diff",
+        }
+    )
+    run_data["tasks"][0]["acceptance_checks"].append("table")
+    found = bundle_problems(
+        RunManifest.model_validate(run_data), AcceptanceManifest.model_validate(acceptance_data)
+    )
+    assert not any("is a change" in problem for problem in found)

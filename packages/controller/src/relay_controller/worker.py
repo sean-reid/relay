@@ -12,6 +12,7 @@ from relay_domain.base import Contract
 from relay_domain.breaker import BreakerReport
 from relay_domain.manifest import Task
 from relay_domain.results import TaskResult
+from relay_domain.review import ReviewVerdict
 from relay_domain.splitting import SplitPlan
 
 
@@ -90,3 +91,17 @@ class Breaker(Protocol):
     BreakerCappedError when its budget ran out first."""
 
     def break_result(self, assignment: Assignment) -> BreakerReport: ...
+
+
+class ReviewCappedError(Exception):
+    """The task's budget ran out before the review gave a verdict."""
+
+
+@runtime_checkable
+class Reviewer(Protocol):
+    """A worker that can review the diff of a candidate in a fresh context. The assignment holds
+    the task, a read-only tree of the candidate, and in `showing` the diff against the attempt's
+    base and the checks' results; the verdict is all it returns. It raises ReviewCappedError when
+    the task's budget ran out first."""
+
+    def review(self, assignment: Assignment) -> ReviewVerdict: ...

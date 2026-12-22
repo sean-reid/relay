@@ -26,6 +26,7 @@ class Facts:
     unknown: str | None = None
     caution: bool = False
     accepted: tuple[str, ...] = ()
+    snapshot: bool = False
 
 
 @dataclass(frozen=True)
@@ -125,11 +126,14 @@ def _common_fake(checks: Sequence[tuple[str, Facts]]) -> str | None:
 
 
 def judge_task(
-    checks: Sequence[tuple[str, Facts]], refactor: bool = False
+    checks: Sequence[tuple[str, Facts]], refactor: bool = False, change: bool = False
 ) -> tuple[list[Judgement], Strength, str]:
     """A judgement for each (id, facts) of one task, and the task's weakest proving strength.
-    A refactor whose checks are all sound and include a guard is a guard task."""
-    task_fails = any(f.kind is Kind.FAILS and not f.guard for _, f in checks)
+    A refactor whose checks are all sound and include a guard is a guard task. A change is held
+    by its guards beside a snapshot check that fails now, so no other check stands in for it."""
+    task_fails = any(
+        f.kind is Kind.FAILS and not f.guard and (f.snapshot or not change) for _, f in checks
+    )
     common = _common_fake(checks)
     judged = [judge_check(facts, task_fails, common, refactor) for _, facts in checks]
     proving = [
@@ -149,6 +153,8 @@ def judge_task(
         for (name, facts), item in zip(checks, judged, strict=True):
             if facts.accepted and not item.ok and item.strength is Strength.UNPROVEN:
                 return judged, Strength.UNPROVEN, clipped(f"{name}: {item.why}")
+        if change and not any(f.snapshot and f.kind is Kind.FAILS for _, f in checks):
+            return judged, Strength.UNPROVEN, "no snapshot check of the change fails now"
         return judged, Strength.UNPROVEN, "no check of the task is proven to fail now"
     name, weakest = min(proving, key=lambda pair: PROVING[pair[1].strength])
     return judged, weakest.strength, clipped(f"{name}: {weakest.why}")

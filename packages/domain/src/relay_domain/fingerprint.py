@@ -71,6 +71,7 @@ TASK_FIELDS = (
     "writable_paths",
     "trusted_target",
     "acceptance_checks",
+    "change",
 )
 TASK_NOT_DECIDING = (
     "id",
@@ -127,6 +128,7 @@ def task_fingerprints(
                     "trusted_target": task.trusted_target,
                     "dependencies": {name: of(tasks[name]) for name in task.depends_on},
                     "checks": {name: checks[name] for name in task.acceptance_checks},
+                    **({"change": True} if task.change else {}),
                 },
             )
         return found[task.id]

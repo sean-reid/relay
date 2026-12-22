@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
-from test_init import CHECK, run_init, task
+from test_init import CHECK, manifest_of, run_init, task
 from test_init import origin as origin
 from test_init_held_out import acceptance_of
 
@@ -142,3 +142,31 @@ def test_a_snapshot_check_on_a_task_that_depends_on_another_is_a_problem(
         "task b depends on other tasks and has the snapshot check table" in problem
         for problem in result.problems
     )
+
+
+def test_a_change_task_reaches_the_manifest_at_schema_1_5_beside_its_snapshot_check(
+    origin: Repo, tmp_path: Path
+) -> None:
+    fields = spec()
+    fields["tasks"] = [task(checks=["table"], change=True)]
+    out, result = run_init(tmp_path, committed(origin), **fields)
+    assert result.problems == []
+    manifest = manifest_of(out)
+    assert manifest.schema_version == "1.5"
+    assert manifest.tasks[0].change is True
+    assert prepare(out, origin.root).problems == []
+
+
+def test_a_change_task_without_a_snapshot_check_is_refused(origin: Repo, tmp_path: Path) -> None:
+    out, result = run_init(tmp_path, origin, tasks=[task(change=True)])
+    assert any("is a change but has no snapshot check" in problem for problem in result.problems)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("fields", [{"kind": "documentation"}, {"refactor": True}])
+def test_a_change_is_a_code_task_that_is_not_a_refactor(
+    origin: Repo, tmp_path: Path, fields: dict[str, Any]
+) -> None:
+    out, result = run_init(tmp_path, origin, tasks=[task(change=True, **fields)])
+    assert result.problems
+    assert not out.exists()

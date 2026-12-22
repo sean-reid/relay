@@ -79,6 +79,22 @@ export interface AttemptEvidence {
   ledger_usd: string | null;
 }
 
+export interface ReviewFinding {
+  file: string;
+  line: number;
+  end_line?: number | null;
+  problem: string;
+}
+
+/** A review attempt: whose candidate it judged, who reviewed, and the verdict once it arrived. */
+export interface AttemptReview {
+  subject: string;
+  candidate: string;
+  reviewer_model?: string | null;
+  worker_model?: string | null;
+  verdict: { verdict: "approve" | "reject"; findings: ReviewFinding[] } | null;
+}
+
 export interface AttemptRecord {
   attempt_id: string;
   number: number;
@@ -88,6 +104,8 @@ export interface AttemptRecord {
   route_policy?: string;
   rung?: number;
   satisfied_earlier?: boolean;
+  /** Set on a review attempt, which judges the candidate of the attempt it names. */
+  review?: AttemptReview | null;
   checks: CheckRecord[];
   evidence?: AttemptEvidence | null;
   /** Set when the attempt's commit was kept, so `agentctl attempt open` can check it out. */
@@ -219,6 +237,8 @@ export interface RunTask {
   route_policy: string;
   model_budget_usd: string;
   checks: string[];
+  /** Set on a change task, whose candidate a model reviews before it is accepted. */
+  change?: boolean;
   record: TaskRecord | null;
   attempts: AttemptRecord[];
   escalation?: TaskEscalation;

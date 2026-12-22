@@ -20,6 +20,7 @@ from relay_domain.events import (
 from relay_domain.identifiers import CommitId, RelativePath, RunId, Sha256, Slug, VersionedRef
 from relay_domain.leases import Lease
 from relay_domain.results import TaskResult
+from relay_domain.review import ReviewRecord
 from relay_domain.runs import RunRecord
 from relay_domain.splitting import SplitPlan
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
@@ -137,16 +138,17 @@ class AttemptRecord(Contract):
     route_policy: VersionedRef | None = None
     rung: int = Field(default=0, ge=0)
     plan: SplitPlan | None = None
+    review: ReviewRecord | None = None
     bundle: KeptBundle | None = None
     satisfied_earlier: bool = False
     updated_at: UtcDatetime
 
     @model_serializer(mode="wrap")
     def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A record with no plan, no kept bundle and no earlier satisfaction serializes as before
-        those fields existed."""
+        """A record with no plan, no review, no kept bundle and no earlier satisfaction
+        serializes as before those fields existed."""
         data: dict[str, Any] = handler(self)
-        for name in ("plan", "bundle"):
+        for name in ("plan", "review", "bundle"):
             if data.get(name) is None:
                 data.pop(name, None)
         if not data.get("satisfied_earlier"):

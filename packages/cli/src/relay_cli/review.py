@@ -19,6 +19,7 @@ from relay_cli.gates import (
     read_vetting,
     unproven_tasks,
 )
+from relay_cli.init_files import tracked_file
 from relay_cli.prepare import (
     acceptance_warnings,
     added_files,
@@ -26,7 +27,7 @@ from relay_cli.prepare import (
     manifest_warnings,
 )
 from relay_cli.repository import branch_findings, repository_problems
-from relay_domain.acceptance import AcceptanceManifest, CheckDefinition
+from relay_domain.acceptance import AcceptanceManifest, CheckAdapter, CheckDefinition
 from relay_domain.bundle import (
     DECISIONS_FILE,
     INDEX_FILE,
@@ -242,6 +243,7 @@ def _task(
     base: str = "",
     mutated: MutatedTask | None = None,
     left_out: Omitted | None = None,
+    snapshot_lines: int | None = None,
 ) -> dict[str, Any]:
     proved = {check.id: check for check in found.checks} if found else {}
     tried = {check.id: check for check in wrong.checks} if wrong else {}
@@ -276,12 +278,39 @@ def _task(
         "mutated": _mutated(mutated, base, left_out),
         "unproven": unproven is not None,
         "refactor": task.refactor,
+        "change": task.change,
+        "snapshot_lines": snapshot_lines,
         "guards": sum(1 for item in checks if item["strength"] == Strength.GUARD.value),
         "checks": checks,
     }
     if escalation is not None and escalation.to != task.route_policy:
         data["escalation"] = {"to": escalation.to, "max_attempts": escalation.max_attempts}
     return data
+
+
+def _snapshot_lines(
+    task: Task, kinds: dict[str, CheckDefinition], kept: dict[str, bytes], repo: Path | None
+) -> int | None:
+    """The lines a change task's expected diffs add or remove, or None when one cannot be read:
+    a held-out diff is read from the bundle, any other from the commit."""
+    total = 0
+    for check_id in task.acceptance_checks:
+        found = kinds.get(check_id)
+        if found is None or found.adapter is not CheckAdapter.SNAPSHOT:
+            continue
+        path = found.expected_diff or ""
+        if found.held_out:
+            data = kept.get(f"{found.held_out}/{path}")
+        else:
+            data = None if repo is None else tracked_file(repo, path)
+        if data is None:
+            return None
+        total += sum(
+            1
+            for line in data.decode("utf-8", "replace").splitlines()
+            if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
+        )
+    return total
 
 
 def _protected(kinds: dict[str, CheckDefinition], check_id: str) -> tuple[str, ...]:
@@ -648,6 +677,7 @@ def _screen(
             str(directory.resolve().parent),
             changed.get(task.id),
             left.get(task.id),
+            _snapshot_lines(task, kinds, kept, repo) if task.change else None,
         )
         for task in manifest.tasks
     ]

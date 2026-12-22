@@ -60,6 +60,11 @@ def _task(task: dict[str, Any]) -> list[str]:
     if task["refactor"] and task["strength"] == "guard" and not task["unproven"]:
         guards = task["guards"]
         lines += _field("refactor", f"behavior held by {guards} guard{'' if guards == 1 else 's'}")
+    if task["change"] and not task["unproven"]:
+        guards = task["guards"]
+        held = task["snapshot_lines"]
+        snapshot = "snapshot held out" if held is None else f"snapshot of {_count(held, 'line')}"
+        lines += _field("change", f"{_count(guards, 'guard')}, {snapshot}, reviewed on acceptance")
     if task["unproven"]:
         lines += _field("unproven", task["strength_reason"])
     elif task["strength"]:

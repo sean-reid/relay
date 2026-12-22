@@ -7,7 +7,6 @@ from datetime import UTC, datetime, timedelta
 
 from relay_controller import feedback
 from relay_controller.attempt_cancel import ending_on_cancel
-from relay_controller.bundling import keep_bundle
 from relay_controller.busy import exclusive
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.check_result import is_sandbox_failure
@@ -37,6 +36,7 @@ from relay_controller.lean_reuse import stamped
 from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.orphans import remove_attempt
 from relay_controller.questions import classified, gave_up, heal, workability
+from relay_controller.reviewing import Reviewing
 from relay_controller.sandbox_labels import attempt_key, attempting
 from relay_controller.session import (
     CARRIED,
@@ -45,6 +45,7 @@ from relay_controller.session import (
     ControllerError,
     RetryError,
     run_branch,
+    spent,
 )
 from relay_controller.splitting import Splitting
 from relay_controller.stopped import DEPENDANT_CANCELLED
@@ -62,7 +63,6 @@ from relay_domain.leases import FencedError, claim, require_acceptable_submissio
 from relay_domain.manifest import Task
 from relay_domain.results import ResultStatus, SubmittedResult, TaskResult
 from relay_domain.runs import RunRecord
-from relay_domain.scopes import budget_words
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState, is_terminal
 from relay_domain.tasks import AttemptRecord, TaskRecord, attempt_route_policy
 from relay_store.bundles import Bundles
@@ -180,10 +180,6 @@ def carry(
         return carried if control is None else wishes.settle(run_id)
 
 
-def _spent(attempt: AttemptRecord) -> bool:
-    return attempt.result is not None and attempt.result.budget_spent
-
-
 def _recoverable(verdict: Verdict) -> bool:
     """Whether a rerun of the checks may reach a verdict: one was cut short, or the only faults
     are the sandbox's own."""
@@ -195,7 +191,7 @@ def _recoverable(verdict: Verdict) -> bool:
     return all(is_sandbox_failure(c.detail) for c in faults)
 
 
-class _Session(Stopping, Enduring, TakingOver, Splitting):
+class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
     def carry(self) -> RunRecord:
         self.require_secrecy()
         self._resume()
@@ -283,8 +279,8 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
                 self._resume_split(record)
             if record.state not in HELD:
                 continue
-            attempts = self.records.attempts(self.run_id, record.task_id)
-            last = attempts[-1] if attempts and attempts[-1].number == record.attempts else None
+            attempts = self._close_reviews(self.records.attempts(self.run_id, record.task_id))
+            last = next((a for a in attempts if a.number == record.attempts), None)
             if last is None:
                 self._retry_infrastructure(record, "the controller stopped mid-attempt")
             elif last.state is AttemptState.ACCEPTED:
@@ -385,7 +381,8 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         lease = claim(
             record.lease, HOLDER, now, timedelta(hours=self.manifest.execution.max_attempt_hours)
         )
-        number = record.attempts + 1
+        attempts_so_far = self.records.attempts(self.run_id, task.id)
+        number = max([record.attempts, *(a.number for a in attempts_so_far)]) + 1
         record = self._move(
             record,
             TaskState.RUNNING,
@@ -520,7 +517,10 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             self._move(attempt, AttemptState.CANCELLED, CANCEL_ATTEMPT)
             return
         with self._cancellable(attempt):
-            self._verify(record, task, attempt, attempt.result)
+            if self._owner_accepted(task.id, attempt):
+                self._accept_as_is(record, attempt)
+            else:
+                self._verify(record, task, attempt, attempt.result)
 
     def _await_checks(
         self, record: TaskRecord, attempt: AttemptRecord, detail: str, verdict: Verdict
@@ -537,15 +537,6 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         ):
             self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail, verdict)
         self._retry_infrastructure(record.model_copy(update={"blocker": detail}), detail)
-
-    def _ran_out(self, attempt: AttemptRecord, detail: str) -> str:
-        """`detail` followed, for a candidate kept beside a spent budget, by the limit that ran
-        out, read from the attempt's evidence."""
-        limit = self.tally.refusal_limit_usd(attempt) if _spent(attempt) else None
-        if limit is None:
-            return detail
-        budget = budget_words(self.tally.refusal_scope(attempt)) or "a budget"
-        return f"{detail}; the model budget ran out: {budget} has a limit of {limit} USD"
 
     def _receive(
         self, task: Task, record: TaskRecord, attempt: AttemptRecord, result: TaskResult
@@ -648,7 +639,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         After MAX_DISK_HOLDS holds in a row with no verdict between, the next counts as an
         infrastructure retry and returns None, so a task that fills the disk itself still ends."""
         detail = f"{DISK_FULL_CHECKS}: {error}"
-        if not _spent(attempt):
+        if not spent(attempt):
             self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail)
         if record.disk_holds >= MAX_DISK_HOLDS:
             self._retry_infrastructure(record.model_copy(update={"blocker": detail}), detail)
@@ -662,26 +653,13 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         )
         return DiskFullError(detail)
 
-    def _turn_down(self, record: TaskRecord, attempt: AttemptRecord, error: GitError) -> None:
-        detail = self._ran_out(attempt, f"git could not process the candidate: {error}")
-        self._reject(attempt, FailureCategory.SEMANTIC, detail)
-        self._retry_or_stop(record, attempt, detail)
-
-    def _retry_or_stop(self, record: TaskRecord, attempt: AttemptRecord, detail: str) -> None:
-        """Turn down an attempt whose candidate was not accepted: a spent budget ends the task as
-        it does for a result with no candidate, anything else counts as a failed attempt."""
-        if _spent(attempt):
-            self._out_of_budget(record, attempt, detail)
-        else:
-            self._retry_semantic(record, detail)
-
     def _judge(
         self, record: TaskRecord, attempt: AttemptRecord, candidate: str, verdict: Verdict
     ) -> None:
         if not verdict.passed and self._cut():
             self._hold_for_cut(record)
             return
-        if verdict.passed or verdict.refuted:
+        if verdict.refuted or (verdict.passed and not self._task(record.task_id).change):
             record = record.model_copy(update={"disk_holds": 0})
         if verdict.refuted:
             detail = self._ran_out(attempt, verdict.summary)
@@ -690,7 +668,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
             return
         if not verdict.passed:
             detail = f"the checks could not be run to a verdict: {verdict.summary}"
-            if _spent(attempt):
+            if spent(attempt):
                 self._await_checks(record, attempt, detail, verdict)
                 return
             self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail, verdict)
@@ -711,10 +689,12 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
                 attempt, f"the candidate conflicts with the run branch at {self._candidate().head}"
             )
             self._reject(attempt, FailureCategory.SEMANTIC, detail, verdict)
-            if _spent(attempt):
+            if spent(attempt):
                 self._out_of_budget(record, attempt, detail)
             else:
                 self._block(record, detail)
+            return
+        if not self._review_passed(record, attempt, candidate, verdict):
             return
         self._keep_logs(attempt, verdict.checks)
         attempt = self._move(
@@ -729,26 +709,6 @@ class _Session(Stopping, Enduring, TakingOver, Splitting):
         )
         self._integrate(attempt, candidate, merged)
         self._accept_task(record, candidate)
-
-    def _accept_task(self, record: TaskRecord, candidate: str) -> None:
-        if record.state is TaskState.RUNNING:
-            record = self._move(record, TaskState.VERIFYING, "a candidate was produced")
-        kept = keep_bundle(
-            self.workspace,
-            self.bundles,
-            self.run_id,
-            record.task_id,
-            candidate,
-            self.record.source_commit,
-        )
-        self._move(
-            record,
-            TaskState.ACCEPTED,
-            "its attempt was accepted",
-            VERIFIER,
-            accepted_commit=candidate,
-            bundle=kept,
-        )
 
     def _stop(self) -> RunRecord:
         self._stop_for_deadline()

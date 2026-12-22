@@ -26,7 +26,12 @@ from relay_controller.scripted import (
     SpendLimitError,
     WorkerCrashError,
 )
-from relay_controller.worker import Assignment, AttemptHeldError, BreakerCappedError
+from relay_controller.worker import (
+    Assignment,
+    AttemptHeldError,
+    BreakerCappedError,
+    ReviewCappedError,
+)
 from relay_domain.breaker import BreakerReport
 from relay_domain.conventional import choose
 from relay_domain.escalation import NO_ESCALATION
@@ -34,6 +39,7 @@ from relay_domain.manifest import BREAKER_TASK, Budget, Execution, Task, TaskKin
 from relay_domain.money import format_usd, from_nanos, to_nanos
 from relay_domain.pricing import PriceCatalog, UnknownModelError
 from relay_domain.results import ResultStatus, TaskResult
+from relay_domain.review import ReviewVerdict
 from relay_domain.routes import DEFAULT_ROUTES, Route, known_policies
 from relay_domain.scopes import budget_words
 from relay_domain.splitting import SplitPlan
@@ -47,7 +53,7 @@ from relay_store.evidence import (
     Stored,
     evidence_stem,
 )
-from relay_worker.agent_files import _breaker, _plan, _report, _session
+from relay_worker.agent_files import _breaker, _plan, _report, _review, _session
 from relay_worker.attempt_time import attempt_seconds
 from relay_worker.models import (
     EFFORTS,
@@ -58,6 +64,7 @@ from relay_worker.models import (
     breaker_schema,
     encode_evidence,
     plan_schema,
+    review_schema,
 )
 from relay_worker.no_result import (
     cut_at_a_limit,
@@ -157,15 +164,21 @@ def _hand_over(path: Path, token: str) -> None:
         handle.write(token)
 
 
-def _schema(planning: bool, breaking: bool) -> dict[str, Any]:
+def _schema(planning: bool, breaking: bool, reviewing: bool) -> dict[str, Any]:
     if breaking:
         return breaker_schema()
+    if reviewing:
+        return review_schema()
     return plan_schema() if planning else ShownReport.model_json_schema()
 
 
-def _read(out: Path, planning: bool, breaking: bool) -> Report | SplitPlan | BreakerReport:
+def _read(
+    out: Path, planning: bool, breaking: bool, reviewing: bool
+) -> Report | SplitPlan | BreakerReport | ReviewVerdict:
     if breaking:
         return _breaker(out)
+    if reviewing:
+        return _review(out)
     return _plan(out) if planning else _report(out)
 
 
@@ -250,9 +263,26 @@ class SdkWorker:
             raise BreakerCappedError(found.summary)
         raise AgentRunError(found.summary)
 
+    def review(self, assignment: Assignment) -> ReviewVerdict:
+        """Review the candidate in `assignment` from a fresh session that reads its tree and diff
+        and answers with a verdict. Raises ReviewCappedError when a budget refused the attempt's funds,
+        and the attempt's own error when it ended without a verdict."""
+        found = self._attempt(assignment, planning=False, reviewing=True)
+        if isinstance(found, ReviewVerdict):
+            return found
+        assert isinstance(found, TaskResult)
+        if found.budget_spent:
+            raise ReviewCappedError(found.summary)
+        raise AgentRunError(found.summary)
+
     def _attempt(
-        self, assignment: Assignment, *, planning: bool, breaking: bool = False
-    ) -> TaskResult | SplitPlan | BreakerReport:
+        self,
+        assignment: Assignment,
+        *,
+        planning: bool,
+        breaking: bool = False,
+        reviewing: bool = False,
+    ) -> TaskResult | SplitPlan | BreakerReport | ReviewVerdict:
         task = assignment.task
         route = self._routes.get(assignment.route_policy)
         if route is None:
@@ -302,10 +332,10 @@ class SdkWorker:
             marker = self._write(assignment, route, stem, facts)
             self._hand_off(assignment, marker, facts, PROVISIONAL_SECONDS)
         token = self._gateway.issue(binding, limits, self._timeout_ttl())
-        report: Report | SplitPlan | BreakerReport | None = None
+        report: Report | SplitPlan | BreakerReport | ReviewVerdict | None = None
         failure: Exception | None = None
         try:
-            report = self._run(assignment, route, token, facts, planning, breaking)
+            report = self._run(assignment, route, token, facts, planning, breaking, reviewing)
         except Exception as error:
             if self._host_stopped():
                 self._interrupted(assignment, route, stem, binding, facts, error)
@@ -361,9 +391,9 @@ class SdkWorker:
         stem: Path,
         binding: AttemptBinding,
         facts: dict[str, Any],
-        report: Report | SplitPlan | BreakerReport | None,
+        report: Report | SplitPlan | BreakerReport | ReviewVerdict | None,
         failure: Exception | None,
-    ) -> TaskResult | SplitPlan | BreakerReport:
+    ) -> TaskResult | SplitPlan | BreakerReport | ReviewVerdict:
         """Revoke, read the books, and write the record. A signal that arrives meanwhile is
         raised once the record is written."""
         try:
@@ -373,7 +403,7 @@ class SdkWorker:
             self._record(assignment, route, stem, facts)
             raise error from failure
         refusal = self._settle(binding, facts)
-        result: TaskResult | SplitPlan | BreakerReport | None = None
+        result: TaskResult | SplitPlan | BreakerReport | ReviewVerdict | None = None
         if (
             refusal is not None
             and isinstance(report, Report)
@@ -402,8 +432,14 @@ class SdkWorker:
             result = self._timed_out()
             facts |= {"outcome": "failed", "detail": result.summary, "commit": None}
             failure = None
-        elif isinstance(report, SplitPlan | BreakerReport):
-            facts["outcome"] = "planned" if isinstance(report, SplitPlan) else "probed"
+        elif isinstance(report, SplitPlan | BreakerReport | ReviewVerdict):
+            facts["outcome"] = (
+                "planned"
+                if isinstance(report, SplitPlan)
+                else "reviewed"
+                if isinstance(report, ReviewVerdict)
+                else "probed"
+            )
             result = report
         elif report is not None:
             try:
@@ -479,7 +515,8 @@ class SdkWorker:
         facts: dict[str, Any],
         planning: bool,
         breaking: bool,
-    ) -> Report | SplitPlan | BreakerReport:
+        reviewing: bool,
+    ) -> Report | SplitPlan | BreakerReport | ReviewVerdict:
         task = assignment.task
         with tempfile.TemporaryDirectory(prefix="relay-worker-") as scratch:
             inbox, out = Path(scratch, "in"), Path(scratch, "out")
@@ -500,6 +537,7 @@ class SdkWorker:
                 protected_paths=assignment.protected,
                 planning=planning,
                 breaking=breaking,
+                reviewing=reviewing,
                 showing=assignment.showing,
                 may_split=assignment.can_split,
                 acceptance_checks=task.acceptance_checks,
@@ -508,7 +546,7 @@ class SdkWorker:
                 effort=route.effort,
                 max_output_tokens=route.max_output_tokens,
                 max_turns=route.max_turns,
-                result_schema=_schema(planning, breaking),
+                result_schema=_schema(planning, breaking, reviewing),
             )
             (inbox / "assignment.json").write_text(description.model_dump_json(), encoding="utf-8")
             _hand_over(out / TOKEN_FILE, token)
@@ -561,7 +599,7 @@ class SdkWorker:
             if status is None:
                 if os.path.lexists(out / "result.json"):
                     with suppress(WorkerCrashError):
-                        return _read(out, planning, breaking)
+                        return _read(out, planning, breaking, reviewing)
                 raise TimedOutError(f"the agent was killed after {self._timeout} seconds")
             if session is not None and not os.path.lexists(out / "result.json"):
                 if cut_at_a_limit(status, session):
@@ -574,7 +612,7 @@ class SdkWorker:
             if status != 0:
                 why = f": {'; '.join(session.errors)}" if session and session.errors else ""
                 raise AgentRunError(f"the agent exited with status {status}{why}")
-            return _read(out, planning, breaking)
+            return _read(out, planning, breaking, reviewing)
 
     def _conclude(
         self, assignment: Assignment, report: Report, facts: dict[str, Any]

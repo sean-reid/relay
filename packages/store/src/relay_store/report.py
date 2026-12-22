@@ -12,6 +12,7 @@ from relay_domain.escalation import FINISHED, EscalatedTask, pool_standing
 from relay_domain.events import EntityKind, Event
 from relay_domain.manifest import Escalation, RunManifest, Task
 from relay_domain.money import ceil_nanos, format_usd, from_nanos, to_nanos
+from relay_domain.review import ReviewFinding, finding_text
 from relay_domain.splitting import SplitPlan
 from relay_domain.states import RunState
 from relay_domain.tasks import AttemptRecord, TaskRecord, attempt_route_policy
@@ -90,6 +91,7 @@ def build(
                 "route_policy": task.route_policy,
                 "model_budget_usd": str(task.model_budget_usd),
                 "checks": list(task.acceptance_checks),
+                **({"change": True} if task.change else {}),
                 "record": _dump(held.get(task.id)),
                 **_plan_of(task, plans),
                 **({} if pooled is None else {"escalation": pooled["tasks"][task.id]}),
@@ -289,6 +291,24 @@ def _state(task: dict[str, Any]) -> str:
     return task["record"]["state"] if task["record"] else "not started"
 
 
+def _reviews(attempts: list[dict[str, Any]]) -> list[str]:
+    """One line for each review that reached a verdict, then one for each finding it made."""
+    lines: list[str] = []
+    for attempt in attempts:
+        review = attempt.get("review")
+        found = review.get("verdict") if review else None
+        if review is None or not found:
+            continue
+        who = f" by {review['reviewer_model']}" if review.get("reviewer_model") else ""
+        said = "approved" if found["verdict"] == "approve" else "rejected"
+        lines.append(f"    review of {review['subject']}{who}: {said}")
+        lines += [
+            f"      {_line(finding_text(ReviewFinding.model_validate(item)))}"
+            for item in found["findings"]
+        ]
+    return lines
+
+
 def _checks(checks: list[dict[str, Any]]) -> str:
     return ", ".join(f"{check['check_id']}{_held(check)} {check['outcome']}" for check in checks)
 
@@ -333,6 +353,9 @@ def status(report: dict[str, Any]) -> str:
                 f"    split into {', '.join(task['plan']['tasks'])}{ended}: "
                 f"{_line(task['plan']['summary'])}"
             )
+        if task.get("change"):
+            lines.append("    change: reviewed on acceptance")
+        lines += _reviews(task["attempts"])
         if task["record"] and task["record"].get("reopened"):
             lines.append(f"    reopened: {_line(task['record']['reopened'])}")
         if any(attempt.get("satisfied_earlier") for attempt in task["attempts"]):

@@ -534,7 +534,8 @@
         "infrastructure",
         "provider",
         "budget",
-        "timeout"
+        "timeout",
+        "review"
       ],
       "title": "FailureCategory",
       "type": "string"
@@ -665,6 +666,140 @@
       ],
       "title": "ResultStatus",
       "type": "string"
+    },
+    "ReviewFinding": {
+      "additionalProperties": false,
+      "description": "One problem the review found, at a file and a line or range of lines.",
+      "properties": {
+        "end_line": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The last line, when the problem spans a range.",
+          "title": "End Line"
+        },
+        "file": {
+          "description": "The path of the file, from the tree root.",
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "File",
+          "type": "string"
+        },
+        "line": {
+          "description": "The first line the problem is at.",
+          "minimum": 1,
+          "title": "Line",
+          "type": "integer"
+        },
+        "problem": {
+          "description": "One or two plain sentences on what is wrong and why it matters.",
+          "maxLength": 600,
+          "minLength": 1,
+          "title": "Problem",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "line",
+        "problem"
+      ],
+      "title": "ReviewFinding",
+      "type": "object"
+    },
+    "ReviewRecord": {
+      "additionalProperties": false,
+      "description": "A review attempt: which attempt's candidate it judged, which models were involved, and the\nverdict once it arrived.",
+      "properties": {
+        "candidate": {
+          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+          "title": "Candidate",
+          "type": "string"
+        },
+        "reviewer_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reviewer Model"
+        },
+        "subject": {
+          "minLength": 1,
+          "title": "Subject",
+          "type": "string"
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewVerdict"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "worker_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Worker Model"
+        }
+      },
+      "required": [
+        "subject",
+        "candidate"
+      ],
+      "title": "ReviewRecord",
+      "type": "object"
+    },
+    "ReviewVerdict": {
+      "additionalProperties": false,
+      "description": "The review's answer: approve with no findings, or reject with at least one.",
+      "properties": {
+        "findings": {
+          "default": [],
+          "description": "Every problem that blocks the diff. Empty when approving.",
+          "items": {
+            "$ref": "#/$defs/ReviewFinding"
+          },
+          "maxItems": 10,
+          "title": "Findings",
+          "type": "array"
+        },
+        "verdict": {
+          "description": "approve if the diff does what the task asks and nothing is wrong with it.",
+          "enum": [
+            "approve",
+            "reject"
+          ],
+          "title": "Verdict",
+          "type": "string"
+        }
+      },
+      "required": [
+        "verdict"
+      ],
+      "title": "ReviewVerdict",
+      "type": "object"
     },
     "SplitPlan": {
       "additionalProperties": false,
@@ -1067,6 +1202,17 @@
       "anyOf": [
         {
           "$ref": "#/$defs/TaskResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "review": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReviewRecord"
         },
         {
           "type": "null"

@@ -96,7 +96,7 @@ def accept_integrated(
         if record.state not in OPEN:
             continue
         attempts = records.attempts(run_id, record.task_id)
-        last = attempts[-1] if attempts and attempts[-1].number == record.attempts else None
+        last = next((a for a in attempts if a.number == record.attempts), None)
         if last is None or last.state is not AttemptState.ACCEPTED:
             continue
         if last.attempt_id not in integrated or last.result is None:

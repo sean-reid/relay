@@ -11,6 +11,7 @@ from relay_domain.breaker import BreakerReport
 from relay_domain.evidence import Evidence as Evidence
 from relay_domain.questions import MAX_QUESTIONS, AskedQuestion, QuestionKind
 from relay_domain.results import ClaimedCheck, ProposedDecision, ResultStatus
+from relay_domain.review import ReviewVerdict
 from relay_domain.routes import Route as Route
 from relay_domain.splitting import SplitPlan
 
@@ -86,6 +87,11 @@ def breaker_schema() -> dict[str, Any]:
     return BreakerReport.model_json_schema()
 
 
+def review_schema() -> dict[str, Any]:
+    """The schema of a review's verdict as the agent is shown it."""
+    return ReviewVerdict.model_json_schema()
+
+
 class AssignmentFile(Contract):
     """What the host writes for the agent: `assignment.json`."""
 
@@ -103,6 +109,7 @@ class AssignmentFile(Contract):
     protected_paths: tuple[str, ...] = ()
     planning: bool = False
     breaking: bool = False
+    reviewing: bool = False
     showing: str = ""
     may_split: bool = False
     acceptance_checks: tuple[str, ...] = ()

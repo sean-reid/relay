@@ -318,6 +318,7 @@ class TaskSpec(Contract):
     language: Literal["go", "rust", "typescript", "shell", "tofu", "lean"] | None = None
     language_version: str | None = Field(default=None, min_length=1, max_length=40)
     refactor: bool = False
+    change: bool = False
     may_split: bool = False
     dependencies: Literal["change"] | None = None
     covers: tuple[Slug, ...] = ()
@@ -361,6 +362,10 @@ class TaskSpec(Contract):
     def _supported(self) -> Self:
         if self.refactor and (self.kind is not TaskKind.CODE or self.document):
             raise ValueError(f"task {self.id}: refactor belongs to a code task")
+        if self.change and (self.kind is not TaskKind.CODE or self.document):
+            raise ValueError(f"task {self.id}: change belongs to a code task")
+        if self.change and (self.refactor or self.may_split):
+            raise ValueError(f"task {self.id}: a change is not also a refactor or split")
         if self.may_split and self.proof_file is None:
             raise ValueError(f"task {self.id}: may_split belongs to a proof task")
         if self.covers and self.document is None and self.proof_file is None:
