@@ -15,6 +15,7 @@ import { originOf, planText, reopenedReason } from "../runs/carry.ts";
 import { attemptEscalation, tierText } from "../runs/escalation.ts";
 import { taskEstimateText } from "../runs/estimate.ts";
 import type { Tone } from "../runs/group.ts";
+import { reviewFindings, reviewText, CHANGE_LEVEL } from "../runs/review.ts";
 import { runPath } from "../router.ts";
 import { copyOpenButton } from "./attempt-copy.ts";
 import { pill } from "./chrome.ts";
@@ -101,6 +102,18 @@ function attemptLines(attempt: AttemptRecord, blocker: string, copy: Child = nul
       ),
     );
   }
+  if (attempt.review != null) {
+    lines.push(
+      h(
+        "li",
+        { class: "m", "data-key": `review:${attempt.attempt_id}` },
+        reviewText(attempt.review),
+      ),
+    );
+    for (const finding of reviewFindings(attempt.review)) {
+      lines.push(h("li", { class: "m wrap" }, finding));
+    }
+  }
   if (attempt.failure_category !== null || attempt.detail !== "") {
     const detail = repeatsBlocker(attempt, blocker) ? "" : attempt.detail;
     const why = [attempt.failure_category, detail].filter((part) => part !== null && part !== "");
@@ -184,6 +197,7 @@ export function taskCard(
         task.kind.replaceAll("_", " "),
         tierText(task, pool),
         task.depends_on.length > 0 ? `after ${task.depends_on.join(", ")}` : null,
+        task.change === true ? CHANGE_LEVEL : null,
       ]
         .filter((part): part is string => part !== null)
         .join(" · "),
