@@ -101,7 +101,7 @@ class Reviewing(Questioning):
         reviewer = self.worker
         if not isinstance(reviewer, Reviewer):
             self._reject(attempt, FailureCategory.INFRASTRUCTURE, NO_REVIEWER, verdict)
-            self._block(record, NO_REVIEWER)
+            self._block(record.model_copy(update={"disk_holds": 0}), NO_REVIEWER)
             return False
         planned = self._planned_review(task.id, attempt, candidate)
         try:
@@ -231,7 +231,7 @@ class Reviewing(Questioning):
         if full and record.disk_holds >= MAX_DISK_HOLDS:
             detail = f"{CRASHED}the disk was full {record.disk_holds} times in a row"
             self._end_review(started, AttemptState.CRASHED, detail)
-            self._retry_review(record, attempt, detail, verdict)
+            self._retry_review(record, attempt, detail, verdict, full_disk=True)
             return
         self._end_review(started, AttemptState.CANCELLED, str(error))
         self._move(
@@ -256,7 +256,12 @@ class Reviewing(Questioning):
         self._out_of_budget(record, started, detail)
 
     def _retry_review(
-        self, record: TaskRecord, attempt: AttemptRecord, detail: str, verdict: Verdict
+        self,
+        record: TaskRecord,
+        attempt: AttemptRecord,
+        detail: str,
+        verdict: Verdict,
+        full_disk: bool = False,
     ) -> None:
         """The review ended with no verdict: the candidate stays open and the task goes back to
         ready, under the bounds and backoff of an infrastructure retry, to be checked and reviewed
@@ -265,7 +270,10 @@ class Reviewing(Questioning):
             self.manifest.execution.max_infrastructure_retries
         ):
             self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail, verdict)
-        self._retry_infrastructure(record.model_copy(update={"blocker": detail}), detail)
+        changes: dict[str, object] = {"blocker": detail}
+        if not full_disk:
+            changes["disk_holds"] = 0
+        self._retry_infrastructure(record.model_copy(update=changes), detail)
 
     def _reject_review(
         self, record: TaskRecord, attempt: AttemptRecord, found: ReviewVerdict, verdict: Verdict
@@ -306,15 +314,21 @@ class Reviewing(Questioning):
                 ]
             )
         blocker = f"the review rejected it {count} times"
-        self._move(record, TaskState.BLOCKED, blocker, blocker=blocker)
+        self._move(record, TaskState.BLOCKED, blocker, blocker=blocker, disk_holds=0)
 
     def _owner_accepted(self, task_id: str, attempt: AttemptRecord) -> bool:
         """Whether the owner answered the question about this candidate with the choice that
         accepts it as it is."""
-        return any(
-            question.attempt_id == attempt.attempt_id and question.answer == ACCEPT_AS_IS
-            for question in self._held(task_id)
-        )
+        latest = self._latest_answer(self._held(task_id), attempt)
+        return latest is not None and latest.answer == ACCEPT_AS_IS
+
+    @staticmethod
+    def _latest_answer(held: Sequence[Question], attempt: AttemptRecord) -> Question | None:
+        """The question about the attempt that the owner answered last."""
+        found = [
+            each for each in held if each.attempt_id == attempt.attempt_id and each.answered_at
+        ]
+        return max(found, key=lambda each: each.answered_at or each.asked_at, default=None)
 
     def _accept_as_is(self, record: TaskRecord, attempt: AttemptRecord) -> None:
         """Accept the candidate the review rejected, on the checks it already passed."""
@@ -339,7 +353,7 @@ class Reviewing(Questioning):
         if merged is None:
             detail = f"the candidate conflicts with the run branch at {self._candidate().head}"
             self._reject(attempt, FailureCategory.SEMANTIC, detail)
-            self._block(record, detail)
+            self._block(record.model_copy(update={"disk_holds": 0}), detail)
             return
         self._keep_logs(attempt, passed)
         attempt = self._move(
@@ -364,14 +378,7 @@ class Reviewing(Questioning):
                 continue
             attempts = self.records.attempts(self.run_id, task_id)
             for attempt in attempts:
-                question = next(
-                    (
-                        each
-                        for each in held
-                        if each.attempt_id == attempt.attempt_id and each.answer is not None
-                    ),
-                    None,
-                )
+                question = self._latest_answer(held, attempt)
                 if (
                     question is None
                     or question.answer == ACCEPT_AS_IS

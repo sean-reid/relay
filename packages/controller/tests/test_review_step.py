@@ -16,13 +16,12 @@ from bundle_fixture import file_evidence, seam
 from relay_cli.submit import submit
 from relay_controller import reviewing
 from relay_controller.crashes import DISK_FULL_ATTEMPT
-from relay_controller.local import carry
-from relay_controller.reviewing import Reviewing
+from relay_controller.local import _Session, carry
 from relay_controller.scripted import ModelDeniedError, OutageError, Script, Step
 from relay_controller.session import RetryError
 from relay_controller.worker import Assignment, AttemptHeldError, ReviewCappedError, Worker
 from relay_controller.workspace import Workspace
-from relay_domain.questions import ACCEPT_AS_IS, STOP
+from relay_domain.questions import ACCEPT_AS_IS, STOP, TRY_AGAIN
 from relay_domain.review import REVIEW_REJECTED, ReviewVerdict
 from relay_domain.routes import TOP_CODE
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
@@ -587,21 +586,39 @@ def test_a_review_held_for_a_full_disk_again_and_again_ends_the_task(
     )
 
 
-def test_a_kept_candidate_the_owner_asks_to_try_again_is_checked_again_without_a_hint(
-    repo: Repo, store: LocalStore, clock: Clock
+def test_a_kept_candidate_the_owner_asks_to_try_again_is_checked_and_reviewed_without_a_hint(
+    repo: Repo, store: LocalStore, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    run_id, _, _ = run_once(repo, store, clock, several(APPROVE))
+    real = _Session._verify
+    seen: list[str] = []
+
+    def verify(self: _Session, record: Any, task: Any, attempt: Any, result: Any) -> None:
+        if not seen:
+            seen.append(attempt.attempt_id)
+            record = self._move(record, TaskState.VERIFYING, "a candidate was produced")
+            self._block_kept(record, "the sandbox is not available")
+            return
+        real(self, record, task, attempt, result)
+
+    monkeypatch.setattr(_Session, "_verify", verify)
+    run_id = submit_change(repo, store)
+    script = several(APPROVE)
+    done = carry(*seam(store), run_id, judging([], script, store), clock)
+    assert done.state is RunState.NEEDS_INPUT
+    (question,) = [each for each in store.questions(run_id) if each.pending]
+    assert question.choices == (TRY_AGAIN, STOP)
+    store.answer_question(question, TRY_AGAIN, OWNER, clock())
+    done = carry(*seam(store), run_id, judging([], script, store), clock)
+    assert states(store, run_id)["api"] is TaskState.ACCEPTED
     work, review = attempts(store, run_id)
-    assert Reviewing._rejected_by_review([work, review], work) is False
-    rejected = review.model_copy(
-        update={"review": review.review.model_copy(update={"verdict": REJECT})}
-    )
-    assert Reviewing._rejected_by_review([work, rejected], work) is True
+    assert (work.attempt_id, work.state) == (seen[0], AttemptState.ACCEPTED)
+    assert review.review is not None
+    assert review.review.subject == work.attempt_id
     assert store.hints(run_id) == ()
 
 
 def raising_fallback(repo: Repo, store: LocalStore, clock: Clock) -> tuple[str, Script]:
-    script = several(*([REJECT] * 3))
+    script = several(*([REJECT] * 3), APPROVE)
     run_id, _, _ = run_once(repo, store, clock, script)
     return run_id, script
 
@@ -634,3 +651,53 @@ def test_an_answer_that_cannot_be_a_hint_cancels_nothing_and_asks_again(
     pending = [each for each in store.questions(run_id) if each.pending]
     assert len(pending) == 1
     assert "could not be passed on as a hint" in pending[0].text
+
+
+def test_a_valid_answer_to_the_second_question_is_the_one_that_counts(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    run_id, script = raising_fallback(repo, store, clock)
+    (first,) = [each for each in store.questions(run_id) if each.pending]
+    store.answer_question(first, "   ", OWNER, clock())
+    carry(*seam(store), run_id, judging([], script, store), clock)
+    (second,) = [each for each in store.questions(run_id) if each.pending]
+    store.answer_question(second, "Say what reach returns.", OWNER, clock())
+    final = script.model_copy(update={"reviews": {"api": (APPROVE,)}})
+    carry(*seam(store), run_id, judging([], final, store), clock)
+    assert [hint.text for hint in store.hints(run_id)] == ["Say what reach returns."]
+    worked = [each for each in attempts(store, run_id) if each.review is None]
+    assert worked[2].state is AttemptState.CANCELLED
+    assert len(store.questions(run_id)) == 2
+    assert states(store, run_id)["api"] is TaskState.ACCEPTED
+
+
+def test_accepting_it_as_it_is_on_the_second_question_accepts_the_candidate(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    run_id, script = raising_fallback(repo, store, clock)
+    (first,) = [each for each in store.questions(run_id) if each.pending]
+    store.answer_question(first, "   ", OWNER, clock())
+    carry(*seam(store), run_id, judging([], script, store), clock)
+    (second,) = [each for each in store.questions(run_id) if each.pending]
+    store.answer_question(second, ACCEPT_AS_IS, OWNER, clock())
+    carry(*seam(store), run_id, judging([], script, store), clock)
+    worked = [each for each in attempts(store, run_id) if each.review is None]
+    assert worked[2].state is AttemptState.ACCEPTED
+    assert api_record(store, run_id).accepted_commit == worked[2].result.candidate_commit
+    assert store.hints(run_id) == ()
+    assert len(store.questions(run_id)) == 2
+
+
+def test_a_disk_hold_does_not_outlive_the_third_rejection(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    run_id = submit_change(repo, store)
+    held = (None, None, AttemptHeldError(DISK_FULL_ATTEMPT))
+    carry(
+        *seam(store),
+        run_id,
+        judging([], several(*([REJECT] * 3)), store, failures=held),
+        clock,
+    )
+    assert states(store, run_id)["api"] is TaskState.BLOCKED
+    assert api_record(store, run_id).disk_holds == 0
