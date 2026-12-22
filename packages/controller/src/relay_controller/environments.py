@@ -219,8 +219,8 @@ NODE_SETUP = (
 LEAN_TOOLS = (
     "lake is not on PATH. Test code with relay-lean-test FILE...: FILE has import RelayTest, open "
     'RelayTest and test "name" := body (IO), or test "name" in MetaM := body; expect and '
-    "expectEq throw. A file that exits early or has no test fails; test-process code can forge a "
-    "pass. Python 3.12 and pytest are on PATH; there is no C compiler, make, git, pandoc or "
+    "expectEq throw. A file that exits early, has no test, or forges a pass fails. "
+    "Python 3.12 and pytest are on PATH; there is no C compiler, make, git, pandoc or "
     "network. The root filesystem is read-only. You can write in the tree, where your task "
     "allows, and in /tmp (3 GB) and /home/sandbox (256 MB), which start empty and are discarded "
     "when the attempt ends. Memory, counting what you put in /tmp and home, is limited to 10 GB. "

@@ -236,8 +236,11 @@ def init_handoff(
     test that throws. A check of such a task without protected_paths gets *Test.lean and
     *Tests.lean files, test/** and tests/** directories, RelayTest.lean and RelayTest/**, lakefile.lean, lakefile.toml,
     lake-manifest.json and lean-toolchain at any depth, whether or not the commit has them.
-    Code in the test process can still write the report or redefine test; hold out a check to
-    rule that out. lean_proof tasks are unchanged.
+    relay-lean-test appends tests that must fail to every file, so code that writes the report,
+    redefines test or makes every comparison equal fails the check, as does a RelayTest constant,
+    a macro for test or an instance for a type no project module defines in a source the task
+    wrote. Code that recognises the real test names can still pass; hold out a check to rule
+    that out. lean_proof tasks are unchanged.
 
     language: takes an optional version, language: rust@1.100, and plain language: rust is the
     current one; a version with no environment is refused and the ones relay has are named. init

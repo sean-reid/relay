@@ -1,9 +1,9 @@
 """The report `relay-lean-test` prints: its last line, written after every Lean process it
 started has ended, so code that ran inside one cannot print what follows it.
 
-Code that runs inside the test process can still write the report file, exit 0 with a forged
-report, or redefine the test syntax or an instance, so the report is only as trustworthy as the
-checks of the other runners; a held-out check is the defence. The runner refuses a panic and a sorry in the test file, and
+The runner appends canary tests that must fail to each file, so code that writes the report file,
+redefines the test syntax or an instance, or ends the run early is refused; code that recognises
+the real test names can still pass, and a held-out check is the defence. The runner also refuses a panic and a sorry in the test file, and
 lists the project sources whose compiled module uses a sorry or an axiom under `flagged`.
 
 The report line is `relay-lean-test: ` and a JSON object whose `finished` is true when every file
@@ -66,7 +66,15 @@ def incomplete(text: str, files: Sequence[str]) -> str | None:
     return None
 
 
-REASONS = {"sorry": "uses sorry", "axiom": "declares an axiom"}
+REASONS = {
+    "sorry": "uses sorry",
+    "axiom": "declares an axiom",
+    "forgery": (
+        "hooks syntax it does not declare (a macro, elaborator or parser on a built-in or the "
+        "test library's syntax) or declares a RelayTest name"
+    ),
+    "instance": "declares an instance for a type it does not define",
+}
 
 
 def root(args: Sequence[str]) -> str:
@@ -76,7 +84,7 @@ def root(args: Sequence[str]) -> str:
 
 
 def flagged(text: str, touched: Collection[str], base: str = ".") -> str | None:
-    """The sources the report lists as using a sorry or an axiom that are among `touched`, the
+    """The sources the report lists as flagged that are among `touched`, the
     paths the attempt changed that its task may write, or None when there are none. The report
     names sources under the `-R` root, `base`, which may be given as an absolute path
     under the directory the sandbox mounts the tree at. Raises ValueError when the report has no list of

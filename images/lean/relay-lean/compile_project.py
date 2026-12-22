@@ -54,9 +54,12 @@ def compile_file(
     module: str | None,
     first: Path | None = None,
     output: list[str] | None = None,
+    show: bool = True,
+    text: bytes | None = None,
 ) -> int:
     """Compile `source`; `first` is searched for modules before `scratch`, and `output` collects
-    what lean printed, which is still printed."""
+    what lean printed, which is printed too unless `show` is false. With `text`, lean reads that
+    from standard input instead of the file, and names it `<stdin>` in its messages."""
     argv = [LEAN, *FLAGS, "-R", str(root)]
     if module is not None:
         target = scratch / f"{module.replace('.', '/')}.olean"
@@ -64,21 +67,23 @@ def compile_file(
         argv += ["-o", str(target)]
     extra = os.pathsep.join(str(path) for path in (first, scratch) if path is not None)
     env = dict(os.environ, LEAN_PATH_EXTRA=extra)
+    argv.append("--stdin" if text is not None else str(source))
     if output is None:
-        return subprocess.run([*argv, str(source)], env=env, cwd=root, check=False).returncode
+        return subprocess.run(argv, env=env, cwd=root, check=False, input=text).returncode
     done = subprocess.run(
-        [*argv, str(source)],
+        argv,
+        input=text,
         env=env,
         cwd=root,
         check=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
-        errors="replace",
     )
-    sys.stdout.write(done.stdout)
-    sys.stdout.flush()
-    output.append(done.stdout)
+    printed = done.stdout.decode("utf-8", errors="replace")
+    if show:
+        sys.stdout.write(printed)
+        sys.stdout.flush()
+    output.append(printed)
     return done.returncode
 
 
