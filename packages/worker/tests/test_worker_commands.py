@@ -152,6 +152,7 @@ def test_a_failed_build_is_a_nonzero_exit_and_the_others_are_still_built(
         "go@1.27",
         "rust@1.100",
         "node@26",
+        "node@26-browser",
         "ops@1",
         "tofu@1",
         "lean@4.37.0",
@@ -159,6 +160,23 @@ def test_a_failed_build_is_a_nonzero_exit_and_the_others_are_still_built(
     (lean,) = tags_of("lean@4.36.0")
     assert sorted(built_lines(out)) == sorted(built)
     assert err == [f"{lean} failed: docker build failed: step 3 returned 1"]
+
+
+def test_an_image_whose_base_fails_to_build_fails_with_it_and_the_others_still_build(
+    docker: Docker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docker.failing = {"relay-node"}
+    assert main(["images", "build"]) == 1
+    out, err = lines(capsys)
+    built = tags_of(*(name for name in ENVIRONMENTS if name not in ("node@26", "node@26-browser")))
+    assert sorted(built_lines(out)) == sorted(built)
+    (node,) = tags_of("node@26")
+    (browser,) = tags_of("node@26-browser")
+    assert err == [
+        f"{node} failed: docker build failed: step 3 returned 1",
+        f"{browser} failed: docker build failed: step 3 returned 1",
+    ]
+    assert not [call for call in docker.built if "relay-node-browser" in " ".join(call)]
 
 
 def test_without_docker_nothing_is_built_and_the_exit_is_nonzero(
@@ -220,6 +238,7 @@ def test_an_image_that_fails_with_any_error_is_reported_and_the_others_still_bui
         "go@1.27",
         "rust@1.100",
         "node@26",
+        "node@26-browser",
         "ops@1",
         "tofu@1",
         "lean@4.37.0",

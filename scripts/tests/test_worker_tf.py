@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from relay_controller.environments import ENVIRONMENTS
 from tf_text import (
     ALL,
     FLAG,
@@ -294,20 +295,63 @@ def test_the_build_names_its_release_and_clears_an_old_failure_before_anything_c
     assert set(spec["phases"]) == {"build"}
 
 
+PINNED_BASE = re.compile(r"\$\{RELAY_BASE_REGISTRY\}/python:3\.12-slim@sha256:[0-9a-f]{64}")
+
+
+def external_bases(file: Path, text: str) -> set[str]:
+    stages = set(re.findall(r"^FROM \S+ AS (\S+)$", text, re.M)) | {"${LIBS}"}
+    return set(re.findall(r"^FROM (\S+)", text, re.M)) - stages
+
+
+def ends_in_the_pinned_base(file: Path, seen: tuple[Path, ...] = ()) -> bool:
+    """Whether the image of `file` starts from the one pinned base, from a registry the build
+    chooses, directly or through another image of this repository whose own Dockerfile does."""
+    assert file not in seen, f"{file} starts from itself"
+    text = file.read_text("utf-8")
+    bases = external_bases(file, text)
+    if bases == {"${BASE_IMAGE}"}:
+        assert text.startswith("ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\n"), file
+        assert len(re.findall(r"^FROM ", text, re.M)) == 1, file
+        parents = {
+            ENVIRONMENTS[spec.base].image_dir / "Dockerfile"
+            for spec in ENVIRONMENTS.values()
+            if spec.image_dir / "Dockerfile" == file and spec.base
+        }
+        assert len(parents) == 1, f"{file} names no base environment"
+        (parent,) = parents
+        return ends_in_the_pinned_base(parent, (*seen, file))
+    assert "\nARG RELAY_BASE_REGISTRY=public.ecr.aws/docker/library\n" in "\n" + text, file
+    assert text.index("ARG RELAY_BASE_REGISTRY") < text.index("FROM "), file
+    assert len(bases) == 1, file
+    (base,) = bases
+    return bool(PINNED_BASE.fullmatch(base))
+
+
 def test_every_image_takes_one_pinned_base_from_a_registry_the_build_can_choose() -> None:
     files = sorted((ROOT / "images").glob("*/Dockerfile"))
     assert files
-    pinned = set()
-    for file in files:
-        text = file.read_text("utf-8")
-        assert "\nARG RELAY_BASE_REGISTRY=public.ecr.aws/docker/library\n" in "\n" + text, file
-        assert text.index("ARG RELAY_BASE_REGISTRY") < text.index("FROM ")
-        stages = set(re.findall(r"^FROM \S+ AS (\S+)$", text, re.M)) | {"${LIBS}"}
-        bases = set(re.findall(r"^FROM (\S+)", text, re.M)) - stages
-        assert bases, file
-        pinned |= bases
-    (base,) = pinned
-    assert re.fullmatch(r"\$\{RELAY_BASE_REGISTRY\}/python:3\.12-slim@sha256:[0-9a-f]{64}", base)
+    assert all(ends_in_the_pinned_base(file) for file in files)
+    pinned = {
+        base
+        for file in files
+        for base in external_bases(file, file.read_text("utf-8"))
+        if base != "${BASE_IMAGE}"
+    }
+    assert len(pinned) == 1
+
+
+def test_an_image_that_starts_from_another_must_name_one_in_this_repository(
+    tmp_path: Path,
+) -> None:
+    lone = tmp_path / "Dockerfile"
+    lone.write_text("ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\n")
+    with pytest.raises(AssertionError, match="names no base environment"):
+        ends_in_the_pinned_base(lone)
+    extra = tmp_path / "images" / "extra" / "Dockerfile"
+    extra.parent.mkdir(parents=True)
+    extra.write_text("ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\nFROM python:3.12\n")
+    with pytest.raises(AssertionError):
+        ends_in_the_pinned_base(extra)
 
 
 def test_ci_takes_the_base_from_docker_hub_and_the_aws_build_does_not() -> None:

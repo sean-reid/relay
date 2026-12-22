@@ -565,3 +565,29 @@ def test_asking_for_node_and_the_browser_environment_builds_the_base_once() -> N
     sandboxes.get("node@26")
     sandboxes.get("node@26-browser")
     assert built == ["relay-node", "relay-node-browser"]
+
+
+def test_the_base_registry_is_passed_to_a_build_only_when_its_dockerfile_declares_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from relay_controller import dockerio
+
+    calls: list[tuple[str, ...]] = []
+
+    def fake(*args: str, check: bool = True, timeout: float | None = 120) -> str:
+        calls.append(args)
+        return ""
+
+    monkeypatch.setattr(dockerio, "docker", fake)
+    monkeypatch.setenv("RELAY_BASE_REGISTRY", "docker.io/library")
+    declares, derived = tmp_path / "a", tmp_path / "b"
+    for directory, text in (
+        (declares, "ARG RELAY_BASE_REGISTRY=x\nFROM ${RELAY_BASE_REGISTRY}/y\n"),
+        (derived, "ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\n"),
+    ):
+        directory.mkdir()
+        (directory / "Dockerfile").write_text(text)
+        dockerio.build_image(directory / "Dockerfile", "relay-x", 60)
+    builds = [call for call in calls if call[0] == "build"]
+    assert "--build-arg=RELAY_BASE_REGISTRY" in builds[0]
+    assert "--build-arg=RELAY_BASE_REGISTRY" not in builds[1]
