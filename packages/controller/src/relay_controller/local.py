@@ -659,7 +659,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
         if not verdict.passed and self._cut():
             self._hold_for_cut(record)
             return
-        if verdict.passed or verdict.refuted:
+        if verdict.refuted or (verdict.passed and not self._task(record.task_id).change):
             record = record.model_copy(update={"disk_holds": 0})
         if verdict.refuted:
             detail = self._ran_out(attempt, verdict.summary)

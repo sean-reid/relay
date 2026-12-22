@@ -5,7 +5,7 @@ from collections.abc import Sequence
 
 from relay_controller.breaking import changed_text, patch_text
 from relay_controller.closing import VERIFIER
-from relay_controller.crashes import crash_detail
+from relay_controller.crashes import CRASHED, DISK_FULL_ATTEMPT, MAX_DISK_HOLDS, crash_detail
 from relay_controller.environments import note_of
 from relay_controller.kept import SETTLED, unchecked
 from relay_controller.lean_reuse import stamped
@@ -120,8 +120,7 @@ class Reviewing(Questioning):
             self._out_of_review_budget(record, attempt, started, verdict)
             return False
         except AttemptHeldError as error:
-            self._end_review(started, AttemptState.CANCELLED, str(error))
-            self._move(record, TaskState.READY, f"waiting: {error}", blocker=str(error))
+            self._hold_review(record, attempt, started, error, verdict)
             return False
         except (OutageError, ModelDeniedError) as error:
             self._end_review(started, AttemptState.CANCELLED, str(error))
@@ -218,6 +217,31 @@ class Reviewing(Questioning):
             detail=detail,
         )
 
+    def _hold_review(
+        self,
+        record: TaskRecord,
+        attempt: AttemptRecord,
+        started: AttemptRecord,
+        error: AttemptHeldError,
+        verdict: Verdict,
+    ) -> None:
+        """A held review sets itself aside and waits, with no retry counted. A full disk counts
+        as a hold, and once the limit of them in a row is spent the next is a crash."""
+        full = str(error) == DISK_FULL_ATTEMPT
+        if full and record.disk_holds >= MAX_DISK_HOLDS:
+            detail = f"{CRASHED}the disk was full {record.disk_holds} times in a row"
+            self._end_review(started, AttemptState.CRASHED, detail)
+            self._retry_review(record, attempt, detail, verdict)
+            return
+        self._end_review(started, AttemptState.CANCELLED, str(error))
+        self._move(
+            record,
+            TaskState.READY,
+            f"waiting: {error}",
+            blocker=str(error),
+            disk_holds=record.disk_holds + full,
+        )
+
     def _out_of_review_budget(
         self, record: TaskRecord, attempt: AttemptRecord, started: AttemptRecord, verdict: Verdict
     ) -> None:
@@ -257,7 +281,7 @@ class Reviewing(Questioning):
             if spent(attempt):
                 self._out_of_budget(record, attempt, detail)
             else:
-                self._move(record, TaskState.READY, f"retrying: {detail}")
+                self._move(record, TaskState.READY, f"retrying: {detail}", disk_holds=0)
             return
         if not any(question.pending for question in held):
             listed = "\n".join(f"- {finding_text(item)}" for item in found.findings)
@@ -331,13 +355,15 @@ class Reviewing(Questioning):
 
     def _resume_tasks(self) -> None:
         """Turn an owner's answer to a review question that is neither accept nor stop into a hint
-        for the next attempt, and set the rejected candidate aside so the task starts a new one."""
+        for the next attempt, and set the rejected candidate aside so the task starts a new one.
+        An answer that cannot be a hint is put back to the owner."""
         _, resumable, _ = resumable_tasks(self.records, self.run_id)
         for task_id in resumable:
             held = self._held(task_id)
             if any(drops(question) for question in held):
                 continue
-            for attempt in self.records.attempts(self.run_id, task_id):
+            attempts = self.records.attempts(self.run_id, task_id)
+            for attempt in attempts:
                 question = next(
                     (
                         each
@@ -346,24 +372,69 @@ class Reviewing(Questioning):
                     ),
                     None,
                 )
-                if question is None or question.answer == ACCEPT_AS_IS or not unchecked(attempt):
+                if (
+                    question is None
+                    or question.answer == ACCEPT_AS_IS
+                    or not unchecked(attempt)
+                    or not self._rejected_by_review(attempts, attempt)
+                ):
                     continue
-                self._hint(task_id, question)
-                self._move(attempt, AttemptState.CANCELLED, f"the owner answered; {SETTLED}")
+                if self._hinted(task_id, question, attempt.number):
+                    self._move(attempt, AttemptState.CANCELLED, f"the owner answered; {SETTLED}")
         super()._resume_tasks()
 
-    def _hint(self, task_id: str, question: Question) -> None:
+    @staticmethod
+    def _rejected_by_review(attempts: Sequence[AttemptRecord], attempt: AttemptRecord) -> bool:
+        return any(
+            each.review is not None
+            and each.review.subject == attempt.attempt_id
+            and each.review.verdict is not None
+            and not each.review.verdict.approved
+            for each in attempts
+        )
+
+    def _hinted(self, task_id: str, question: Question, number: int) -> bool:
+        """Whether the owner's answer is now a hint of the task, given once. When it cannot be
+        one, a new question goes to the owner and the answer is not lost."""
         assert question.answer is not None
         assert question.answered_by is not None
+        text = question.answer[:MAX_HINT].strip()
+        if any(
+            hint.task_id == task_id and hint.text == text and hint.given_at >= question.asked_at
+            for hint in self.records.hints(self.run_id)
+        ):
+            return True
         try:
             give(
                 self.records,
                 self.inputs,
                 self.run_id,
                 task_id,
-                question.answer[:MAX_HINT],
+                text,
                 question.answered_by,
                 self.clock(),
             )
         except HintRefusedError as error:
-            self._say(f"the owner's answer on task {task_id} was not passed on as a hint: {error}")
+            held = self._held(task_id)
+            body = (
+                f"Your answer on task {task_id} could not be passed on as a hint: {error} "
+                "Answer again with text that can."
+            )
+            self._ask(
+                [
+                    controller_question(
+                        task_id,
+                        number,
+                        self.run_id,
+                        held,
+                        body,
+                        QuestionKind.OTHER,
+                        (ACCEPT_AS_IS, STOP),
+                        self.clock(),
+                        attempt_id=question.attempt_id,
+                        tail=REVIEW_NOTE,
+                    )
+                ]
+            )
+            return False
+        return True

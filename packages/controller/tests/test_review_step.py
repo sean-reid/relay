@@ -15,8 +15,10 @@ from slice_support import GOOD, OWNER, Clock, Metered, states, submit_slice_to, 
 from bundle_fixture import file_evidence, seam
 from relay_cli.submit import submit
 from relay_controller import reviewing
+from relay_controller.crashes import DISK_FULL_ATTEMPT
 from relay_controller.local import carry
-from relay_controller.scripted import OutageError, Script, Step
+from relay_controller.reviewing import Reviewing
+from relay_controller.scripted import ModelDeniedError, OutageError, Script, Step
 from relay_controller.session import RetryError
 from relay_controller.worker import Assignment, AttemptHeldError, ReviewCappedError, Worker
 from relay_controller.workspace import Workspace
@@ -25,8 +27,10 @@ from relay_domain.review import REVIEW_REJECTED, ReviewVerdict
 from relay_domain.routes import TOP_CODE
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_store.gitio import GitError
+from relay_store.hinting import give
 from relay_store.local import LocalStore
 from relay_store.report import build, status
+from relay_store.summary import summarise
 from repo_fixture import Repo
 
 DIFF = (
@@ -102,6 +106,8 @@ class Judging(Metered):
             if assignment.attempt_id in self.refused:
                 self._leave(assignment)
                 raise ReviewCappedError("the budget is spent")
+            if isinstance(failure, OutageError | ModelDeniedError):
+                self._leave(assignment)
             raise failure
         found = super().review(assignment)
         self._leave(assignment)
@@ -494,6 +500,7 @@ def test_a_budget_that_runs_out_during_the_review_ends_the_task_like_a_work_atte
     assert "the model budget ran out during the review" in work.detail
     assert review.state is AttemptState.CRASHED
     assert states(store, run_id)["api"] is TaskState.FAILED
+    assert api_record(store, run_id).semantic_attempts == 1
 
 
 def test_a_review_that_was_open_when_the_controller_stopped_is_closed_as_crashed(
@@ -542,3 +549,88 @@ def test_a_candidate_that_git_cannot_export_opens_no_review_attempt(
     assert first.state is AttemptState.REJECTED
     assert "git could not process the candidate" in first.detail
     assert states(store, run_id)["api"] is TaskState.ACCEPTED
+
+
+@pytest.mark.parametrize(
+    "failure", [OutageError("the provider is away"), ModelDeniedError("no access")]
+)
+def test_a_cancelled_review_keeps_its_spend_in_the_run_total(
+    repo: Repo, store: LocalStore, clock: Clock, failure: Exception
+) -> None:
+    run_id = submit_change(repo, store)
+    with pytest.raises(RetryError):
+        carry(
+            *seam(store),
+            run_id,
+            judging([], several(APPROVE), store, failures=(failure,)),
+            clock,
+        )
+    assert states(store, run_id)["api"] is TaskState.READY
+    assert api_record(store, run_id).infrastructure_retries == 0
+    assert attempts(store, run_id)[1].state is AttemptState.CANCELLED
+    assert summarise(store, file_evidence(store), run_id).settled_usd == Decimal("0.025")
+
+
+def test_a_review_held_for_a_full_disk_again_and_again_ends_the_task(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    run_id = submit_change(repo, store)
+    full = tuple(AttemptHeldError(DISK_FULL_ATTEMPT) for _ in range(8))
+    kept: list[Judging] = []
+    carry(
+        *seam(store), run_id, judging(kept, several(*([APPROVE] * 8)), store, failures=full), clock
+    )
+    assert states(store, run_id)["api"] is TaskState.FAILED
+    assert 4 <= len(kept[0].reviews) < 8
+    assert all(
+        each.review is None or each.review.verdict is None for each in attempts(store, run_id)
+    )
+
+
+def test_a_kept_candidate_the_owner_asks_to_try_again_is_checked_again_without_a_hint(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    run_id, _, _ = run_once(repo, store, clock, several(APPROVE))
+    work, review = attempts(store, run_id)
+    assert Reviewing._rejected_by_review([work, review], work) is False
+    rejected = review.model_copy(
+        update={"review": review.review.model_copy(update={"verdict": REJECT})}
+    )
+    assert Reviewing._rejected_by_review([work, rejected], work) is True
+    assert store.hints(run_id) == ()
+
+
+def raising_fallback(repo: Repo, store: LocalStore, clock: Clock) -> tuple[str, Script]:
+    script = several(*([REJECT] * 3))
+    run_id, _, _ = run_once(repo, store, clock, script)
+    return run_id, script
+
+
+def test_a_hint_given_before_a_crash_is_not_given_twice_and_the_candidate_is_set_aside(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    run_id, script = raising_fallback(repo, store, clock)
+    (question,) = [each for each in store.questions(run_id) if each.pending]
+    store.answer_question(question, "Say what reach returns.", OWNER, clock())
+    give(store, store, run_id, "api", "Say what reach returns.", OWNER, clock())
+    again: list[Judging] = []
+    carry(*seam(store), run_id, judging(again, script, store), clock)
+    assert [hint.text for hint in store.hints(run_id)] == ["Say what reach returns."]
+    worked = [each for each in attempts(store, run_id) if each.review is None]
+    assert worked[2].state is AttemptState.CANCELLED
+
+
+def test_an_answer_that_cannot_be_a_hint_cancels_nothing_and_asks_again(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    run_id, script = raising_fallback(repo, store, clock)
+    (question,) = [each for each in store.questions(run_id) if each.pending]
+    store.answer_question(question, "   ", OWNER, clock())
+    done = carry(*seam(store), run_id, judging([], script, store), clock)
+    assert done.state is RunState.NEEDS_INPUT
+    worked = [each for each in attempts(store, run_id) if each.review is None]
+    assert worked[2].state is AttemptState.SUBMITTED
+    assert store.hints(run_id) == ()
+    pending = [each for each in store.questions(run_id) if each.pending]
+    assert len(pending) == 1
+    assert "could not be passed on as a hint" in pending[0].text
