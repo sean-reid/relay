@@ -15,6 +15,7 @@ from relay_controller.environments import note_of
 from relay_controller.scripted import ModelDeniedError, OutageError
 from relay_controller.session import RetryError, Session
 from relay_controller.worker import Assignment, AttemptHeldError, Breaker, BreakerCappedError
+from relay_controller.workspace import Workspace
 from relay_domain.acceptance import CheckAdapter, CheckDefinition
 from relay_domain.breaker import (
     BreakerRecord,
@@ -60,6 +61,21 @@ def _printed(log: Path) -> str:
             return file.read().decode("utf-8", errors="replace")
     except OSError:
         return ""
+
+
+def changed_text(workspace: Workspace, base: str, head: str) -> str:
+    """The files `head` changes from `base`, as a line."""
+    paths = workspace.changed_paths(base, head)
+    listed = ", ".join(paths[:LISTED_PATHS]) + (
+        f" and {len(paths) - LISTED_PATHS} more" if len(paths) > LISTED_PATHS else ""
+    )
+    return f"Files changed: {listed}"
+
+
+def patch_text(workspace: Workspace, base: str, head: str) -> str:
+    """The diff from `base` to `head`, or a note that it is too large to show."""
+    patch = workspace.patch(base, head, PATCH_BYTES)
+    return patch if patch is not None else "The diff is too large to show; read the files."
 
 
 def confirms(claimed: int | None, status: int | None, expected: str | None, output: str) -> bool:
@@ -194,19 +210,15 @@ class Breaking(Session):
         """What the breaker reads beside the brief: the files the run changed, the commands of
         the checks, and the diff. A held-out check is named and nothing of it is shown."""
         base = self.record.source_commit
-        paths = self.workspace.changed_paths(base, candidate.head)
-        listed = ", ".join(paths[:LISTED_PATHS]) + (
-            f" and {len(paths) - LISTED_PATHS} more" if len(paths) > LISTED_PATHS else ""
-        )
         checks = [
             f"- {item.id}: {HELD_OUT}"
             if item.held_out is not None
             else f"- {item.id}: {shlex.join(item.argv) if item.argv else item.adapter.value}"
             for item in definitions
         ]
-        patch = self.workspace.patch(base, candidate.head, PATCH_BYTES)
-        diff = patch if patch is not None else "The diff is too large to show; read the files."
-        return f"Files changed: {listed}\n\nChecks:\n" + "\n".join(checks) + f"\n\nDiff:\n{diff}"
+        changed = changed_text(self.workspace, base, candidate.head)
+        diff = patch_text(self.workspace, base, candidate.head)
+        return f"{changed}\n\nChecks:\n" + "\n".join(checks) + f"\n\nDiff:\n{diff}"
 
     def _reproduced(
         self, reported: Sequence[ReportedProbe], head: str, definitions: Sequence[CheckDefinition]

@@ -20,7 +20,5 @@ def unchecked(attempt: AttemptRecord) -> bool:
 def awaiting_checks(record: TaskRecord, attempts: Sequence[AttemptRecord]) -> AttemptRecord | None:
     """The task's latest attempt when it handed in a candidate that has no verdict yet: a kept one,
     or one whose checks the host cut off."""
-    last = attempts[-1] if attempts else None
-    if last is None or last.number != record.attempts:
-        return None
-    return last if unchecked(last) else None
+    last = next((attempt for attempt in attempts if attempt.number == record.attempts), None)
+    return last if last is not None and unchecked(last) else None

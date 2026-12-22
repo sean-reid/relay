@@ -13,6 +13,7 @@ from relay_domain.identifiers import RelativePath, Slug
 from relay_domain.loading import explain, load_json
 from relay_domain.questions import AskedQuestion
 from relay_domain.results import ProposedDecision, ResultStatus, TaskResult
+from relay_domain.review import ReviewVerdict
 from relay_domain.splitting import SplitPlan
 
 
@@ -34,6 +35,7 @@ class Script(Contract):
     plans: dict[Slug, SplitPlan] = Field(default_factory=dict)
     breaker: BreakerReport | None = None
     breaker_writes: dict[RelativePath, str] = Field(default_factory=dict)
+    reviews: dict[Slug, tuple[ReviewVerdict, ...]] = Field(default_factory=dict)
 
 
 class ScriptError(Exception):
@@ -108,6 +110,7 @@ class ScriptedWorker:
     def __init__(self, script: Script, commit: Callable[[Path, str], str]) -> None:
         self._script = script
         self._commit = commit
+        self._reviewed: dict[str, int] = {}
 
     def work(self, assignment: Assignment) -> TaskResult:
         task_id, number = assignment.task.id, assignment.number
@@ -144,6 +147,15 @@ class ScriptedWorker:
         if plan is None:
             raise ScriptError(f"the script has no plan for {assignment.task.id}")
         return plan
+
+    def review(self, assignment: Assignment) -> ReviewVerdict:
+        task_id = assignment.task.id
+        verdicts = self._script.reviews.get(task_id, ())
+        seen = self._reviewed.get(task_id, 0)
+        if seen >= len(verdicts):
+            raise ScriptError(f"the script has no review {seen + 1} of {task_id}")
+        self._reviewed[task_id] = seen + 1
+        return verdicts[seen]
 
     def break_result(self, assignment: Assignment) -> BreakerReport:
         if self._script.breaker is None:

@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from relay_controller import feedback
-from relay_controller.bundling import keep_attempt_bundle, keep_check_logs
+from relay_controller.bundling import keep_attempt_bundle, keep_bundle, keep_check_logs
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.closing import VERIFIER, let_go
@@ -51,6 +51,7 @@ from relay_domain.tasks import (
 from relay_store.bundles import Bundles, FileBundles
 from relay_store.control import ControlRecords
 from relay_store.evidence import EvidenceStore, FileEvidence
+from relay_store.gitio import GitError
 from relay_store.handoff_notes import proposal_id, propose_note, read_attached
 from relay_store.inputs import Inputs
 from relay_store.notes import NoteRecords
@@ -63,6 +64,11 @@ HOLDER = "local-worker"
 HELD = (TaskState.RUNNING, TaskState.VERIFYING)
 POOL_SPENT = "the escalation pool is spent"
 POOL_UNREADABLE = "the escalation pool could not be read"
+
+
+def spent(attempt: AttemptRecord) -> bool:
+    """Whether the attempt ended because a model budget refused its funds."""
+    return attempt.result is not None and attempt.result.budget_spent
 
 
 class ControllerError(Exception):
@@ -624,3 +630,45 @@ class Session:
             )
         else:
             self._move(record, TaskState.READY, f"retrying: {detail}", infrastructure_retries=used)
+
+    def _ran_out(self, attempt: AttemptRecord, detail: str) -> str:
+        """`detail` followed, for a candidate kept beside a spent budget, by the limit that ran
+        out, read from the attempt's evidence."""
+        limit = self.tally.refusal_limit_usd(attempt) if spent(attempt) else None
+        if limit is None:
+            return detail
+        budget = budget_words(self.tally.refusal_scope(attempt)) or "a budget"
+        return f"{detail}; the model budget ran out: {budget} has a limit of {limit} USD"
+
+    def _turn_down(self, record: TaskRecord, attempt: AttemptRecord, error: GitError) -> None:
+        detail = self._ran_out(attempt, f"git could not process the candidate: {error}")
+        self._reject(attempt, FailureCategory.SEMANTIC, detail)
+        self._retry_or_stop(record, attempt, detail)
+
+    def _retry_or_stop(self, record: TaskRecord, attempt: AttemptRecord, detail: str) -> None:
+        """Turn down an attempt whose candidate was not accepted: a spent budget ends the task as
+        it does for a result with no candidate, anything else counts as a failed attempt."""
+        if spent(attempt):
+            self._out_of_budget(record, attempt, detail)
+        else:
+            self._retry_semantic(record, detail)
+
+    def _accept_task(self, record: TaskRecord, candidate: str) -> None:
+        if record.state is TaskState.RUNNING:
+            record = self._move(record, TaskState.VERIFYING, "a candidate was produced")
+        kept = keep_bundle(
+            self.workspace,
+            self.bundles,
+            self.run_id,
+            record.task_id,
+            candidate,
+            self.record.source_commit,
+        )
+        self._move(
+            record,
+            TaskState.ACCEPTED,
+            "its attempt was accepted",
+            VERIFIER,
+            accepted_commit=candidate,
+            bundle=kept,
+        )

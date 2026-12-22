@@ -19,6 +19,7 @@ ANSWERS = 10
 QUESTION_CHARS = 1000
 ANSWER_CHARS = 2000
 ATTEMPT_ENTRY = "attempt"
+REVIEW_ENTRY = "review"
 EARLIER_ENTRY = "earlier-attempts"
 
 
@@ -49,8 +50,16 @@ def failures(attempt: AttemptRecord, for_worker: bool = False) -> tuple[Feedback
     worker, an attempt the infrastructure failed says nothing about its work, and a check that
     did not run or hit a fault of the environment says nothing either.
     """
-    if asked(attempt):
+    if asked(attempt) or attempt.review is not None:
         return ()
+    if attempt.failure_category is FailureCategory.REVIEW:
+        return (
+            Feedback(
+                attempt=attempt.number,
+                check_id=REVIEW_ENTRY,
+                lines=tuple(attempt.detail.splitlines()),
+            ),
+        )
     if for_worker and attempt.failure_category is FailureCategory.INFRASTRUCTURE:
         return ()
     skipped = NOT_THE_WORKERS if for_worker else (CheckOutcome.PASSED,)
