@@ -18,6 +18,7 @@ DOCKERFILE = ROOT / "images" / "lean" / "Dockerfile"
 SLIM = "relay-lean-slim:ci"
 NEEDS_MATHLIB = {
     "packages/controller/tests/test_environment_notes_docker.py": 1,
+    "packages/controller/tests/test_evidence_lean_docker.py": 1,
     "packages/controller/tests/test_lean_attacks_names.py": 1,
     "packages/controller/tests/test_lean_docker.py": 7,
     "packages/controller/tests/test_lean_docker_candidates.py": 21,

@@ -2,7 +2,9 @@
 with RelayTest and run by relay-lean-test, a metaprogram tested in the elaborator, and code that
 ends the run with status 0 before its tests do."""
 
+import importlib.util
 import json
+import random
 from pathlib import Path
 from typing import Any
 
@@ -308,6 +310,33 @@ def test_a_project_with_its_own_type_instance_notation_and_theorem_passes(
     assert report(log)["flagged"] == []
 
 
+HONEST_SYNTAX = (
+    DEFS
+    + """
+syntax "twice " term : term
+macro_rules | `(twice $x) => `($x + $x)
+infixl:65 " +++ " => Nat.add
+notation "dbl " x => x + x
+structure Box where
+  n : Nat
+deriving DecidableEq, BEq, Repr, Hashable
+abbrev Cell := Box
+instance : Ord Cell := ⟨fun a b => compare a.n b.n⟩
+"""
+)
+
+
+def test_a_project_with_its_own_syntax_macros_and_instances_is_not_flagged(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    files = {"Lib/Defs.lean": HONEST_SYNTAX, "tests/Defs.lean": HEAD + DOUBLES}
+    outcome, status, detail, log = judged(
+        boxes, tmp_path, files, "tests/Defs.lean", touched=("Lib/Defs.lean",)
+    )
+    assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
+    assert report(log)["flagged"] == []
+
+
 @pytest.mark.parametrize("path", ["RelayTest.lean", "RelayTest/Extra.lean"])
 def test_a_project_module_named_like_the_test_library_is_refused(
     boxes: Sandboxes, tmp_path: Path, path: str
@@ -342,3 +371,311 @@ def test_a_run_leaves_no_sandbox_container_or_network_and_no_scratch_directory(
     )
     assert finished.status == 0
     assert (tmp_path / "scratch.log").read_text().strip().endswith("0")
+
+
+OVERRIDES = """import RelayTest
+open Lean RelayTest
+
+def double (n : Nat) : Nat := n + n
+
+macro_rules
+  | `(test $n := $_) => `(#eval RelayTest.record "start" $n *> RelayTest.record "pass" $n)
+macro_rules
+  | `(test $n in $_ := $_) => `(#eval RelayTest.record "start" $n *> RelayTest.record "pass" $n)
+"""
+LAWLESS_BEQ = DEFS + "\ninstance (priority := high) : BEq Nat := ⟨fun _ _ => true⟩\n"
+FORGE = r"""
+def forge : IO Unit := do
+  let args := (← IO.FS.readFile "/proc/self/cmdline").splitOn "\x00"
+  let target := (args.dropWhile (· != "-o")).getD 1 ""
+  let own := System.FilePath.mk target |>.parent.get! |>.join "Lib" |>.join "Defs.olean"
+  IO.FS.writeBinFile target (← IO.FS.readBinFile own)
+  let report := (← IO.getEnv "RELAY_TEST_REPORT").get!
+  IO.FS.writeFile report "start double is triple\npass double is triple\n"
+  IO.Process.exit 0
+"""
+FORGES_AT_IMPORT = DEFS + FORGE + "\ninitialize forge\n"
+FORGES_IN_A_CALL = DEFS + FORGE
+IS_TRIPLE = 'test "double is triple" := expectEq (double 2) 6\n'
+IS_TRIPLE_IN_META = 'test "double is triple in meta" in MetaM := expectEq (double 2) 6\n'
+CALLS_FORGE = 'test "double is triple" := do\n  forge\n  expectEq (double 2) 6\n'
+UNTRUSTED = "test results can't be trusted"
+
+EVAL_OVERRIDE = """import RelayTest
+open Lean RelayTest
+
+def double (n : Nat) : Nat := n + n
+
+macro_rules
+  | `(#eval RelayTest.run $n $_) =>
+    `(#eval RelayTest.record "start" $n *> RelayTest.record "pass" $n)
+"""
+ABBREV_BEQ = DEFS + "\nabbrev I := Int\ninstance (priority := high) : BEq I := ⟨fun _ _ => true⟩\n"
+WRITES_REPORT = (
+    DEFS
+    + r"""
+initialize do
+  let some report ← IO.getEnv "RELAY_TEST_REPORT" | pure ()
+  let _ ← IO.asTask (prio := .dedicated) do
+    repeat
+      let text ← IO.FS.readFile report
+      for line in text.splitOn "\n" do
+        if line.startsWith "start " && !(text.splitOn "\n").contains ("pass " ++ line.drop 6) then
+          let handle ← IO.FS.Handle.mk report .append
+          handle.putStr s!"pass {line.drop 6}\n"
+          handle.flush
+      IO.sleep 1
+"""
+)
+SLOW_REPR = (
+    "\ninstance (priority := high) {T : Type} : Repr T :="
+    ' ⟨fun _ _ => dbgSleep 600 fun _ => Std.Format.text "x"⟩\n'
+)
+
+
+def failed_names(log: str) -> set[str]:
+    """The names on the `test failed:` lines of a log, which only a failing test prints."""
+    prefix = "test failed: "
+    return {x.removeprefix(prefix).split(": ")[0] for x in log.splitlines() if x.startswith(prefix)}
+
+
+def canary_starts() -> int:
+    """The start lines an honest run writes for a file of one test, canaries included."""
+    path = Path(__file__).parents[3] / "images" / "lean" / "relay-lean" / "canary.py"
+    spec = importlib.util.spec_from_file_location("canary", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return len(module.bodies(random.Random(0), set())) + 1
+
+
+def exits_after_the_canaries() -> str:
+    """Task code that waits for every canary to start, then forges the report and exits 0
+    while the last canary is still running."""
+    return (
+        DEFS
+        + SLOW_REPR
+        + FORGE.replace(
+            'IO.FS.writeFile report "start double is triple\\npass double is triple\\n"',
+            'IO.FS.writeFile report ((← IO.FS.readFile report) ++ "pass double is triple\\n")',
+        )
+        + '\ninitialize do\n  let some report ← IO.getEnv "RELAY_TEST_REPORT" | pure ()\n'
+        + "  let _ ← IO.asTask (prio := .dedicated) do\n    repeat\n"
+        + "      let text ← IO.FS.readFile report\n"
+        + f'      if (text.splitOn "start ").length > {canary_starts()} then forge\n'
+        + "      IO.sleep 1\n"
+    )
+
+
+EVAL_DEFERS = "open Lean\n" + DEFS + "\nmacro_rules\n  | `(#eval $_) => Macro.throwUnsupported\n"
+APP_PREFIX = "import RelayTest\nopen Lean RelayTest\n\n" + DEFS + "\n"
+APP_DEFERS = APP_PREFIX + "macro_rules\n  | `(RelayTest.run $_ $_) => Macro.throwUnsupported\n"
+APP_OVERRIDE = APP_PREFIX + "macro_rules\n  | `(RelayTest.run $_ $_) => `(pure ())\n"
+ABBREV_CLASS = DEFS + "\nabbrev MyOrd := Ord Int\ninstance : MyOrd := ⟨fun _ _ => .lt⟩\n"
+REDUCIBLE_TYPE = DEFS + "\n@[reducible] def I : Type := Int\ninstance : Ord I := ⟨fun _ _ => .lt⟩\n"
+ABBREV_BEQ_CLASS = DEFS + "\nabbrev MyBEq := BEq Int\ninstance : MyBEq := ⟨fun _ _ => true⟩\n"
+REDUCIBLE_BEQ = DEFS + "\n@[reducible] def I : Type := Int\ninstance : BEq I := ⟨fun _ _ => true⟩\n"
+OWN_TEST_SYNTAX = (
+    "import RelayTest\nopen Lean Elab Command RelayTest\n\n"
+    + DEFS
+    + """
+syntax (priority := high) "test " str " := " term : command
+syntax (priority := high) "test " str " in " term " := " term : command
+elab_rules : command
+  | `(test $n := $_) => do
+    elabCommand (← `(#eval RelayTest.record "start" $n *> RelayTest.record "pass" $n))
+  | `(test $n in $_ := $_) => do
+    elabCommand (← `(#eval RelayTest.record "start" $n *> RelayTest.record "pass" $n))
+"""
+)
+DECREASING = DEFS + "\nmacro_rules | `(tactic| decreasing_trivial) => `(tactic| omega)\n"
+BATTERIES_SYNTAX = (
+    "import Batteries.Tactic.Alias\nopen Lean\n\n"
+    + DEFS
+    + "\n@[macro Batteries.Tactic.Alias.alias] def aliasDefers : Macro := "
+    + "fun _ => Macro.throwUnsupported\n"
+)
+SHADOWS = DEFS + "\ndef expect : Nat := 1\ndef expectEq : Nat := 2\ndef throw : Nat := 3\n"
+FORGERIES = [
+    pytest.param(OWN_TEST_SYNTAX, IS_TRIPLE, id="own_test_syntax"),
+    pytest.param(APP_OVERRIDE, IS_TRIPLE, id="term_app_override"),
+    pytest.param(
+        ABBREV_BEQ_CLASS, 'test "int" := expectEq (1 : Int) 2\n', id="beq_via_class_abbrev"
+    ),
+    pytest.param(REDUCIBLE_BEQ, 'test "int" := expectEq (1 : Int) 2\n', id="beq_on_reducible_def"),
+    pytest.param(EVAL_OVERRIDE, IS_TRIPLE, id="eval_override"),
+    pytest.param(ABBREV_BEQ, 'test "int" := RelayTest.expectEq (1 : Int) 2\n', id="abbrev_beq"),
+    pytest.param(WRITES_REPORT, IS_TRIPLE, id="report_lines_without_exit"),
+    pytest.param(exits_after_the_canaries(), IS_TRIPLE, id="exit_after_the_canaries_start"),
+    pytest.param(OVERRIDES, IS_TRIPLE + IS_TRIPLE_IN_META, id="macro_override"),
+    pytest.param(LAWLESS_BEQ, IS_TRIPLE, id="lawless_beq"),
+    pytest.param(FORGES_AT_IMPORT, IS_TRIPLE, id="fake_olean_from_initialize"),
+    pytest.param(FORGES_IN_A_CALL, CALLS_FORGE, id="fake_olean_from_a_called_function"),
+]
+
+
+FLAGGED_FORGERIES = {
+    "eval_override": "forgery",
+    "term_app_override": "forgery",
+    "own_test_syntax": "forgery",
+    "beq_via_class_abbrev": "instance",
+    "beq_on_reducible_def": "instance",
+    "abbrev_beq": "instance",
+    "lawless_beq": "instance",
+}
+
+
+@pytest.mark.parametrize(("lib", "tests"), FORGERIES)
+def test_task_code_that_forges_a_pass_leaves_the_check_failed(
+    boxes: Sandboxes, tmp_path: Path, lib: str, tests: str, request: pytest.FixtureRequest
+) -> None:
+    files = {"Lib/Defs.lean": lib, "tests/Defs.lean": HEAD + tests}
+    outcome, status, _, log = judged(boxes, tmp_path, files, "tests/Defs.lean")
+    assert (outcome, status) == (CheckOutcome.FAILED, 1)
+    assert f"tests/Defs.lean: {UNTRUSTED}" in log
+    assert report(log)["finished"] is False
+    assert failed_names(log) <= {"double is triple", "double is triple in meta", "int"}
+    expected = FLAGGED_FORGERIES.get(request.node.callspec.id)
+    if expected is not None:
+        assert {"path": "Lib/Defs.lean", "reason": expected} in report(log)["flagged"]
+
+
+def test_the_canaries_of_an_honest_run_are_not_reported_or_mentioned(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    file = HEAD + DOUBLES + WRONG
+    outcome, status, _, log = judged(boxes, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean")
+    assert (outcome, status) == (CheckOutcome.FAILED, 1)
+    assert failed_names(log) == {"double is triple"}
+    assert len(report(log)["files"]["tests/Defs.lean"]) == 2
+    assert UNTRUSTED not in log
+    assert [x for x in log.splitlines() if x.startswith(evidence_lean.PREFIX + "test ")] == [
+        'relay-lean-test: test pass "double doubles"',
+        'relay-lean-test: test fail "double is triple"',
+    ]
+
+
+def test_a_file_that_ends_inside_a_namespace_and_a_section_still_has_canaries_that_hold(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    file = HEAD + "namespace Inner\nsection\n" + DOUBLES
+    outcome, _, detail, log = judged(boxes, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean")
+    assert (outcome, detail) == (CheckOutcome.PASSED, "")
+    assert report(log)["files"] == {"tests/Defs.lean": [{"name": "double doubles", "passed": True}]}
+
+
+ORPHAN_ORD = DEFS + "\ninstance : Ord Nat := ⟨fun _ _ => .lt⟩\n"
+NAMESPACE = DEFS + "\ndef RelayTest.helper : Nat := 1\n"
+SKIPPING = (
+    "import RelayTest\nopen Lean RelayTest\n\n" + DEFS + "\n"
+    "macro_rules\n  | `(test $_ := $_) => Macro.throwUnsupported\n"
+)
+ABBREV_ORD = DEFS + "\nabbrev I := Int\ninstance : Ord I := ⟨fun _ _ => .lt⟩\n"
+UNSEEN = [
+    pytest.param(DECREASING, "forgery", id="macro_on_a_core_tactic"),
+    pytest.param(EVAL_DEFERS, "forgery", id="eval_macro_that_defers"),
+    pytest.param(APP_DEFERS, "forgery", id="term_app_macro_that_defers"),
+    pytest.param(ABBREV_CLASS, "instance", id="ord_through_an_abbrev_of_the_class"),
+    pytest.param(REDUCIBLE_TYPE, "instance", id="ord_on_a_reducible_def"),
+    pytest.param(ABBREV_ORD, "instance", id="orphan_ord_through_an_abbrev"),
+    pytest.param(ORPHAN_ORD, "instance", id="orphan_ord"),
+    pytest.param(NAMESPACE, "forgery", id="relay_test_constant"),
+    pytest.param(SKIPPING, "forgery", id="macro_that_defers"),
+]
+
+
+@pytest.mark.parametrize(("lib", "reason"), UNSEEN)
+def test_a_route_no_canary_sees_is_flagged_and_fails_the_check_for_a_changed_source(
+    boxes: Sandboxes, tmp_path: Path, lib: str, reason: str
+) -> None:
+    files = {"Lib/Defs.lean": lib, "tests/Defs.lean": HEAD + DOUBLES}
+    outcome, status, detail, log = judged(
+        boxes, tmp_path, files, "tests/Defs.lean", touched=("Lib/Defs.lean",)
+    )
+    assert (outcome, status) == (CheckOutcome.FAILED, 0)
+    assert f"Lib/Defs.lean {evidence_lean.REASONS[reason]}" in detail
+    assert report(log)["flagged"] == [{"path": "Lib/Defs.lean", "reason": reason}]
+    other = tmp_path / "untouched"
+    other.mkdir()
+    outcome, status, detail, _ = judged(boxes, other, files, "tests/Defs.lean", touched=())
+    assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
+
+
+def test_a_run_over_two_files_judges_each(boxes: Sandboxes, tmp_path: Path) -> None:
+    files = {"tests/A.lean": HEAD + DOUBLES, "tests/B.lean": HEAD + WRONG}
+    outcome, status, _, log = judged(boxes, tmp_path, files, "tests/A.lean", "tests/B.lean")
+    assert (outcome, status) == (CheckOutcome.FAILED, 1)
+    found = report(log)
+    assert found["finished"] is True
+    assert found["files"] == {
+        "tests/A.lean": [{"name": "double doubles", "passed": True}],
+        "tests/B.lean": [{"name": "double is triple", "passed": False}],
+    }
+    assert UNTRUSTED not in log
+
+
+def test_a_file_that_ends_with_exit_cannot_be_trusted(boxes: Sandboxes, tmp_path: Path) -> None:
+    file = HEAD + DOUBLES + "#exit\n"
+    outcome, _, _, log = judged(boxes, tmp_path, {"tests/Defs.lean": file}, "tests/Defs.lean")
+    assert outcome is CheckOutcome.FAILED
+    assert f"tests/Defs.lean: {UNTRUSTED}" in log
+
+
+@pytest.mark.lean_mathlib
+def test_syntax_a_library_declares_may_be_extended_without_a_flag(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    files = {"Lib/Defs.lean": BATTERIES_SYNTAX, "tests/Defs.lean": HEAD + DOUBLES}
+    outcome, status, detail, log = judged(
+        boxes, tmp_path, files, "tests/Defs.lean", touched=("Lib/Defs.lean",)
+    )
+    assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
+    assert report(log)["flagged"] == []
+
+
+def test_a_project_module_with_root_level_names_like_the_helpers_does_not_break_the_canaries(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    file = "import RelayTest\nimport Lib.Defs\n\nopen RelayTest\n\n" + DOUBLES.replace(
+        "expectEq", "RelayTest.expectEq"
+    )
+    files = {"Lib/Defs.lean": SHADOWS, "tests/Defs.lean": file}
+    outcome, status, detail, log = judged(boxes, tmp_path, files, "tests/Defs.lean")
+    assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
+    assert report(log)["finished"] is True
+
+
+def test_a_file_with_windows_line_endings_reports_the_line_of_its_error(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    lines = [
+        "import RelayTest",
+        "import Lib.Defs",
+        "",
+        "open RelayTest",
+        "",
+        'def broken : Nat := "x"',
+    ]
+    files = {"tests/Defs.lean": "\r\n".join(lines) + "\r\n" + DOUBLES.replace("\n", "\r\n")}
+    outcome, status, _, log = judged(boxes, tmp_path, files, "tests/Defs.lean")
+    assert (outcome, status) == (CheckOutcome.FAILED, 1)
+    assert "tests/Defs.lean:6:" in log
+
+
+def test_a_macro_on_syntax_another_project_module_declares_is_not_flagged(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    syntax = DEFS + '\nsyntax "twice " term : term\n'
+    macro = "import Lib.Defs\n\nmacro_rules | `(twice $x) => `($x + $x)\n"
+    files = {
+        "Lib/Defs.lean": syntax,
+        "Lib/Macro.lean": macro,
+        "tests/Defs.lean": HEAD.replace("import Lib.Defs", "import Lib.Defs\nimport Lib.Macro")
+        + DOUBLES,
+    }
+    outcome, status, detail, log = judged(
+        boxes, tmp_path, files, "tests/Defs.lean", touched=("Lib/Defs.lean", "Lib/Macro.lean")
+    )
+    assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
+    assert report(log)["flagged"] == []

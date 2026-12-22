@@ -7,7 +7,8 @@ is made only where the report can be read with certainty: an unknown runner, an 
 changes the output, or a log that was cut give none. `node --test` reports a file that exits 0 at
 load exactly as an empty one, so it is judged only against the tests its trusted files declare. `relay-lean-test` prints its report as its last line, so
 the first run's log is read as it is, and a cut or missing log fails the check. Code inside the
-test process can still forge a Lean report, as in the other languages.
+test process can still forge a Lean report that targets the tests by name, as in the other
+languages.
 
 A missing report fails the check where no honest run ends without one, and only warns where one
 can: `node --test` without named files searches for its files by rules this code only
@@ -150,7 +151,9 @@ def incomplete(
             return Finding("relay-lean-test's report does not list the sources it flagged", True)
         if written is None:
             return None
-        return Finding(written, True, "a file the task may write uses sorry or an axiom")
+        return Finding(
+            written, True, "a file the task may write is flagged by the test runner's audit"
+        )
     found = invocation(definition)
     if found.runner is Runner.GO:
         reads = evidence_go.verbose(found.args)
