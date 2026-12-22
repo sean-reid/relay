@@ -12,6 +12,7 @@ from relay_controller.scripted import ModelDeniedError, OutageError
 from relay_controller.worker import HOST_STOPPED, Assignment, AttemptHeldError
 from relay_domain.breaker import BreakerReport
 from relay_domain.results import TaskResult
+from relay_domain.review import ReviewVerdict
 from relay_domain.splitting import SplitPlan
 from relay_gateway.admission import attempt_scope
 from relay_gateway.runtime import ANSWERED, AWAY, DENIED, LIMITED, REFUSED
@@ -106,9 +107,19 @@ class LoopWorker:
         assert isinstance(found, BreakerReport)
         return found
 
+    def review(self, assignment: Assignment) -> ReviewVerdict:
+        found = self._attempt(assignment, planning=False, reviewing=True)
+        assert isinstance(found, ReviewVerdict)
+        return found
+
     def _attempt(
-        self, assignment: Assignment, *, planning: bool, breaking: bool = False
-    ) -> TaskResult | SplitPlan | BreakerReport:
+        self,
+        assignment: Assignment,
+        *,
+        planning: bool,
+        breaking: bool = False,
+        reviewing: bool = False,
+    ) -> TaskResult | SplitPlan | BreakerReport | ReviewVerdict:
         gateway, seeding = self._serve()
         manifest = self._inputs.manifest(self._records.run(assignment.run_id).input_revision)
         month = self._clock().strftime("%Y-%m")
@@ -131,8 +142,10 @@ class LoopWorker:
         )
         scope = attempt_scope(assignment.run_id, assignment.task.id, assignment.attempt_id)
         try:
-            result: TaskResult | SplitPlan | BreakerReport
-            if breaking:
+            result: TaskResult | SplitPlan | BreakerReport | ReviewVerdict
+            if reviewing:
+                result = worker.review(assignment)
+            elif breaking:
                 result = worker.break_result(assignment)
             elif planning:
                 result = worker.plan(assignment)
