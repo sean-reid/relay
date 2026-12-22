@@ -51,7 +51,7 @@ def reviewing(assignment: Assignment) -> Assignment:
     return replace(
         assignment,
         route_policy=TOP_CODE,
-        attempt_id=f"{assignment.task.id}-review",
+        attempt_id=f"{assignment.attempt_id}-review",
         number=2,
         feedback=(),
         showing=DIFF,
