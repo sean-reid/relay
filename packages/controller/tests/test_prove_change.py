@@ -102,3 +102,20 @@ def test_review_prints_the_level_of_a_change_the_way_it_prints_a_refactor(
     shown = {item["id"]: item for item in json.loads(done.output)["tasks"]}
     assert (shown["api"]["change"], shown["api"]["snapshot_lines"]) == (True, 2)
     assert shown["cli"]["change"] is False
+
+
+def test_blank_lines_of_an_expected_diff_are_not_counted_as_changes(
+    repo: Repo, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    padded = FILES | {"table.diff": DIFF + "\n\n"}
+    directory = prepared(repo, acceptance=acceptance, files=padded, touch=edited)
+    main(["prove", str(directory), "--runner", "local", "--json"])
+    document = json.loads(capsys.readouterr().out)
+    proof = tmp_path / "proof.json"
+    proof.write_text(json.dumps(document))
+    done = runner.invoke(app, ["scope", str(directory), "--proof", str(proof), "--allow-unproven"])
+    assert done.exit_code == 0, done.output
+    done = runner.invoke(app, ["prepare", str(directory), "--repo", str(repo.root)])
+    assert done.exit_code == 0, done.output
+    done = runner.invoke(app, ["review", str(directory), "--repo", str(repo.root)])
+    assert "snapshot of 2 lines" in done.output

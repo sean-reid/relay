@@ -3,12 +3,14 @@ from pathlib import Path
 import pytest
 
 from relay_controller.scripted import WorkerCrashError
-from relay_controller.worker import Reviewer
+from relay_controller.worker import ReviewCappedError, Reviewer
+from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.review import ReviewVerdict
 from relay_worker import SdkWorker
 from relay_worker.agent_files import _review
 from relay_worker.models import review_schema
 from relay_worker.run import _MonthWatch
+from relay_worker.sdk_worker import AgentRunError
 
 GOOD = (
     '{"verdict": "reject", "findings": '
@@ -64,3 +66,28 @@ def test_the_month_watch_reviews_only_when_the_worker_it_wraps_does() -> None:
             return assignment
 
     assert not isinstance(_MonthWatch(Plain(), []), Reviewer)  # type: ignore[arg-type]
+
+
+def test_a_review_refused_for_funds_is_capped_and_any_other_ending_is_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def ended(spent: bool) -> TaskResult:
+        return TaskResult(
+            status=ResultStatus.FAILED,
+            summary="out of funds",
+            candidate_commit=None,
+            artifacts=(),
+            checks_claimed=(),
+            uncertainties=(),
+            proposed_decisions=(),
+            next_context="",
+            budget_spent=spent,
+        )
+
+    worker = object.__new__(SdkWorker)
+    monkeypatch.setattr(SdkWorker, "_attempt", lambda self, *a, **k: ended(True))
+    with pytest.raises(ReviewCappedError):
+        worker.review(None)  # type: ignore[arg-type]
+    monkeypatch.setattr(SdkWorker, "_attempt", lambda self, *a, **k: ended(False))
+    with pytest.raises(AgentRunError, match="out of funds"):
+        worker.review(None)  # type: ignore[arg-type]

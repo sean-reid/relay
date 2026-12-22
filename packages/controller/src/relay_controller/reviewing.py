@@ -7,13 +7,16 @@ from relay_controller.breaking import changed_text, patch_text
 from relay_controller.closing import VERIFIER
 from relay_controller.crashes import crash_detail
 from relay_controller.environments import note_of
+from relay_controller.kept import SETTLED, unchecked
 from relay_controller.lean_reuse import stamped
 from relay_controller.questioning import Questioning
 from relay_controller.questions import controller_question
-from relay_controller.session import HOLDER
+from relay_controller.scripted import ModelDeniedError, OutageError
+from relay_controller.session import HOLDER, RetryError, spent
 from relay_controller.verify import Verdict
-from relay_controller.worker import Assignment, AttemptHeldError, Reviewer
-from relay_domain.questions import ACCEPT_AS_IS, STOP, QuestionKind
+from relay_controller.worker import Assignment, AttemptHeldError, ReviewCappedError, Reviewer
+from relay_domain.hints import MAX_HINT, HintRefusedError
+from relay_domain.questions import ACCEPT_AS_IS, STOP, Question, QuestionKind, drops
 from relay_domain.review import (
     ReviewRecord,
     ReviewVerdict,
@@ -21,28 +24,44 @@ from relay_domain.review import (
     rejection_detail,
 )
 from relay_domain.routes import model_of, review_policy
+from relay_domain.scopes import budget_words
 from relay_domain.states import AttemptState, FailureCategory, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord, attempt_route_policy
 from relay_store.gitio import GitError
+from relay_store.hinting import give
+from relay_store.reading import resumable_tasks
 
 REVIEW_REJECTIONS = 3
 NO_REVIEWER = "the worker cannot review a change, so its candidate was not accepted"
 REVIEW_NOTE = (
     f'Choose "{ACCEPT_AS_IS}" to accept the last candidate, whose checks passed, or "{STOP}" '
-    "to fail the task. Any other answer reviews the same candidate again."
+    "to fail the task. Any other answer goes to the next attempt as a hint."
 )
 OWNER_ACCEPTED = "the owner accepted the candidate as it is, though the review rejected it"
 REVIEW_FAILED = "the review did not end with a verdict"
+WAITING = "the review could not run yet"
 
 
-def rejections(attempts: Sequence[AttemptRecord]) -> int:
-    """How many reviews of the task's candidates ended in a rejection."""
+def rejections(attempts: Sequence[AttemptRecord], questions: Sequence[Question]) -> int:
+    """How many reviews of the task's candidates ended in a rejection since the owner last
+    answered a question about a rejected candidate."""
+    numbers = {attempt.attempt_id: attempt.number for attempt in attempts}
+    judged = {attempt.review.subject for attempt in attempts if attempt.review is not None}
+    answered = max(
+        (
+            numbers.get(question.attempt_id, 0)
+            for question in questions
+            if question.answer is not None and question.attempt_id in judged
+        ),
+        default=0,
+    )
     return sum(
         1
         for attempt in attempts
         if attempt.review is not None
         and attempt.review.verdict is not None
         and not attempt.review.verdict.approved
+        and numbers.get(attempt.review.subject, 0) > answered
     )
 
 
@@ -84,16 +103,30 @@ class Reviewing(Questioning):
             self._reject(attempt, FailureCategory.INFRASTRUCTURE, NO_REVIEWER, verdict)
             self._block(record, NO_REVIEWER)
             return False
-        started = self._start_review(task.id, attempt, candidate)
-        assignment = self._review_assignment(started, attempt, candidate, verdict)
+        planned = self._planned_review(task.id, attempt, candidate)
+        try:
+            assignment = self._review_assignment(planned, attempt, candidate, verdict)
+        except GitError as error:
+            self._turn_down(record, attempt, error)
+            return False
+        self.records.create(planned)
+        started = self._move(planned, AttemptState.RUNNING, "the review started")
         try:
             found = reviewer.review(assignment)
             if not isinstance(found, ReviewVerdict):
                 raise TypeError(f"the review answered with a {type(found).__name__}")
+        except ReviewCappedError as error:
+            self._end_review(started, AttemptState.CRASHED, str(error))
+            self._out_of_review_budget(record, attempt, started, verdict)
+            return False
         except AttemptHeldError as error:
             self._end_review(started, AttemptState.CANCELLED, str(error))
-            self._retry_review(record, attempt, str(error), verdict)
+            self._move(record, TaskState.READY, f"waiting: {error}", blocker=str(error))
             return False
+        except (OutageError, ModelDeniedError) as error:
+            self._end_review(started, AttemptState.CANCELLED, str(error))
+            self._move(record, TaskState.READY, f"waiting: {error}", blocker=str(error))
+            raise RetryError(str(error), WAITING) from error
         except Exception as error:
             detail = f"{REVIEW_FAILED}: {crash_detail(error)}"
             self._end_review(started, AttemptState.CRASHED, detail)
@@ -116,14 +149,16 @@ class Reviewing(Questioning):
         self._reject_review(record, attempt, found, verdict)
         return False
 
-    def _start_review(self, task_id: str, attempt: AttemptRecord, candidate: str) -> AttemptRecord:
+    def _planned_review(
+        self, task_id: str, attempt: AttemptRecord, candidate: str
+    ) -> AttemptRecord:
         task = self._task(task_id)
         now = self.clock()
         attempts = self.records.attempts(self.run_id, task_id)
         number = max(each.number for each in attempts) + 1
         worked = attempt_route_policy(attempt, task.route_policy)
         policy = review_policy(worked)
-        started = AttemptRecord(
+        return AttemptRecord(
             schema_version="1.0",
             run_id=self.run_id,
             task_id=task_id,
@@ -145,8 +180,6 @@ class Reviewing(Questioning):
             ),
             updated_at=now,
         )
-        self.records.create(started)
-        return self._move(started, AttemptState.RUNNING, "the review started")
 
     def _review_assignment(
         self, started: AttemptRecord, attempt: AttemptRecord, candidate: str, verdict: Verdict
@@ -185,6 +218,19 @@ class Reviewing(Questioning):
             detail=detail,
         )
 
+    def _out_of_review_budget(
+        self, record: TaskRecord, attempt: AttemptRecord, started: AttemptRecord, verdict: Verdict
+    ) -> None:
+        """The task's budget ran out during the review: the candidate is turned down and the task
+        ends or escalates as it does when a work attempt runs out."""
+        limit = self.tally.refusal_limit_usd(started)
+        budget = budget_words(self.tally.refusal_scope(started)) or "a budget"
+        detail = "the model budget ran out during the review"
+        if limit is not None:
+            detail += f": {budget} has a limit of {limit} USD"
+        self._reject(attempt, FailureCategory.SEMANTIC, detail, verdict)
+        self._out_of_budget(record, started, detail)
+
     def _retry_review(
         self, record: TaskRecord, attempt: AttemptRecord, detail: str, verdict: Verdict
     ) -> None:
@@ -204,15 +250,19 @@ class Reviewing(Questioning):
         third rejection of the task keep the candidate open and ask the owner."""
         detail = rejection_detail(found)
         attempts = self.records.attempts(self.run_id, record.task_id)
-        if rejections(attempts) < REVIEW_REJECTIONS:
-            self._reject(attempt, FailureCategory.REVIEW, detail, verdict)
-            self._retry_or_stop(record, attempt, detail)
-            return
         held = self._held(record.task_id)
+        count = rejections(attempts, held)
+        if count < REVIEW_REJECTIONS:
+            self._reject(attempt, FailureCategory.REVIEW, detail, verdict)
+            if spent(attempt):
+                self._out_of_budget(record, attempt, detail)
+            else:
+                self._move(record, TaskState.READY, f"retrying: {detail}")
+            return
         if not any(question.pending for question in held):
             listed = "\n".join(f"- {finding_text(item)}" for item in found.findings)
             body = (
-                f"The review rejected task {record.task_id} {rejections(attempts)} times. "
+                f"The review rejected task {record.task_id} {count} times. "
                 f"On attempt {attempt.number} it found:\n{listed}"
             )
             self._ask(
@@ -231,7 +281,7 @@ class Reviewing(Questioning):
                     )
                 ]
             )
-        blocker = f"the review rejected it {rejections(attempts)} times"
+        blocker = f"the review rejected it {count} times"
         self._move(record, TaskState.BLOCKED, blocker, blocker=blocker)
 
     def _owner_accepted(self, task_id: str, attempt: AttemptRecord) -> bool:
@@ -278,3 +328,42 @@ class Reviewing(Questioning):
         )
         self._integrate(attempt, candidate, merged)
         self._accept_task(record, candidate)
+
+    def _resume_tasks(self) -> None:
+        """Turn an owner's answer to a review question that is neither accept nor stop into a hint
+        for the next attempt, and set the rejected candidate aside so the task starts a new one."""
+        _, resumable, _ = resumable_tasks(self.records, self.run_id)
+        for task_id in resumable:
+            held = self._held(task_id)
+            if any(drops(question) for question in held):
+                continue
+            for attempt in self.records.attempts(self.run_id, task_id):
+                question = next(
+                    (
+                        each
+                        for each in held
+                        if each.attempt_id == attempt.attempt_id and each.answer is not None
+                    ),
+                    None,
+                )
+                if question is None or question.answer == ACCEPT_AS_IS or not unchecked(attempt):
+                    continue
+                self._hint(task_id, question)
+                self._move(attempt, AttemptState.CANCELLED, f"the owner answered; {SETTLED}")
+        super()._resume_tasks()
+
+    def _hint(self, task_id: str, question: Question) -> None:
+        assert question.answer is not None
+        assert question.answered_by is not None
+        try:
+            give(
+                self.records,
+                self.inputs,
+                self.run_id,
+                task_id,
+                question.answer[:MAX_HINT],
+                question.answered_by,
+                self.clock(),
+            )
+        except HintRefusedError as error:
+            self._say(f"the owner's answer on task {task_id} was not passed on as a hint: {error}")

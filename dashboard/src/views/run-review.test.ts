@@ -67,6 +67,8 @@ describe("a change task's card", () => {
       failure_category: "review",
       detail: `the review rejected the candidate\nsrc/api.txt:1: ${FINDING.problem}`,
     });
-    expect(taskCard(task({ change: true, attempts: [turned] })).textContent).toContain("review:");
+    const text = taskCard(task({ change: true, attempts: [turned] })).textContent;
+    expect(text).toContain("review: the review rejected the candidate");
+    expect(text).toContain(`src/api.txt:1: ${FINDING.problem}`);
   });
 });

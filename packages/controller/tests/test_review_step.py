@@ -16,13 +16,15 @@ from bundle_fixture import file_evidence, seam
 from relay_cli.submit import submit
 from relay_controller import reviewing
 from relay_controller.local import carry
-from relay_controller.scripted import Script, Step
-from relay_controller.worker import Assignment, Worker
+from relay_controller.scripted import OutageError, Script, Step
+from relay_controller.session import RetryError
+from relay_controller.worker import Assignment, AttemptHeldError, ReviewCappedError, Worker
 from relay_controller.workspace import Workspace
 from relay_domain.questions import ACCEPT_AS_IS, STOP
 from relay_domain.review import REVIEW_REJECTED, ReviewVerdict
 from relay_domain.routes import TOP_CODE
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
+from relay_store.gitio import GitError
 from relay_store.local import LocalStore
 from relay_store.report import build, status
 from repo_fixture import Repo
@@ -69,8 +71,16 @@ def submit_change(repo: Repo, store: LocalStore) -> str:
 class Judging(Metered):
     """The metered worker, which keeps what each review was given and what each attempt was told."""
 
-    def __init__(self, workspace: Workspace, script: Script, evidence: Any) -> None:
-        super().__init__(evidence, script, workspace)
+    def __init__(
+        self,
+        workspace: Workspace,
+        script: Script,
+        evidence: Any,
+        failures: tuple[BaseException | None, ...] = (),
+        refused: frozenset[str] = frozenset(),
+    ) -> None:
+        super().__init__(evidence, script, workspace, refused=refused)
+        self.failures = list(failures)
         self.reviews: list[Assignment] = []
         self.review_trees: list[dict[str, bytes]] = []
         self.worked: list[Assignment] = []
@@ -88,16 +98,21 @@ class Judging(Metered):
                 if path.is_file()
             }
         )
+        if self.failures and (failure := self.failures.pop(0)) is not None:
+            if assignment.attempt_id in self.refused:
+                self._leave(assignment)
+                raise ReviewCappedError("the budget is spent")
+            raise failure
         found = super().review(assignment)
         self._leave(assignment)
         return found
 
 
 def judging(
-    kept: list[Judging], script: Script, store: LocalStore
+    kept: list[Judging], script: Script, store: LocalStore, **options: Any
 ) -> Callable[[Workspace], Worker]:
     def make(workspace: Workspace) -> Worker:
-        made = Judging(workspace, script, file_evidence(store))
+        made = Judging(workspace, script, file_evidence(store), **options)
         kept.append(made)
         return made
 
@@ -216,6 +231,9 @@ def test_the_third_rejection_asks_the_owner_and_accepting_it_as_it_is_accepts_it
     assert done.state is RunState.PUBLISHING
     accepted = [each for each in attempts(store, run_id) if each.state is AttemptState.ACCEPTED]
     assert last.attempt_id in {each.attempt_id for each in accepted}
+    (record,) = [each for each in store.tasks(run_id) if each.task_id == "api"]
+    assert last.result is not None
+    assert record.accepted_commit == last.result.candidate_commit
     assert not any(a.task.id == "api" for a in again[0].worked)
     assert again[0].reviews == []
 
@@ -356,3 +374,171 @@ def test_the_status_shows_the_level_of_the_task_and_what_each_review_found(
     assert "    review of api-1 by claude-opus-5-5: rejected" in shown
     assert "      src/api.txt:1: The note does not say what reach returns." in shown
     assert "    review of api-3 by claude-opus-5-5: approved" in shown
+
+
+def several(*verdicts: ReviewVerdict) -> Script:
+    """The api task writes the right text each time it works, with a filler after each review."""
+    good = GOOD.tasks["api"][0]
+    filler = Step(summary="a review ran here")
+    steps = tuple(step for _ in verdicts for step in (good, filler))
+    return GOOD.model_copy(
+        update={"tasks": {**GOOD.tasks, "api": steps}, "reviews": {"api": verdicts}}
+    )
+
+
+def api_record(store: LocalStore, run_id: str) -> Any:
+    (found,) = [each for each in store.tasks(run_id) if each.task_id == "api"]
+    return found
+
+
+def test_a_rejection_spends_no_semantic_attempt_so_a_limit_of_one_still_reaches_approval(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    repo.write("table.diff", DIFF)
+    repo.commit("add the expected diff")
+
+    def one(run: dict[str, Any]) -> None:
+        as_change(run)
+        run["execution"]["max_semantic_attempts_per_task"] = 1
+
+    run_id = submit_slice_to(repo, store, store, one, with_snapshot)
+    kept: list[Judging] = []
+    carry(*seam(store), run_id, judging(kept, several(REJECT, APPROVE), store), clock)
+    assert states(store, run_id)["api"] is TaskState.ACCEPTED
+    assert api_record(store, run_id).semantic_attempts == 0
+
+
+def test_two_rejections_after_a_failed_check_still_reach_the_owner_question(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    good = GOOD.tasks["api"][0]
+    wrong = write("src/api.txt", "something else\n", summary="the wrong text")
+    filler = Step(summary="a review ran here")
+    steps = (wrong, good, filler, good, filler, good, filler)
+    script = GOOD.model_copy(
+        update={
+            "tasks": {**GOOD.tasks, "api": steps},
+            "reviews": {"api": (REJECT, REJECT, REJECT)},
+        }
+    )
+    run_id, _, done = run_once(repo, store, clock, script)
+    assert done.state is RunState.NEEDS_INPUT
+    assert states(store, run_id)["api"] is TaskState.BLOCKED
+    assert api_record(store, run_id).semantic_attempts == 1
+    (question,) = (each for each in store.questions(run_id) if each.pending)
+    assert "rejected task api 3 times" in question.text
+
+
+def test_another_answer_becomes_a_hint_and_the_count_starts_again(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    script = several(*([REJECT] * 6))
+    run_id, _, _ = run_once(repo, store, clock, script)
+    (first,) = [each for each in store.questions(run_id) if each.pending]
+    store.answer_question(first, "Say what reach returns.", OWNER, clock())
+    again: list[Judging] = []
+    done = carry(*seam(store), run_id, judging(again, script, store), clock)
+    assert done.state is RunState.NEEDS_INPUT
+    assert again[0].worked[0].hints == ("Say what reach returns.",)
+    assert again[0].worked[1].hints == ()
+    asked = store.questions(run_id)
+    assert len(asked) == 2
+    assert [each.pending for each in asked] == [False, True]
+    worked = [each for each in attempts(store, run_id) if each.review is None]
+    assert worked[2].state is AttemptState.CANCELLED
+
+
+def test_a_review_held_back_returns_the_task_to_ready_and_counts_no_retry(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    script = several(APPROVE)
+    run_id = submit_change(repo, store)
+    held = (AttemptHeldError("the host stopped before the attempt finished"),)
+    kept: list[Judging] = []
+    carry(*seam(store), run_id, judging(kept, script, store, failures=held), clock)
+    work, cancelled, *rest = attempts(store, run_id)
+    assert cancelled.state is AttemptState.CANCELLED
+    assert api_record(store, run_id).infrastructure_retries == 0
+    assert states(store, run_id)["api"] is TaskState.ACCEPTED
+    assert rest[-1].review.verdict == APPROVE
+    assert work.state is AttemptState.ACCEPTED
+
+
+def test_an_outage_during_a_review_waits_for_the_provider_and_counts_no_retry(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    run_id = submit_change(repo, store)
+    down = (OutageError("the provider is away"),)
+    with pytest.raises(RetryError, match="the provider is away"):
+        carry(*seam(store), run_id, judging([], several(APPROVE), store, failures=down), clock)
+    work, cancelled = attempts(store, run_id)
+    assert (work.state, cancelled.state) == (AttemptState.SUBMITTED, AttemptState.CANCELLED)
+    assert states(store, run_id)["api"] is TaskState.READY
+    assert api_record(store, run_id).infrastructure_retries == 0
+
+
+def test_a_budget_that_runs_out_during_the_review_ends_the_task_like_a_work_attempt(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    run_id = submit_change(repo, store)
+    refusal = (ReviewCappedError("the budget is spent"),)
+    carry(
+        *seam(store),
+        run_id,
+        judging([], several(APPROVE), store, failures=refusal, refused=frozenset({"api-2"})),
+        clock,
+    )
+    work, review = attempts(store, run_id)
+    assert work.state is AttemptState.REJECTED
+    assert work.failure_category is FailureCategory.SEMANTIC
+    assert "the model budget ran out during the review" in work.detail
+    assert review.state is AttemptState.CRASHED
+    assert states(store, run_id)["api"] is TaskState.FAILED
+
+
+def test_a_review_that_was_open_when_the_controller_stopped_is_closed_as_crashed(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    run_id = submit_change(repo, store)
+    script = several(APPROVE)
+    with pytest.raises(KeyboardInterrupt):
+        carry(
+            *seam(store),
+            run_id,
+            judging([], script, store, failures=(KeyboardInterrupt(),)),
+            clock,
+        )
+    open_review = attempts(store, run_id)[1]
+    assert open_review.state is AttemptState.RUNNING
+    carry(*seam(store), run_id, judging([], script, store), clock)
+    closed = attempts(store, run_id)[1]
+    assert closed.state is AttemptState.CRASHED
+    assert "stopped while this review was open" in closed.detail
+    assert states(store, run_id)["api"] is TaskState.ACCEPTED
+
+
+def test_a_candidate_that_git_cannot_export_opens_no_review_attempt(
+    repo: Repo, store: LocalStore, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = Workspace.export
+    seen: list[str] = []
+
+    def export(self: Workspace, commit: str, name: str) -> Any:
+        if name.startswith("api-") and not seen:
+            seen.append(name)
+            raise GitError("the commit could not be read")
+        return real(self, commit, name)
+
+    monkeypatch.setattr(Workspace, "export", export)
+    run_id = submit_change(repo, store)
+    good = GOOD.tasks["api"][0]
+    script = GOOD.model_copy(
+        update={"tasks": {**GOOD.tasks, "api": (good, good)}, "reviews": {"api": (APPROVE,)}}
+    )
+    carry(*seam(store), run_id, judging([], script, store), clock)
+    assert seen
+    first, *_rest = attempts(store, run_id)
+    assert first.review is None
+    assert first.state is AttemptState.REJECTED
+    assert "git could not process the candidate" in first.detail
+    assert states(store, run_id)["api"] is TaskState.ACCEPTED

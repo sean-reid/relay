@@ -26,7 +26,12 @@ from relay_controller.scripted import (
     SpendLimitError,
     WorkerCrashError,
 )
-from relay_controller.worker import Assignment, AttemptHeldError, BreakerCappedError
+from relay_controller.worker import (
+    Assignment,
+    AttemptHeldError,
+    BreakerCappedError,
+    ReviewCappedError,
+)
 from relay_domain.breaker import BreakerReport
 from relay_domain.conventional import choose
 from relay_domain.escalation import NO_ESCALATION
@@ -260,11 +265,14 @@ class SdkWorker:
 
     def review(self, assignment: Assignment) -> ReviewVerdict:
         """Review the candidate in `assignment` from a fresh session that reads its tree and diff
-        and answers with a verdict. The attempt's own error is raised when it ended without one."""
+        and answers with a verdict. Raises ReviewCappedError when a budget refused the attempt's funds,
+        and the attempt's own error when it ended without a verdict."""
         found = self._attempt(assignment, planning=False, reviewing=True)
         if isinstance(found, ReviewVerdict):
             return found
         assert isinstance(found, TaskResult)
+        if found.budget_spent:
+            raise ReviewCappedError(found.summary)
         raise AgentRunError(found.summary)
 
     def _attempt(

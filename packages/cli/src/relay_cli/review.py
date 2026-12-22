@@ -308,7 +308,7 @@ def _snapshot_lines(
         total += sum(
             1
             for line in data.decode("utf-8", "replace").splitlines()
-            if line[:1] in "+-" and not line.startswith(("+++", "---"))
+            if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
         )
     return total
 
