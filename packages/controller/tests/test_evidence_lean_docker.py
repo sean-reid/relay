@@ -622,6 +622,7 @@ def test_a_file_that_ends_with_exit_cannot_be_trusted(boxes: Sandboxes, tmp_path
     assert f"tests/Defs.lean: {UNTRUSTED}" in log
 
 
+@pytest.mark.lean_mathlib
 def test_syntax_a_library_declares_may_be_extended_without_a_flag(
     boxes: Sandboxes, tmp_path: Path
 ) -> None:
@@ -660,3 +661,21 @@ def test_a_file_with_windows_line_endings_reports_the_line_of_its_error(
     outcome, status, _, log = judged(boxes, tmp_path, files, "tests/Defs.lean")
     assert (outcome, status) == (CheckOutcome.FAILED, 1)
     assert "tests/Defs.lean:6:" in log
+
+
+def test_a_macro_on_syntax_another_project_module_declares_is_not_flagged(
+    boxes: Sandboxes, tmp_path: Path
+) -> None:
+    syntax = DEFS + '\nsyntax "twice " term : term\n'
+    macro = "import Lib.Defs\n\nmacro_rules | `(twice $x) => `($x + $x)\n"
+    files = {
+        "Lib/Defs.lean": syntax,
+        "Lib/Macro.lean": macro,
+        "tests/Defs.lean": HEAD.replace("import Lib.Defs", "import Lib.Defs\nimport Lib.Macro")
+        + DOUBLES,
+    }
+    outcome, status, detail, log = judged(
+        boxes, tmp_path, files, "tests/Defs.lean", touched=("Lib/Defs.lean", "Lib/Macro.lean")
+    )
+    assert (outcome, status, detail) == (CheckOutcome.PASSED, 0, "")
+    assert report(log)["flagged"] == []
