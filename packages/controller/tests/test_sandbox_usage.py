@@ -163,6 +163,11 @@ def test_a_threads_containers_add_up_and_are_taken_once() -> None:
     assert sandbox_usage.take() is None
 
 
+def test_a_later_reading_with_numbers_replaces_a_first_one_without() -> None:
+    assert Usage(1, 1.0).raised_to(Usage(1, 1.0, 7, 9)) == Usage(1, 1.0, 7, 9)
+    assert Usage(1, 1.0, 7, 9).raised_to(Usage(1, 1.0)) == Usage(1, 1.0, 7, 9)
+
+
 def test_containers_on_one_thread_keep_the_highest_anon_and_file_each() -> None:
     sandbox_usage.discard()
     sandbox_usage.note(Usage(500, 1.0, 100, 400))

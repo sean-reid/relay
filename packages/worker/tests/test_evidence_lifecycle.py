@@ -13,7 +13,6 @@ import pytest
 from scripted import Behavior, ScriptedSandbox, evidence_path, writes
 
 from relay_controller import sandbox_usage
-from relay_controller.sandbox_cpu import CGROUP_PARENT
 from relay_controller.sandbox_usage import Usage
 from relay_controller.worker import Assignment
 from relay_domain.evidence import Evidence
@@ -267,7 +266,6 @@ def test_what_the_container_and_the_provider_showed_goes_into_the_evidence(
     )
     monkeypatch.setattr(Serving, "spent", lambda self, binding: spend)
     run = writes()
-    monkeypatch.delenv(CGROUP_PARENT, raising=False)
 
     def used(tree: Path, out: Path) -> int | None:
         where = tmp_path / "cgroup" / "system.slice" / f"docker-{'ab' * 32}.scope"

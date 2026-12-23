@@ -3,8 +3,9 @@
 The kernel removes a container's cgroup when its process ends, so the files are read while the
 container runs and the last reading is kept. CPU seconds are therefore a lower bound: the CPU
 used after the last reading is lost. memory.peak counts page cache and tmpfs as well as
-anonymous memory, so memory.stat's anon and file lines are kept beside it. A machine without cgroup v2 under /sys/fs/cgroup
-(Docker Desktop, cgroup v1) gives no reading, and nothing is recorded."""
+anonymous memory, so memory.stat's anon and file lines are kept beside it. A machine without
+cgroup v2 under /sys/fs/cgroup (Docker Desktop, cgroup v1) gives no reading, and nothing is
+recorded."""
 
 import contextlib
 import os
@@ -25,7 +26,8 @@ _MICROSECONDS = 1_000_000
 @dataclass(frozen=True)
 class Usage:
     """The most memory a container held, in bytes, and the CPU seconds it had used. The anonymous
-    and file-backed peaks are None when memory.stat could not be read."""
+    and file-backed figures are the highest sampled, a lower bound on the true peak, and None
+    when memory.stat could not be read."""
 
     peak_memory_bytes: int
     cpu_seconds: float
