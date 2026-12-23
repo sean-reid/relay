@@ -93,6 +93,16 @@ def test_a_cgroupfs_parent_with_a_slash_is_used_as_written(
     ]
 
 
+def test_a_leading_slash_on_a_slice_parent_is_stripped_before_it_is_expanded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(CGROUP_PARENT, "/a-b.slice")
+    assert candidates(ID, tmp_path) == [
+        tmp_path / "a.slice" / "a-b.slice" / f"docker-{ID}.scope",
+        tmp_path / "a-b.slice" / ID,
+    ]
+
+
 def test_a_nested_slice_parent_tries_the_scope_path_then_the_raw_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -113,7 +123,6 @@ def test_a_nested_slice_parent_tries_the_scope_path_then_the_raw_path(
         ("docker", "docker"),
         ("machine/docker", "machine/docker"),
         ("machine/a-b.slice", "machine/a-b.slice"),
-        ("/a-b.slice", "/a-b.slice"),
         ("-a.slice", "-a.slice"),
         ("a-.slice", "a-.slice"),
         ("a--b.slice", "a--b.slice"),

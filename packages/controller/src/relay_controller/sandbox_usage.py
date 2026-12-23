@@ -61,7 +61,7 @@ def _higher(first: int | None, second: int | None) -> int | None:
 def slice_path(parent: str) -> str:
     """The cgroup path of a systemd slice name: `a-b-c.slice` is `a.slice/a-b.slice/a-b-c.slice`,
     and `-.slice` is the root. A name with a `/` is a cgroupfs path, and anything else, or a name
-    with an empty segment, is not a slice name; all are returned as given."""
+    with an empty segment, is not a slice name; all are returned as given. `candidates` strips the outer slashes first."""
     if "/" in parent or not parent.endswith(".slice"):
         return parent
     stem = parent.removesuffix(".slice")
