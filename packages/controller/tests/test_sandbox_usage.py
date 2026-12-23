@@ -11,7 +11,7 @@ from relay_controller.container import DockerSandbox
 from relay_controller.container_start import Finished
 from relay_controller.dockerio import SandboxError
 from relay_controller.sandbox_cpu import CGROUP_PARENT
-from relay_controller.sandbox_usage import Usage, candidates, read, sampling
+from relay_controller.sandbox_usage import Usage, candidates, read, sampling, slice_path
 
 ID = "ab" * 32
 
@@ -52,16 +52,46 @@ def test_the_directory_is_under_the_workers_cgroup_parent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(CGROUP_PARENT, "relay-sandboxes.slice")
-    assert candidates(ID, tmp_path)[0] == tmp_path / "relay-sandboxes.slice" / f"docker-{ID}.scope"
+    assert candidates(ID, tmp_path)[0] == (
+        tmp_path / "relay.slice" / "relay-sandboxes.slice" / f"docker-{ID}.scope"
+    )
     monkeypatch.delenv(CGROUP_PARENT)
     assert candidates(ID, tmp_path)[0] == tmp_path / "system.slice" / f"docker-{ID}.scope"
+
+
+@pytest.mark.parametrize(
+    ("name", "path"),
+    [
+        ("relay-sandboxes.slice", "relay.slice/relay-sandboxes.slice"),
+        ("a-b-c.slice", "a.slice/a-b.slice/a-b-c.slice"),
+        ("system.slice", "system.slice"),
+        ("-.slice", ""),
+        ("docker", "docker"),
+        ("machine/docker", "machine/docker"),
+        ("-a.slice", "-a.slice"),
+        ("a-.slice", "a-.slice"),
+        ("a--b.slice", "a--b.slice"),
+    ],
+)
+def test_a_slice_name_is_its_nested_cgroup_path(name: str, path: str) -> None:
+    assert slice_path(name) == path
+
+
+def test_the_sampler_reads_a_container_inside_the_nested_slice_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(CGROUP_PARENT, "relay-sandboxes.slice")
+    cgroup(tmp_path, f"relay.slice/relay-sandboxes.slice/docker-{ID}.scope", 4096, 1_500_000)
+    with sampling(ID, tmp_path) as sampler:
+        wait_for(sampler, 4096)
+    assert sampler.usage == Usage(4096, 1.5)
 
 
 def test_the_sampler_keeps_the_last_reading_after_the_cgroup_is_gone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(CGROUP_PARENT, "relay-sandboxes.slice")
-    where = f"relay-sandboxes.slice/docker-{ID}.scope"
+    where = f"relay.slice/relay-sandboxes.slice/docker-{ID}.scope"
     with sampling(ID, tmp_path) as sampler:
         assert sampler.usage is None
         cgroup(tmp_path, where, 100, 1_000_000)
@@ -122,7 +152,7 @@ def launched(
 ) -> tuple[int | None, Usage | None]:
     monkeypatch.setenv(CGROUP_PARENT, "relay-sandboxes.slice")
     monkeypatch.setattr(sandbox_usage, "CGROUP_ROOT", tmp_path / "cgroup")
-    where = f"cgroup/relay-sandboxes.slice/docker-{ID}.scope"
+    where = f"cgroup/relay.slice/relay-sandboxes.slice/docker-{ID}.scope"
 
     def docker(*args: str, **options: object) -> str:
         if args[0] == "inspect":
