@@ -701,3 +701,43 @@ def test_a_disk_hold_does_not_outlive_the_third_rejection(
     )
     assert states(store, run_id)["api"] is TaskState.BLOCKED
     assert api_record(store, run_id).disk_holds == 0
+
+
+class Racing(Judging):
+    """Lands another task's change on the run branch while the first review is held."""
+
+    def __init__(self, *args: Any, store: LocalStore, **options: Any) -> None:
+        super().__init__(*args, **options)
+        self.store = store
+        self.workspace = args[0]
+
+    def review(self, assignment: Assignment) -> ReviewVerdict:
+        if not self.reviews:
+            current = self.store.candidate(assignment.run_id)
+            assert current is not None
+            tree = self.workspace.checkout(current.head, "race")
+            (tree / "src" / "api.txt").write_text("another task says reach differently\n")
+            other = self.workspace.commit_all(tree, "race")
+            self.workspace.remove(tree)
+            head = self.workspace.merge(current.head, other, "race")
+            assert head is not None
+            self.store.save_candidate(current.model_copy(update={"head": head}))
+        return super().review(assignment)
+
+
+def test_a_merge_conflict_after_a_held_review_leaves_no_disk_hold(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    run_id = submit_change(repo, store)
+    held = (AttemptHeldError(DISK_FULL_ATTEMPT),)
+
+    def make(workspace: Workspace) -> Worker:
+        return Racing(
+            workspace, several(APPROVE, APPROVE), file_evidence(store), failures=held, store=store
+        )
+
+    done = carry(*seam(store), run_id, make, clock)
+    assert done.state is RunState.NEEDS_INPUT
+    assert states(store, run_id)["api"] is TaskState.BLOCKED
+    assert "conflicts with the run branch" in api_record(store, run_id).blocker
+    assert api_record(store, run_id).disk_holds == 0

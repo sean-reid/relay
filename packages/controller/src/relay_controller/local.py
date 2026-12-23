@@ -679,10 +679,11 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
             else:
                 self._unfit(record, detail)
             return
+        ended = record.model_copy(update={"disk_holds": 0})
         try:
             merged = self._merged(record.task_id, candidate)
         except GitError as error:
-            self._turn_down(record, attempt, error)
+            self._turn_down(ended, attempt, error)
             return
         if merged is None:
             detail = self._ran_out(
@@ -690,9 +691,9 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
             )
             self._reject(attempt, FailureCategory.SEMANTIC, detail, verdict)
             if spent(attempt):
-                self._out_of_budget(record, attempt, detail)
+                self._out_of_budget(ended, attempt, detail)
             else:
-                self._block(record, detail)
+                self._block(ended, detail)
             return
         if not self._review_passed(record, attempt, candidate, verdict):
             return
