@@ -324,11 +324,11 @@ class Reviewing(Questioning):
 
     @staticmethod
     def _latest_answer(held: Sequence[Question], attempt: AttemptRecord) -> Question | None:
-        """The question about the attempt that the owner answered last."""
+        """The answered question about the attempt that was asked last, by the controller's clock."""
         found = [
             each for each in held if each.attempt_id == attempt.attempt_id and each.answered_at
         ]
-        return max(found, key=lambda each: (each.asked_at, each.answered_at), default=None)
+        return max(found, key=lambda each: (each.asked_at, each.question_id), default=None)
 
     def _accept_as_is(self, record: TaskRecord, attempt: AttemptRecord) -> None:
         """Accept the candidate the review rejected, on the checks it already passed."""
