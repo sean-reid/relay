@@ -83,6 +83,36 @@ def test_the_directory_is_under_the_workers_cgroup_parent(
     assert candidates(ID, tmp_path)[0] == tmp_path / "system.slice" / f"docker-{ID}.scope"
 
 
+def test_a_cgroupfs_parent_with_a_slash_is_used_as_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(CGROUP_PARENT, "/machine/a-b.slice/")
+    assert candidates(ID, tmp_path) == [
+        tmp_path / "machine/a-b.slice" / f"docker-{ID}.scope",
+        tmp_path / "machine/a-b.slice" / ID,
+    ]
+
+
+def test_a_leading_slash_on_a_slice_parent_is_stripped_before_it_is_expanded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(CGROUP_PARENT, "/a-b.slice")
+    assert candidates(ID, tmp_path) == [
+        tmp_path / "a.slice" / "a-b.slice" / f"docker-{ID}.scope",
+        tmp_path / "a-b.slice" / ID,
+    ]
+
+
+def test_a_nested_slice_parent_tries_the_scope_path_then_the_raw_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(CGROUP_PARENT, "relay-sandboxes.slice")
+    assert candidates(ID, tmp_path) == [
+        tmp_path / "relay.slice" / "relay-sandboxes.slice" / f"docker-{ID}.scope",
+        tmp_path / "relay-sandboxes.slice" / ID,
+    ]
+
+
 @pytest.mark.parametrize(
     ("name", "path"),
     [
@@ -92,6 +122,7 @@ def test_the_directory_is_under_the_workers_cgroup_parent(
         ("-.slice", ""),
         ("docker", "docker"),
         ("machine/docker", "machine/docker"),
+        ("machine/a-b.slice", "machine/a-b.slice"),
         ("-a.slice", "-a.slice"),
         ("a-.slice", "a-.slice"),
         ("a--b.slice", "a--b.slice"),
