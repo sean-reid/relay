@@ -790,7 +790,28 @@ def test_a_handoff_error_after_a_held_attempt_blocks_with_no_disk_hold(
         return HeldWork(workspace, altered(api=GOOD.tasks["api"] * 3), file_evidence(store))
 
     carry(*seam(store), run_id, make, clock)
-    print(api_record(store, run_id).blocker, [a.detail for a in attempts(store, run_id)])
     assert counts == [1]
     assert states(store, run_id)["api"] is TaskState.BLOCKED
+    assert api_record(store, run_id).disk_holds == 0
+
+
+def test_a_git_error_at_the_merge_after_a_held_review_leaves_no_disk_hold(
+    repo: Repo, store: LocalStore, clock: Clock, counts: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = Workspace.merge
+    merges: list[str] = []
+
+    def merge(self: Workspace, onto: str, commit: str, message: str) -> str | None:
+        if message == "relay: integrate api":
+            merges.append(commit)
+            if len(merges) == 2:
+                raise GitError("the merge could not be written")
+        return real(self, onto, commit, message)
+
+    monkeypatch.setattr(Workspace, "merge", merge)
+    run_id = submit_change(repo, store)
+    held = (AttemptHeldError(DISK_FULL_ATTEMPT),)
+    script = several(APPROVE, APPROVE)
+    carry(*seam(store), run_id, judging([], script, store, failures=held), clock)
+    assert counts[:3] == [0, 1, 0]
     assert api_record(store, run_id).disk_holds == 0
