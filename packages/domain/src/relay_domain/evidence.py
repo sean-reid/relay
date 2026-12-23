@@ -46,6 +46,8 @@ class Evidence(Contract):
     sdk_cost_usd: float | None = None
     sdk_usage: dict[str, int] = Field(default_factory=dict)
     peak_memory_bytes: int | None = Field(default=None, ge=0)
+    peak_anon_bytes: int | None = Field(default=None, ge=0)
+    peak_file_bytes: int | None = Field(default=None, ge=0)
     cpu_seconds: float | None = Field(default=None, ge=0)
     tokens_per_minute: int | None = Field(default=None, ge=0)
     rate_limits: dict[str, str] = Field(default_factory=dict)

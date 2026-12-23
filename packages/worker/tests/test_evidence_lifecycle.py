@@ -13,8 +13,10 @@ import pytest
 from scripted import Behavior, ScriptedSandbox, evidence_path, writes
 
 from relay_controller import sandbox_usage
+from relay_controller.sandbox_cpu import CGROUP_PARENT
 from relay_controller.sandbox_usage import Usage
 from relay_controller.worker import Assignment
+from relay_domain.evidence import Evidence
 from relay_domain.money import to_nanos
 from relay_gateway.admission import AttemptBinding
 from relay_gateway.serve import Serving, Spent
@@ -265,14 +267,24 @@ def test_what_the_container_and_the_provider_showed_goes_into_the_evidence(
     )
     monkeypatch.setattr(Serving, "spent", lambda self, binding: spend)
     run = writes()
+    monkeypatch.delenv(CGROUP_PARENT, raising=False)
 
     def used(tree: Path, out: Path) -> int | None:
-        sandbox_usage.note(Usage(734_003_200, 2.5))
+        where = tmp_path / "cgroup" / "system.slice" / f"docker-{'ab' * 32}.scope"
+        where.mkdir(parents=True)
+        (where / "memory.peak").write_text("734003200\n")
+        (where / "cpu.stat").write_text("usage_usec 2500000\n")
+        (where / "memory.stat").write_text("anon 209715200\nfile 524288000\n")
+        sampler = sandbox_usage.Sampler("ab" * 32, tmp_path / "cgroup")
+        sampler.sample()
+        sandbox_usage.note(sampler.usage)
         return run(tree, out)
 
     make_worker(ScriptedSandbox(used)).work(assignment)
     kept = stored(tmp_path, assignment)
     assert kept["peak_memory_bytes"] == 734_003_200
+    assert kept["peak_anon_bytes"] == 209_715_200
+    assert kept["peak_file_bytes"] == 524_288_000
     assert kept["cpu_seconds"] == 2.5
     assert kept["tokens_per_minute"] == 7
     assert kept["rate_limits"] == limits
@@ -287,3 +299,18 @@ def test_an_attempt_whose_container_was_not_read_records_no_usage(
     kept = stored(tmp_path, assignment)
     assert kept["peak_memory_bytes"] is None
     assert kept["cpu_seconds"] is None
+    assert kept["peak_anon_bytes"] is None
+    assert kept["peak_file_bytes"] is None
+
+
+def test_evidence_written_before_the_memory_split_still_reads(
+    make_worker: Make, assignment: Assignment, tmp_path: Path
+) -> None:
+    make_worker(ScriptedSandbox(writes())).work(assignment)
+    old = stored(tmp_path, assignment)
+    del old["peak_anon_bytes"], old["peak_file_bytes"]
+    read = Evidence.model_validate(old)
+    assert read.peak_anon_bytes is None
+    assert read.peak_file_bytes is None
+    with pytest.raises(ValueError, match="peak_file_bytes"):
+        Evidence.model_validate(old | {"peak_file_bytes": -1})
