@@ -16,19 +16,43 @@ from relay_controller.sandbox_usage import Usage, candidates, read, sampling, sl
 ID = "ab" * 32
 
 
-def cgroup(root: Path, where: str, peak: int, usec: int) -> Path:
+def cgroup(
+    root: Path, where: str, peak: int, usec: int, anon: int | None = None, file: int | None = None
+) -> Path:
     directory = root / where
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "memory.peak").write_text(f"{peak}\n")
     (directory / "cpu.stat").write_text(
         f"usage_usec {usec}\nuser_usec {usec - 5}\nsystem_usec 5\nnr_periods 0\n"
     )
+    if anon is not None and file is not None:
+        (directory / "memory.stat").write_text(
+            f"anon {anon}\nfile {file}\nkernel 4096\nfile_mapped 0\nanon_thp 0\n"
+        )
     return directory
 
 
 def test_the_peak_and_the_cpu_seconds_come_out_of_the_files(tmp_path: Path) -> None:
     directory = cgroup(tmp_path, "c", 734_003_200, 2_500_000)
     assert read(directory) == Usage(734_003_200, 2.5)
+
+
+def test_the_anonymous_and_file_bytes_come_out_of_memory_stat(tmp_path: Path) -> None:
+    directory = cgroup(tmp_path, "c", 8_000, 2_500_000, anon=3_000, file=5_000)
+    assert read(directory) == Usage(8_000, 2.5, 3_000, 5_000)
+
+
+def test_a_cgroup_without_memory_stat_still_gives_the_peak_and_the_cpu(tmp_path: Path) -> None:
+    directory = cgroup(tmp_path, "c", 8_000, 2_500_000)
+    assert read(directory) == Usage(8_000, 2.5, None, None)
+
+
+def test_a_memory_stat_without_anon_gives_only_the_file_bytes(tmp_path: Path) -> None:
+    directory = cgroup(tmp_path, "c", 8_000, 2_500_000)
+    (directory / "memory.stat").write_text("file 5000\nkernel 4096\n")
+    assert read(directory) == Usage(8_000, 2.5, None, 5_000)
+    (directory / "memory.stat").write_text("anon lots\nfile\n")
+    assert read(directory) == Usage(8_000, 2.5, None, None)
 
 
 @pytest.mark.parametrize("missing", ["memory.peak", "cpu.stat"])
@@ -103,6 +127,18 @@ def test_the_sampler_keeps_the_last_reading_after_the_cgroup_is_gone(
     assert sampler.usage == Usage(900, 3.0)
 
 
+def test_the_sampler_keeps_the_highest_anon_and_file_each_on_its_own(tmp_path: Path) -> None:
+    sampler = sandbox_usage.Sampler(ID, tmp_path)
+    where = f"system.slice/docker-{ID}.scope"
+    for peak, anon, file in [(100, 90, 10), (900, 200, 700), (500, 400, 100)]:
+        cgroup(tmp_path, where, peak, 1_000_000, anon=anon, file=file)
+        sampler.sample()
+    assert sampler.usage == Usage(900, 1.0, 400, 700)
+    (tmp_path / where / "memory.stat").unlink()
+    sampler.sample()
+    assert sampler.usage == Usage(900, 1.0, 400, 700)
+
+
 def wait_for(sampler: sandbox_usage.Sampler, peak: int) -> None:
     done = threading.Event()
     for _ in range(100):
@@ -125,6 +161,19 @@ def test_a_threads_containers_add_up_and_are_taken_once() -> None:
     sandbox_usage.note(Usage(300, 0.25))
     assert sandbox_usage.take() == Usage(500, 1.75)
     assert sandbox_usage.take() is None
+
+
+def test_a_later_reading_with_numbers_replaces_a_first_one_without() -> None:
+    assert Usage(1, 1.0).raised_to(Usage(1, 1.0, 7, 9)) == Usage(1, 1.0, 7, 9)
+    assert Usage(1, 1.0, 7, 9).raised_to(Usage(1, 1.0)) == Usage(1, 1.0, 7, 9)
+
+
+def test_containers_on_one_thread_keep_the_highest_anon_and_file_each() -> None:
+    sandbox_usage.discard()
+    sandbox_usage.note(Usage(500, 1.0, 100, 400))
+    sandbox_usage.note(Usage(300, 0.5, 250, None))
+    sandbox_usage.note(Usage(200, 0.5))
+    assert sandbox_usage.take() == Usage(500, 2.0, 250, 400)
 
 
 @pytest.mark.docker

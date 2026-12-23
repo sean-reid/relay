@@ -581,6 +581,8 @@ class SdkWorker:
                 if (used := take()) is not None:
                     facts |= {
                         "peak_memory_bytes": used.peak_memory_bytes,
+                        "peak_anon_bytes": used.peak_anon_bytes,
+                        "peak_file_bytes": used.peak_file_bytes,
                         "cpu_seconds": used.cpu_seconds,
                     }
             facts["exit_status"] = status

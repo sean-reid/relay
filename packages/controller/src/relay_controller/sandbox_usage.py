@@ -3,8 +3,9 @@
 The kernel removes a container's cgroup when its process ends, so the files are read while the
 container runs and the last reading is kept. CPU seconds are therefore a lower bound: the CPU
 used after the last reading is lost. memory.peak counts page cache and tmpfs as well as
-anonymous memory. A machine without cgroup v2 under /sys/fs/cgroup
-(Docker Desktop, cgroup v1) gives no reading, and nothing is recorded."""
+anonymous memory, so memory.stat's anon and file lines are kept beside it. A machine without
+cgroup v2 under /sys/fs/cgroup (Docker Desktop, cgroup v1) gives no reading, and nothing is
+recorded."""
 
 import contextlib
 import os
@@ -24,23 +25,37 @@ _MICROSECONDS = 1_000_000
 
 @dataclass(frozen=True)
 class Usage:
-    """The most memory a container held, in bytes, and the CPU seconds it had used."""
+    """The most memory a container held, in bytes, and the CPU seconds it had used. The anonymous
+    and file-backed figures are the highest sampled, a lower bound on the true peak, and None
+    when memory.stat could not be read."""
 
     peak_memory_bytes: int
     cpu_seconds: float
+    peak_anon_bytes: int | None = None
+    peak_file_bytes: int | None = None
 
     def raised_to(self, later: "Usage") -> "Usage":
-        """The same container read again: both figures only grow, so the larger of each."""
+        """The same container read again: every figure only grows, so the larger of each."""
         return Usage(
             max(self.peak_memory_bytes, later.peak_memory_bytes),
             max(self.cpu_seconds, later.cpu_seconds),
+            _higher(self.peak_anon_bytes, later.peak_anon_bytes),
+            _higher(self.peak_file_bytes, later.peak_file_bytes),
         )
 
     def __add__(self, other: "Usage") -> "Usage":
         return Usage(
             max(self.peak_memory_bytes, other.peak_memory_bytes),
             round(self.cpu_seconds + other.cpu_seconds, 6),
+            _higher(self.peak_anon_bytes, other.peak_anon_bytes),
+            _higher(self.peak_file_bytes, other.peak_file_bytes),
         )
+
+
+def _higher(first: int | None, second: int | None) -> int | None:
+    if first is None or second is None:
+        return second if first is None else first
+    return max(first, second)
 
 
 def slice_path(parent: str) -> str:
@@ -79,7 +94,22 @@ def read(directory: Path) -> Usage | None:
         return None
     if peak < 0 or used < 0:
         return None
-    return Usage(peak, used / _MICROSECONDS)
+    anon, file = _memory_split(directory)
+    return Usage(peak, used / _MICROSECONDS, anon, file)
+
+
+def _memory_split(directory: Path) -> tuple[int | None, int | None]:
+    """The `anon` and `file` bytes of memory.stat; None for a figure the file does not give."""
+    try:
+        lines = (directory / "memory.stat").read_text().splitlines()
+    except OSError:
+        return None, None
+    found: dict[str, int] = {}
+    for line in lines:
+        key, _, value = line.partition(" ")
+        if key in ("anon", "file") and value.strip().isdecimal():
+            found[key] = int(value)
+    return found.get("anon"), found.get("file")
 
 
 class Sampler:

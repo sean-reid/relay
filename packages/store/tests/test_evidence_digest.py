@@ -96,7 +96,7 @@ def test_a_run_with_very_many_attempts_splits_under_the_item_limit(attempts: int
     assert all(json.loads(text)["v"] == VERSION for text in documents)
 
 
-SCHEMAS_PINNED = {evidence_digest.FORMAT: "e291080689"}
+SCHEMAS_PINNED = {evidence_digest.FORMAT: "c1a159a8d1"}
 BYTES_PINNED = {evidence_digest.FORMAT: "fc63f37ddc"}
 
 
