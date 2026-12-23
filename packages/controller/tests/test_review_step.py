@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from held_out_support import HIDDEN, SCRIPT, SECRET, prepare_held_out
 from held_out_support import submit_held_out as submit_held_out
-from slice_support import GOOD, OWNER, Clock, Metered, states, submit_slice_to, write
+from slice_support import GOOD, OWNER, Clock, Metered, altered, states, submit_slice_to, write
 
 from bundle_fixture import file_evidence, seam
 from relay_cli.submit import submit
@@ -725,19 +725,72 @@ class Racing(Judging):
         return super().review(assignment)
 
 
+@pytest.fixture
+def counts(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The disk-hold count of the api task each time its candidate is judged."""
+    seen: list[int] = []
+    judge = _Session._judge
+
+    def watch(self: _Session, record: Any, *rest: Any) -> None:
+        if record.task_id == "api":
+            seen.append(record.disk_holds)
+        judge(self, record, *rest)
+
+    monkeypatch.setattr(_Session, "_judge", watch)
+    return seen
+
+
 def test_a_merge_conflict_after_a_held_review_leaves_no_disk_hold(
-    repo: Repo, store: LocalStore, clock: Clock
+    repo: Repo, store: LocalStore, clock: Clock, counts: list[int]
 ) -> None:
     run_id = submit_change(repo, store)
     held = (AttemptHeldError(DISK_FULL_ATTEMPT),)
 
     def make(workspace: Workspace) -> Worker:
-        return Racing(
-            workspace, several(APPROVE, APPROVE), file_evidence(store), failures=held, store=store
-        )
+        return Racing(workspace, several(APPROVE), file_evidence(store), failures=held, store=store)
 
     done = carry(*seam(store), run_id, make, clock)
+    assert counts == [0, 1]
     assert done.state is RunState.NEEDS_INPUT
     assert states(store, run_id)["api"] is TaskState.BLOCKED
     assert "conflicts with the run branch" in api_record(store, run_id).blocker
+    assert api_record(store, run_id).disk_holds == 0
+
+
+def test_a_change_accepted_after_a_held_review_leaves_no_disk_hold(
+    repo: Repo, store: LocalStore, clock: Clock, counts: list[int]
+) -> None:
+    run_id = submit_change(repo, store)
+    held = (AttemptHeldError(DISK_FULL_ATTEMPT),)
+    carry(*seam(store), run_id, judging([], several(APPROVE), store, failures=held), clock)
+    assert counts == [0, 1]
+    assert states(store, run_id)["api"] is TaskState.ACCEPTED
+    assert api_record(store, run_id).disk_holds == 0
+
+
+class HeldWork(Judging):
+    """Holds the first work attempt for a full disk."""
+
+    def work(self, assignment: Assignment) -> Any:
+        if not self.worked:
+            self.worked.append(assignment)
+            self._leave(assignment)
+            raise AttemptHeldError(DISK_FULL_ATTEMPT)
+        return super().work(assignment)
+
+
+def test_a_handoff_error_after_a_held_attempt_blocks_with_no_disk_hold(
+    repo: Repo, store: LocalStore, clock: Clock, counts: list[int]
+) -> None:
+    repo.write("table.diff", DIFF.replace("nothing yet", "something else"))
+    repo.commit("add an expected diff that does not apply")
+    run_id = submit_slice_to(repo, store, store, as_change, with_snapshot)
+
+    def make(workspace: Workspace) -> Worker:
+        return HeldWork(workspace, altered(api=GOOD.tasks["api"] * 3), file_evidence(store))
+
+    carry(*seam(store), run_id, make, clock)
+    print(api_record(store, run_id).blocker, [a.detail for a in attempts(store, run_id)])
+    assert counts == [1]
+    assert states(store, run_id)["api"] is TaskState.BLOCKED
     assert api_record(store, run_id).disk_holds == 0
