@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from held_out_support import HIDDEN, SCRIPT, SECRET, prepare_held_out
 from held_out_support import submit_held_out as submit_held_out
-from slice_support import GOOD, OWNER, Clock, Metered, states, submit_slice_to, write
+from slice_support import GOOD, OWNER, Clock, Metered, altered, states, submit_slice_to, write
 
 from bundle_fixture import file_evidence, seam
 from relay_cli.submit import submit
@@ -732,4 +732,118 @@ def test_a_disk_hold_does_not_outlive_the_third_rejection(
         clock,
     )
     assert states(store, run_id)["api"] is TaskState.BLOCKED
+    assert api_record(store, run_id).disk_holds == 0
+
+
+class Racing(Judging):
+    """Lands another task's change on the run branch while the first review is held."""
+
+    def __init__(self, *args: Any, store: LocalStore, **options: Any) -> None:
+        super().__init__(*args, **options)
+        self.store = store
+        self.workspace = args[0]
+
+    def review(self, assignment: Assignment) -> ReviewVerdict:
+        if not self.reviews:
+            current = self.store.candidate(assignment.run_id)
+            assert current is not None
+            tree = self.workspace.checkout(current.head, "race")
+            (tree / "src" / "api.txt").write_text("another task says reach differently\n")
+            other = self.workspace.commit_all(tree, "race")
+            self.workspace.remove(tree)
+            head = self.workspace.merge(current.head, other, "race")
+            assert head is not None
+            self.store.save_candidate(current.model_copy(update={"head": head}))
+        return super().review(assignment)
+
+
+@pytest.fixture
+def counts(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The disk-hold count of the api task each time its candidate is judged."""
+    seen: list[int] = []
+    judge = _Session._judge
+
+    def watch(self: _Session, record: Any, *rest: Any) -> None:
+        if record.task_id == "api":
+            seen.append(record.disk_holds)
+        judge(self, record, *rest)
+
+    monkeypatch.setattr(_Session, "_judge", watch)
+    return seen
+
+
+def test_a_merge_conflict_after_a_held_review_leaves_no_disk_hold(
+    repo: Repo, store: LocalStore, clock: Clock, counts: list[int]
+) -> None:
+    run_id = submit_change(repo, store)
+    held = (AttemptHeldError(DISK_FULL_ATTEMPT),)
+
+    def make(workspace: Workspace) -> Worker:
+        return Racing(workspace, several(APPROVE), file_evidence(store), failures=held, store=store)
+
+    done = carry(*seam(store), run_id, make, clock)
+    assert counts == [0, 1]
+    assert done.state is RunState.NEEDS_INPUT
+    assert states(store, run_id)["api"] is TaskState.BLOCKED
+    assert "conflicts with the run branch" in api_record(store, run_id).blocker
+    assert api_record(store, run_id).disk_holds == 0
+
+
+def test_a_change_accepted_after_a_held_review_leaves_no_disk_hold(
+    repo: Repo, store: LocalStore, clock: Clock, counts: list[int]
+) -> None:
+    run_id = submit_change(repo, store)
+    held = (AttemptHeldError(DISK_FULL_ATTEMPT),)
+    carry(*seam(store), run_id, judging([], several(APPROVE), store, failures=held), clock)
+    assert counts == [0, 1]
+    assert states(store, run_id)["api"] is TaskState.ACCEPTED
+    assert api_record(store, run_id).disk_holds == 0
+
+
+class HeldWork(Judging):
+    """Holds the first work attempt for a full disk."""
+
+    def work(self, assignment: Assignment) -> Any:
+        if not self.worked:
+            self.worked.append(assignment)
+            self._leave(assignment)
+            raise AttemptHeldError(DISK_FULL_ATTEMPT)
+        return super().work(assignment)
+
+
+def test_a_handoff_error_after_a_held_attempt_blocks_with_no_disk_hold(
+    repo: Repo, store: LocalStore, clock: Clock, counts: list[int]
+) -> None:
+    repo.write("table.diff", DIFF.replace("nothing yet", "something else"))
+    repo.commit("add an expected diff that does not apply")
+    run_id = submit_slice_to(repo, store, store, as_change, with_snapshot)
+
+    def make(workspace: Workspace) -> Worker:
+        return HeldWork(workspace, altered(api=GOOD.tasks["api"] * 3), file_evidence(store))
+
+    carry(*seam(store), run_id, make, clock)
+    assert counts == [1]
+    assert states(store, run_id)["api"] is TaskState.BLOCKED
+    assert api_record(store, run_id).disk_holds == 0
+
+
+def test_a_git_error_at_the_merge_after_a_held_review_leaves_no_disk_hold(
+    repo: Repo, store: LocalStore, clock: Clock, counts: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = Workspace.merge
+    merges: list[str] = []
+
+    def merge(self: Workspace, onto: str, commit: str, message: str) -> str | None:
+        if message == "relay: integrate api":
+            merges.append(commit)
+            if len(merges) == 2:
+                raise GitError("the merge could not be written")
+        return real(self, onto, commit, message)
+
+    monkeypatch.setattr(Workspace, "merge", merge)
+    run_id = submit_change(repo, store)
+    held = (AttemptHeldError(DISK_FULL_ATTEMPT),)
+    script = several(APPROVE, APPROVE)
+    carry(*seam(store), run_id, judging([], script, store, failures=held), clock)
+    assert counts[:3] == [0, 1, 0]
     assert api_record(store, run_id).disk_holds == 0

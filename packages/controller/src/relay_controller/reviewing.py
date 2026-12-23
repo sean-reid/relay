@@ -101,7 +101,7 @@ class Reviewing(Questioning):
         reviewer = self.worker
         if not isinstance(reviewer, Reviewer):
             self._reject(attempt, FailureCategory.INFRASTRUCTURE, NO_REVIEWER, verdict)
-            self._block(record.model_copy(update={"disk_holds": 0}), NO_REVIEWER)
+            self._block(record, NO_REVIEWER)
             return False
         planned = self._planned_review(task.id, attempt, candidate)
         try:
@@ -353,7 +353,7 @@ class Reviewing(Questioning):
         if merged is None:
             detail = f"the candidate conflicts with the run branch at {self._candidate().head}"
             self._reject(attempt, FailureCategory.SEMANTIC, detail)
-            self._block(record.model_copy(update={"disk_holds": 0}), detail)
+            self._block(record, detail)
             return
         self._keep_logs(attempt, passed)
         attempt = self._move(
