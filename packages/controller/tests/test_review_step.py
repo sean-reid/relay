@@ -3,6 +3,7 @@ worker standing in for the model."""
 
 import json
 from collections.abc import Callable
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -686,6 +687,37 @@ def test_accepting_it_as_it_is_on_the_second_question_accepts_the_candidate(
     assert api_record(store, run_id).accepted_commit == worked[2].result.candidate_commit
     assert store.hints(run_id) == ()
     assert len(store.questions(run_id)) == 2
+
+
+def test_equal_answer_stamps_go_to_the_question_asked_later(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    run_id, script = raising_fallback(repo, store, clock)
+    (first,) = [each for each in store.questions(run_id) if each.pending]
+    stamp = clock()
+    store.answer_question(first, "   ", OWNER, stamp)
+    carry(*seam(store), run_id, judging([], script, store), clock)
+    (second,) = [each for each in store.questions(run_id) if each.pending]
+    store.answer_question(second, ACCEPT_AS_IS, OWNER, stamp)
+    carry(*seam(store), run_id, judging([], script, store), clock)
+    worked = [each for each in attempts(store, run_id) if each.review is None]
+    assert worked[2].state is AttemptState.ACCEPTED
+    assert store.hints(run_id) == ()
+
+
+def test_a_client_clock_behind_the_first_answer_still_makes_the_later_question_count(
+    repo: Repo, store: LocalStore, clock: Clock
+) -> None:
+    run_id, script = raising_fallback(repo, store, clock)
+    (first,) = [each for each in store.questions(run_id) if each.pending]
+    store.answer_question(first, "   ", OWNER, clock() + timedelta(hours=1))
+    carry(*seam(store), run_id, judging([], script, store), clock)
+    (second,) = [each for each in store.questions(run_id) if each.pending]
+    store.answer_question(second, ACCEPT_AS_IS, OWNER, clock())
+    carry(*seam(store), run_id, judging([], script, store), clock)
+    worked = [each for each in attempts(store, run_id) if each.review is None]
+    assert worked[2].state is AttemptState.ACCEPTED
+    assert store.hints(run_id) == ()
 
 
 def test_a_disk_hold_does_not_outlive_the_third_rejection(
