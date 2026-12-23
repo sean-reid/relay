@@ -43,12 +43,28 @@ class Usage:
         )
 
 
+def slice_path(parent: str) -> str:
+    """The cgroup path of a systemd slice name: `a-b-c.slice` is `a.slice/a-b.slice/a-b-c.slice`,
+    and `-.slice` is the root. Anything else, or a name with an empty segment, is returned as
+    given."""
+    if not parent.endswith(".slice"):
+        return parent
+    stem = parent.removesuffix(".slice")
+    if stem == "-":
+        return ""
+    names = stem.split("-")
+    if "" in names:
+        return parent
+    return "/".join(f"{'-'.join(names[:depth])}.slice" for depth in range(1, len(names) + 1))
+
+
 def candidates(container_id: str, root: Path = CGROUP_ROOT) -> list[Path]:
     """Where the container's cgroup directory is: under the worker's cgroup parent, or Docker's
     default one, as the systemd driver names it and then as the cgroupfs driver does."""
     parent = os.environ.get(CGROUP_PARENT, "").strip().strip("/")
     parents = [parent] if parent else [SYSTEMD_DEFAULT_PARENT, "docker"]
-    found = [root / parent / f"docker-{container_id}.scope" for parent in parents]
+    nested = [slice_path(parent) for parent in parents]
+    found = [root / path / f"docker-{container_id}.scope" for path in nested]
     return [*found, *(root / parent / container_id for parent in parents)]
 
 
