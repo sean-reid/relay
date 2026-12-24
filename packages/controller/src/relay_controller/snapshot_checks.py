@@ -156,6 +156,8 @@ class SnapshotRunner:
                 return _handoff(
                     f"the command did not pass on the base tree: {base.executed.detail}"
                 )
+            if base.executed.fault in BASE_FAULTS:
+                return _handoff(_faulted(base.executed))
             return base.executed
         if diff is None:
             return _handoff(f"the expected diff {definition.expected_diff} is missing")
@@ -172,6 +174,15 @@ class SnapshotRunner:
         shown = difference(expected, actual, wrong, SHOWN_DIFF_LINES)
         said = f"the output differs from the expected change in {', '.join(wrong)}"
         return Executed(CheckOutcome.FAILED, 0, "\n".join([said, *shown]))
+
+
+BASE_FAULTS = frozenset({Fault.TIMED_OUT, Fault.SIGNALLED, Fault.UNSTARTABLE, Fault.SETUP})
+
+
+def _faulted(executed: Executed) -> str:
+    """The handoff's detail for a base-tree run that ended in a fault."""
+    said = "timed out" if executed.fault is Fault.TIMED_OUT else "failed"
+    return f"the command {said} on the base tree: {executed.detail}"
 
 
 def _handoff(detail: str) -> Executed:

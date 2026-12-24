@@ -8,7 +8,9 @@ import pytest
 from check_support import definition
 from snapshot_support import CHANGE_BETA, COMMIT, ROWS, run, snapshot, tree
 
+from relay_controller.check_result import Executed, Fault, blamed
 from relay_controller.checks import run_check
+from relay_controller.snapshot_checks import SnapshotRunner
 from relay_domain.acceptance import CheckOutcome
 
 
@@ -137,3 +139,66 @@ def test_a_snapshot_check_without_a_base_tree_is_an_environment_error(tmp_path: 
     (tmp_path / "run").mkdir()
     record = run_check(snapshot(), work, COMMIT, tmp_path / "run", "evidence")
     assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
+
+
+class _BaseFaults:
+    """Passes the first run, the candidate's, and ends the second, the base tree's, as told."""
+
+    def __init__(self, base: Executed) -> None:
+        self._base = base
+        self._runs = 0
+
+    def execute(self, definition: object, tree: Path, log: Path) -> Executed:
+        self._runs += 1
+        if self._runs == 1:
+            return Executed(CheckOutcome.PASSED, 0, "")
+        return self._base
+
+
+BASE_RUNS = [
+    (
+        Executed(CheckOutcome.INCONCLUSIVE, None, "timed out after 120 seconds", Fault.TIMED_OUT),
+        "the command timed out on the base tree: timed out after 120 seconds",
+    ),
+    (
+        Executed(CheckOutcome.INCONCLUSIVE, -9, "killed by signal 9", Fault.SIGNALLED, 9),
+        "the command failed on the base tree: killed by signal 9",
+    ),
+    (
+        Executed(CheckOutcome.ENVIRONMENT_ERROR, None, "no such program", Fault.UNSTARTABLE),
+        "the command failed on the base tree: no such program",
+    ),
+    (
+        Executed(CheckOutcome.ENVIRONMENT_ERROR, None, "setup exited 2", Fault.SETUP),
+        "the command failed on the base tree: setup exited 2",
+    ),
+]
+
+
+@pytest.mark.parametrize(("base", "said"), BASE_RUNS)
+def test_a_fault_on_the_base_run_is_the_handoffs_and_never_blamed_on_the_worker(
+    tmp_path: Path, base: Executed, said: str
+) -> None:
+    base_tree = tree(tmp_path, "base", ROWS)
+    work = tree(tmp_path, "candidate", ROWS)
+    log = tmp_path / "log"
+    log.touch()
+    ran = SnapshotRunner(_BaseFaults(base), base_tree, None).execute(snapshot(), work, log)
+    assert (ran.outcome, ran.fault, ran.detail) == (
+        CheckOutcome.ENVIRONMENT_ERROR,
+        Fault.HANDOFF,
+        f"handoff error: {said}",
+    )
+    assert blamed("unit", 10, ran, program=True, signals=True, setup=True) is None
+
+
+def test_a_sandbox_fault_on_the_base_run_passes_through(tmp_path: Path) -> None:
+    base = Executed(
+        CheckOutcome.ENVIRONMENT_ERROR, None, "the sandbox failed: no container", Fault.SANDBOX
+    )
+    base_tree = tree(tmp_path, "base", ROWS)
+    work = tree(tmp_path, "candidate", ROWS)
+    log = tmp_path / "log"
+    log.touch()
+    ran = SnapshotRunner(_BaseFaults(base), base_tree, None).execute(snapshot(), work, log)
+    assert ran == base
