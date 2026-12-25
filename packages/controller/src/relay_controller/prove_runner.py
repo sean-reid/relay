@@ -10,7 +10,9 @@ from relay_controller.container import available
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.dockerio import SandboxError
 from relay_controller.environments import UnknownEnvironmentError, container_sandboxes
+from relay_controller.prove_classify import Kind
 from relay_controller.prove_handoff import Handoff
+from relay_controller.prove_report import Report
 from relay_controller.sandbox_labels import sandbox_labels
 from relay_domain.acceptance import LEAN_ADAPTERS, RUNS_ARGV
 from relay_domain.proof import Runner
@@ -53,6 +55,15 @@ def lean_environments(handoff: Handoff) -> list[str]:
             if check.id in wanted and check.adapter in LEAN_ADAPTERS
         }
     )
+
+
+def recorded_runner(handoff: Handoff, recorded: Runner | None, report: Report) -> Runner | None:
+    """`recorded`, or none when the handoff has no command check and every Lean check fell back
+    to its structure, so nothing ran in a container."""
+    if recorded != CONTAINER or command_environments(handoff):
+        return recorded
+    ran = any(line.classification is not Kind.NOT_EXECUTED for line in report.lines)
+    return recorded if ran else None
 
 
 def runner_for(kind: str, handoff: Handoff, scratch: Path) -> tuple[CheckRunner, Runner | None]:

@@ -37,6 +37,7 @@ from relay_controller.prove_runner import (
     RUNNERS,
     DockerUnavailableError,
     cache_root,
+    recorded_runner,
     runner_for,
 )
 from relay_controller.reference_step import load_reference
@@ -191,17 +192,15 @@ def prove_command(args: argparse.Namespace) -> int:
             with tempfile.TemporaryDirectory(prefix="relay-prove-") as scratch:
                 runner, recorded = runner_for(args.runner, handoff, Path(scratch))
                 prepare = getattr(runner, "prepare", None)
-                report = replace(
-                    prove(
-                        handoff,
-                        Path(scratch),
-                        runner,
-                        None if prepare is None else prepare(cache_root(), _say),
-                        args.fakes,
-                        problems.append,
-                    ),
-                    runner=recorded,
+                report = prove(
+                    handoff,
+                    Path(scratch),
+                    runner,
+                    None if prepare is None else prepare(cache_root(), _say),
+                    args.fakes,
+                    problems.append,
                 )
+                report = replace(report, runner=recorded_runner(handoff, recorded, report))
         except DependencyError as error:
             if args.runner == CONTAINER:
                 propose_all(repository, [refused(error)], args.store, _say)
