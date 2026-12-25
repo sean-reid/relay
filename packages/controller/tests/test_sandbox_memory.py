@@ -64,7 +64,8 @@ def test_a_machine_that_can_give_the_figure_leaves_it_as_it_is() -> None:
     assert found.killed() == MEMORY_KILLED
 
 
-def test_the_eight_gigabyte_instance_gives_lean_what_is_left_after_the_reserve() -> None:
+def test_the_eight_gigabyte_instance_gives_a_ten_gigabyte_request_what_is_left() -> None:
+    assert not limit_for(environments.ENVIRONMENTS["lean@4.36.0"].memory, T4G_LARGE).lowered
     found = limit_for("10g", T4G_LARGE)
     assert found.applied == SMALL
     assert found.applied % STEP == 0

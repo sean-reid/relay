@@ -721,6 +721,15 @@ def test_every_setting_of_the_sandbox_changes_the_digest(
     assert standing_digest(tmp_path, **options) != base
 
 
+def test_a_lean_group_checked_at_five_gigabytes_has_another_digest_than_at_ten(
+    tmp_path: Path,
+) -> None:
+    five = standing_digest(tmp_path, memory="5g")
+    ten = standing_digest(tmp_path, memory="10g")
+    assert five is not None
+    assert five != ten
+
+
 @pytest.mark.parametrize("key", sorted(lean_container.LIMITS))
 def test_every_size_limit_changes_the_digest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str

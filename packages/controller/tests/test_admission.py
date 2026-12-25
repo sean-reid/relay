@@ -41,6 +41,15 @@ def test_two_lean_steps_fit_on_a_two_cpu_sixteen_gib_worker_and_a_third_does_not
     assert shortfall(capacity, [], lean) is None
     assert shortfall(capacity, [lean], lean) is None
     assert shortfall(capacity, [lean, lean], lean) is not None
+    roomy = capacity_of_machine(
+        3, Path("/"), memory=lambda: 16 * GIB, cpus=lambda: 2, free_disk=lambda path: 100 * GIB
+    )()
+    assert roomy.count == 3
+    assert roomy.cpus >= 3 * lean.cpus
+    assert roomy.disk >= 3 * lean.disk
+    reason = shortfall(roomy, [lean, lean], lean)
+    assert reason is not None
+    assert "memory" in reason
 
 
 def test_a_shell_step_counts_its_limit_its_holder_its_shim_and_its_export() -> None:
