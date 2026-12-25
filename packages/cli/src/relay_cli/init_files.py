@@ -126,9 +126,10 @@ def default_protected(
     directory its pytest names and above one, and a `-c` file; test files under the directories it
     collects, which run with the task's code in the process; and the `__init__.py` a commit lacks
     beside or above a committed test file it collects. An argv that cannot be placed reads as
-    pytest run from the root, and covers the three files at any depth. All of these are covered in
-    a Python project whether or not the commit has them, so a task cannot add one. A path that
-    cannot stand as a pattern is added to `left_out`."""
+    pytest run from the root, where the controller catches a config file the task wrote when the
+    check runs; only an argv that sets a PYTEST variable covers the three files at any depth. All
+    of these are covered in a Python project whether or not the commit has them, so a task cannot
+    add one. A path that cannot stand as a pattern is added to `left_out`."""
     found = ["tests/**"] if any(path.startswith("tests/") for path in paths) else []
     if not looks_python(paths):
         return tuple(found)
@@ -136,7 +137,7 @@ def default_protected(
     found += [f"**/{name}" for name in ("conftest.py", *PYTEST_ONLY_FILES)]
     vendored: set[str] = set()
     for name in SHARED_CONFIG_FILES:
-        found.append(f"**/{name}" if reached and reach.unknown else name)
+        found.append(f"**/{name}" if reached and reach.hides else name)
         nested = {p for p in paths if p.endswith(f"/{name}")}
         nested |= {f"{d}/{name}" for d in reach.config} if reached else set()
         for path in sorted(nested):
