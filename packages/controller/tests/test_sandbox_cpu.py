@@ -47,7 +47,7 @@ def value(args: tuple[str, ...], flag: str) -> str:
 
 def test_the_environment_table_weighs_each_environment() -> None:
     weights = {name: spec.cpus for name, spec in ENVIRONMENTS.items()}
-    heavy = {"go@1.27", "rust@1.100", "node@26-browser", "lean@4.36.0", "lean@4.37.0"}
+    heavy = {"go@1.27", "rust@1.100", "node@26-browser"}
     assert {name for name, weight in weights.items() if weight == 2} == heavy
     assert {weight for name, weight in weights.items() if name not in heavy} == {1}
 
@@ -55,7 +55,8 @@ def test_the_environment_table_weighs_each_environment() -> None:
 def test_a_container_gets_its_environments_weight(monkeypatch: pytest.MonkeyPatch) -> None:
     machine_of(monkeypatch, 8)
     boxes = Sandboxes(build=lambda dockerfile, name, seconds, args: f"{name}:test")
-    assert value(created(monkeypatch, boxes.get("lean@4.36.0")), "--cpus") == "2"
+    assert value(created(monkeypatch, boxes.get("go@1.27")), "--cpus") == "2"
+    assert value(created(monkeypatch, boxes.get("lean@4.36.0")), "--cpus") == "1"
     assert value(created(monkeypatch, boxes.get("generic@1")), "--cpus") == "1"
 
 
