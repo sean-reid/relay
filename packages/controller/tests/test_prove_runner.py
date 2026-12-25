@@ -221,7 +221,7 @@ def test_a_lean_image_that_cannot_be_built_leaves_the_structure_reading(
     assert main(["prove", str(directory), "--json"]) == 0
     out = capsys.readouterr()
     found = json.loads(out.out)
-    assert found["runner"] == "container"
+    assert "runner" not in found
     checks = found["tasks"][0]["checks"]
     assert {check["classification"] for check in checks} == {"not_executed"}
     assert {check["structure"] for check in checks} == {"ok"}
