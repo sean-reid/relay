@@ -17,6 +17,7 @@ from relay_domain.tasks import CheckRecord
 
 NO_RUNNER = "the Lean image needs the container runner and Docker"
 UNFAILED = "it did not fail as a check"
+KERNEL_REJECTED = "kernel: rejected"
 
 
 def can_run(runner: CheckRunner) -> bool:
@@ -29,11 +30,17 @@ def _verdict(item: CheckDefinition, record: CheckRecord) -> Verdict:
         return Verdict(Kind.PASSES, status, "passed on the pinned commit")
     if record.outcome is not CheckOutcome.FAILED:
         return Verdict(
-            Kind.WRONG_REASON, status, clipped(detail or record.outcome.value), environment=True
+            Kind.WRONG_REASON,
+            status,
+            clipped(detail or record.outcome.value),
+            environment=record.outcome is CheckOutcome.ENVIRONMENT_ERROR,
         )
-    if item.adapter is CheckAdapter.LEAN_AXIOMS and "sorryAx" in detail:
+    lines = detail.splitlines()
+    if item.adapter is CheckAdapter.LEAN_AXIOMS and any(
+        line.startswith("axioms:") and "sorryAx" in line for line in lines
+    ):
         return Verdict(Kind.FAILS, status, clipped(detail))
-    if item.adapter is CheckAdapter.LEAN_RECHECK:
+    if item.adapter is CheckAdapter.LEAN_RECHECK and KERNEL_REJECTED in lines:
         return Verdict(Kind.FAILS, status, clipped(detail))
     return Verdict(Kind.WRONG_REASON, status, clipped(f"{UNFAILED}: {detail}"))
 
