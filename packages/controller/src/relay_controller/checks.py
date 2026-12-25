@@ -386,7 +386,11 @@ def _execute_in(
 
 def _reading(definition: CheckDefinition, runner: CheckRunner) -> Reading | None:
     """The plugin run a pytest command check gets, none when evidence is off."""
-    if definition.adapter is not CheckAdapter.COMMAND or mode() is Mode.OFF:
+    try:
+        off = mode() is Mode.OFF
+    except ValueError:
+        return None
+    if definition.adapter is not CheckAdapter.COMMAND or off:
         return None
     return reading(definition.argv, bool(getattr(runner, "isolated", False)))
 
