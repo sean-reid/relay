@@ -27,6 +27,7 @@ class Facts:
     caution: bool = False
     accepted: tuple[str, ...] = ()
     snapshot: bool = False
+    proof: bool = False
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,12 @@ def _fails(facts: Facts) -> Judgement:
     if facts.caution:
         return Judgement(
             Strength.WEAK, True, "it fails with an exit status other than 1, so read its output"
+        )
+    if facts.proof:
+        return Judgement(
+            Strength.STRONG,
+            True,
+            "the trusted statement is held out, and the verifier checks the statement and the axioms",
         )
     if facts.exposed is not None:
         return Judgement(Strength.WEAK, True, f"{facts.exposed}, and no protected path covers it")

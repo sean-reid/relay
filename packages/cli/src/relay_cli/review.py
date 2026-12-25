@@ -226,7 +226,7 @@ def _check(
         "wrong": _wrong_check(wrong),
         "command": shlex.join(argv) if argv else None,
         "held_out": bool(found and found.held_out),
-        "guard": bool(found and found.regression_guard),
+        "guard": bool(item.guard if item else found and found.regression_guard),
         "reported_failure": _reported_failure(found, item),
         "timeout_seconds": found.timeout_seconds if found else None,
     }
