@@ -264,3 +264,35 @@ def test_a_sandbox_fault_on_the_base_run_passes_through(tmp_path: Path) -> None:
     ran = _ran(tmp_path, base)
     assert ran == base
     assert is_sandbox_failure(ran.detail)
+
+
+def test_a_held_out_check_whose_base_run_times_out_shows_a_fixed_line_and_logs_the_cause(
+    tmp_path: Path,
+) -> None:
+    base = tree(tmp_path, "base", ROWS)
+    work = tree(tmp_path, "candidate", ROWS)
+    (work / "table.diff").unlink()
+    (base / "table.diff").unlink()
+    (tmp_path / "run").mkdir()
+    secret = tmp_path / "secret.diff"
+    secret.write_text(CHANGE_BETA)
+    check = snapshot(held_out="heldout/table")
+    timed_out = Executed(
+        CheckOutcome.INCONCLUSIVE, None, "timed out after 5 seconds", Fault.TIMED_OUT
+    )
+    record = run_check(
+        check,
+        work,
+        COMMIT,
+        tmp_path / "run",
+        "evidence",
+        _BaseFaults(timed_out),
+        held_out={check.id: {"table.diff": secret}},
+        base_tree=base,
+    )
+    assert (record.outcome, record.detail) == (
+        CheckOutcome.INCONCLUSIVE,
+        "held-out check unit gave no verdict",
+    )
+    (log,) = (tmp_path / "run").rglob("unit.log")
+    assert "the command timed out on the base tree: timed out after 5 seconds" in log.read_text()

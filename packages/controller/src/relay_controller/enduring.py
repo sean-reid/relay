@@ -3,7 +3,7 @@
 from collections.abc import Callable, Hashable, Sequence
 from datetime import datetime
 
-from relay_controller.check_result import is_sandbox_failure
+from relay_controller.check_result import is_base_cut_short, is_sandbox_failure
 from relay_controller.crashes import (
     LIMITED,
     crash_key,
@@ -58,6 +58,15 @@ def environment_error(attempt: AttemptRecord) -> bool:
     )
 
 
+def base_cut_short(attempt: AttemptRecord) -> bool:
+    """Whether the attempt ended because a snapshot check's run on the base tree timed out or was
+    killed."""
+    return attempt.failure_category is FailureCategory.INFRASTRUCTURE and any(
+        check.outcome is CheckOutcome.INCONCLUSIVE and is_base_cut_short(check.detail)
+        for check in attempt.checks
+    )
+
+
 def in_a_row(
     record: TaskRecord,
     attempts: Sequence[AttemptRecord],
@@ -95,6 +104,13 @@ def environment_errors_in_a_row(
 ) -> int:
     """How many of the task's latest attempts ended in an environment error."""
     return in_a_row(record, attempts, questions, lambda a: True if environment_error(a) else None)
+
+
+def base_cuts_in_a_row(
+    record: TaskRecord, attempts: Sequence[AttemptRecord], questions: Sequence[Question]
+) -> int:
+    """How many of the task's latest attempts ended with a base-tree run cut short."""
+    return in_a_row(record, attempts, questions, lambda a: True if base_cut_short(a) else None)
 
 
 def crashes_in_a_row(
@@ -161,6 +177,13 @@ class Enduring(Session):
     def _retry_infrastructure(self, record: TaskRecord, detail: str) -> None:
         if not self.enduring:
             super()._retry_infrastructure(record, detail)
+            return
+        attempts = self.records.attempts(self.run_id, record.task_id)
+        cuts = base_cuts_in_a_row(record, attempts, self._asked(record))
+        if cuts > self.manifest.execution.max_infrastructure_retries:
+            self._block(
+                record, f"the base tree run was cut short in the last {cuts} attempts: {detail}"
+            )
             return
         used = record.infrastructure_retries + 1
         self._move(record, TaskState.READY, f"retrying: {detail}", infrastructure_retries=used)

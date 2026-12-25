@@ -80,6 +80,24 @@ def is_handoff_error(detail: str) -> bool:
     return detail.startswith(HANDOFF_ERROR) or detail.endswith(HELD_OUT_HANDOFF_ERROR)
 
 
+BASE_TIMED_OUT = "the command timed out on the base tree: "
+BASE_KILLED = "the command was killed on the base tree: "
+
+
+def base_timed_out_line(detail: str) -> str:
+    return f"{BASE_TIMED_OUT}{detail}"
+
+
+def base_killed_line(detail: str) -> str:
+    return f"{BASE_KILLED}{detail}"
+
+
+def is_base_cut_short(detail: str) -> bool:
+    """Whether a stored detail says a snapshot check's run on the base tree timed out or was
+    killed, which is not the candidate's doing."""
+    return detail.startswith((BASE_TIMED_OUT, BASE_KILLED))
+
+
 def unstartable_line(check_id: str) -> str:
     return f"{check_id} could not be started: its program is missing or not executable"
 

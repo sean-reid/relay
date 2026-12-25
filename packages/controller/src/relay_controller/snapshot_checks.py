@@ -7,7 +7,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from relay_controller.check_result import Executed, Fault, handoff_error_line
+from relay_controller.check_result import (
+    Executed,
+    Fault,
+    base_killed_line,
+    base_timed_out_line,
+    handoff_error_line,
+)
 from relay_controller.checks import CheckRunner, is_regular
 from relay_controller.held_out import copied, laid_over
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
@@ -129,8 +135,10 @@ def difference(expected: Outputs, actual: Outputs, names: Sequence[str], limit: 
 class SnapshotRunner:
     """Runs a snapshot check for `run_check`: the command in the tree it is given, the candidate's,
     then on `base`, and a pass only when the candidate's outputs are the base's changed as the
-    expected diff says. A fault of the handoff, such as a diff that does not apply, is an
-    environment error and not the candidate's failure."""
+    expected diff says. A fault of the handoff, such as a diff that does not apply or a base run
+    that cannot start or set up, is a handoff error and blocks the task. A base run that times
+    out or is killed is inconclusive and never the candidate's failure, so the checks rerun as an
+    infrastructure retry. A sandbox fault of the base run passes through unchanged."""
 
     def __init__(self, runner: CheckRunner, base: Path, files: Mapping[str, Path] | None) -> None:
         self._runner = runner
@@ -185,12 +193,9 @@ BASE_LOAD_FAULTS = frozenset({Fault.TIMED_OUT, Fault.SIGNALLED})
 def _unfinished(executed: Executed) -> Executed:
     """A base run cut short by its limit or a signal, which the candidate's identical run did not
     suffer: no fault, so nothing blames the worker, and inconclusive, so the checks rerun."""
-    said = "timed out" if executed.fault is Fault.TIMED_OUT else "was killed"
-    return Executed(
-        CheckOutcome.INCONCLUSIVE,
-        executed.status,
-        f"the command {said} on the base tree: {executed.detail}",
-    )
+    timed_out = executed.fault is Fault.TIMED_OUT
+    line = base_timed_out_line if timed_out else base_killed_line
+    return Executed(CheckOutcome.INCONCLUSIVE, executed.status, line(executed.detail))
 
 
 def _handoff(detail: str) -> Executed:
