@@ -30,6 +30,7 @@ from relay_controller.sandbox_memory import (
 )
 
 T4G_LARGE = 7_969_177 * 1024
+FOUR_GIB_KB = 4 * 1024 * 1024
 SMALL = (T4G_LARGE - RESERVE) // STEP * STEP
 
 
@@ -143,16 +144,20 @@ def test_a_figure_nobody_gives_leaves_the_machines_memory_unknown(
 
 
 def lowered_sandbox(
-    tmp_path: Path, monkeypatch: Any, calls: list[tuple[str, ...]]
+    tmp_path: Path,
+    monkeypatch: Any,
+    calls: list[tuple[str, ...]],
+    kilobytes: int = 7_969_177,
+    memory: str = "10g",
 ) -> DockerSandbox:
-    monkeypatch.setattr(sandbox_memory, "MEMINFO", meminfo(tmp_path / "meminfo", 7_969_177))
+    monkeypatch.setattr(sandbox_memory, "MEMINFO", meminfo(tmp_path / "meminfo", kilobytes))
 
     def docker(*args: str, **options: Any) -> str:
         calls.append(args)
         return "[]"
 
     monkeypatch.setattr(container, "docker", docker)
-    return DockerSandbox("relay-lean-sandbox:x", memory="10g")
+    return DockerSandbox("relay-lean-sandbox:x", memory=memory)
 
 
 def test_a_container_is_created_with_the_lowered_limit_and_no_swap(
@@ -208,7 +213,8 @@ def test_the_settings_the_container_and_the_note_all_use_the_one_value(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     calls: list[tuple[str, ...]] = []
-    sandbox = lowered_sandbox(tmp_path, monkeypatch, calls)
+    lean = environments.environment("lean@4.36.0")
+    sandbox = lowered_sandbox(tmp_path, monkeypatch, calls, FOUR_GIB_KB, lean.memory)
     sandbox._create("relay-run-x", ["true"], [], {}, "none", [])
     create = next(call for call in calls if call[0] == "create")
     option = create[create.index("--memory") + 1]
@@ -231,10 +237,10 @@ def test_a_launched_container_ends_with_the_limit_it_was_given(
 def test_the_environment_note_gives_the_figure_this_machine_gives(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    monkeypatch.setattr(sandbox_memory, "MEMINFO", meminfo(tmp_path / "meminfo", 7_969_177))
+    monkeypatch.setattr(sandbox_memory, "MEMINFO", meminfo(tmp_path / "meminfo", FOUR_GIB_KB))
     note = environments.note_of("lean@4.36.0")
-    assert "limited to 10 GB" not in note
-    assert "limited to 6.0 GB here" in note
+    assert "limited to 5 GB" not in note
+    assert "limited to 2.4 GB here" in note
     assert "help" not in note
     assert "limited to 2 GB" in environments.note_of("shell@project")
 
@@ -260,7 +266,7 @@ def test_every_environment_note_and_every_ecosystem_note_gets_the_real_figure(
 def test_a_note_that_has_no_figure_to_replace_fails_loudly(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    monkeypatch.setattr(sandbox_memory, "MEMINFO", meminfo(tmp_path / "meminfo", 7_969_177))
+    monkeypatch.setattr(sandbox_memory, "MEMINFO", meminfo(tmp_path / "meminfo", FOUR_GIB_KB))
     spec = environments.ENVIRONMENTS["lean@4.36.0"]
     monkeypatch.setitem(
         environments.ENVIRONMENTS, "lean@4.36.0", dataclasses.replace(spec, note="Lean is here.")

@@ -223,7 +223,7 @@ LEAN_TOOLS = (
     "Python 3.12 and pytest are on PATH; there is no C compiler, make, git, pandoc or "
     "network. The root filesystem is read-only. You can write in the tree, where your task "
     "allows, and in /tmp (3 GB) and /home/sandbox (256 MB), which start empty and are discarded "
-    "when the attempt ends. Memory, counting what you put in /tmp and home, is limited to 10 GB. "
+    "when the attempt ends. Memory, counting what you put in /tmp and home, is limited to 5 GB. "
     "The tree has no .git."
 ) + tree_limits(LEAN_OUTPUT_BYTES)
 
@@ -375,10 +375,10 @@ ENVIRONMENTS: dict[str, Environment] = {
         "lean@4.36.0",
         IMAGES / "lean",
         "relay-lean-sandbox",
-        "10g",
+        "5g",
         "3g",
         "256m",
-        cpus=2,
+        cpus=1,
         max_output_bytes=LEAN_OUTPUT_BYTES,
         build_seconds=3 * 3600,
         note=LEAN_NOTE,
@@ -387,10 +387,10 @@ ENVIRONMENTS: dict[str, Environment] = {
         "lean@4.37.0",
         IMAGES / "lean",
         "relay-lean-core-sandbox",
-        "10g",
+        "5g",
         "3g",
         "256m",
-        cpus=2,
+        cpus=1,
         max_output_bytes=LEAN_OUTPUT_BYTES,
         note=LEAN_CORE_NOTE,
         args_dir=IMAGES / "lean-core",

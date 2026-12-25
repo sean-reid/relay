@@ -34,7 +34,7 @@ def test_the_lean_environment_has_its_own_image_and_a_memory_limit_that_fits_mat
     assert lean.image_dir == IMAGES / "lean"
     assert (lean.image_dir / "Dockerfile").is_file()
     assert lean.image_name.startswith("relay-lean-")
-    assert int(lean.memory.removesuffix("g")) >= 8
+    assert int(lean.memory.removesuffix("g")) >= 5
 
 
 def test_an_unknown_environment_is_refused_by_name() -> None:
@@ -111,7 +111,7 @@ def test_the_lean_environment_gives_the_agent_the_same_home_as_the_shell_one() -
 
 def test_the_lean_verify_scratch_is_a_memory_backed_tmp_of_three_gigabytes() -> None:
     assert environment("lean@4.36.0").tmp_size == "3g"
-    assert environment("lean@4.36.0").memory == "10g"
+    assert environment("lean@4.36.0").memory == "5g"
 
 
 def test_the_environments_of_a_run_include_those_of_its_checks() -> None:

@@ -28,9 +28,19 @@ ROOMY = Capacity(16 * GIB, 3.0, 100 * GIB, 4)
 
 def test_lean_weighs_more_than_a_shell_in_every_way() -> None:
     shell, lean = cost_of(ENVIRONMENTS["shell@project"]), cost_of(ENVIRONMENTS["lean@4.36.0"])
-    assert lean.memory > shell.memory + 8 * GIB
-    assert (shell.cpus, lean.cpus) == (1.0, 2.0)
+    assert lean.memory > shell.memory + 4 * GIB
+    assert shell.cpus == lean.cpus == 1.0
     assert lean.disk > shell.disk
+
+
+def test_two_lean_steps_fit_on_a_two_cpu_sixteen_gib_worker_and_a_third_does_not() -> None:
+    capacity = capacity_of_machine(
+        2, Path("/"), memory=lambda: 16 * GIB, cpus=lambda: 2, free_disk=lambda path: 100 * GIB
+    )()
+    lean = cost_of(ENVIRONMENTS["lean@4.36.0"])
+    assert shortfall(capacity, [], lean) is None
+    assert shortfall(capacity, [lean], lean) is None
+    assert shortfall(capacity, [lean, lean], lean) is not None
 
 
 def test_a_shell_step_counts_its_limit_its_holder_its_shim_and_its_export() -> None:

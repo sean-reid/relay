@@ -84,8 +84,8 @@ def test_every_container_is_created_with_the_full_set_of_restrictions(
     assert len(created) == 3
     for args in created:
         assert after(args, "--network") == ["none"]
-        assert after(args, "--memory") == ["10g"]
-        assert after(args, "--memory-swap") == ["10g"]
+        assert after(args, "--memory") == ["5g"]
+        assert after(args, "--memory-swap") == ["5g"]
         assert after(args, "--cap-drop") == ["ALL"]
         assert after(args, "--security-opt") == ["no-new-privileges"]
         assert "--read-only" in args
