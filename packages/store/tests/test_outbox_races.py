@@ -2,9 +2,8 @@ from functools import partial
 from typing import Any
 
 import pytest
-from botocore.exceptions import ConnectionClosedError
 from outbox_fixture import BROKE, KEY, KIND, SENT, at, race
-from reply_fixture import LosesTheReply
+from reply_fixture import LosesTheReply, NeverReplies
 
 from relay_domain.outbox import DeliveryState
 from relay_store.dynamo import DynamoRecords
@@ -102,11 +101,6 @@ def test_a_change_on_top_of_a_stored_delivery_whose_reply_was_lost_counts_once(
     recorded = losing(dynamo, dynamodb).record(KEY, KIND, SENT, at(2))
     assert (recorded.state, recorded.version, recorded.tries) == (DeliveryState.SENT, 1, 2)
     assert plain.get(KEY) == recorded
-
-
-class NeverReplies(LosesTheReply):
-    def transact_write_items(self, **request: Any) -> Any:
-        raise ConnectionClosedError(endpoint_url="http://localhost:8000")
 
 
 def never(dynamo: DynamoRecords, dynamodb: Any) -> DynamoOutbox:
