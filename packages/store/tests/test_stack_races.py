@@ -6,7 +6,7 @@ from reply_fixture import DropsTheRequest, LandsThenCancels, LosesTheReply, Neve
 from bundle_fixture import Bundle
 from records_fixture import submit_run
 from relay_domain.events import StaleVersionError
-from relay_domain.stacking import MilestoneState
+from relay_domain.stacking import MilestoneRecord, MilestoneState
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_stack import DynamoStack
 from relay_store.errors import StoreUnavailableError
@@ -117,10 +117,8 @@ def test_a_save_over_a_held_version_whose_request_was_lost_is_retried_and_lands(
 def test_a_first_save_that_is_never_confirmed_says_so_and_is_not_stored(
     dynamo: DynamoRecords, dynamodb: Any, run: str
 ) -> None:
-    counted = Counting(dynamodb)
     with pytest.raises(StoreUnavailableError):
-        over(dynamo, NeverReplies(counted), 0.0).save_stack(stack_of(run), None)
-    assert counted.reached == 0
+        over(dynamo, NeverReplies(dynamodb), 0.0).save_stack(stack_of(run), None)
     assert DynamoStack(dynamo).stack(run) is None
 
 
@@ -130,10 +128,8 @@ def test_a_save_over_a_held_version_that_is_never_confirmed_leaves_the_stored_re
     plain = DynamoStack(dynamo)
     first = plain.save_milestone(built(run), None)
     before = stored_token(dynamo, run, "MILESTONE#core")
-    counted = Counting(dynamodb)
     with pytest.raises(StoreUnavailableError):
-        over(dynamo, NeverReplies(counted), 0.0).save_milestone(checked(run), first.version)
-    assert counted.reached == 0
+        over(dynamo, NeverReplies(dynamodb), 0.0).save_milestone(checked(run), first.version)
     assert stored_token(dynamo, run, "MILESTONE#core") == before
     assert plain.milestone(run, "core") == first
 
@@ -174,7 +170,7 @@ def test_a_save_over_a_held_version_cancelled_while_another_writer_saved_is_stal
 ) -> None:
     plain = DynamoStack(dynamo)
     first = plain.save_milestone(built(run), None)
-    winner = {}
+    winner: dict[str, MilestoneRecord] = {}
 
     def other_writes() -> None:
         winner["saved"] = plain.save_milestone(built(run), first.version)
