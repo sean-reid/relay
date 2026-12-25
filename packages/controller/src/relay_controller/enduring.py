@@ -3,7 +3,7 @@
 from collections.abc import Callable, Hashable, Sequence
 from datetime import datetime
 
-from relay_controller.check_result import is_base_cut_short, is_sandbox_failure
+from relay_controller.check_result import is_sandbox_failure
 from relay_controller.crashes import (
     LIMITED,
     crash_key,
@@ -14,6 +14,7 @@ from relay_controller.crashes import (
 from relay_controller.kept import unchecked
 from relay_controller.notices import Notice
 from relay_controller.session import Session
+from relay_controller.snapshot_checks import is_base_cut_short
 from relay_controller.worker import HOST_STOPPED
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.backoff import FIRST_BACKOFF as FIRST_BACKOFF

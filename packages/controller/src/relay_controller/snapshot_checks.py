@@ -7,13 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from relay_controller.check_result import (
-    Executed,
-    Fault,
-    base_killed_line,
-    base_timed_out_line,
-    handoff_error_line,
-)
+from relay_controller.check_result import Executed, Fault, handoff_error_line
 from relay_controller.checks import CheckRunner, is_regular
 from relay_controller.held_out import copied, laid_over
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
@@ -186,6 +180,8 @@ class SnapshotRunner:
         return Executed(CheckOutcome.FAILED, 0, "\n".join([said, *shown]))
 
 
+BASE_TIMED_OUT = "the command timed out on the base tree: "
+BASE_KILLED = "the command was killed on the base tree: "
 BASE_HANDOFF_FAULTS = frozenset({Fault.UNSTARTABLE, Fault.SETUP})
 BASE_LOAD_FAULTS = frozenset({Fault.TIMED_OUT, Fault.SIGNALLED})
 
@@ -193,9 +189,14 @@ BASE_LOAD_FAULTS = frozenset({Fault.TIMED_OUT, Fault.SIGNALLED})
 def _unfinished(executed: Executed) -> Executed:
     """A base run cut short by its limit or a signal, which the candidate's identical run did not
     suffer: no fault, so nothing blames the worker, and inconclusive, so the checks rerun."""
-    timed_out = executed.fault is Fault.TIMED_OUT
-    line = base_timed_out_line if timed_out else base_killed_line
-    return Executed(CheckOutcome.INCONCLUSIVE, executed.status, line(executed.detail))
+    said = BASE_TIMED_OUT if executed.fault is Fault.TIMED_OUT else BASE_KILLED
+    return Executed(CheckOutcome.INCONCLUSIVE, executed.status, said + executed.detail)
+
+
+def is_base_cut_short(detail: str) -> bool:
+    """Whether a stored detail says a snapshot check's run on the base tree timed out or was
+    killed, which is not the candidate's doing."""
+    return detail.startswith((BASE_TIMED_OUT, BASE_KILLED))
 
 
 def _handoff(detail: str) -> Executed:
