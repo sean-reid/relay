@@ -193,11 +193,5 @@ def _unfinished(executed: Executed) -> Executed:
     return Executed(CheckOutcome.INCONCLUSIVE, executed.status, said + executed.detail)
 
 
-def is_base_cut_short(detail: str) -> bool:
-    """Whether a stored detail says a snapshot check's run on the base tree timed out or was
-    killed, which is not the candidate's doing."""
-    return detail.startswith((BASE_TIMED_OUT, BASE_KILLED))
-
-
 def _handoff(detail: str) -> Executed:
     return Executed(CheckOutcome.ENVIRONMENT_ERROR, None, handoff_error_line(detail), Fault.HANDOFF)

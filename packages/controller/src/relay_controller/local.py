@@ -522,6 +522,18 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
             else:
                 self._verify(record, task, attempt, attempt.result)
 
+    def _cut_too_often(self, record: TaskRecord, detail: str, kept: bool) -> bool:
+        """In enduring mode, block the task for the owner when a snapshot check's run was cut
+        short in `max_infrastructure_retries` plus one judgements in a row, and say whether it did."""
+        if (
+            not self.enduring
+            or record.base_cuts <= self.manifest.execution.max_infrastructure_retries
+        ):
+            return False
+        reason = f"a snapshot check was cut short {record.base_cuts} times in a row: {detail}"
+        (self._block_kept if kept else self._block)(record, reason)
+        return True
+
     def _await_checks(
         self, record: TaskRecord, attempt: AttemptRecord, detail: str, verdict: Verdict
     ) -> None:
@@ -531,6 +543,8 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
         no rerun mends, blocks the task for the owner."""
         if not _recoverable(verdict):
             self._block_kept(record, detail)
+            return
+        if self._cut_too_often(record, detail, kept=True):
             return
         if not self.enduring and record.infrastructure_retries >= (
             self.manifest.execution.max_infrastructure_retries
@@ -659,6 +673,9 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
         if not verdict.passed and self._cut():
             self._hold_for_cut(record)
             return
+        record = record.model_copy(
+            update={"base_cuts": record.base_cuts + 1 if verdict.base_cut else 0}
+        )
         if verdict.refuted or (verdict.passed and not self._task(record.task_id).change):
             record = record.model_copy(update={"disk_holds": 0})
         if verdict.refuted:
@@ -673,7 +690,8 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
                 return
             self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail, verdict)
             if verdict.transient:
-                self._retry_infrastructure(record, detail)
+                if not self._cut_too_often(record, detail, kept=False):
+                    self._retry_infrastructure(record, detail)
             elif verdict.handoff_error:
                 self._block(record, detail)
             else:

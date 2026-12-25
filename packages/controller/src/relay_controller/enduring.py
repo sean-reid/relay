@@ -14,7 +14,6 @@ from relay_controller.crashes import (
 from relay_controller.kept import unchecked
 from relay_controller.notices import Notice
 from relay_controller.session import Session
-from relay_controller.snapshot_checks import is_base_cut_short
 from relay_controller.worker import HOST_STOPPED
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.backoff import FIRST_BACKOFF as FIRST_BACKOFF
@@ -59,15 +58,6 @@ def environment_error(attempt: AttemptRecord) -> bool:
     )
 
 
-def base_cut_short(attempt: AttemptRecord) -> bool:
-    """Whether the attempt ended because a snapshot check's run on the base tree timed out or was
-    killed."""
-    return attempt.failure_category is FailureCategory.INFRASTRUCTURE and any(
-        check.outcome is CheckOutcome.INCONCLUSIVE and is_base_cut_short(check.detail)
-        for check in attempt.checks
-    )
-
-
 def in_a_row(
     record: TaskRecord,
     attempts: Sequence[AttemptRecord],
@@ -105,13 +95,6 @@ def environment_errors_in_a_row(
 ) -> int:
     """How many of the task's latest attempts ended in an environment error."""
     return in_a_row(record, attempts, questions, lambda a: True if environment_error(a) else None)
-
-
-def base_cuts_in_a_row(
-    record: TaskRecord, attempts: Sequence[AttemptRecord], questions: Sequence[Question]
-) -> int:
-    """How many of the task's latest attempts ended with a base-tree run cut short."""
-    return in_a_row(record, attempts, questions, lambda a: True if base_cut_short(a) else None)
 
 
 def crashes_in_a_row(
@@ -179,13 +162,6 @@ class Enduring(Session):
         if not self.enduring:
             super()._retry_infrastructure(record, detail)
             return
-        attempts = self.records.attempts(self.run_id, record.task_id)
-        cuts = base_cuts_in_a_row(record, attempts, self._asked(record))
-        if cuts > self.manifest.execution.max_infrastructure_retries:
-            self._block(
-                record, f"the base tree run was cut short in the last {cuts} attempts: {detail}"
-            )
-            return
         used = record.infrastructure_retries + 1
         self._move(record, TaskState.READY, f"retrying: {detail}", infrastructure_retries=used)
         if notice_due(used, self.manifest.execution.max_infrastructure_retries):
@@ -195,6 +171,7 @@ class Enduring(Session):
         """Retry the task after its worker crashed, or fail it when its latest attempts, as many
         as `max_infrastructure_retries` plus one, all ended in the same crash that no outage
         explains, or twice as many ended in any such crash."""
+        record = record.model_copy(update={"base_cuts": 0})
         if rationale.startswith(LIMITED):
             self._unfit(record, rationale)
             return

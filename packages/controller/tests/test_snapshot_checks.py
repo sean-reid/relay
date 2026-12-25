@@ -294,5 +294,6 @@ def test_a_held_out_check_whose_base_run_times_out_shows_a_fixed_line_and_logs_t
         CheckOutcome.INCONCLUSIVE,
         "held-out check unit gave no verdict",
     )
+    assert Verdict(checks=(record,)).base_cut
     (log,) = (tmp_path / "run").rglob("unit.log")
     assert "the command timed out on the base tree: timed out after 5 seconds" in log.read_text()
