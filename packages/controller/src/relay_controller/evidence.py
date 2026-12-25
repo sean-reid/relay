@@ -30,6 +30,7 @@ from relay_controller import (
     evidence_node,
     evidence_playwright,
     evidence_pytest,
+    evidence_pytest_config,
 )
 from relay_controller.cargo_harness import harness_off
 from relay_controller.expected_files import Overlay, Reader, Trust
@@ -120,6 +121,7 @@ def incomplete(
     files: Mapping[str, Path] | None = None,
     why: list[str] | None = None,
     touched: tuple[str, ...] | None = None,
+    read: evidence_pytest_config.Reading | None = None,
 ) -> Finding | None:
     """Why the report of a check that passed is incomplete, or None when it is complete or
     cannot be judged. The finding is fatal where no honest run ends without a report. `again` runs a definition once more and returns the log of the run if it
@@ -130,7 +132,16 @@ def incomplete(
     When a recognised runner's report is left unjudged, the reason is added to `why`. `touched` is
     the paths the attempt changed that the task may write; a Lean source among them that the
     report lists as using a sorry or an axiom fails the check, and none given leaves those
-    unjudged."""
+    unjudged. `read` is the plugin run the check had: its first log must report the configuration
+    pytest read, and fails the check when that is a file in `touched`."""
+    if read is not None:
+        printed = _text(read_log(log))
+        wrong = None if printed is None else evidence_pytest_config.judge(printed, read, touched)
+        if wrong is not None:
+            problem, planted = wrong
+            if not planted:
+                return Finding(problem, True)
+            return Finding(problem, True, "pytest read a configuration file the attempt wrote")
     lean = evidence_lean.arguments(definition)
     if lean is not None:
         wanted_files = evidence_lean.named(lean)
