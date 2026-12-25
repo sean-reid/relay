@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -117,7 +118,7 @@ def test_the_whole_order_init_prepare_prove_scope_prepare_prove(
     assert (out / SCOPING_FILE).is_file()
 
     assert controller(["prove", str(out), "--runner", "local"]) == 2
-    assert "attachments/scoping.json is not in bundle.json" in capsys.readouterr().err
+    assert "attachments/authoring.json changed since prepare" in capsys.readouterr().err
 
     done, output = agentctl("prepare", str(out), "--repo", str(repo.root))
     assert done == 0, output
@@ -320,6 +321,7 @@ def test_a_symlinked_attachments_directory_is_refused(
     proof.write_text(prove(out, capsys)[1])
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
+    shutil.rmtree(out / "attachments")
     (out / "attachments").symlink_to(elsewhere)
     code, output = scope(out, proof)
     assert code == 2

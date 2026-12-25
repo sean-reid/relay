@@ -1,5 +1,6 @@
 """Write `attachments/scoping.json` from a proof document and the handoff it describes."""
 
+import contextlib
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import cast, get_args
 
+from relay_cli.authoring import record_proof
 from relay_cli.options import prepare_command
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.bundle import INDEX_FILE, RUN_FILE, BundleFile, BundleIndex
@@ -242,4 +244,6 @@ def scope(
         )
         return result
     result.path = write_attachment(directory, SCOPING_FILE, data)
+    with contextlib.suppress(OSError):
+        record_proof(directory, proof_path.read_bytes())
     return result
