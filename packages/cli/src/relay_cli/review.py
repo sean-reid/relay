@@ -3,6 +3,7 @@
 import json
 import shlex
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from relay_cli.prepare import (
 )
 from relay_cli.repository import branch_findings, repository_problems
 from relay_domain.acceptance import AcceptanceManifest, CheckAdapter, CheckDefinition
+from relay_domain.authoring import AUTHORING_FILE, authoring_data, read_authoring
 from relay_domain.bundle import (
     DECISIONS_FILE,
     INDEX_FILE,
@@ -386,6 +388,13 @@ def _carry(record: CarryRecord | None, state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _authoring(kept: dict[str, bytes]) -> dict[str, Any] | None:
+    """What the checks cost to write, or None for a handoff prepared without a record."""
+    data = kept.get(AUTHORING_FILE)
+    record = None if data is None else read_authoring(data)
+    return None if record is None else authoring_data(record, datetime.now(UTC))
+
+
 def _attached(kept: dict[str, bytes]) -> AttachedNotes | None:
     data = kept.get(NOTES_FILE)
     if data is None:
@@ -730,6 +739,7 @@ def _screen(
         },
         "where": _where(manifest, source, index, kept, repo, destination),
         "proof": proof,
+        "authoring": _authoring(kept),
         "vetting": _vetting(trace, trace_state),
         "tasks": tasks,
         "carry": _carry(taken, found),
