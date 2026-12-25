@@ -211,7 +211,7 @@ def test_a_proof_and_a_statement_with_sorry_are_in_order(
     assert code == 0
     assert {c["classification"] for c in found.values()} == {"not_executed"}
     assert {c["structure"] for c in found.values()} == {"ok"}
-    assert "reason" in found["proof-builds"]
+    assert "needs the container runner" in found["proof-builds"]["reason"]
 
 
 def test_a_proof_without_sorry_is_not_in_order(
