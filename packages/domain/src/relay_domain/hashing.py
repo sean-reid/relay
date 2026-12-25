@@ -7,7 +7,11 @@ from pydantic import BaseModel
 
 
 def canonical_json(model: BaseModel) -> bytes:
-    """Serialize with sorted keys and no insignificant whitespace, every default written out."""
+    """Serialize with sorted keys and no insignificant whitespace.
+
+    Fields are written as the model dumps them. A model that drops an unset optional field
+    (an empty `milestones`, an unset `pull_title`) leaves it out here too.
+    """
     data = model.model_dump(mode="json")
     return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 

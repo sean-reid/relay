@@ -4,10 +4,9 @@ from functools import partial
 from typing import Any
 
 import pytest
-from botocore.exceptions import ConnectionClosedError
 from loop_lock_fixture import TTL, at, holder
 from outbox_fixture import race
-from reply_fixture import LosesTheReply
+from reply_fixture import LosesTheReply, NeverReplies
 
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_loop_lock import DynamoLoopLock
@@ -101,11 +100,6 @@ def test_a_release_whose_reply_was_lost_is_quiet_and_frees_the_lock(
     first = plain.take(A, at(1), TTL)
     losing(dynamo, dynamodb).release(first)
     assert plain.take(B, at(2), TTL).version == 0
-
-
-class NeverReplies(LosesTheReply):
-    def transact_write_items(self, **request: Any) -> Any:
-        raise ConnectionClosedError(endpoint_url="http://localhost:8000")
 
 
 def test_a_take_that_cannot_be_confirmed_says_so_and_is_not_stored(

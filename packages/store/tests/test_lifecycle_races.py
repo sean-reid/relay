@@ -6,7 +6,7 @@ import pytest
 from botocore.exceptions import ConnectionClosedError
 from lifecycle_fixture import Counting, alert_of, at, beat_of, sleep_of
 from outbox_fixture import race
-from reply_fixture import LosesTheReply
+from reply_fixture import LosesTheReply, NeverReplies
 
 from relay_domain.lifecycle import LifecycleRecord
 from relay_store.dynamo import DynamoRecords
@@ -97,11 +97,6 @@ def test_a_warm_beat_whose_reply_was_lost_is_settled_by_the_token(
     beaten = store.beat(beat_of(70))
     assert beaten.version == 1
     assert DynamoLifecycle(dynamo).read() == beaten
-
-
-class NeverReplies(LosesTheReply):
-    def transact_write_items(self, **request: Any) -> Any:
-        raise ConnectionClosedError(endpoint_url="http://localhost:8000")
 
 
 def test_a_write_that_cannot_be_confirmed_says_so_and_is_not_stored(
