@@ -2,6 +2,7 @@
 nothing about the outcome or the worker's text changes."""
 
 import hashlib
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,9 +12,11 @@ from check_support import definition
 from evidence_support import noted, refused
 
 from relay_controller import checks, feedback
+from relay_controller.check_replay import replay_variables
 from relay_controller.check_result import Executed
 from relay_controller.checks import run_check
 from relay_controller.evidence import append_note
+from relay_controller.evidence_pytest_config import PLUGIN_DIR
 from relay_controller.held_out import OverlayError
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.environments import GO, RUST
@@ -52,6 +55,11 @@ class Replaying:
         self.seen.append((tree / "holdout.txt").exists())
         name = self.logs["-v" in check.argv]
         log.write_bytes((LOGS / f"{name}.log").read_bytes())
+        token = replay_variables(check).get("RELAY_PYTEST_NONCE")
+        if token:
+            report = {"plugin": str(PLUGIN_DIR.resolve()), "rootdir": ".", "inifile": None}
+            with log.open("ab") as sink:
+                sink.write(f"\nrelay-pytest-config {token} {json.dumps(report)}\n".encode())
         if self.junit and check.argv[:2] == ("sh", "-c"):
             suite = '<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="2">'
             with log.open("ab") as sink:
