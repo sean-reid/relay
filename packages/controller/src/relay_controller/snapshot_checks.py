@@ -156,8 +156,10 @@ class SnapshotRunner:
                 return _handoff(
                     f"the command did not pass on the base tree: {base.executed.detail}"
                 )
-            if base.executed.fault in BASE_FAULTS:
-                return _handoff(_faulted(base.executed))
+            if base.executed.fault in BASE_HANDOFF_FAULTS:
+                return _handoff(f"the command failed on the base tree: {base.executed.detail}")
+            if base.executed.fault in BASE_LOAD_FAULTS:
+                return _unfinished(base.executed)
             return base.executed
         if diff is None:
             return _handoff(f"the expected diff {definition.expected_diff} is missing")
@@ -176,13 +178,19 @@ class SnapshotRunner:
         return Executed(CheckOutcome.FAILED, 0, "\n".join([said, *shown]))
 
 
-BASE_FAULTS = frozenset({Fault.TIMED_OUT, Fault.SIGNALLED, Fault.UNSTARTABLE, Fault.SETUP})
+BASE_HANDOFF_FAULTS = frozenset({Fault.UNSTARTABLE, Fault.SETUP})
+BASE_LOAD_FAULTS = frozenset({Fault.TIMED_OUT, Fault.SIGNALLED})
 
 
-def _faulted(executed: Executed) -> str:
-    """The handoff's detail for a base-tree run that ended in a fault."""
-    said = "timed out" if executed.fault is Fault.TIMED_OUT else "failed"
-    return f"the command {said} on the base tree: {executed.detail}"
+def _unfinished(executed: Executed) -> Executed:
+    """A base run cut short by its limit or a signal, which the candidate's identical run did not
+    suffer: no fault, so nothing blames the worker, and inconclusive, so the checks rerun."""
+    said = "timed out" if executed.fault is Fault.TIMED_OUT else "was killed"
+    return Executed(
+        CheckOutcome.INCONCLUSIVE,
+        executed.status,
+        f"the command {said} on the base tree: {executed.detail}",
+    )
 
 
 def _handoff(detail: str) -> Executed:

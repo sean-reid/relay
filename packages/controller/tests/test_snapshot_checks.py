@@ -8,10 +8,12 @@ import pytest
 from check_support import definition
 from snapshot_support import CHANGE_BETA, COMMIT, ROWS, run, snapshot, tree
 
-from relay_controller.check_result import Executed, Fault, blamed
+from relay_controller.check_result import Executed, Fault, blamed, is_sandbox_failure
 from relay_controller.checks import run_check
 from relay_controller.snapshot_checks import SnapshotRunner
+from relay_controller.verify import Verdict
 from relay_domain.acceptance import CheckOutcome
+from relay_domain.tasks import CheckRecord
 
 
 def test_a_candidate_that_makes_exactly_the_expected_change_passes(tmp_path: Path) -> None:
@@ -150,55 +152,115 @@ class _BaseFaults:
 
     def execute(self, definition: object, tree: Path, log: Path) -> Executed:
         self._runs += 1
+        log.touch()
         if self._runs == 1:
             return Executed(CheckOutcome.PASSED, 0, "")
         return self._base
 
 
-BASE_RUNS = [
+LOAD_RUNS = [
     (
         Executed(CheckOutcome.INCONCLUSIVE, None, "timed out after 120 seconds", Fault.TIMED_OUT),
         "the command timed out on the base tree: timed out after 120 seconds",
     ),
     (
         Executed(CheckOutcome.INCONCLUSIVE, -9, "killed by signal 9", Fault.SIGNALLED, 9),
-        "the command failed on the base tree: killed by signal 9",
+        "the command was killed on the base tree: killed by signal 9",
     ),
+]
+HANDOFF_RUNS = [
     (
         Executed(CheckOutcome.ENVIRONMENT_ERROR, None, "no such program", Fault.UNSTARTABLE),
-        "the command failed on the base tree: no such program",
+        "handoff error: the command failed on the base tree: no such program",
     ),
     (
         Executed(CheckOutcome.ENVIRONMENT_ERROR, None, "setup exited 2", Fault.SETUP),
-        "the command failed on the base tree: setup exited 2",
+        "handoff error: the command failed on the base tree: setup exited 2",
     ),
 ]
 
 
-@pytest.mark.parametrize(("base", "said"), BASE_RUNS)
-def test_a_fault_on_the_base_run_is_the_handoffs_and_never_blamed_on_the_worker(
-    tmp_path: Path, base: Executed, said: str
-) -> None:
+def _ran(tmp_path: Path, base: Executed) -> Executed:
     base_tree = tree(tmp_path, "base", ROWS)
     work = tree(tmp_path, "candidate", ROWS)
     log = tmp_path / "log"
     log.touch()
-    ran = SnapshotRunner(_BaseFaults(base), base_tree, None).execute(snapshot(), work, log)
+    return SnapshotRunner(_BaseFaults(base), base_tree, None).execute(snapshot(), work, log)
+
+
+def _recorded(root: Path, base: Executed) -> CheckRecord:
+    root.mkdir()
+    base_tree = tree(root, "base", ROWS)
+    work = tree(root, "candidate", ROWS)
+    (root / "run").mkdir()
+    return run_check(
+        snapshot(),
+        work,
+        COMMIT,
+        root / "run",
+        "evidence",
+        _BaseFaults(base),
+        base_tree=base_tree,
+        candidate_program=True,
+        candidate_signals=True,
+        candidate_setup=True,
+    )
+
+
+@pytest.mark.parametrize(("base", "said"), LOAD_RUNS)
+def test_a_base_run_cut_short_is_never_blamed_on_the_worker_and_reruns(
+    tmp_path: Path, base: Executed, said: str
+) -> None:
+    ran = _ran(tmp_path, base)
+    assert (ran.outcome, ran.fault, ran.detail) == (CheckOutcome.INCONCLUSIVE, None, said)
+    assert blamed("unit", 10, ran, program=True, signals=True, setup=True) is None
+    verdict = Verdict(checks=(_recorded(tmp_path / "again", base),))
+    assert verdict.transient
+    assert not verdict.handoff_error
+
+
+@pytest.mark.parametrize(("base", "said"), HANDOFF_RUNS)
+def test_a_base_run_that_cannot_start_is_a_handoff_error(
+    tmp_path: Path, base: Executed, said: str
+) -> None:
+    ran = _ran(tmp_path, base)
     assert (ran.outcome, ran.fault, ran.detail) == (
         CheckOutcome.ENVIRONMENT_ERROR,
         Fault.HANDOFF,
-        f"handoff error: {said}",
+        said,
     )
-    assert blamed("unit", 10, ran, program=True, signals=True, setup=True) is None
+    verdict = Verdict(checks=(_recorded(tmp_path / "again", base),))
+    assert verdict.handoff_error
+    assert not verdict.transient
+
+
+def test_a_base_timeout_through_run_check_is_not_blamed_and_is_transient(tmp_path: Path) -> None:
+    base = tree(tmp_path, "base", ROWS)
+    work = tree(tmp_path, "candidate", ROWS)
+    (tmp_path / "run").mkdir()
+    slow = snapshot(timeout_seconds=1)
+    (base / "report.py").write_text("import time\ntime.sleep(30)\n")
+    (work / "report.py").write_text("")
+    record = run_check(
+        slow,
+        work,
+        COMMIT,
+        tmp_path / "run",
+        "evidence",
+        base_tree=base,
+        candidate_program=True,
+        candidate_signals=True,
+        candidate_setup=True,
+    )
+    assert record.outcome is CheckOutcome.INCONCLUSIVE
+    assert record.detail == "the command timed out on the base tree: timed out after 1 second"
+    assert Verdict(checks=(record,)).transient
 
 
 def test_a_sandbox_fault_on_the_base_run_passes_through(tmp_path: Path) -> None:
     base = Executed(
         CheckOutcome.ENVIRONMENT_ERROR, None, "the sandbox failed: no container", Fault.SANDBOX
     )
-    base_tree = tree(tmp_path, "base", ROWS)
-    work = tree(tmp_path, "candidate", ROWS)
-    log = tmp_path / "log"
-    log.touch()
-    ran = SnapshotRunner(_BaseFaults(base), base_tree, None).execute(snapshot(), work, log)
+    ran = _ran(tmp_path, base)
     assert ran == base
+    assert is_sandbox_failure(ran.detail)
