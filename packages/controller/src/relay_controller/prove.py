@@ -19,9 +19,10 @@ from relay_controller.prove_classify import (
     clipped,
 )
 from relay_controller.prove_expected import Listing, expectations
-from relay_controller.prove_exposure import exposure
+from relay_controller.prove_exposure import Exposure, exposure
 from relay_controller.prove_fakes import Skipped, tried
 from relay_controller.prove_handoff import Handoff
+from relay_controller.prove_lean import NO_RUNNER, can_run, run_proof
 from relay_controller.prove_recording import Recording
 from relay_controller.prove_report import CheckLine, Report, TaskLine
 from relay_controller.prove_runner import command_environments
@@ -102,8 +103,10 @@ def _structure(
     return found
 
 
-def _lean_line(task: Task, definition: CheckDefinition, structure: str) -> CheckLine:
-    reason = clipped(f"structure: {structure}")
+def _lean_line(
+    task: Task, definition: CheckDefinition, structure: str, why: str = NO_RUNNER
+) -> CheckLine:
+    reason = clipped(f"not executed, {why}; structure: {structure}")
     return CheckLine(
         task.id,
         definition.id,
@@ -213,17 +216,38 @@ def _prove_task(
     outputs = _output(records, logs)
     lean = [item for item in definitions if item.adapter in LEAN_ADAPTERS]
     structure: dict[str, str] = {}
+    ran: dict[str, tuple[Verdict, float]] = {}
+    why = NO_RUNNER
     if lean:
         tree = workspace.export(handoff.commit, f"prove-{task.id}-proof")
         try:
             structure = _structure(lean, tree, handoff)
         finally:
             workspace.remove(tree)
+        if can_run(runner):
+            ran, failed = run_proof(
+                workspace,
+                lean,
+                handoff.commit,
+                f"prove-{task.id}-lean",
+                logs,
+                task.id,
+                runner,
+                handoff.held_out,
+            )
+            why = failed or why
     expected = expectations(commands, listing, records, logs)
     lines = []
     for item in definitions:
-        if item.adapter in LEAN_ADAPTERS:
-            lines.append(_lean_line(task, item, structure[item.id]))
+        if item.adapter in LEAN_ADAPTERS and item.id in ran:
+            found, seconds = ran[item.id]
+            if found.environment:
+                environment_problem(
+                    f"Check {item.id} could not run in {item.environment}: {found.reason}"
+                )
+            lines.append(replace(_line(task, item, found, seconds), structure=structure[item.id]))
+        elif item.adapter in LEAN_ADAPTERS:
+            lines.append(_lean_line(task, item, structure[item.id], why))
         elif item.adapter is CheckAdapter.SNAPSHOT:
             found, seconds = prove_snapshot(
                 task,
@@ -262,15 +286,28 @@ def _prove_task(
     return lines
 
 
+def _guard(item: CheckDefinition, line: CheckLine) -> bool:
+    """Whether the check holds something that is true now: a declared guard, or a Lean check that
+    passes, since the statement of a proof task stands while its proof is missing."""
+    return item.regression_guard or (
+        item.adapter in LEAN_ADAPTERS and line.classification is Kind.PASSES
+    )
+
+
 def _facts(
     task: Task, handoff: Handoff, item: CheckDefinition, line: CheckLine, tracked: Collection[str]
 ) -> Facts:
-    found = exposure(task, item, handoff.acceptance.checks, handoff.held_out, tracked)
+    proof = item.adapter in LEAN_ADAPTERS
+    found = (
+        Exposure(covered=True)
+        if proof
+        else exposure(task, item, handoff.acceptance.checks, handoff.held_out, tracked)
+    )
     return Facts(
         line.classification,
-        guard=item.regression_guard,
+        guard=_guard(item, line),
         structure_ok=line.structure == "ok",
-        held_out=item.held_out is not None,
+        held_out=proof or item.held_out is not None,
         covered=found.covered,
         exposed=found.exposed,
         unknown=found.unknown,
@@ -297,7 +334,7 @@ def _judged(
     judged = [
         replace(
             line,
-            guard=item.regression_guard,
+            guard=_guard(item, line),
             strength=found.strength,
             ok=found.ok,
             advice=found.advice,

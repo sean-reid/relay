@@ -200,6 +200,35 @@ def test_no_image_is_wanted_for_a_handoff_with_only_lean_checks(repo: Repo) -> N
     assert prove_runner.command_environments(handoff) == []
 
 
+def test_the_lean_image_is_named_for_the_lean_checks(repo: Repo) -> None:
+    proof = {PROOF_FILE: TRUSTED.read_text(encoding="utf-8")}
+    handoff = load_handoff(prepared(repo, "lean-proof", files=proof))
+    assert prove_runner.lean_environments(handoff) == ["lean@4.36.0"]
+
+
+def test_a_lean_image_that_cannot_be_built_leaves_the_structure_reading(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken(*args: object) -> str:
+        raise SandboxError("docker build failed: no space left on device")
+
+    monkeypatch.setattr(prove_runner, "available", lambda: True)
+    monkeypatch.setattr(
+        prove_runner, "container_sandboxes", lambda labels: container_sandboxes(labels, broken)
+    )
+    proof = {PROOF_FILE: TRUSTED.read_text(encoding="utf-8")}
+    directory = prepared(repo, "lean-proof", files=proof)
+    assert main(["prove", str(directory), "--json"]) == 0
+    out = capsys.readouterr()
+    found = json.loads(out.out)
+    assert found["runner"] == "container"
+    checks = found["tasks"][0]["checks"]
+    assert {check["classification"] for check in checks} == {"not_executed"}
+    assert {check["structure"] for check in checks} == {"ok"}
+    assert all("no space left on device" in check["reason"] for check in checks)
+    assert "the lean@4.36.0 image is not available" in out.err
+
+
 def test_the_environments_are_those_of_the_command_checks(repo: Repo) -> None:
     handoff = load_handoff(prepared(repo))
     assert prove_runner.command_environments(handoff) == ["shell@project"]
