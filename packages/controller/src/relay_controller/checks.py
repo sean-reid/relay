@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
-from relay_controller.check_replay import replay_variables
+from relay_controller.check_replay import also_set, replay_variables
 from relay_controller.check_result import (
     Executed,
     Fault,
@@ -28,6 +28,7 @@ from relay_controller.check_result import (
 from relay_controller.copy_room import Took, keep
 from relay_controller.crashes import DiskFullError, host_disk_full
 from relay_controller.evidence import UNJUDGED_PREFIX, Mode, append_note, incomplete, mode
+from relay_controller.evidence_pytest_config import Reading, reading
 from relay_controller.held_out import (
     HeldOutFiles,
     OverlayError,
@@ -286,8 +287,9 @@ def run_check(
     relative = f"{evidence}/{definition.id}.log"
     log = run_directory / relative
     log.parent.mkdir(parents=True, exist_ok=True)
+    read = _reading(definition, runner)
     try:
-        executed = Executed(*_execute_in(definition, tree, log, runner, held_out))
+        executed = Executed(*_execute_in(definition, tree, log, runner, held_out, read))
     except ShortOfRoomError as error:
         if below_release(*room_paths(run_directory)):
             raise DiskFullError(str(error)) from error
@@ -317,7 +319,7 @@ def run_check(
         return record(CheckOutcome.ENVIRONMENT_ERROR, detail, None, relative, _sha256(log))
     outcome, status, detail, fault = executed[:4]
     if outcome is CheckOutcome.PASSED and definition.adapter is CheckAdapter.COMMAND:
-        refused = _note_evidence(definition, tree, log, runner, held_out, touched)
+        refused = _note_evidence(definition, tree, log, runner, held_out, touched, read)
         if refused is not None:
             return record(CheckOutcome.FAILED, refused, status, relative, _sha256(log))
     blame = blamed(
@@ -356,11 +358,12 @@ def _execute_in(
     log: Path,
     runner: CheckRunner,
     held_out: HeldOutFiles | None,
+    read: Reading | None = None,
 ) -> Executed | tuple[CheckOutcome, int | None, str]:
     took: list[Took] = []
     report = took.append if getattr(runner, "isolated", False) else None
     if definition.held_out is None:
-        with copied(tree, report) as copy:
+        with copied(tree, report) as copy, _plugin(read, copy):
             executed = runner.execute(definition, copy, log)
     else:
         files = (held_out or {}).get(definition.id)
@@ -370,12 +373,26 @@ def _execute_in(
             from relay_controller.snapshot_checks import command_files
 
             files = command_files(definition, files)
-        with laid_over(tree, files, report) if files else copied(tree, report) as copy:
+        with (
+            laid_over(tree, files, report) if files else copied(tree, report) as copy,
+            _plugin(read, copy),
+        ):
             executed = runner.execute(definition, copy, log)
     for item in took:
         with contextlib.suppress(OSError):
             keep(log, item.line())
     return executed
+
+
+def _reading(definition: CheckDefinition, runner: CheckRunner) -> Reading | None:
+    """The plugin run a pytest command check gets, none when evidence is off."""
+    if definition.adapter is not CheckAdapter.COMMAND or mode() is Mode.OFF:
+        return None
+    return reading(definition.argv, bool(getattr(runner, "isolated", False)))
+
+
+def _plugin(read: Reading | None, copy: Path) -> contextlib.AbstractContextManager[None]:
+    return also_set(read.variables(copy)) if read else contextlib.nullcontext()
 
 
 def _note_evidence(
@@ -385,6 +402,7 @@ def _note_evidence(
     runner: CheckRunner,
     held_out: HeldOutFiles | None,
     touched: tuple[str, ...] | None = None,
+    read: Reading | None = None,
 ) -> str | None:
     """Note an incomplete test report in the stored log. Where no honest run ends without a
     report the check fails, and the line to record as its detail is returned; elsewhere the note
@@ -402,6 +420,7 @@ def _note_evidence(
             (held_out or {}).get(definition.id),
             why,
             touched,
+            read,
         )
         if note is None:
             if why:

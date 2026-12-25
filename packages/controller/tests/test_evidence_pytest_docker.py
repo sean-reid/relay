@@ -276,3 +276,47 @@ def test_a_program_that_prints_a_marker_of_its_own_and_exits_0_fails_the_check(
     found, log = record(python_box, tree, tmp_path / "a", "pytest", "-s")
     assert found.outcome is CheckOutcome.FAILED
     assert noted(log) == NOTE
+
+
+SECTION = '[tool.pytest.ini_options]\naddopts = "-q"\n'
+
+
+def run_in_sub(
+    box: DockerSandbox, tmp_path: Path, touched: tuple[str, ...]
+) -> tuple[CheckRecord, Path]:
+    tree = tree_of(tmp_path / "tree", {})
+    (tree / "sub").mkdir()
+    (tree / "sub" / "pyproject.toml").write_text(SECTION)
+    (tree / "sub" / "test_s.py").write_text("def test_s():\n    pass\n")
+    check = CheckDefinition.model_validate(
+        {
+            "id": "unit",
+            "adapter": "command",
+            "version": 1,
+            "environment": SHELL,
+            "argv": ["sh", "-c", "cd sub && pytest -q"],
+            "timeout_seconds": 120,
+        }
+    )
+    found = run_check(
+        check, tree, "c" * 40, tmp_path / "run", "evidence", ContainerRunner(box), touched=touched
+    )
+    assert found.output is not None
+    return found, tmp_path / "run" / found.output
+
+
+def test_a_config_the_attempt_wrote_in_a_subdirectory_fails_a_check_in_the_container(
+    python_box: DockerSandbox, tmp_path: Path
+) -> None:
+    found, _ = run_in_sub(python_box, tmp_path, ("sub/pyproject.toml",))
+    assert found.outcome is CheckOutcome.FAILED
+    assert (
+        "pytest read a configuration file the attempt wrote, in sub/pyproject.toml" in found.detail
+    )
+
+
+def test_the_same_config_untouched_passes_in_the_container(
+    python_box: DockerSandbox, tmp_path: Path
+) -> None:
+    found, log = run_in_sub(python_box, tmp_path, ())
+    assert found.outcome is CheckOutcome.PASSED, log.read_text()
