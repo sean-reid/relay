@@ -127,7 +127,8 @@ def init_handoff(
     it has them: conftest.py, pytest.ini, .pytest.ini, pytest.toml and .pytest.toml at any depth;
     pyproject.toml, tox.ini and setup.cfg at the root and in each directory that has one, and in
     each directory a pytest argv names and each directory above it, and at any depth when the argv
-    cannot be read (a cd, a $VARIABLE, a PYTEST variable, -p, -o python_files); for a pytest argv
+    sets a PYTEST variable (the controller catches a config file a task wrote when the check
+    runs, so a cd, a $VARIABLE, -p or -o python_files no longer widens it); for a pytest argv
     that names no path or a directory, or runs no pytest init can find, test_*.py and *_test.py
     files under it and the __init__.py a commit lacks beside or above a committed test file it
     collects; and uv.lock and requirements.txt at the root. init prints a warning for a task that

@@ -1000,17 +1000,28 @@ def test_a_tests_only_task_checked_by_a_parsed_pytest_is_refused(
     assert "every attempt would be refused" in result.problems[0]
 
 
-def test_an_argv_init_cannot_read_protects_config_at_any_depth_and_still_refuses(
+def test_an_argv_init_cannot_read_leaves_nested_config_to_the_controller_but_covers_conftest(
     origin: Repo, tmp_path: Path
 ) -> None:
     python_repo(origin, "pyproject.toml", "src/suite/test_s.py")
     check = CHECK | {"argv": ["sh", "-c", "cd src && python -m pytest -q"]}
     out, result = run_init(tmp_path, origin, checks=[check], tasks=[task(writable_paths=["x/**"])])
     protected = acceptance_of(out)["has-reach"]["protected_paths"]
-    assert {"**/pyproject.toml", "**/tox.ini", "**/setup.cfg"} <= set(protected)
+    assert "**/conftest.py" in protected
+    assert not {"**/pyproject.toml", "**/tox.ini", "**/setup.cfg"} & set(protected)
     assert result.problems == []
-    tasks = [task(writable_paths=["libs/new/tox.ini"])]
+    tasks = [task(writable_paths=["libs/new/conftest.py"])]
     _, result = run_init(tmp_path / "b", origin, checks=[check], tasks=tasks)
+    assert len(result.problems) == 1
+    hiding = CHECK | {"argv": ["sh", "-c", "PYTEST_ADDOPTS=-q pytest src"]}
+    out, result = run_init(
+        tmp_path / "c", origin, checks=[hiding], tasks=[task(writable_paths=["x/**"])]
+    )
+    assert {"**/pyproject.toml", "**/tox.ini", "**/setup.cfg"} <= set(
+        acceptance_of(out)["has-reach"]["protected_paths"]
+    )
+    tasks = [task(writable_paths=["libs/new/tox.ini"])]
+    _, result = run_init(tmp_path / "d", origin, checks=[hiding], tasks=tasks)
     assert len(result.problems) == 1
 
 

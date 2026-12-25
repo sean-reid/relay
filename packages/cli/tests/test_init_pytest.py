@@ -176,7 +176,12 @@ def test_a_root_level_test_protects_a_root_init_file() -> None:
     assert "src/suite/__init__.py" in protected("make test")
 
 
-STRICT = ["**/pyproject.toml", "**/tox.ini", "**/setup.cfg", "**/test_*.py", "**/*_test.py"]
+CONFIG = ["**/pyproject.toml", "**/tox.ini", "**/setup.cfg"]
+STRICT = ["**/test_*.py", "**/*_test.py"]
+HIDING = (
+    "sh -c 'PYTEST_ADDOPTS=-c=x pytest src/suite'",
+    "env PYTEST_ADDOPTS=--rootdir=x pytest src/suite",
+)
 
 
 @pytest.mark.parametrize(
@@ -217,11 +222,16 @@ STRICT = ["**/pyproject.toml", "**/tox.ini", "**/setup.cfg", "**/test_*.py", "**
         "script 'pytest src/suite'",
     ],
 )
-def test_a_shape_that_cannot_be_placed_protects_config_at_any_depth(command: str) -> None:
+def test_a_shape_that_cannot_be_placed_protects_tests_and_conftest_at_any_depth(
+    command: str,
+) -> None:
     found = reach(command)
     assert found.unknown, command
     assert found.named[-1] == ""
     assert set(STRICT) <= set(protected(command)), command
+    assert "**/conftest.py" in protected(command)
+    assert found.hides == (command in HIDING), command
+    assert (set(CONFIG) <= set(protected(command))) == (command in HIDING), command
 
 
 @pytest.mark.parametrize(
@@ -274,4 +284,5 @@ def test_a_whitespace_token_that_names_pytest_is_a_pytest_invocation_that_cannot
     assert found.real
     assert found.unknown
     assert set(STRICT) <= set(protected("script 'pytest src/suite'"))
+    assert not set(CONFIG) & set(protected("script 'pytest src/suite'"))
     assert not reach("script 'make test'").real
