@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
-from relay_controller.check_replay import also_set, replay_variables
+from relay_controller.check_replay import replay_variables, with_plugin
 from relay_controller.check_result import (
     Executed,
     Fault,
@@ -287,7 +287,7 @@ def run_check(
     relative = f"{evidence}/{definition.id}.log"
     log = run_directory / relative
     log.parent.mkdir(parents=True, exist_ok=True)
-    read = _reading(definition, runner)
+    read = _reading(definition)
     try:
         executed = Executed(*_execute_in(definition, tree, log, runner, held_out, read))
     except ShortOfRoomError as error:
@@ -384,7 +384,7 @@ def _execute_in(
     return executed
 
 
-def _reading(definition: CheckDefinition, runner: CheckRunner) -> Reading | None:
+def _reading(definition: CheckDefinition) -> Reading | None:
     """The plugin run a pytest command check gets, none when evidence is off."""
     try:
         off = mode() is Mode.OFF
@@ -392,11 +392,11 @@ def _reading(definition: CheckDefinition, runner: CheckRunner) -> Reading | None
         return None
     if definition.adapter is not CheckAdapter.COMMAND or off:
         return None
-    return reading(definition.argv, bool(getattr(runner, "isolated", False)))
+    return reading(definition.argv)
 
 
 def _plugin(read: Reading | None, copy: Path) -> contextlib.AbstractContextManager[None]:
-    return also_set(read.variables(copy)) if read else contextlib.nullcontext()
+    return with_plugin(read, copy) if read else contextlib.nullcontext()
 
 
 def _note_evidence(
@@ -430,7 +430,7 @@ def _note_evidence(
             if why:
                 append_note(log, "; ".join(why), UNJUDGED_PREFIX)
             return None
-        if note.fatal and wanted is Mode.ENFORCE:
+        if note.fatal and (wanted is Mode.ENFORCE or note.enforced):
             append_note(log, f"failed: {note}")
             return _refusal(definition, note)
         append_note(log, note)

@@ -93,8 +93,7 @@ class PytestReach:
     `-c` names. `unknown` is set when the argv cannot be placed: pytest then reads from the root
     and any directory may hold its config. `real` says the argv holds a pytest invocation; when
     it does not, the root reading is a fallback. `doctest` is set when pytest imports modules
-    for doctests. `hides` is set when the argv sets a PYTEST variable, which can replace the options
-    the controller reads pytest's configuration with."""
+    for doctests."""
 
     def __init__(self, paths: frozenset[str], argv: tuple[str, ...], root: str = "") -> None:
         self.named: list[str] = []
@@ -104,7 +103,6 @@ class PytestReach:
         self.unknown = False
         self.real = False
         self.doctest = False
-        self.hides = False
         self._directories = {d for p in paths for d in _ancestors(p)}
         self._paths = paths
         self._root = root.rstrip("/")
@@ -112,7 +110,6 @@ class PytestReach:
         self.unknown = unreadable
         for segment in segments:
             self.unknown |= _unsettled(segment)
-            self.hides |= any(ENV_PREFIX.match(t) and "PYTEST" in t.upper() for t in segment)
             if any(any(c.isspace() for c in t) and "pytest" in t.lower() for t in segment):
                 self.real = True
             for index, token in enumerate(segment):

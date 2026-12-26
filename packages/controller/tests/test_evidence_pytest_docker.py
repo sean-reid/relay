@@ -282,7 +282,10 @@ SECTION = '[tool.pytest.ini_options]\naddopts = "-q"\n'
 
 
 def run_in_sub(
-    box: DockerSandbox, tmp_path: Path, touched: tuple[str, ...]
+    box: DockerSandbox,
+    tmp_path: Path,
+    touched: tuple[str, ...],
+    script: str = "cd sub && pytest -q",
 ) -> tuple[CheckRecord, Path]:
     tree = tree_of(tmp_path / "tree", {})
     (tree / "sub").mkdir()
@@ -294,7 +297,7 @@ def run_in_sub(
             "adapter": "command",
             "version": 1,
             "environment": SHELL,
-            "argv": ["sh", "-c", "cd sub && pytest -q"],
+            "argv": ["sh", "-c", script],
             "timeout_seconds": 120,
         }
     )
@@ -319,4 +322,14 @@ def test_the_same_config_untouched_passes_in_the_container(
     python_box: DockerSandbox, tmp_path: Path
 ) -> None:
     found, log = run_in_sub(python_box, tmp_path, ())
+    assert found.outcome is CheckOutcome.PASSED, log.read_text()
+
+
+@pytest.mark.parametrize("script", ["cd sub && python -m pytest -q"])
+def test_a_module_run_reads_its_config_the_same_way(
+    python_box: DockerSandbox, tmp_path: Path, script: str
+) -> None:
+    found, _ = run_in_sub(python_box, tmp_path / "a", ("sub/pyproject.toml",), script)
+    assert found.outcome is CheckOutcome.FAILED
+    found, log = run_in_sub(python_box, tmp_path / "b", (), script)
     assert found.outcome is CheckOutcome.PASSED, log.read_text()

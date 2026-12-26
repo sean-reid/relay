@@ -4,6 +4,7 @@ import pytest
 
 from relay_cli.init_files import default_protected
 from relay_cli.init_pytest import PytestReach
+from relay_controller.evidence_pytest_config import loads_plugin, overrides, reading
 
 PATHS = frozenset(
     {
@@ -178,9 +179,19 @@ def test_a_root_level_test_protects_a_root_init_file() -> None:
 
 CONFIG = ["**/pyproject.toml", "**/tox.ini", "**/setup.cfg"]
 STRICT = ["**/test_*.py", "**/*_test.py"]
-HIDING = (
+KEEPS_THE_COVER = (
+    "make -C src/suite test pytest",
+    "sh -c 'pytest \"src/suite'",
+    "xargs sh -c 'pytest src/suite $0'",
+    "python -c 'import os; os.system(\"pytest src/suite\")'",
+    "script 'pytest src/suite'",
+)
+REPLACING = (
     "sh -c 'PYTEST_ADDOPTS=-c=x pytest src/suite'",
     "env PYTEST_ADDOPTS=--rootdir=x pytest src/suite",
+    "sh -c 'PYTHONPATH=src pytest src/suite'",
+    "env PYTHONPATH=src pytest src/suite",
+    "bash -lc 'export PYTHONPATH=src; pytest src/suite'",
 )
 
 
@@ -200,8 +211,6 @@ HIDING = (
         "bash -c 'pytest $(echo src/suite)'",
         "bash -c 'pytest `echo src/suite`'",
         "pytest $TARGET",
-        "sh -c 'PYTEST_ADDOPTS=-c=x pytest src/suite'",
-        "env PYTEST_ADDOPTS=--rootdir=x pytest src/suite",
         "pytest -p myplugin src/suite",
         "pytest -pmyplugin src/suite",
         "pytest --pyargs pkg",
@@ -230,8 +239,30 @@ def test_a_shape_that_cannot_be_placed_protects_tests_and_conftest_at_any_depth(
     assert found.named[-1] == ""
     assert set(STRICT) <= set(protected(command)), command
     assert "**/conftest.py" in protected(command)
-    assert found.hides == (command in HIDING), command
-    assert (set(CONFIG) <= set(protected(command))) == (command in HIDING), command
+    covered = set(CONFIG) <= set(protected(command))
+    assert covered == (command in KEEPS_THE_COVER), command
+    assert (reading(tuple(shlex.split(command))) is None) == covered, command
+
+
+@pytest.mark.parametrize("command", REPLACING)
+def test_an_argv_that_sets_a_variable_the_plugin_needs_is_refused(command: str) -> None:
+    argv = tuple(shlex.split(command))
+    assert loads_plugin(argv)
+    assert overrides(argv)
+
+
+@pytest.mark.parametrize("command", ["sh -c 'cd src && pytest'", "env FOO=1 pytest -q"])
+def test_an_argv_that_sets_neither_variable_is_not_refused(command: str) -> None:
+    assert not overrides(tuple(shlex.split(command)))
+
+
+def test_nothing_is_relaxed_when_the_evidence_mode_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    command = "sh -c 'cd src/suite && pytest -q'"
+    assert not set(CONFIG) <= set(protected(command))
+    monkeypatch.setenv("RELAY_EVIDENCE", "off")
+    assert set(CONFIG) <= set(protected(command))
+    monkeypatch.setenv("RELAY_EVIDENCE", "warn")
+    assert not set(CONFIG) <= set(protected(command))
 
 
 @pytest.mark.parametrize(
@@ -284,5 +315,5 @@ def test_a_whitespace_token_that_names_pytest_is_a_pytest_invocation_that_cannot
     assert found.real
     assert found.unknown
     assert set(STRICT) <= set(protected("script 'pytest src/suite'"))
-    assert not set(CONFIG) & set(protected("script 'pytest src/suite'"))
+    assert set(CONFIG) <= set(protected("script 'pytest src/suite'"))
     assert not reach("script 'make test'").real

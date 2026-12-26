@@ -68,11 +68,15 @@ class Finding(str):
 
     fatal: bool
     held_out: str | None
+    enforced: bool
 
-    def __new__(cls, note: str, fatal: bool = False, held_out: str | None = None) -> "Finding":
+    def __new__(
+        cls, note: str, fatal: bool = False, held_out: str | None = None, enforced: bool = False
+    ) -> "Finding":
         found = super().__new__(cls, note)
         found.fatal = fatal
         found.held_out = held_out
+        found.enforced = enforced
         return found
 
 
@@ -134,14 +138,13 @@ def incomplete(
     report lists as using a sorry or an axiom fails the check, and none given leaves those
     unjudged. `read` is the plugin run the check had: its first log must report the configuration
     pytest read, and fails the check when that is a file in `touched`."""
-    if read is not None:
-        printed = _text(read_log(log))
-        wrong = None if printed is None else evidence_pytest_config.judge(printed, read, touched)
+    if read is not None and read.isolated is not None:
+        printed = evidence_pytest_config.head(log)
+        wrong = evidence_pytest_config.judge(printed or "", read, touched)
         if wrong is not None:
             problem, planted = wrong
-            if not planted:
-                return Finding(problem, True)
-            return Finding(problem, True, "pytest read a configuration file the attempt wrote")
+            held = "pytest read a configuration file the attempt wrote" if planted else None
+            return Finding(problem, True, held, enforced=True)
     lean = evidence_lean.arguments(definition)
     if lean is not None:
         wanted_files = evidence_lean.named(lean)

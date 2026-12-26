@@ -1013,16 +1013,25 @@ def test_an_argv_init_cannot_read_leaves_nested_config_to_the_controller_but_cov
     tasks = [task(writable_paths=["libs/new/conftest.py"])]
     _, result = run_init(tmp_path / "b", origin, checks=[check], tasks=tasks)
     assert len(result.problems) == 1
-    hiding = CHECK | {"argv": ["sh", "-c", "PYTEST_ADDOPTS=-q pytest src"]}
+    opaque = CHECK | {"argv": ["xargs", "sh", "-c", "pytest src/suite $0"]}
     out, result = run_init(
-        tmp_path / "c", origin, checks=[hiding], tasks=[task(writable_paths=["x/**"])]
+        tmp_path / "c", origin, checks=[opaque], tasks=[task(writable_paths=["x/**"])]
     )
     assert {"**/pyproject.toml", "**/tox.ini", "**/setup.cfg"} <= set(
         acceptance_of(out)["has-reach"]["protected_paths"]
     )
-    tasks = [task(writable_paths=["libs/new/tox.ini"])]
-    _, result = run_init(tmp_path / "d", origin, checks=[hiding], tasks=tasks)
-    assert len(result.problems) == 1
+
+
+@pytest.mark.parametrize("name", ["PYTHONPATH", "PYTEST_ADDOPTS"])
+def test_a_pytest_check_that_sets_a_variable_the_plugin_needs_is_refused(
+    origin: Repo, tmp_path: Path, name: str
+) -> None:
+    python_repo(origin, "pyproject.toml", "src/suite/test_s.py")
+    check = CHECK | {"argv": ["sh", "-c", f"{name}=src pytest src/suite"]}
+    _, result = run_init(tmp_path, origin, checks=[check], tasks=[task(writable_paths=["x/**"])])
+    assert any(
+        f"sets {name}" in problem and "could never pass" in problem for problem in result.problems
+    )
 
 
 def test_a_doctest_run_warns_a_task_that_may_write_a_module_it_imports(

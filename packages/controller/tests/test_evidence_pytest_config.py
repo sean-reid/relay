@@ -18,11 +18,13 @@ from relay_controller.evidence_pytest_config import (
     judge,
     reading,
 )
+from relay_controller.ran_tests import MAX_LOG_BYTES
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.tasks import CheckRecord
 
 TOKEN = "f" * 32
-READ = Reading(TOKEN, False)
+READ = Reading(TOKEN)
+READ.isolated = False
 SECTION = '[tool.pytest.ini_options]\naddopts = "-q"\n'
 TEST = "def test_a():\n    assert 1 == 1\n"
 SHELL = "cd sub && pytest -q"
@@ -156,8 +158,95 @@ def test_a_line_behind_another_nonce_is_not_a_report() -> None:
     assert judge(other, READ, ()) is not None
 
 
-def test_only_a_check_that_starts_pytest_reads_the_plugin() -> None:
-    assert reading(("make", "test"), False) is None
-    assert reading(("pytest", "--version"), False) is None
-    assert reading(("pytest", "-q"), False) is not None
-    assert reading(("sh", "-c", "cd sub && pytest -q"), True) is not None
+@pytest.mark.parametrize(
+    ("argv", "loads"),
+    [
+        (("make", "test"), False),
+        (("pytest", "--version"), False),
+        (("pytest", "-h"), False),
+        (("pytest", "-q"), True),
+        (("pytest", "-p", "no:cacheprovider", "--", "tests"), True),
+        (("pytest", "--", "--version"), True),
+        (("pytest", "-vk", "name"), True),
+        (("sh", "-c", "cd sub && pytest -q"), True),
+        (("bash", "-lc", "cd sub && pytest -q"), True),
+        (("env", "sh", "-ec", "pytest"), True),
+        (("timeout", "60", "bash", "-c", "pytest"), True),
+        (("xargs", "sh", "-c", "pytest"), False),
+        (("script", "pytest src"), False),
+    ],
+)
+def test_the_plugin_loads_into_the_checks_the_recogniser_names(
+    argv: tuple[str, ...], loads: bool
+) -> None:
+    assert (reading(argv) is not None) == loads
+
+
+def test_a_forged_line_that_names_another_plugin_fails_alone_and_beside_the_real_one() -> None:
+    forged = line(plugin="/work/relay_pytest_report")
+    assert judge(forged, READ, ()) == (
+        "the report plugin that ran is not the one relay mounted",
+        False,
+    )
+    assert judge(line() + forged, READ, ()) is not None
+    assert judge(forged + line(), READ, ()) is not None
+
+
+@pytest.mark.parametrize(
+    "name", [f"{MODULE}.pyc", f"{MODULE}.cpython-312-darwin.so", f"{MODULE}.pyd"]
+)
+def test_a_compiled_module_with_the_plugins_name_is_a_shadow_too(name: str) -> None:
+    found = judge(line(), READ, (f"a/{name}",))
+    assert found is not None
+    assert "would replace the report plugin" in found[0]
+
+
+def test_a_check_with_no_touched_paths_known_still_needs_its_line(tmp_path: Path) -> None:
+    tree = tree_with(tmp_path / "t", {"pyproject.toml": SECTION})
+    found, _ = check(tree, tmp_path, None)
+    assert found.outcome is CheckOutcome.PASSED
+    assert judge("", READ, None) is not None
+
+
+def test_a_log_over_the_size_limit_is_still_judged_from_its_head(tmp_path: Path) -> None:
+    noisy = "def test_noisy():\n    print('x' * (MAX_LOG_BYTES + 1))\n"
+    noisy = noisy.replace("MAX_LOG_BYTES", str(MAX_LOG_BYTES))
+    tree = tree_with(tmp_path / "t", {"pyproject.toml": SECTION, "test_noisy.py": noisy})
+    found, _ = check(tree, tmp_path, ("sub/pyproject.toml",), "cd sub && pytest -q -s")
+    assert found.outcome is CheckOutcome.FAILED
+    assert (
+        "pytest read a configuration file the attempt wrote, in sub/pyproject.toml" in found.detail
+    )
+
+
+def test_the_judgment_fails_the_check_in_warn_mode_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RELAY_EVIDENCE", "warn")
+    tree = tree_with(tmp_path / "t", {"pyproject.toml": SECTION})
+    found, _ = check(tree, tmp_path, ("sub/pyproject.toml",))
+    assert found.outcome is CheckOutcome.FAILED
+
+
+def test_the_off_mode_loads_no_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RELAY_EVIDENCE", "off")
+    tree = tree_with(tmp_path / "t", {"pyproject.toml": SECTION})
+    found, log = check(tree, tmp_path, ("sub/pyproject.toml",))
+    assert found.outcome is CheckOutcome.PASSED
+    assert MARKER not in log
+
+
+def test_a_conftest_that_clears_the_inifile_after_the_report_does_not_hide_it(
+    tmp_path: Path,
+) -> None:
+    clears = "def pytest_configure(config):\n    config._inipath = None\n"
+    tree = tree_with(tmp_path / "t", {"pyproject.toml": SECTION, "conftest.py": clears})
+    found, _ = check(tree, tmp_path, ("sub/pyproject.toml",))
+    assert found.outcome is CheckOutcome.FAILED
+
+
+def test_a_check_that_is_not_pytest_gets_none_of_the_plugin_variables(tmp_path: Path) -> None:
+    found, log = check(tmp_path, tmp_path / "x", None, "env | sort")
+    assert found.outcome is CheckOutcome.PASSED
+    assert "RELAY_PYTEST" not in log
+    assert "PYTEST_ADDOPTS" not in log

@@ -2,31 +2,34 @@
 
 import contextlib
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from contextvars import ContextVar
+from pathlib import Path
 
+from relay_controller.evidence_pytest_config import Reading
 from relay_domain.acceptance import CheckDefinition
 
 NORMALIZE = "RELAY_NORMALIZE"
 KNOWN_DIFFS = "RELAY_KNOWN_DIFFS"
 
 
-_EXTRA: ContextVar[Mapping[str, str] | None] = ContextVar("relay_check_variables", default=None)
+_ACTIVE: ContextVar[tuple[Reading, Path] | None] = ContextVar("relay_pytest_reading", default=None)
 
 
 @contextlib.contextmanager
-def also_set(variables: Mapping[str, str]) -> Iterator[None]:
-    """Run a check with `variables` in its environment, whichever runner starts it."""
-    token = _EXTRA.set(dict(variables))
+def with_plugin(read: Reading, tree: Path) -> Iterator[None]:
+    """Run a check whose runner takes the plugin's variables from `replay_variables`."""
+    token = _ACTIVE.set((read, tree))
     try:
         yield
     finally:
-        _EXTRA.reset(token)
+        _ACTIVE.reset(token)
 
 
-def replay_variables(definition: CheckDefinition) -> dict[str, str]:
+def replay_variables(definition: CheckDefinition, isolated: bool = False) -> dict[str, str]:
     """The JSON lists of the check's `normalize` and `known_diffs`, for the ones it has, and the
-    variables set by `also_set`."""
+    variables of the pytest plugin when a run is waiting for them."""
     found = {NORMALIZE: definition.normalize, KNOWN_DIFFS: definition.known_diffs}
     lists = {name: json.dumps(list(patterns)) for name, patterns in found.items() if patterns}
-    return lists | dict(_EXTRA.get() or {})
+    active = _ACTIVE.get()
+    return lists | (active[0].variables(active[1], isolated) if active else {})
