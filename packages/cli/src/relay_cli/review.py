@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from relay_cli.approval import RUN_APPROVAL_USD, over_line
+from relay_cli.authoring import read_plain
 from relay_cli.bundle_read import plain, read_text, verify
 from relay_cli.gates import (
     carry_gate,
@@ -29,7 +30,13 @@ from relay_cli.prepare import (
 )
 from relay_cli.repository import branch_findings, repository_problems
 from relay_domain.acceptance import AcceptanceManifest, CheckAdapter, CheckDefinition
-from relay_domain.authoring import AUTHORING_FILE, authoring_data, read_authoring
+from relay_domain.authoring import (
+    AUTHORING_FILE,
+    AUTHORING_STATE_FILE,
+    authoring_data,
+    read_authoring,
+    read_state,
+)
 from relay_domain.bundle import (
     DECISIONS_FILE,
     INDEX_FILE,
@@ -388,11 +395,16 @@ def _carry(record: CarryRecord | None, state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _authoring(kept: dict[str, bytes]) -> dict[str, Any] | None:
-    """What the checks cost to write, or None for a handoff prepared without a record."""
+def _authoring(kept: dict[str, bytes], directory: Path) -> dict[str, Any] | None:
+    """What the checks cost to write, or None for a handoff prepared without a record. The time and
+    the proofs scoped come from the state beside the bundle, which a copied bundle lacks."""
     data = kept.get(AUTHORING_FILE)
     record = None if data is None else read_authoring(data)
-    return None if record is None else authoring_data(record, datetime.now(UTC))
+    if record is None:
+        return None
+    raw = read_plain(directory, AUTHORING_STATE_FILE)
+    state = None if raw is None else read_state(raw)
+    return authoring_data(record, state, datetime.now(UTC))
 
 
 def _attached(kept: dict[str, bytes]) -> AttachedNotes | None:
@@ -739,7 +751,7 @@ def _screen(
         },
         "where": _where(manifest, source, index, kept, repo, destination),
         "proof": proof,
-        "authoring": _authoring(kept),
+        "authoring": _authoring(kept, directory),
         "vetting": _vetting(trace, trace_state),
         "tasks": tasks,
         "carry": _carry(taken, found),

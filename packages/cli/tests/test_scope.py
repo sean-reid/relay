@@ -118,7 +118,7 @@ def test_the_whole_order_init_prepare_prove_scope_prepare_prove(
     assert (out / SCOPING_FILE).is_file()
 
     assert controller(["prove", str(out), "--runner", "local"]) == 2
-    assert "attachments/authoring.json changed since prepare" in capsys.readouterr().err
+    assert "attachments/scoping.json is not in bundle.json" in capsys.readouterr().err
 
     done, output = agentctl("prepare", str(out), "--repo", str(repo.root))
     assert done == 0, output

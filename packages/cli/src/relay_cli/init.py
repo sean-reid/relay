@@ -841,6 +841,7 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
     result.problems += browser_problems(repo, spec)
     result.warnings += _ignored_output_flag(spec)
     held, statements, problems = _held_out(spec_path, spec, repo, result.warnings)
+    authored_held = dict(held)
     result.problems += problems
     result.problems += snapshot_problems(spec, repo, held)
     upstream, copies, problems = upstream_files(repo, spec, statements)
@@ -895,7 +896,7 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
         _install(staging, out, [*held_dirs(spec), *INSTALL_ORDER])
         result.written = True
         try:
-            record_init(out, spec, protection, held, repo, commit)
+            record_init(out, spec, authored_held, repo, commit)
         except OSError as error:
             result.warnings.append(f"the authoring record was not written: {error}")
         result.ceiling = _ceiling_line(files[RUN_FILE])

@@ -1,6 +1,5 @@
 """Write `attachments/scoping.json` from a proof document and the handoff it describes."""
 
-import contextlib
 import hashlib
 import json
 import os
@@ -244,6 +243,10 @@ def scope(
         )
         return result
     result.path = write_attachment(directory, SCOPING_FILE, data)
-    with contextlib.suppress(OSError):
+    try:
         record_proof(directory, proof_path.read_bytes())
+    except OSError as error:
+        result.notice = "; ".join(
+            filter(None, [result.notice, f"the authoring record was not updated: {error}"])
+        )
     return result

@@ -74,6 +74,7 @@ def test_a_one_task_spec_gives_a_handoff_prepare_accepts(origin: Repo, tmp_path:
     assert sorted(path.name for path in out.iterdir()) == [
         "acceptance.json",
         "attachments",
+        "authoring-state.json",
         "brief.md",
         "context.json",
         "decisions.jsonl",
@@ -242,10 +243,11 @@ def test_the_same_spec_twice_gives_identical_bytes(origin: Repo, tmp_path: Path)
     first, second = tmp_path / "one", tmp_path / "two"
     assert initialize(spec, first, origin.root).problems == []
     assert initialize(spec, second, origin.root).problems == []
-    names = sorted(path.name for path in first.iterdir() if path.name != "attachments")
-    assert names == sorted(path.name for path in second.iterdir() if path.name != "attachments")
+    names = sorted(path.relative_to(first) for path in first.rglob("*") if path.is_file())
+    assert names == sorted(path.relative_to(second) for path in second.rglob("*") if path.is_file())
     for name in names:
-        assert (first / name).read_bytes() == (second / name).read_bytes()
+        if name.name != "authoring-state.json":
+            assert (first / name).read_bytes() == (second / name).read_bytes()
     assert initialize(spec, first, origin.root, force=True).problems == []
     assert (first / "run.yaml").read_bytes() == (second / "run.yaml").read_bytes()
 
@@ -394,16 +396,14 @@ def test_a_bundle_the_validators_reject_leaves_the_directory_alone(
     spec = write_spec(tmp_path / "spec", tasks=[task()])
     out = tmp_path / "handoff"
     assert initialize(spec, out, origin.root).problems == []
-    before = {path.name: path.read_bytes() for path in out.iterdir() if path.is_file()}
-    authoring = (out / "attachments" / "authoring.json").read_bytes()
+    before = {str(path): path.read_bytes() for path in out.rglob("*") if path.is_file()}
     bad = write_spec(tmp_path / "spec", tasks=[task(writable_paths=[".github/**"])])
     result = initialize(bad, out, origin.root, force=True)
     assert result.problems == [
         "every writable path of task api is reserved, so it could write nothing"
     ]
     assert not result.written
-    assert {path.name: path.read_bytes() for path in out.iterdir() if path.is_file()} == before
-    assert (out / "attachments" / "authoring.json").read_bytes() == authoring
+    assert {str(path): path.read_bytes() for path in out.rglob("*") if path.is_file()} == before
     fresh = tmp_path / "fresh"
     assert initialize(bad, fresh, origin.root).problems == result.problems
     assert not fresh.exists()
@@ -657,6 +657,7 @@ def test_a_command_only_spec_keeps_the_bytes_it_always_gave(origin: Repo, tmp_pa
     assert sorted(path.name for path in out.iterdir()) == [
         "acceptance.json",
         "attachments",
+        "authoring-state.json",
         "brief.md",
         "context.json",
         "decisions.jsonl",

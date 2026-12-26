@@ -8,8 +8,16 @@ import pytest
 import yaml
 from test_scope import SPEC, agentctl, prove, scope
 
-from relay_domain.authoring import AUTHORING_FILE, AuthoringRecord
+from relay_cli import authoring
+from relay_cli.authoring import _blob_lines, _blobs
+from relay_domain.authoring import (
+    AUTHORING_FILE,
+    AUTHORING_STATE_FILE,
+    AuthoringRecord,
+    AuthoringState,
+)
 from relay_domain.bundle import INDEX_FILE
+from relay_store.attachment import write_attachment
 from relay_store.backend import file_backend
 from repo_fixture import Repo
 
@@ -19,25 +27,39 @@ HIDDEN = {
     "timeout_seconds": 30,
     "held_out": "hidden",
 }
+WIDE = {
+    "id": "wide",
+    "argv": ["sh", "tests/second.sh", "uv.lock", "tests/more", "tests/second.sh::case"],
+    "timeout_seconds": 30,
+}
 HELD_SCRIPT = "echo case-1: expected 2\nexit 1\n"
 
 
 def plan() -> dict[str, Any]:
     tasks = [dict(task) for task in SPEC["tasks"]]
-    tasks[0]["checks"] = [*tasks[0]["checks"], "hidden"]
-    return SPEC | {"tasks": tasks, "checks": [*SPEC["checks"], HIDDEN]}
+    tasks[0]["checks"] = [*tasks[0]["checks"], "hidden", "wide"]
+    return SPEC | {"tasks": tasks, "checks": [*SPEC["checks"], HIDDEN, WIDE]}
 
 
-def initialize(repo: Repo, tmp_path: Path, *flags: str) -> Path:
-    repo.git("remote", "set-url", "origin", "git@github.com:octo-org/example.git")
+def commit_files(repo: Repo) -> None:
     repo.write("tests/check.sh", "echo one\nexit 1\n")
-    repo.commit("add the check")
-    (tmp_path / "spec" / "hidden" / "checks").mkdir(parents=True)
-    (tmp_path / "spec" / "hidden" / "checks" / "hidden.sh").write_text(HELD_SCRIPT)
-    (tmp_path / "spec" / "brief.md").write_text("# Goal\n\nShip it.\n")
+    repo.write("tests/second.sh", "echo a\necho b\nexit 1\n")
+    repo.write("tests/more/a.py", "a = 1\nb = 2\nc = 3\nd = 4\n")
+    repo.write("tests/more/vendor/b.py", "x = 1\n" * 9)
+    repo.write("uv.lock", "lock\n" * 50)
+    repo.commit("add the checks")
+
+
+def initialize(repo: Repo, tmp_path: Path, name: str = "handoff", *flags: str) -> Path:
+    if not (tmp_path / "spec").exists():
+        repo.git("remote", "set-url", "origin", "git@github.com:octo-org/example.git")
+        commit_files(repo)
+        (tmp_path / "spec" / "hidden" / "checks").mkdir(parents=True)
+        (tmp_path / "spec" / "hidden" / "checks" / "hidden.sh").write_text(HELD_SCRIPT)
+        (tmp_path / "spec" / "brief.md").write_text("# Goal\n\nShip it.\n")
+        (tmp_path / "spec" / "spec.yaml").write_text(yaml.safe_dump(plan(), sort_keys=False))
+    out = tmp_path / name
     spec = tmp_path / "spec" / "spec.yaml"
-    spec.write_text(yaml.safe_dump(plan(), sort_keys=False))
-    out = tmp_path / "handoff"
     code, output = agentctl("init", str(spec), "--out", str(out), "--repo", str(repo.root), *flags)
     assert code == 0, output
     return out
@@ -52,38 +74,68 @@ def record(out: Path) -> AuthoringRecord:
     return AuthoringRecord.model_validate_json((out / AUTHORING_FILE).read_text())
 
 
+def state(out: Path) -> AuthoringState:
+    return AuthoringState.model_validate_json((out / AUTHORING_STATE_FILE).read_text())
+
+
 def bundle(out: Path) -> dict[str, Any]:
     found: dict[str, Any] = json.loads((out / INDEX_FILE).read_text())
     return found
+
+
+def scoped(out: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Path:
+    proof = tmp_path / "proof.json"
+    code, printed = prove(out, capsys)
+    proof.write_text(printed)
+    assert code == 0
+    assert scope(out, proof)[0] == 0
+    return proof
+
+
+def test_the_record_counts_what_the_checks_run_and_hold(repo: Repo, tmp_path: Path) -> None:
+    out = initialize(repo, tmp_path)
+    found = record(out)
+    assert (found.checks, found.guards, found.held_out_checks) == (4, 1, 1)
+    assert found.check_lines == 9
+    assert found.held_out_lines == 2
+    assert found.drafting_usd is None
+    assert (state(out).inits, state(out).scoped_proofs) == (1, 0)
 
 
 def test_init_prove_scope_prepare_and_review_carry_the_record(
     repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     out = initialize(repo, tmp_path)
-    first = record(out)
-    assert (first.checks, first.held_out_checks, first.inits, first.prove_rounds) == (4, 1, 1, 0)
-    assert (first.check_lines, first.held_out_lines) == (2, 2)
     prepare(repo, out)
-    proof = tmp_path / "proof.json"
-    code, printed = prove(out, capsys)
-    proof.write_text(printed)
-    assert code == 0
-    assert scope(out, proof)[0] == 0
-    assert scope(out, proof)[0] == 0
-    scoped = record(out)
-    assert scoped.prove_rounds == 1
-    assert scoped.first_init_at == first.first_init_at
+    first = state(out)
+    scoped(out, tmp_path, capsys)
+    assert state(out).scoped_proofs == 1
+    assert state(out).first_init_at == first.first_init_at
     prepare(repo, out)
-    assert AUTHORING_FILE in {entry["path"] for entry in bundle(out)["files"]}
+    listed = {entry["path"] for entry in bundle(out)["files"]}
+    assert AUTHORING_FILE in listed
+    assert AUTHORING_STATE_FILE not in listed
 
     code, screen = agentctl("review", str(out))
     assert code == 0, screen
     line = " ".join(screen.split("authoring:")[1].split("REQUIREMENTS")[0].split())
-    assert line.startswith("4 checks (1 held out), 4 lines, 1 prove round, at most ")
+    assert line.startswith("4 checks (1 held out), 1 guard, 11 lines, 1 scoped proof, at most ")
     assert line.endswith("min since the first init")
     shown = json.loads(agentctl("review", str(out), "--json")[1])["authoring"]
-    assert (shown["checks"], shown["lines"], shown["inits"]) == (4, 4, 1)
+    assert (shown["checks"], shown["lines"], shown["inits"]) == (4, 11, 1)
+
+
+def test_two_different_scoped_proofs_count_two(
+    repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = initialize(repo, tmp_path)
+    prepare(repo, out)
+    proof = scoped(out, tmp_path, capsys)
+    assert scope(out, proof)[0] == 0
+    assert state(out).scoped_proofs == 1
+    proof.write_text(proof.read_text() + "\n")
+    assert scope(out, proof)[0] == 0
+    assert state(out).scoped_proofs == 2
 
 
 def test_a_second_prepare_changes_nothing(repo: Repo, tmp_path: Path) -> None:
@@ -94,37 +146,104 @@ def test_a_second_prepare_changes_nothing(repo: Repo, tmp_path: Path) -> None:
     assert (bundle(out), (out / AUTHORING_FILE).read_bytes()) == before
 
 
-def test_a_second_init_keeps_the_first_time_and_the_rounds(
+def test_two_inits_of_one_spec_give_one_bundle(repo: Repo, tmp_path: Path) -> None:
+    first = initialize(repo, tmp_path, "one")
+    second = initialize(repo, tmp_path, "two")
+    prepare(repo, first)
+    prepare(repo, second)
+    assert bundle(first)["content_sha256"] == bundle(second)["content_sha256"]
+    assert (first / AUTHORING_FILE).read_bytes() == (second / AUTHORING_FILE).read_bytes()
+
+
+def test_a_second_init_keeps_the_first_time_and_the_proofs(
     repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     out = initialize(repo, tmp_path)
     prepare(repo, out)
-    proof = tmp_path / "proof.json"
-    proof.write_text(prove(out, capsys)[1])
-    assert scope(out, proof)[0] == 0
-    first = record(out)
-    spec = tmp_path / "spec" / "spec.yaml"
-    code, output = agentctl(
-        "init", str(spec), "--out", str(out), "--repo", str(repo.root), "--force"
-    )
-    assert code == 0, output
-    again = record(out)
-    assert (again.inits, again.prove_rounds) == (2, 1)
+    scoped(out, tmp_path, capsys)
+    first = state(out)
+    initialize(repo, tmp_path, "handoff", "--force")
+    again = state(out)
+    assert (again.inits, again.scoped_proofs) == (2, 1)
     assert again.first_init_at == first.first_init_at
 
 
-def test_a_handoff_without_the_record_reviews_and_submits(repo: Repo, tmp_path: Path) -> None:
+def test_a_second_init_over_damaged_files_starts_again(repo: Repo, tmp_path: Path) -> None:
+    out = initialize(repo, tmp_path)
+    (out / AUTHORING_FILE).write_text("{not json")
+    (out / AUTHORING_STATE_FILE).write_text("{not json")
+    initialize(repo, tmp_path, "handoff", "--force")
+    assert record(out).checks == 4
+    assert state(out).inits == 1
+
+
+def test_a_handoff_without_the_record_scopes_reviews_and_submits(
+    repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     out = initialize(repo, tmp_path)
     (out / AUTHORING_FILE).unlink()
+    (out / AUTHORING_STATE_FILE).unlink()
+    prepare(repo, out)
+    scoped(out, tmp_path, capsys)
+    assert not (out / AUTHORING_STATE_FILE).exists()
     prepare(repo, out)
     assert AUTHORING_FILE not in {entry["path"] for entry in bundle(out)["files"]}
     code, screen = agentctl("review", str(out))
     assert code == 0, screen
     assert "authoring:" not in screen
     assert json.loads(agentctl("review", str(out), "--json")[1])["authoring"] is None
-    store = tmp_path / "store"
-    code, output = agentctl("submit", str(out), "--store", str(store))
+    code, output = agentctl("submit", str(out), "--store", str(tmp_path / "store"))
     assert code == 0, output
+
+
+def test_a_damaged_record_is_left_out_of_the_screen_and_still_submits(
+    repo: Repo, tmp_path: Path
+) -> None:
+    out = initialize(repo, tmp_path)
+    (out / AUTHORING_FILE).write_text("{not json")
+    prepare(repo, out)
+    code, screen = agentctl("review", str(out))
+    assert code == 0, screen
+    assert "authoring:" not in screen
+    code, output = agentctl("submit", str(out), "--store", str(tmp_path / "store"))
+    assert code == 0, output
+
+
+def test_a_symlinked_state_is_not_read(repo: Repo, tmp_path: Path) -> None:
+    out = initialize(repo, tmp_path)
+    prepare(repo, out)
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_bytes((out / AUTHORING_STATE_FILE).read_bytes())
+    (out / AUTHORING_STATE_FILE).unlink()
+    (out / AUTHORING_STATE_FILE).symlink_to(elsewhere)
+    code, screen = agentctl("review", str(out))
+    assert code == 0, screen
+    line = " ".join(screen.split("authoring:")[1].split("REQUIREMENTS")[0].split())
+    assert line == "4 checks (1 held out), 1 guard, 11 lines"
+
+
+def test_a_failed_write_of_the_state_is_said_and_scope_still_records(
+    repo: Repo,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = initialize(repo, tmp_path)
+    prepare(repo, out)
+    proof = tmp_path / "proof.json"
+    proof.write_text(prove(out, capsys)[1])
+    write = write_attachment
+
+    def failing(directory: Path, relative: str, data: bytes) -> Path:
+        if relative == AUTHORING_STATE_FILE:
+            raise OSError("disk full")
+        return write(directory, relative, data)
+
+    monkeypatch.setattr(authoring, "write_attachment", failing)
+    code, output = scope(out, proof)
+    assert code == 0, output
+    assert "warning: the authoring record was not updated: disk full" in output
+    assert (out / "attachments" / "scoping.json").is_file()
 
 
 def test_a_handoff_with_the_record_submits_and_the_run_keeps_it(repo: Repo, tmp_path: Path) -> None:
@@ -139,10 +258,13 @@ def test_a_handoff_with_the_record_submits_and_the_run_keeps_it(repo: Repo, tmp_
     assert stored == (out / AUTHORING_FILE).read_bytes()
 
 
-def test_a_damaged_record_is_left_out_of_the_screen(repo: Repo, tmp_path: Path) -> None:
-    out = initialize(repo, tmp_path)
-    (out / AUTHORING_FILE).write_text("{not json")
-    prepare(repo, out)
-    code, screen = agentctl("review", str(out))
-    assert code == 0, screen
-    assert "authoring:" not in screen
+def test_a_submodule_and_a_missing_path_are_skipped_and_the_sum_kept(
+    repo: Repo, tmp_path: Path
+) -> None:
+    initialize(repo, tmp_path)
+    repo.git("update-index", "--add", "--cacheinfo", f"160000,{repo.git('rev-parse', 'HEAD')},sub")
+    repo.git("commit", "--quiet", "--message", "add a submodule")
+    commit = repo.git("rev-parse", "HEAD")
+    assert "sub" not in _blobs(repo.root, commit)
+    paths = ["tests/check.sh", "nope.sh", "sub", "tests/second.sh"]
+    assert _blob_lines(repo.root, commit, paths) == 5

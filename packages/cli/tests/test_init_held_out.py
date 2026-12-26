@@ -118,6 +118,7 @@ def test_a_held_out_handoff_goes_through_prepare_and_lists_the_files(
     assert sorted(path.name for path in out.iterdir()) == [
         "acceptance.json",
         "attachments",
+        "authoring-state.json",
         "brief.md",
         "context.json",
         "decisions.jsonl",
@@ -142,19 +143,12 @@ def test_the_same_held_out_spec_twice_gives_identical_bytes(origin: Repo, tmp_pa
     first, second = tmp_path / "one", tmp_path / "two"
     assert initialize(spec, first, origin.root).problems == []
     assert initialize(spec, second, origin.root).problems == []
-    names = sorted(
-        path.relative_to(first)
-        for path in first.rglob("*")
-        if path.is_file() and path.parent.name != "attachments"
-    )
-    assert names == sorted(
-        path.relative_to(second)
-        for path in second.rglob("*")
-        if path.is_file() and path.parent.name != "attachments"
-    )
-    assert len(names) == 8
+    names = sorted(path.relative_to(first) for path in first.rglob("*") if path.is_file())
+    assert names == sorted(path.relative_to(second) for path in second.rglob("*") if path.is_file())
+    assert len(names) == 10
     for name in names:
-        assert (first / name).read_bytes() == (second / name).read_bytes()
+        if name.name != "authoring-state.json":
+            assert (first / name).read_bytes() == (second / name).read_bytes()
 
 
 def test_os_noise_in_the_held_out_directory_is_left_out(origin: Repo, tmp_path: Path) -> None:

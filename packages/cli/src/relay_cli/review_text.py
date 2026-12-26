@@ -174,12 +174,12 @@ def _authoring(found: dict[str, Any] | None) -> list[str]:
     if found is None:
         return []
     held = f" ({found['held_out_checks']} held out)" if found["held_out_checks"] else ""
-    return _wrap(
-        f"authoring: {_count(found['checks'], 'check')}{held}, {_count(found['lines'], 'line')}, "
-        f"{_count(found['prove_rounds'], 'prove round')}, "
-        f"at most {found['minutes_since_first_init']} min since the first init",
-        INDENT,
-    )
+    guards = f", {_count(found['guards'], 'guard')}" if found["guards"] else ""
+    parts = [f"{_count(found['checks'], 'check')}{held}{guards}", _count(found["lines"], "line")]
+    if found["scoped_proofs"] is not None:
+        parts.append(_count(found["scoped_proofs"], "scoped proof"))
+        parts.append(f"at most {found['minutes_since_first_init']} min since the first init")
+    return _wrap("authoring: " + ", ".join(parts), INDENT)
 
 
 def _traced(checks: list[dict[str, Any]]) -> str:
