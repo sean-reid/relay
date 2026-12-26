@@ -1,6 +1,7 @@
 """The authoring record through a real init, prepare, prove, scope, prepare, review and submit."""
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,8 @@ import yaml
 from test_scope import SPEC, agentctl, prove, scope
 
 from relay_cli import authoring
-from relay_cli.authoring import _blob_lines, _blobs
+from relay_cli.authoring import _blob_lines, _blobs, _run_by, _visible_lines
+from relay_cli.init_spec import HandoffSpec
 from relay_domain.authoring import (
     AUTHORING_FILE,
     AUTHORING_STATE_FILE,
@@ -268,3 +270,103 @@ def test_a_submodule_and_a_missing_path_are_skipped_and_the_sum_kept(
     assert "sub" not in _blobs(repo.root, commit)
     paths = ["tests/check.sh", "nope.sh", "sub", "tests/second.sh"]
     assert _blob_lines(repo.root, commit, paths) == 5
+
+
+def spec_of(*argvs: list[str]) -> HandoffSpec:
+    checks = [
+        {"id": f"c{number}", "argv": argv, "timeout_seconds": 30}
+        for number, argv in enumerate(argvs)
+    ]
+    task = {
+        "id": "api",
+        "kind": "code",
+        "goal": "Add it.",
+        "writable_paths": ["src/**"],
+        "checks": [check["id"] for check in checks],
+    }
+    return HandoffSpec.model_validate({"brief": "brief.md", "tasks": [task], "checks": checks})
+
+
+TRACKED = [
+    "scripts/check.sh",
+    "tests/run.sh",
+    "tests/more/a.py",
+    "tests/conf/b.toml",
+    "pkg/pyproject.toml",
+    "pkg/a.py",
+]
+
+
+@pytest.mark.parametrize(
+    ("argv", "found"),
+    [
+        (["./scripts/check.sh"], {"scripts/check.sh"}),
+        (["tests/run.sh"], {"tests/run.sh"}),
+        (["sh", "-c", "tests/run.sh && ./scripts/check.sh"], {"tests/run.sh", "scripts/check.sh"}),
+        (
+            ["bash", "-c", "pytest 'tests/more' --rootdir=tests/conf"],
+            {"tests/more/a.py", "tests/conf/b.toml"},
+        ),
+        (["sh", "-c", "echo 'unclosed tests/run.sh"], {"tests/run.sh"}),
+        (
+            ["pytest", "--rootdir=tests/conf", "tests/more/a.py::test_x"],
+            {"tests/conf/b.toml", "tests/more/a.py"},
+        ),
+        (["test", "-d", "pkg"], {"pkg/a.py"}),
+        (["echo", "/etc/passwd", "../scripts/check.sh", "."], set()),
+    ],
+)
+def test_the_files_a_check_runs_come_from_every_word_of_its_command(
+    argv: list[str], found: set[str]
+) -> None:
+    assert _run_by(spec_of(argv), TRACKED) == found
+
+
+def test_a_script_named_by_argv_zero_counts(repo: Repo) -> None:
+    repo.write("scripts/check.sh", "a\nb\n")
+    repo.write("tests/run.sh", "c\n")
+    commit = repo.commit("add scripts")
+    assert _visible_lines(spec_of(["./scripts/check.sh"], ["tests/run.sh"]), repo.root, commit) == 3
+
+
+def test_a_file_name_that_is_not_utf8_does_not_stop_the_count_or_init(
+    repo: Repo, tmp_path: Path
+) -> None:
+    initialize(repo, tmp_path)
+    blob = repo.git("hash-object", "-w", "tests/more/a.py")
+    entry = f"100644 {blob} 0\ttests/more/".encode() + b"\xff.py\n"
+    subprocess.run(
+        ["git", "-C", str(repo.root), "update-index", "--add", "--index-info"],
+        input=entry,
+        check=True,
+    )
+    repo.git("commit", "--quiet", "--message", "add an odd name")
+    commit = repo.git("rev-parse", "HEAD")
+    assert _visible_lines(spec_of(["test", "-d", "tests/more"]), repo.root, commit) == 8
+    again = initialize(repo, tmp_path, "again")
+    assert record(again).check_lines == 13
+
+
+def test_a_failure_to_count_leaves_init_working(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_: object) -> list[str]:
+        raise UnicodeEncodeError("utf-8", "x", 0, 1, "broken")
+
+    monkeypatch.setattr(authoring, "_blobs", broken)
+    out = initialize(repo, tmp_path)
+    assert record(out).check_lines == 0
+    assert record(out).checks == 4
+
+
+def test_big_files_and_a_spent_budget_are_skipped(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo.write("tests/big.sh", "x\n" * (authoring.FILE_BYTES // 2 + 1))
+    repo.write("tests/a.sh", "1\n2\n")
+    repo.write("tests/b.sh", "3\n4\n5\n")
+    commit = repo.commit("add files")
+    paths = ["tests/big.sh", "tests/a.sh", "tests/b.sh"]
+    assert _blob_lines(repo.root, commit, paths) == 5
+    monkeypatch.setattr(authoring, "TOTAL_BYTES", 4)
+    assert _blob_lines(repo.root, commit, paths) == 2

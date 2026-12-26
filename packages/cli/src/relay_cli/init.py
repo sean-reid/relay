@@ -897,7 +897,7 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
         result.written = True
         try:
             record_init(out, spec, authored_held, repo, commit)
-        except OSError as error:
+        except (OSError, ValueError, GitError) as error:
             result.warnings.append(f"the authoring record was not written: {error}")
         result.ceiling = _ceiling_line(files[RUN_FILE])
     finally:

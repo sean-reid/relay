@@ -1,6 +1,8 @@
 """Keep what a handoff's checks cost to write: `attachments/authoring.json` and `authoring-state.json`."""
 
 import hashlib
+import posixpath
+import shlex
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
@@ -18,7 +20,13 @@ from relay_domain.identifiers import glob_matches
 from relay_store.attachment import write_attachment
 from relay_store.gitio import GitError, git
 
-UNCOUNTED = (*LOCK_PATTERNS, *MANIFEST_PATTERNS, "**/vendor/**", "**/node_modules/**")
+UNCOUNTED = (
+    *LOCK_PATTERNS,
+    *MANIFEST_PATTERNS,
+    "**/pyproject.toml",
+    "**/vendor/**",
+    "**/node_modules/**",
+)
 MAX_COUNTED_FILES = 2000
 
 
@@ -47,31 +55,77 @@ def _blobs(repo: Path, commit: str) -> list[str]:
     return found
 
 
-def _operand(argument: str) -> str:
-    """The path an argument of a check names: a pytest node id loses its `::` part."""
-    return PurePosixPath(argument.split("::", 1)[0]).as_posix().removeprefix("./")
+SHELLS = frozenset({"sh", "bash", "dash", "zsh"})
+FILE_BYTES = 1 << 20
+TOTAL_BYTES = 8 << 20
+
+
+def _words(argv: tuple[str, ...]) -> list[str]:
+    """The words of a check's command that can name a file: every argument, the words of a
+    `sh -c` string, and the value of an `--option=path`."""
+    words = list(argv)
+    if PurePosixPath(argv[0]).name in SHELLS and "-c" in argv[1:]:
+        script = argv[argv.index("-c") + 1 :][:1]
+        try:
+            words += shlex.split(script[0]) if script else []
+        except ValueError:
+            words += script[0].split()
+    return [word.partition("=")[2] if word.startswith("-") else word for word in words]
+
+
+def _operand(word: str) -> str | None:
+    """The repository path a word names: a pytest node id loses its `::` part and a leading `./`
+    goes. None for a word that cannot be a path inside the repository."""
+    name = posixpath.normpath(word.split("::", 1)[0]) if word else ""
+    if name in ("", ".") or name.startswith(("/", "..")):
+        return None
+    return name
 
 
 def _run_by(spec: HandoffSpec, tracked: list[str]) -> set[str]:
-    """The tracked files the authored visible checks run: an argument that is a file, or a
-    directory with the files under it. Lock files, manifests and vendored sources are left out."""
+    """The tracked files the authored visible checks run: a word of the command that is a file, or
+    a directory with every file under it. Lock files, manifests and vendored sources are left out."""
     wanted: set[str] = set()
     for check in spec.checks:
         if check.held_out is not None or check.regression_guard:
             continue
-        for argument in check.argv[1:]:
-            name = _operand(argument)
-            if not name or name == ".":
-                continue
-            wanted.update(path for path in tracked if path == name or path.startswith(f"{name}/"))
+        for word in _words(check.argv):
+            name = _operand(word)
+            if name is not None:
+                wanted.update(
+                    path for path in tracked if path == name or path.startswith(f"{name}/")
+                )
     return {path for path in wanted if not any(glob_matches(item, path) for item in UNCOUNTED)}
 
 
+def _request(commit: str, paths: list[str]) -> bytes:
+    return "".join(f"{commit}:{path}\n" for path in paths).encode(errors="surrogateescape")
+
+
+def _within_budget(repo: Path, commit: str, paths: list[str]) -> list[str]:
+    """The paths of blobs of at most `FILE_BYTES`, in order, until `TOTAL_BYTES` is used."""
+    out = git(repo, "cat-file", "--batch-check", stdin=_request(commit, paths)).stdout
+    kept: list[str] = []
+    used = 0
+    for path, row in zip(paths, out.split(b"\n"), strict=False):
+        head = row.split(b" ")
+        if len(head) != 3 or head[1] != b"blob" or not head[2].isdigit():
+            continue
+        size = int(head[2])
+        if size <= FILE_BYTES and used + size <= TOTAL_BYTES:
+            kept.append(path)
+            used += size
+    return kept
+
+
 def _blob_lines(repo: Path, commit: str, paths: list[str]) -> int:
-    """The lines of `paths` at `commit`, read in one `git cat-file --batch`; a path git cannot
-    read is skipped."""
-    request = "".join(f"{commit}:{path}\n" for path in paths).encode()
-    out = git(repo, "cat-file", "--batch", stdin=request).stdout
+    """The lines of `paths` at `commit`: files over `FILE_BYTES` are skipped, the rest are read in
+    one `git cat-file --batch` until `TOTAL_BYTES`, and a path git cannot read is skipped."""
+    paths = [path for path in paths if "\n" not in path]
+    paths = _within_budget(repo, commit, paths) if paths else []
+    if not paths:
+        return 0
+    out = git(repo, "cat-file", "--batch", stdin=_request(commit, paths)).stdout
     total = 0
     place = 0
     while place < len(out):
@@ -90,10 +144,11 @@ def _blob_lines(repo: Path, commit: str, paths: list[str]) -> int:
 
 
 def _visible_lines(spec: HandoffSpec, repo: Path, commit: str) -> int:
+    """The count, or what could be counted: no failure of reading the tree stops init."""
     try:
         wanted = sorted(_run_by(spec, _blobs(repo, commit)))[:MAX_COUNTED_FILES]
         return _blob_lines(repo, commit, wanted) if wanted else 0
-    except GitError:
+    except (GitError, ValueError, OSError):
         return 0
 
 

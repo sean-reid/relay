@@ -24,9 +24,11 @@ AUTHORING_MAX_BYTES = 16 * 1024
 
 class AuthoringRecord(Contract):
     """The checks as init found them. `checks` leaves out regression guards, which are counted in
-    `guards`. `check_lines` counts the committed files the authored visible checks run, and
-    `held_out_lines` the files init found for the held-out checks; lock files, manifests, vendored
-    sources, the Lean statement files and the upstream copies are not counted."""
+    `guards`. `check_lines` counts the committed files the authored visible checks run: a word of
+    the command that is a file, or a directory, which counts every file under it, less files over
+    1 MiB and past 8 MiB in all. Lock files, manifests and vendored sources are never counted.
+    `held_out_lines` counts the files init found for the held-out checks, not the Lean statement
+    files or the upstream copies."""
 
     schema_version: Literal["1.0"]
     checks: int = Field(ge=0)
