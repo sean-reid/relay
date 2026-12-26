@@ -471,6 +471,27 @@ def test_a_fresh_list_from_this_boot_shows_each_slot_and_each_wait(
     ]
 
 
+def test_two_steps_of_one_run_and_a_waiting_task_are_shown_with_their_tasks(
+    served: tuple[str, Backend], idp: FakeIdp
+) -> None:
+    api, backend = served
+    now = ago(seconds=10)
+    backend.lifecycle.beat(beat(now, started_at=ago(hours=1)))
+    began = now - timedelta(minutes=5)
+    slots = tuple(
+        RunningSlot(run_id=RUN_A, task_id=task, step="carry", started_at=began, limit_seconds=900.0)
+        for task in (None, "parse", "lint")
+    )
+    wait = SlotWait(run_id=RUN_A, task_id="docs", reason="waiting for a slot", since=began)
+    backend.lifecycle.running_slots(
+        RunningSlots(schema_version="1.0", at=now, host="machine-1", slots=slots, waiting=(wait,))
+    )
+    body = worker(api, idp)
+    assert [slot.get("task_id") for slot in body["slots"]] == [None, "parse", "lint"]
+    assert [slot["run_id"] for slot in body["slots"]] == [RUN_A] * 3
+    assert [(wait["run_id"], wait["task_id"]) for wait in body["waiting"]] == [(RUN_A, "docs")]
+
+
 def test_a_working_worker_with_no_list_shows_no_slots(
     served: tuple[str, Backend], idp: FakeIdp
 ) -> None:

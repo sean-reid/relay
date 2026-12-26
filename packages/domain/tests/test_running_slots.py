@@ -53,6 +53,35 @@ def test_a_record_holds_at_most_the_slot_limit_and_one_slot_per_run() -> None:
         RunningSlots.model_validate(record(running(1), running(1)))
 
 
+def test_a_run_may_hold_several_slots_when_each_names_its_task() -> None:
+    first = running(1)
+    made = RunningSlots.model_validate(
+        record(first, running(1, task_id="parse"), running(1, task_id="lint"))
+    )
+    assert [slot.task_id for slot in made.slots] == [None, "parse", "lint"]
+    assert RunningSlots.model_validate_json(made.model_dump_json()) == made
+    for twice in (
+        (running(1, task_id="parse"), running(1, task_id="parse")),
+        (first, running(1)),
+    ):
+        with pytest.raises(ValidationError):
+            RunningSlots.model_validate(record(*twice))
+
+
+def test_a_slot_without_a_task_dumps_no_task_key() -> None:
+    made = RunningSlots.model_validate(record(running(1)) | {"waiting": []})
+    assert "task_id" not in json.loads(made.model_dump_json())["slots"][0]
+    named = RunningSlot.model_validate(running(1, task_id="parse"))
+    assert json.loads(named.model_dump_json())["task_id"] == "parse"
+
+
+def test_a_wait_may_name_a_task() -> None:
+    wait = {"run_id": "run-0001", "task_id": "parse", "reason": "full", "since": T0}
+    assert SlotWait.model_validate(wait).task_id == "parse"
+    with pytest.raises(ValidationError):
+        SlotWait.model_validate(wait | {"task_id": "Not A Slug"})
+
+
 @pytest.mark.parametrize(
     "fields",
     [

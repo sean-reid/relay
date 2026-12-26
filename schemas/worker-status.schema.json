@@ -11,7 +11,7 @@
       "type": "string"
     },
     "RunningSlot": {
-      "description": "A step running in a slot: its run, its step, when it began, and how long it may take.",
+      "description": "A step running in a slot: its run, its task when the run has several steps at once, its\nstep, when it began, and how long it may take.",
       "properties": {
         "limit_seconds": {
           "exclusiveMinimum": 0,
@@ -34,6 +34,19 @@
           "pattern": "^[a-z][a-z0-9_-]{0,31}$",
           "title": "Step",
           "type": "string"
+        },
+        "task_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Task Id"
         }
       },
       "required": [
@@ -56,7 +69,7 @@
       "type": "string"
     },
     "SlotWait": {
-      "description": "A run whose step waits for a slot since `since`, and why.",
+      "description": "A run, or one task of it, whose step waits for a slot since `since`, and why.",
       "properties": {
         "reason": {
           "maxLength": 120,
@@ -74,6 +87,19 @@
           "format": "date-time",
           "title": "Since",
           "type": "string"
+        },
+        "task_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Task Id"
         }
       },
       "required": [
