@@ -17,7 +17,7 @@ from relay_controller.main import main
 from relay_controller.prove import prove
 from relay_controller.prove_classify import Kind
 from relay_controller.prove_handoff import load_handoff
-from relay_controller.prove_lean import unrunnable
+from relay_controller.prove_lean import unrunnable, verified_run
 from relay_controller.prove_report import Report, as_json, as_table
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.tasks import CheckRecord
@@ -164,8 +164,12 @@ SHAPES = {
         KERNEL: BROKEN_VERIFY,
     },
     "the exception path": dict.fromkeys(SORRY_FAILS, SANDBOX),
-    "an unreadable verdict": SORRY_FAILS
-    | {KERNEL: Executed(CheckOutcome.ENVIRONMENT_ERROR, None, "the verifier left no result")},
+}
+UNFIXABLE = {
+    "trusted file missing": "the trusted file was not available",
+    "trusted file unusable": "the trusted file is not usable",
+    "verify crash": "the verification stopped with status 139",
+    "no readable verdict": "the verifier left no readable result",
 }
 
 
@@ -175,10 +179,40 @@ def test_an_environment_error_in_any_check_leaves_the_structure_reading(
 ) -> None:
     kinds, problems, reasons = proved(repo, tmp_path, answers)
     assert set(kinds.values()) == {Kind.NOT_EXECUTED}
-    assert all("because of the environment" in reason for reason in reasons.values())
+    assert all("environment failure" in reason for reason in reasons.values())
     assert all("rerun prove" in reason for reason in reasons.values())
-    assert all(reason.endswith("structure: ok") for reason in reasons.values())
+    assert all("structure: ok; " in reason for reason in reasons.values())
     assert problems == []
+
+
+@pytest.mark.parametrize("filler", [90, 900])
+def test_the_end_of_the_sandbox_line_is_kept_up_to_the_schema_limit(
+    repo: Repo, tmp_path: Path, filler: int
+) -> None:
+    line = Executed(
+        CheckOutcome.ENVIRONMENT_ERROR, None, sandbox_failed_line("x" * filler + " the end")
+    )
+    _, _, reasons = proved(repo, tmp_path, dict.fromkeys(SORRY_FAILS, line))
+    assert all(len(reason) <= 300 and reason.endswith(" the end") for reason in reasons.values())
+    if filler == 90:
+        assert all("x" * 90 in reason for reason in reasons.values())
+
+
+@pytest.mark.parametrize("detail", UNFIXABLE.values(), ids=UNFIXABLE.keys())
+def test_a_fault_a_rerun_cannot_fix_is_a_wrong_reason_scope_refuses(
+    repo: Repo, tmp_path: Path, detail: str
+) -> None:
+    broken = Executed(CheckOutcome.ENVIRONMENT_ERROR, None, detail)
+    directory = prepared(repo, "lean-proof", files=SORRY)
+    report = prove(
+        load_handoff(directory), tmp_path / "scratch", Lean(SORRY_FAILS | {KERNEL: broken})
+    )
+    reasons = {line.check: line.reason for line in report.lines}
+    assert report.lines[3].classification is Kind.WRONG_REASON
+    assert detail in reasons[KERNEL]
+    code, output = scoped(directory, report, tmp_path)
+    assert code != 0
+    assert "the proof does not prove the handoff" in output
 
 
 def scoped(directory: Path, report: Report, tmp_path: Path, *flags: str) -> tuple[int, str]:
@@ -251,14 +285,25 @@ def record(outcome: CheckOutcome, detail: str) -> CheckRecord:
     )
 
 
-def test_a_run_is_unrunnable_when_any_record_is_an_environment_error() -> None:
+def test_a_run_is_unrunnable_only_when_the_sandbox_failed_a_record() -> None:
     sandbox = record(CheckOutcome.ENVIRONMENT_ERROR, sandbox_failed_line("no space left"))
     other = record(CheckOutcome.ENVIRONMENT_ERROR, "the trusted file was not available")
     passed = record(CheckOutcome.PASSED, "")
     assert "no space left" in (unrunnable([passed, sandbox]) or "")
-    assert unrunnable([other, sandbox]) == "the trusted file was not available"
+    assert "no space left" in (unrunnable([other, sandbox]) or "")
+    assert unrunnable([passed, other]) is None
     assert unrunnable([passed, record(CheckOutcome.FAILED, "x")]) is None
     assert unrunnable([]) is None
+
+
+def test_a_lone_failure_line_is_not_a_verified_run(repo: Repo) -> None:
+    directory = prepared(repo, "lean-proof", files=SORRY)
+    definitions = load_handoff(directory).acceptance.checks
+    axioms = [item for item in definitions if item.id == AXIOMS]
+    forged = [record(CheckOutcome.FAILED, "axioms: sorryAx")]
+    assert verified_run(axioms, forged) is False
+    assert verified_run(definitions, forged) is True
+    assert verified_run(definitions, [*forged, record(CheckOutcome.NOT_RUN, "x")]) is False
 
 
 def mixed(directory: Path) -> None:
