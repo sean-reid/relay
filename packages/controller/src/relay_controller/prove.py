@@ -22,7 +22,7 @@ from relay_controller.prove_expected import Listing, expectations
 from relay_controller.prove_exposure import Exposure, exposure
 from relay_controller.prove_fakes import Skipped, tried
 from relay_controller.prove_handoff import Handoff
-from relay_controller.prove_lean import NO_RUNNER, can_run, run_proof
+from relay_controller.prove_lean import NO_RUNNER, can_run, fit, run_proof
 from relay_controller.prove_recording import Recording
 from relay_controller.prove_report import CheckLine, Report, TaskLine
 from relay_controller.prove_runner import command_environments
@@ -104,9 +104,15 @@ def _structure(
 
 
 def _lean_line(
-    task: Task, definition: CheckDefinition, structure: str, why: str = NO_RUNNER
+    task: Task, definition: CheckDefinition, structure: str, sandbox: str | None = None
 ) -> CheckLine:
-    reason = clipped(f"not executed, {why}; structure: {structure}")
+    if sandbox is None:
+        reason = clipped(f"not executed, {NO_RUNNER}; structure: {structure}")
+    else:
+        head = clipped(
+            f"not executed, an environment failure stopped a check, rerun prove; structure: {structure}"
+        )
+        reason = fit(f"{head}; ", sandbox, "")
     return CheckLine(
         task.id,
         definition.id,
@@ -217,7 +223,7 @@ def _prove_task(
     lean = [item for item in definitions if item.adapter in LEAN_ADAPTERS]
     structure: dict[str, str] = {}
     ran: dict[str, tuple[Verdict, float]] = {}
-    why = NO_RUNNER
+    sandbox: str | None = None
     if lean:
         tree = workspace.export(handoff.commit, f"prove-{task.id}-proof")
         try:
@@ -225,7 +231,7 @@ def _prove_task(
         finally:
             workspace.remove(tree)
         if can_run(runner):
-            ran, failed = run_proof(
+            ran, sandbox = run_proof(
                 workspace,
                 lean,
                 handoff.commit,
@@ -235,7 +241,6 @@ def _prove_task(
                 runner,
                 handoff.held_out,
             )
-            why = failed or why
     expected = expectations(commands, listing, records, logs)
     lines = []
     for item in definitions:
@@ -243,7 +248,7 @@ def _prove_task(
             found, seconds = ran[item.id]
             lines.append(replace(_line(task, item, found, seconds), structure=structure[item.id]))
         elif item.adapter in LEAN_ADAPTERS:
-            lines.append(_lean_line(task, item, structure[item.id], why))
+            lines.append(_lean_line(task, item, structure[item.id], sandbox))
         elif item.adapter is CheckAdapter.SNAPSHOT:
             found, seconds = prove_snapshot(
                 task,
