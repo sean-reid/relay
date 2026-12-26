@@ -13,7 +13,7 @@ from api_server import call, make_app, queue_upload, serve
 from bundle_fixture import Bundle
 from records_fixture import T0
 from relay_api import answer_links
-from relay_domain.answer_link import Claims, mint
+from relay_domain.answer_link import Claims, mint, option_of
 from relay_domain.events import Actor, ActorKind
 from relay_domain.questions import AskedQuestion, Asker, Question, QuestionKind, raised
 from relay_store.backend import Backend
@@ -349,4 +349,151 @@ def test_nothing_else_is_reachable_without_a_login(
     path = f"{api}/runs/{question.run_id}/questions/{question.question_id}/answer"
     body = {"answer": "Use A", "expected_version": 0}
     assert httpx2.post(path, json=body, timeout=20).status_code == 401
+    assert stored(cloud, question).pending
+
+
+def option_token(question: Question, index: int, hours: int = 24, key: str = KEY) -> str:
+    claims = Claims(
+        question.run_id,
+        question.question_id,
+        question.version,
+        NOW + timedelta(hours=hours),
+        option_of(index, question.choices[index]),
+    )
+    return mint(key.encode(), claims)
+
+
+def test_an_option_get_shows_the_choice_to_confirm_and_changes_nothing(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    question = ask(cloud, make_run(api, idp, bundle))
+    before = stored(cloud, question)
+    for _ in range(3):
+        shown = get(api, option_token(question, 1))
+        assert shown.status_code == 200
+        assert shown.json()["option"] == {"index": 1}
+        assert shown.json()["question"]["choices"] == ["Use A", "Use B"]
+    assert stored(cloud, question) == before
+
+
+def test_an_option_post_answers_with_that_option_and_nothing_else(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    question = ask(cloud, make_run(api, idp, bundle), choices=("Use A", "Use B", "Use C"))
+    link = option_token(question, 2)
+    assert choose(api, link, 2).json() == {"answer": "Use C", "drops": False}
+    given = stored(cloud, question)
+    assert given.answer == "Use C"
+    assert given.answered_by is not None
+    assert given.answered_by.kind is ActorKind.LINK
+
+
+def test_an_option_token_refuses_a_post_for_another_choice(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    question = ask(cloud, make_run(api, idp, bundle))
+    link = option_token(question, 1)
+    for index in (0, 2, -1):
+        refused = choose(api, link, index)
+        assert refused.status_code == 422
+        assert refused.json()["error"]["code"] == "invalid_choice"
+    assert stored(cloud, question).pending
+
+
+def test_an_option_token_cannot_be_edited_into_another_option_or_question(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    run_id = make_run(api, idp, bundle)
+    first = ask(cloud, run_id)
+    other = raised(
+        AskedQuestion(kind=QuestionKind.CONFLICT, text="Which wins?", choices=("Use A", "Use B")),
+        run_id=run_id,
+        task_id="rust-implementation",
+        attempt_id="rust-implementation-1",
+        number=1,
+        position=2,
+        asked_by=Asker.WORKER,
+        at=T0,
+    )
+    cloud.records.ask([other])
+    version, body, mac = option_token(first, 0).split(".")
+    swapped = option_token(first, 1).split(".")[1]
+    moved = option_token(other, 0).split(".")[1]
+    forged = [f"{version}.{swapped}.{mac}", f"{version}.{moved}.{mac}", f"v1.{body}.{mac}"]
+    for text in forged:
+        assert get(api, text).status_code == 404
+        assert choose(api, text, 1).status_code == 404
+    assert stored(cloud, first).pending
+    assert stored(cloud, other).pending
+
+
+def test_an_option_link_to_an_answered_question_shows_the_answer_and_changes_nothing(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    question = ask(cloud, make_run(api, idp, bundle))
+    first, second = option_token(question, 0), option_token(question, 1)
+    assert choose(api, first, 0).status_code == 200
+    after = stored(cloud, question)
+    shown = get(api, second)
+    assert shown.status_code == 200
+    assert shown.json()["question"]["answered"] == {"answer": "Use A", "by": "owner"}
+    assert "option" not in shown.json()
+    refused = choose(api, second, 1)
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "already_answered"
+    assert stored(cloud, question) == after
+
+
+def test_an_option_link_to_a_defaulted_question_shows_the_default_and_changes_nothing(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    question = ask(cloud, make_run(api, idp, bundle), default="Use B")
+    actor = Actor(kind=ActorKind.DEFAULT, id="default")
+    cloud.records.answer_question(question, "Use B", actor, T0 + timedelta(hours=8))
+    after = stored(cloud, question)
+    link = option_token(question, 0)
+    assert get(api, link).json()["question"]["answered"] == {"answer": "Use B", "by": "default"}
+    assert choose(api, link, 0).status_code == 409
+    assert stored(cloud, question) == after
+
+
+def test_an_expired_option_link_is_refused_and_leaves_the_question_open(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    question = ask(cloud, make_run(api, idp, bundle))
+    link = option_token(question, 0, hours=-1)
+    for refused in (get(api, link), choose(api, link, 0)):
+        assert refused.status_code == 410
+        assert refused.json()["error"]["code"] == "link_expired"
+    assert stored(cloud, question).pending
+
+
+def test_an_option_link_whose_choices_changed_is_refused(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    question = ask(cloud, make_run(api, idp, bundle))
+    link = option_token(question, 1)
+    changed = question.model_copy(update={"choices": ("Use A", "Use Z")})
+    claims = Claims(
+        question.run_id,
+        question.question_id,
+        question.version,
+        NOW + timedelta(hours=1),
+        option_of(1, changed.choices[1]),
+    )
+    swapped = mint(KEY.encode(), claims)
+    for refused in (get(api, swapped), choose(api, swapped, 1)):
+        assert refused.status_code == 409
+        assert refused.json()["error"]["code"] == "question_changed"
+    assert get(api, link).status_code == 200
+    assert stored(cloud, question).pending
+
+
+def test_an_option_link_for_a_question_a_link_may_not_answer_needs_the_dashboard(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    question = ask(cloud, make_run(api, idp, bundle), kind=QuestionKind.BUDGET)
+    link = option_token(question, 0)
+    assert get(api, link).status_code == 403
+    assert choose(api, link, 0).status_code == 403
     assert stored(cloud, question).pending
