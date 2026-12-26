@@ -241,10 +241,6 @@ def _prove_task(
     for item in definitions:
         if item.adapter in LEAN_ADAPTERS and item.id in ran:
             found, seconds = ran[item.id]
-            if found.environment:
-                environment_problem(
-                    f"Check {item.id} could not run in {item.environment}: {found.reason}"
-                )
             lines.append(replace(_line(task, item, found, seconds), structure=structure[item.id]))
         elif item.adapter in LEAN_ADAPTERS:
             lines.append(_lean_line(task, item, structure[item.id], why))

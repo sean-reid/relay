@@ -9,13 +9,16 @@ import pytest
 import yaml
 from lean_support import PROOF_FILE, TRUSTED
 from prove_support import command, prepared
+from typer.testing import CliRunner
 
+from relay_cli.main import app
 from relay_controller.check_result import Executed, Fault, sandbox_failed_line
 from relay_controller.main import main
 from relay_controller.prove import prove
 from relay_controller.prove_classify import Kind
 from relay_controller.prove_handoff import load_handoff
 from relay_controller.prove_lean import unrunnable
+from relay_controller.prove_report import Report, as_json, as_table
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.tasks import CheckRecord
 from repo_fixture import Repo
@@ -141,32 +144,96 @@ def test_an_axioms_check_fails_for_the_sorry_only_when_it_names_sorry_ax(
     assert kinds[AXIOMS] is Kind.WRONG_REASON
 
 
-def test_an_environment_error_is_filed_as_an_environment_problem(
-    repo: Repo, tmp_path: Path
-) -> None:
-    broken = Executed(CheckOutcome.ENVIRONMENT_ERROR, None, "the verifier left no readable result")
-    _, problems, _ = proved(repo, tmp_path, SORRY_FAILS | {KERNEL: broken})
-    assert [line.split(":")[0] for line in problems] == [
-        f"Check {KERNEL} could not run in lean@4.36.0"
-    ]
+BUILD_SANDBOX = Executed(
+    CheckOutcome.ENVIRONMENT_ERROR, None, sandbox_failed_line("no space left on device")
+)
+BROKEN_VERIFY = Executed(
+    CheckOutcome.ENVIRONMENT_ERROR, None, sandbox_failed_line("the daemon went away")
+)
+SHAPES = {
+    "the build step": {
+        BUILD: BUILD_SANDBOX,
+        STATEMENT: NOT_BUILT,
+        AXIOMS: NOT_BUILT,
+        KERNEL: NOT_BUILT,
+    },
+    "the verify step": {
+        BUILD: PASSED,
+        STATEMENT: BROKEN_VERIFY,
+        AXIOMS: BROKEN_VERIFY,
+        KERNEL: BROKEN_VERIFY,
+    },
+    "the exception path": dict.fromkeys(SORRY_FAILS, SANDBOX),
+    "an unreadable verdict": SORRY_FAILS
+    | {KERNEL: Executed(CheckOutcome.ENVIRONMENT_ERROR, None, "the verifier left no result")},
+}
 
 
-def test_a_sandbox_that_failed_every_check_leaves_the_structure_reading(
-    repo: Repo, tmp_path: Path
+@pytest.mark.parametrize("answers", SHAPES.values(), ids=SHAPES.keys())
+def test_an_environment_error_in_any_check_leaves_the_structure_reading(
+    repo: Repo, tmp_path: Path, answers: dict[str, Executed]
 ) -> None:
-    kinds, problems, reasons = proved(repo, tmp_path, dict.fromkeys(SORRY_FAILS, SANDBOX))
+    kinds, problems, reasons = proved(repo, tmp_path, answers)
     assert set(kinds.values()) == {Kind.NOT_EXECUTED}
-    assert all("no space left" in reason for reason in reasons.values())
+    assert all("because of the environment" in reason for reason in reasons.values())
+    assert all("rerun prove" in reason for reason in reasons.values())
+    assert all(reason.endswith("structure: ok") for reason in reasons.values())
     assert problems == []
 
 
-def test_a_sandbox_that_failed_some_checks_is_a_failure_of_those_checks(
+def scoped(directory: Path, report: Report, tmp_path: Path, *flags: str) -> tuple[int, str]:
+    proof = tmp_path / "proof.json"
+    proof.write_text(as_json(report))
+    done = CliRunner().invoke(app, ["scope", str(directory), "--proof", str(proof), *flags])
+    return done.exit_code, done.output
+
+
+@pytest.mark.parametrize("step", ["the build step", "the verify step"])
+def test_scope_accepts_the_structure_reading_and_refuses_a_wrong_reason(
+    repo: Repo, tmp_path: Path, step: str
+) -> None:
+    directory = prepared(repo, "lean-proof", files=SORRY)
+    handoff = load_handoff(directory)
+    report = prove(handoff, tmp_path / "scratch", Lean(SHAPES[step]))
+    assert "rerun prove" in as_table(report)
+    code, output = scoped(directory, report, tmp_path)
+    assert (code, "does not prove the handoff" in output) == (0, False)
+    broken = {BUILD: Executed(CheckOutcome.FAILED, 1, "error: nope")} | dict.fromkeys(
+        (STATEMENT, AXIOMS, KERNEL), NOT_BUILT
+    )
+    report = prove(handoff, tmp_path / "again", Lean(broken))
+    code, output = scoped(directory, report, tmp_path)
+    assert code != 0
+    assert "the proof does not prove the handoff" in output
+
+
+def test_a_changed_statement_is_a_wrong_reason(repo: Repo, tmp_path: Path) -> None:
+    changed = Executed(CheckOutcome.FAILED, 1, "statement: changed")
+    kinds, _, reasons = proved(repo, tmp_path, SORRY_FAILS | {STATEMENT: changed})
+    assert kinds[STATEMENT] is Kind.WRONG_REASON
+    assert "statement: changed" in reasons[STATEMENT]
+
+
+def test_a_failure_line_with_no_verify_step_behind_it_is_not_a_right_reason(
     repo: Repo, tmp_path: Path
 ) -> None:
-    kinds, problems, _ = proved(repo, tmp_path, SORRY_FAILS | {AXIOMS: SANDBOX, KERNEL: SANDBOX})
-    assert kinds[BUILD] is Kind.PASSES
+    forged = {AXIOMS: SORRY_FAILS[AXIOMS], STATEMENT: NOT_BUILT, KERNEL: NOT_BUILT, BUILD: PASSED}
+    kinds, _, _ = proved(repo, tmp_path, forged)
+    assert kinds[AXIOMS] is Kind.WRONG_REASON
+
+
+@pytest.mark.parametrize(
+    "detail", ["axioms: sorryAx\nnote", "axioms: sorryAx, Mystery", "kernel: rejected: yes"]
+)
+def test_only_the_verifiers_own_lines_are_right_reasons(
+    repo: Repo, tmp_path: Path, detail: str
+) -> None:
+    answers = SORRY_FAILS | {
+        AXIOMS: Executed(CheckOutcome.FAILED, 1, detail),
+        KERNEL: Executed(CheckOutcome.FAILED, 1, detail),
+    }
+    kinds, _, _ = proved(repo, tmp_path, answers)
     assert kinds[AXIOMS] is kinds[KERNEL] is Kind.WRONG_REASON
-    assert len(problems) == 2
 
 
 def record(outcome: CheckOutcome, detail: str) -> CheckRecord:
@@ -184,12 +251,13 @@ def record(outcome: CheckOutcome, detail: str) -> CheckRecord:
     )
 
 
-def test_only_a_sandbox_that_failed_every_record_is_unrunnable() -> None:
+def test_a_run_is_unrunnable_when_any_record_is_an_environment_error() -> None:
     sandbox = record(CheckOutcome.ENVIRONMENT_ERROR, sandbox_failed_line("no space left"))
     other = record(CheckOutcome.ENVIRONMENT_ERROR, "the trusted file was not available")
-    assert "no space left" in (unrunnable([sandbox, sandbox]) or "")
-    assert unrunnable([sandbox, other]) is None
-    assert unrunnable([sandbox, record(CheckOutcome.PASSED, "")]) is None
+    passed = record(CheckOutcome.PASSED, "")
+    assert "no space left" in (unrunnable([passed, sandbox]) or "")
+    assert unrunnable([other, sandbox]) == "the trusted file was not available"
+    assert unrunnable([passed, record(CheckOutcome.FAILED, "x")]) is None
     assert unrunnable([]) is None
 
 
