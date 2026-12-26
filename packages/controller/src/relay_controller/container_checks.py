@@ -1,6 +1,7 @@
 """Run acceptance checks in a container with no network."""
 
 import contextlib
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from relay_controller.crashes import DiskFullError, host_disk_full
 from relay_controller.deps import prepare_for
 from relay_controller.deps_types import Installed, Prepare
 from relay_controller.environments import Sandboxes
+from relay_controller.lean_cache import LeanCache
 from relay_controller.lean_container import Decide, LeanContainers
 from relay_controller.lean_steps import Plan
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
@@ -40,14 +42,17 @@ def _full(error: Exception) -> None:
 class ContainerRunner:
     """Runs each check in the sandbox of its own environment."""
 
-    def __init__(self, sandboxes: DockerSandbox | Sandboxes) -> None:
+    def __init__(
+        self, sandboxes: DockerSandbox | Sandboxes, lean_cache: LeanCache | None = None
+    ) -> None:
         self._sandboxes = sandboxes if isinstance(sandboxes, Sandboxes) else Sandboxes(sandboxes)
+        self._lean_cache = lean_cache
 
     isolated = True
 
     def bound(self, installed: Mapping[str, Installed]) -> "ContainerRunner":
         """This runner with `installed` mounted in the environments they name."""
-        return ContainerRunner(self._sandboxes.bound(installed))
+        return ContainerRunner(self._sandboxes.bound(installed), self._lean_cache)
 
     def prepare(self, root: Path, say: Callable[[str], None] = lambda text: None) -> Prepare:
         """The installs of a source commit's lock, cached under `root`, in these sandboxes."""
@@ -63,13 +68,25 @@ class ContainerRunner:
         reuse: Decide | None = None,
     ) -> dict[str, Executed]:
         try:
-            containers = LeanContainers(self._sandboxes.get(plan.environment))
+            containers = LeanContainers(self._sandboxes.get(plan.environment), self._lean_cache)
             return containers.run(plan, definitions, tree, trusted, logs, reuse)
         except (SandboxError, ValueError, OSError) as error:
             _full(error)
             detail = sandbox_failed_line(error)
             failed = Executed(CheckOutcome.ENVIRONMENT_ERROR, None, detail, Fault.SANDBOX)
             return dict.fromkeys(logs, failed)
+
+    def warm(self, plan: Plan) -> int:
+        """Compile and keep the project modules of `plan` for the tasks that import them. A run
+        goes on whatever happens here."""
+        if self._lean_cache is None:
+            return 0
+        try:
+            containers = LeanContainers(self._sandboxes.get(plan.environment), self._lean_cache)
+            return containers.warm(plan)
+        except Exception:
+            logging.getLogger("relay.lean-cache").warning("the warm step failed", exc_info=True)
+            return 0
 
     def execute(self, definition: CheckDefinition, tree: Path, log: Path) -> Executed:
         try:

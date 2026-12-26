@@ -38,6 +38,13 @@ class LeanRunner(Protocol):
         ...
 
 
+@runtime_checkable
+class LeanWarmer(Protocol):
+    def warm(self, plan: Plan) -> int:
+        """Compile and keep the project modules of `plan` that are not kept yet."""
+        ...
+
+
 def _pinned(
     challenge: CheckDefinition,
     held_out: HeldOutFiles | None,
@@ -207,3 +214,23 @@ def run_all_checks(
     )
     by_id = {record.check_id: record for record in (*others, *proofs)}
     return tuple(by_id[item.id] for item in definitions)
+
+
+def warm_lean(
+    definitions: Sequence[CheckDefinition],
+    runner: object,
+    held_out: HeldOutFiles | None,
+    owners: Mapping[str, str] | None = None,
+) -> int:
+    """Have `runner` compile the project modules the proofs of `definitions` import, the longest
+    chain first so the shorter ones find theirs kept. Returns how many modules were kept."""
+    if not isinstance(runner, LeanWarmer):
+        return 0
+    plans: list[Plan] = []
+    for group in groups(definitions, owners):
+        steps = shared_steps(group)
+        upstream = None if steps is None else trusted_upstream(steps.challenge, held_out)
+        if steps is not None and upstream:
+            plans.append(dataclasses.replace(steps, trusted_upstream=upstream))
+    plans.sort(key=lambda plan: -len(plan.trusted_upstream))
+    return sum(runner.warm(plan) for plan in plans)
