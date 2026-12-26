@@ -89,6 +89,9 @@ def runner_for(kind: str, handoff: Handoff, scratch: Path) -> tuple[CheckRunner,
     return runner_in(kind, names, scratch, proofs), CONTAINER
 
 
+NOT_BUILT = "the Lean image was not built: "
+
+
 class UnbuiltLean(ContainerRunner):
     """The container runner for a handoff whose Lean image could not be built: it answers each
     proof with that failure, so the image is not built a second time."""
@@ -110,7 +113,10 @@ class UnbuiltLean(ContainerRunner):
         reuse: Decide | None = None,
     ) -> dict[str, Executed]:
         failed = Executed(
-            CheckOutcome.ENVIRONMENT_ERROR, None, sandbox_failed_line(self._why), Fault.SANDBOX
+            CheckOutcome.ENVIRONMENT_ERROR,
+            None,
+            sandbox_failed_line(f"{NOT_BUILT}{self._why}"),
+            Fault.SANDBOX,
         )
         return dict.fromkeys(logs, failed)
 

@@ -13,7 +13,6 @@ from typer.testing import CliRunner
 
 from relay_cli.main import app
 from relay_controller.check_result import Executed, Fault, sandbox_failed_line
-from relay_controller.lean_steps import PHASE_LINE
 from relay_controller.main import main
 from relay_controller.prove import prove
 from relay_controller.prove_classify import Kind
@@ -44,9 +43,8 @@ class Lean:
 
     isolated = True
 
-    def __init__(self, answers: dict[str, Executed], build_log: str = "") -> None:
+    def __init__(self, answers: dict[str, Executed]) -> None:
         self._answers = answers
-        self._build_log = build_log
 
     def lean(
         self,
@@ -57,8 +55,6 @@ class Lean:
         logs: dict[str, Path],
         reuse: object = None,
     ) -> dict[str, Executed]:
-        if self._build_log:
-            logs[BUILD].write_text(self._build_log, encoding="utf-8")
         return {item.id: self._answers[item.id] for item in definitions}
 
     def execute(self, definition: CheckDefinition, tree: Path, log: Path) -> Executed:
@@ -149,7 +145,7 @@ def test_an_axioms_check_fails_for_the_sorry_only_when_it_names_sorry_ax(
 
 
 BUILD_SANDBOX = Executed(
-    CheckOutcome.ENVIRONMENT_ERROR, None, sandbox_failed_line("no space left on device")
+    CheckOutcome.ENVIRONMENT_ERROR, None, sandbox_failed_line("the daemon refused the container")
 )
 BROKEN_VERIFY = Executed(
     CheckOutcome.ENVIRONMENT_ERROR, None, sandbox_failed_line("the daemon went away")
@@ -246,25 +242,39 @@ def test_scope_accepts_the_structure_reading_and_refuses_a_wrong_reason(
 
 
 @pytest.mark.parametrize(
-    "line", ["no space left on device", "could not write the log /x/build.log"]
+    "line",
+    ["no space left on device", "ENOSPC", "Disk quota exceeded", "File too large"],
 )
-def test_a_sandbox_failure_after_the_candidate_began_is_not_a_fallback(
+def test_a_full_disk_under_a_running_container_is_a_wrong_reason(
     repo: Repo, tmp_path: Path, line: str
 ) -> None:
     directory = prepared(repo, "lean-proof", files=SORRY)
-    handoff = load_handoff(directory)
     full = Executed(CheckOutcome.ENVIRONMENT_ERROR, None, sandbox_failed_line(line))
     answers = SHAPES["the build step"] | {BUILD: full}
-    started = prove(handoff, tmp_path / "scratch", Lean(answers, f"{PHASE_LINE}\nbuilding\n"))
-    assert {item.classification for item in started.lines} == {Kind.WRONG_REASON}
-    assert all(
-        "filled the disk or the log could not be written" in i.reason for i in started.lines[:1]
-    )
-    code, output = scoped(directory, started, tmp_path)
+    report = prove(load_handoff(directory), tmp_path / "scratch", Lean(answers))
+    assert {item.classification for item in report.lines} == {Kind.WRONG_REASON}
+    first = report.lines[0].reason
+    assert first.startswith("the disk filled during the check; free space and rerun prove: ")
+    assert first.endswith(line)
+    code, output = scoped(directory, report, tmp_path)
     assert code != 0
     assert "the proof does not prove the handoff" in output
-    before = prove(handoff, tmp_path / "before", Lean(answers, "the image is starting\n"))
-    assert {item.classification for item in before.lines} == {Kind.NOT_EXECUTED}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "docker build failed: no space left on device",
+        "could not write the log /x/build.log",
+        "docker image failed: Disk quota exceeded",
+    ],
+)
+def test_a_failure_with_no_container_or_no_disk_text_stays_a_fallback(
+    repo: Repo, tmp_path: Path, line: str
+) -> None:
+    fault = Executed(CheckOutcome.ENVIRONMENT_ERROR, None, sandbox_failed_line(line))
+    kinds, _, _ = proved(repo, tmp_path, dict.fromkeys(SORRY_FAILS, fault))
+    assert set(kinds.values()) == {Kind.NOT_EXECUTED}
 
 
 def test_a_changed_statement_is_a_wrong_reason(repo: Repo, tmp_path: Path) -> None:
