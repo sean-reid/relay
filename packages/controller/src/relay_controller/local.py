@@ -32,6 +32,7 @@ from relay_controller.hints import claim_hints, unclaimed
 from relay_controller.holds import owes_stop
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.kept import awaiting_checks, unchecked
+from relay_controller.lean_checks import warm_lean
 from relay_controller.lean_reuse import stamped
 from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.orphans import remove_attempt
@@ -240,6 +241,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
     def _carry_tasks(self) -> RunRecord:
         self._warn_if_identity_changed()
         self._prepare()
+        warm_lean(self._run_definitions(), self.runner, self.held_out, self._owners())
         if (ended := self._take_over()) is not None:
             return ended
         self._reconcile()

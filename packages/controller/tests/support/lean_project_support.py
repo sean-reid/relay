@@ -113,6 +113,17 @@ def _setup(
     return replace(plan, trusted_upstream=tuple(copies)), definitions, tree, held / "target.lean"
 
 
+def staged(
+    tmp_path: Path,
+    files: dict[str, str],
+    statement: str = B_STATEMENT,
+    proof_file: str = "Lib/B.lean",
+    upstream: Upstream | None = None,
+) -> tuple[Plan, list[CheckDefinition], Path, Path]:
+    """The plan, checks, tree and trusted file of the task `judge` runs."""
+    return _setup(tmp_path, files, statement, proof_file, upstream)
+
+
 def judge(
     sandbox: DockerSandbox,
     tmp_path: Path,

@@ -25,6 +25,13 @@ cand-<n>.lean, each under its own module name in a root of its own. The proof is
 under the module name of the trusted file, in a root of its own, so that a private name, which
 carries its module's name, is the same on both sides.
 
+/relay/in/Cached.json, when there is one, lists the indices of modules whose compiled file the
+controller mounted as /relay/in/cached-<n>.olean. The trust, warm and build steps copy each
+beside its module's source and do not compile it; every other module compiles as before.
+
+warm    compiles the trusted copy of each project module in Upstream.json, and nothing else, and
+        writes the compiled modules under /relay/out/oleans.
+
 Before it runs any code of the candidate's the build step prints PHASE_LINE, so whatever ends
 the container after that is the candidate's doing.
 
@@ -84,6 +91,7 @@ REPORT_BYTES = 2048
 MAX_TARGETS = 64
 AWKWARD = (".", "«", "»")
 UPSTREAM = "Upstream.json"
+CACHED = "Cached.json"
 THEOREM = "Theorem.txt"
 MAX_UPSTREAM = 64
 MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
@@ -259,6 +267,49 @@ def _modules() -> list[str] | None:
     return None if any(module.split(".")[0] in libraries for module in found) else found
 
 
+def _hits(modules: list[str]) -> set[int] | None:
+    """The indices of the modules whose compiled file the controller mounted, none when it
+    wrote no list, None when the list is not distinct indices of `modules` or a file is missing."""
+    path = IN / CACHED
+    if not path.exists():
+        return set()
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(found, list) or len(set(map(repr, found))) != len(found):
+        return None
+    for index in found:
+        if type(index) is not int or not 0 <= index < len(modules):
+            return None
+        if not (IN / f"cached-{index}.olean").is_file():
+            return None
+    return set(found)
+
+
+def _place(root: Path, modules: list[str], hits: set[int]) -> bool:
+    """Copy the mounted compiled file of each module in `hits` to where `_compile` leaves it."""
+    try:
+        for index in sorted(hits):
+            target = root / f"{modules[index].replace('.', '/')}.olean"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(IN / f"cached-{index}.olean", target)
+    except OSError:
+        return False
+    return True
+
+
+def _compile_misses(
+    root: Path, modules: list[str], hits: set[int], budget: Budget | None, quiet: bool = True
+) -> bool:
+    """Compile each module not in `hits`, in order."""
+    return all(
+        _compile(root, module, budget, quiet)
+        for index, module in enumerate(modules)
+        if index not in hits
+    )
+
+
 def _theorem_parts(text: str) -> list[str] | None:
     """The parts of a theorem name as written in the source, or None when it is not one."""
     parts = text.split(".")
@@ -396,30 +447,36 @@ def _trusted(root: Path, budget: Budget | None = None) -> list[list[str | int]] 
     modules = _modules()
     if modules is None or not _lay(root, modules, "trusted"):
         return None
+    hits = _hits(modules)
+    if hits is None or not _place(root, modules, hits):
+        return None
     (root / MODULE_ROOT).mkdir()
     shutil.copyfile(IN / "Trusted.lean", root / MODULE_ROOT / f"{MODULE_LEAF}.lean")
     clock = _Clock()
-    for module in [*modules, TARGET_MODULE]:
-        if not _compile(root, module, budget, quiet=True):
-            return None
+    if not _compile_misses(root, modules, hits, budget):
+        return None
+    if not _compile(root, TARGET_MODULE, budget, quiet=True):
+        return None
     clock.note("compile-trusted")
     found = _targets(root, budget)
     clock.note("targets")
     return found
 
 
-def _publish(root: Path, names: list[list[str | int]]) -> bool:
-    """Write the targets and the compiled trusted modules under `root` to the output."""
+def _publish(root: Path, names: list[list[str | int]] | None) -> bool:
+    """Write the targets and the compiled trusted modules under `root` to the output. Without
+    targets only the project modules are written."""
     modules = _modules()
     if modules is None:
         return False
     try:
-        for module in [*modules, TARGET_MODULE]:
+        for module in [*modules, *([] if names is None else [TARGET_MODULE])]:
             path = f"{module.replace('.', '/')}.olean"
             target = OUT / OLEANS_OUT / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(root / path, target)
-        (OUT / TARGETS_OUT).write_text(json.dumps(names, ensure_ascii=False), encoding="utf-8")
+        if names is not None:
+            (OUT / TARGETS_OUT).write_text(json.dumps(names, ensure_ascii=False), encoding="utf-8")
     except OSError:
         return False
     return True
@@ -435,6 +492,26 @@ def trust(seconds: int) -> int:
                 return EXIT_TRUSTED_UNUSABLE
             _Clock().note("publish")
             return 0
+        except BudgetSpentError:
+            return EXIT_BUDGET_SPENT
+        except CompileKilledError:
+            return EXIT_COMPILE_KILLED
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+def warm(seconds: int) -> int:
+    budget = Budget(max(seconds - max(5, seconds // 10), 1))
+    with tempfile.TemporaryDirectory(prefix="warm-") as scratch:
+        root = Path(scratch)
+        try:
+            modules = _modules()
+            hits = None if modules is None else _hits(modules)
+            if modules is None or hits is None or not _lay(root, modules, "trusted"):
+                return EXIT_TRUSTED_UNUSABLE
+            if not _place(root, modules, hits) or not _compile_misses(root, modules, hits, budget):
+                return EXIT_TRUSTED_UNUSABLE
+            return 0 if _publish(root, None) else EXIT_TRUSTED_UNUSABLE
         except BudgetSpentError:
             return EXIT_BUDGET_SPENT
         except CompileKilledError:
@@ -484,12 +561,15 @@ def build() -> int:
         modules = _modules()
         if modules is None or not _lay(candidate, modules, "cand"):
             return EXIT_TRUSTED_UNUSABLE
+        hits = _hits(modules)
+        if hits is None or not _place(candidate, modules, hits):
+            return EXIT_TRUSTED_UNUSABLE
         shutil.copyfile(IN / "Proof.lean", candidate / MODULE_ROOT / f"{MODULE_LEAF}.lean")
         clock = _Clock()
         print(PHASE_LINE, file=sys.stderr, flush=True)
         try:
-            for module in [*modules, TARGET_MODULE]:
-                if not _compile(candidate, module):
+            for index, module in enumerate([*modules, TARGET_MODULE]):
+                if index not in hits and not _compile(candidate, module):
                     return EXIT_COMPILE_FAILED
         except CompileKilledError:
             return EXIT_COMPILE_KILLED
@@ -671,6 +751,8 @@ def verify(seconds: int, allowed: list[str]) -> int:
 def main(argv: list[str]) -> int:
     if argv[:1] == ["trust"] and len(argv) == 2 and argv[1].isdigit():
         return trust(int(argv[1]))
+    if argv[:1] == ["warm"] and len(argv) == 2 and argv[1].isdigit():
+        return warm(int(argv[1]))
     if argv[:1] == ["eval"] and len(argv) == 2 and argv[1].isdigit():
         return evaluate(int(argv[1]))
     if argv[:1] == ["build"] and len(argv) == 1:
@@ -678,7 +760,7 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["verify"] and len(argv) >= 2 and argv[1].isdigit():
         return verify(int(argv[1]), argv[2:])
     print(
-        "usage: driver.py trust <seconds> | eval <seconds> | build"
+        "usage: driver.py trust <seconds> | warm <seconds> | eval <seconds> | build"
         " | verify <seconds> <allowed axiom>...",
         file=sys.stderr,
     )
