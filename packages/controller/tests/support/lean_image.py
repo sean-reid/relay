@@ -18,7 +18,9 @@ SKIP_REASON = f"needs the Lean image; set {SWITCH}=1 to run"
 FIXTURE = "lean_sandboxes"
 MARKER = "lean_image"
 BASE = "RELAY_LEAN_BASE_IMAGE"
+CORE_BASE = "RELAY_LEAN_CORE_BASE_IMAGE"
 LEAN = "lean@4.36.0"
+LEAN_CORE = "lean@4.37.0"
 DERIVED = "relay-lean-derived"
 
 
@@ -62,17 +64,23 @@ def builder() -> Callable[[Path, str, float, Mapping[str, str]], str]:
     base = os.environ.get(BASE)
     if required and not (base and image_exists(base)):
         pytest.fail(f"{REQUIRE}=1 but {BASE} does not name an image that exists")
-    if not base:
+    core = os.environ.get(CORE_BASE)
+    if not base and not core:
         return build_image
     spec = environment(LEAN)
     derived = image_tag(spec.image_dir / "Dockerfile", DERIVED)
-    tag = f"{DERIVED}:{hashlib.sha256((base + derived).encode()).hexdigest()[:16]}"
+    bases = {
+        environment(env).image_name: given
+        for env, given in ((LEAN, base), (LEAN_CORE, core))
+        if given
+    }
 
     def build(dockerfile: Path, name: str, seconds: float, args: Mapping[str, str]) -> str:
-        if name != spec.image_name:
+        if name not in bases:
             return build_image(dockerfile, name, seconds, args)
+        tag = f"{DERIVED}:{hashlib.sha256((bases[name] + derived).encode()).hexdigest()[:16]}"
         if not image_exists(tag):
-            derive(base, tag)
+            derive(bases[name], tag)
         return tag
 
     return build

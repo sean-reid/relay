@@ -23,6 +23,7 @@ from relay_controller import (
     container,
     container_start,
     container_variables,
+    lean_cache,
     lean_checks,
     lean_container,
     lean_digest,
@@ -782,6 +783,7 @@ def _normal(source: str) -> str:
 DOCUMENTED = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 PINNED_MODULES = (
     lean_steps,
+    lean_cache,
     lean_container,
     lean_digest,
     lean_limits,
@@ -803,6 +805,7 @@ SOURCES_PINNED = {
     6: "8757acef54456a9ec99fceb2988beac05de2ba88566eb9df66cab19c0e53db43",
     7: "5441b9af8bf8e352a1b04eac3198f58431b18ef8718cc342e1760a376786e3fa",
     8: "3009452114e03f6c7b5241b3b4e76c7e8526b56cce930fee791c0ab55efa9b1c",
+    9: "ab0963d9e939aba198b876fa3a077788f3d6d9efd284bfd8baa934d419c6ac45",
 }
 
 
