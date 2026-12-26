@@ -129,8 +129,10 @@ def difference(expected: Outputs, actual: Outputs, names: Sequence[str], limit: 
 class SnapshotRunner:
     """Runs a snapshot check for `run_check`: the command in the tree it is given, the candidate's,
     then on `base`, and a pass only when the candidate's outputs are the base's changed as the
-    expected diff says. A fault of the handoff, such as a diff that does not apply, is an
-    environment error and not the candidate's failure."""
+    expected diff says. A fault of the handoff, such as a diff that does not apply or a base run
+    that cannot start or set up, is a handoff error and blocks the task. A base run that times
+    out or is killed is inconclusive and never the candidate's failure, so the checks rerun as an
+    infrastructure retry. A sandbox fault of the base run passes through unchanged."""
 
     def __init__(self, runner: CheckRunner, base: Path, files: Mapping[str, Path] | None) -> None:
         self._runner = runner
@@ -156,6 +158,10 @@ class SnapshotRunner:
                 return _handoff(
                     f"the command did not pass on the base tree: {base.executed.detail}"
                 )
+            if base.executed.fault in BASE_HANDOFF_FAULTS:
+                return _handoff(f"the command failed on the base tree: {base.executed.detail}")
+            if base.executed.fault in BASE_LOAD_FAULTS:
+                return _unfinished(base.executed)
             return base.executed
         if diff is None:
             return _handoff(f"the expected diff {definition.expected_diff} is missing")
@@ -172,6 +178,19 @@ class SnapshotRunner:
         shown = difference(expected, actual, wrong, SHOWN_DIFF_LINES)
         said = f"the output differs from the expected change in {', '.join(wrong)}"
         return Executed(CheckOutcome.FAILED, 0, "\n".join([said, *shown]))
+
+
+BASE_TIMED_OUT = "the command timed out on the base tree: "
+BASE_KILLED = "the command was killed on the base tree: "
+BASE_HANDOFF_FAULTS = frozenset({Fault.UNSTARTABLE, Fault.SETUP})
+BASE_LOAD_FAULTS = frozenset({Fault.TIMED_OUT, Fault.SIGNALLED})
+
+
+def _unfinished(executed: Executed) -> Executed:
+    """A base run cut short by its limit or a signal, which the candidate's identical run did not
+    suffer: no fault, so nothing blames the worker, and inconclusive, so the checks rerun."""
+    said = BASE_TIMED_OUT if executed.fault is Fault.TIMED_OUT else BASE_KILLED
+    return Executed(CheckOutcome.INCONCLUSIVE, executed.status, said + executed.detail)
 
 
 def _handoff(detail: str) -> Executed:

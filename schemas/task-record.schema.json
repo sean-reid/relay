@@ -323,6 +323,12 @@
       "title": "Attempts",
       "type": "integer"
     },
+    "base_cuts": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Base Cuts",
+      "type": "integer"
+    },
     "blocker": {
       "default": "",
       "title": "Blocker",

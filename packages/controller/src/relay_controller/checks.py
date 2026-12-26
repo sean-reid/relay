@@ -242,7 +242,8 @@ def run_check(
     """Run one check and record it. A snapshot check also runs on `base_tree`, the tree its
     candidate's outputs are compared with.
 
-    A check that runs out of time is the candidate's failure. So is one killed by a signal,
+    A check that runs out of time is the candidate's failure, but a snapshot check's base-tree
+    timeout or kill is not: it is inconclusive. A check killed by a signal is the candidate's,
     unless `candidate_signals` is false, one whose program could not start, when
     `candidate_program` says the candidate controls that program, and one whose environment's
     setup failed, when `candidate_setup` says the candidate changed what the setup reads.

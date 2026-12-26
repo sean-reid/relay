@@ -229,4 +229,5 @@ class Questioning(Session):
                     TaskState.READY,
                     "every question on it was answered",
                     infrastructure_retries=retries,
+                    base_cuts=0,
                 )
