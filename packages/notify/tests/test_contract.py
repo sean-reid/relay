@@ -100,7 +100,7 @@ KEY = "answer-link-key-for-tests-0123456789abcdef"
 
 
 def question(choices: tuple[str, ...]) -> Any:
-    return compose(
+    message = compose(
         Kind.QUESTION,
         question_key(RUN, Ident("api-1")),
         project=Ident("finite-model"),
@@ -109,8 +109,9 @@ def question(choices: tuple[str, ...]) -> Any:
         count=1,
         at=WHEN,
         answer_version=0,
-        answer_choices=choices,
     )
+    assert message.answerable is not None
+    return replace(message, answerable=replace(message.answerable, choices=choices))
 
 
 def anchors(text: str) -> list[tuple[str, str]]:
