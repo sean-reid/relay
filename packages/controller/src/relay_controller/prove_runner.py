@@ -2,19 +2,23 @@
 
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from relay_controller.check_result import Executed, Fault, sandbox_failed_line
 from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.container import available
 from relay_controller.container_checks import ContainerRunner
+from relay_controller.deps_types import Installed
 from relay_controller.dockerio import SandboxError
-from relay_controller.environments import UnknownEnvironmentError, container_sandboxes
+from relay_controller.environments import Sandboxes, UnknownEnvironmentError, container_sandboxes
+from relay_controller.lean_container import Decide
+from relay_controller.lean_steps import Plan
 from relay_controller.prove_classify import Kind
 from relay_controller.prove_handoff import Handoff
 from relay_controller.prove_report import Report
 from relay_controller.sandbox_labels import sandbox_labels
-from relay_domain.acceptance import LEAN_ADAPTERS, RUNS_ARGV
+from relay_domain.acceptance import LEAN_ADAPTERS, RUNS_ARGV, CheckDefinition, CheckOutcome
 from relay_domain.proof import Runner
 
 CONTAINER: Runner = "container"
@@ -85,6 +89,32 @@ def runner_for(kind: str, handoff: Handoff, scratch: Path) -> tuple[CheckRunner,
     return runner_in(kind, names, scratch, proofs), CONTAINER
 
 
+class UnbuiltLean(ContainerRunner):
+    """The container runner for a handoff whose Lean image could not be built: it answers each
+    proof with that failure, so the image is not built a second time."""
+
+    def __init__(self, sandboxes: Sandboxes, why: str) -> None:
+        super().__init__(sandboxes)
+        self._why = why
+
+    def bound(self, installed: Mapping[str, Installed]) -> "UnbuiltLean":
+        return UnbuiltLean(self._sandboxes.bound(installed), self._why)
+
+    def lean(
+        self,
+        plan: Plan,
+        definitions: Sequence[CheckDefinition],
+        tree: Path,
+        trusted: Path,
+        logs: Mapping[str, Path],
+        reuse: Decide | None = None,
+    ) -> dict[str, Executed]:
+        failed = Executed(
+            CheckOutcome.ENVIRONMENT_ERROR, None, sandbox_failed_line(self._why), Fault.SANDBOX
+        )
+        return dict.fromkeys(logs, failed)
+
+
 def runner_in(
     kind: str, names: list[str], scratch: Path, optional: Sequence[str] = ()
 ) -> CheckRunner:
@@ -101,10 +131,12 @@ def runner_in(
     for name in names:
         print(f"relay-controller: preparing the {name} image", file=sys.stderr, flush=True)
         sandboxes.get(name)
+    unbuilt = None
     for name in optional:
         print(f"relay-controller: preparing the {name} image", file=sys.stderr, flush=True)
         try:
             sandboxes.get(name)
         except (SandboxError, UnknownEnvironmentError, OSError) as error:
             print(f"relay-controller: the {name} image is not available: {error}", file=sys.stderr)
-    return ContainerRunner(sandboxes)
+            unbuilt = unbuilt or str(error)
+    return ContainerRunner(sandboxes) if unbuilt is None else UnbuiltLean(sandboxes, unbuilt)
