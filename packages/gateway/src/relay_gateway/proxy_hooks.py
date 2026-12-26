@@ -13,7 +13,7 @@ from litellm.proxy._types import UserAPIKeyAuth
 from relay_domain.cost import RequestTooLargeError
 from relay_domain.usage import UnpricedUsageError, merged_stream_usage, normalize
 from relay_gateway.admission import AttemptBinding, RefusedError
-from relay_gateway.ledger import InsufficientFundsError, LedgerError, RequestState
+from relay_gateway.ledger import InsufficientFundsError, Ledger, LedgerError, RequestState
 from relay_gateway.provider_relay import ATTEMPT_HEADER, REQUEST_HEADER, SPEND_CAP_CODE
 from relay_gateway.proxy_auth import BINDING_KEY
 from relay_gateway.request_policy import (
@@ -32,6 +32,19 @@ BALANCE_MESSAGE = "credit balance is too low"
 SPEND_LIMIT_WORDS = ("usage limit", "spend limit")
 _STATUS = {"revoked": 401, "model": 403, "concurrent": 429, "binding": 403}
 _PROVIDER_ERROR = re.compile(r"^litellm\.\w+: Anthropic(?:Error|Exception) - (\{.*)$", re.DOTALL)
+
+
+def _shortfall(
+    ledger: Ledger, binding: AttemptBinding, short: InsufficientFundsError
+) -> tuple[str, bool]:
+    """The first of the binding's scopes that settled and unknown requests alone leave short,
+    else the scope that refused, and whether there is such a scope."""
+    for scope in binding.scopes:
+        allowance = ledger.allowance(scope)
+        kept = sum(record.reserved for record in ledger.unresolved(scope))
+        if allowance.limit - allowance.settled - kept < short.needed:
+            return scope, True
+    return short.scope, False
 
 
 class RelayHooks(CustomLogger):
@@ -81,15 +94,14 @@ class RelayHooks(CustomLogger):
             self._audit("refused", binding, request_id, reason="too_large")
             raise HTTPException(status_code=400, detail=str(too_large)) from None
         except InsufficientFundsError as short:
-            held = gateway.ledger.allowance(short.scope)
-            kept = sum(record.reserved for record in gateway.ledger.unresolved(short.scope))
+            scope, settled_short = _shortfall(gateway.ledger, binding, short)
             self._audit(
                 "refused",
                 binding,
                 request_id,
                 reason="funds",
-                scope=short.scope,
-                settled_short=held.limit - held.settled - kept < short.needed,
+                scope=scope,
+                settled_short=settled_short,
             )
             raise HTTPException(status_code=402, detail=f"budget: {short}") from None
 

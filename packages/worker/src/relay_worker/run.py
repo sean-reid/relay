@@ -65,6 +65,7 @@ from relay_worker.request_journal import AttemptJournals
 from relay_worker.script_hold import script_problem
 from relay_worker.scripted_attempts import STARTED, ScriptedAttempts
 from relay_worker.sdk_worker import (
+    FundsHeldError,
     MonthClosedError,
     SdkWorker,
     check_route,
@@ -241,50 +242,51 @@ def hold_store(
 
 
 class _MonthWatch:
-    """Notes that the month's limit refused an attempt, so the run stops after it."""
+    """Notes that funds refused an attempt, so the run stops after it: `closed` hears of the
+    month's limit, `held` of funds that attempts beside this one hold."""
 
-    def __init__(self, inner: Worker, closed: list[str]) -> None:
+    def __init__(self, inner: Worker, closed: list[str], held: list[str] | None = None) -> None:
         self._inner = inner
         self._closed = closed
+        self._held = [] if held is None else held
         self.isolated = getattr(inner, "isolated", False)
         if isinstance(inner, Breaker):
             self.break_result = self._break_result
         if isinstance(inner, Reviewer):
             self.review = self._review
 
-    def work(self, assignment: Assignment) -> TaskResult:
+    @contextlib.contextmanager
+    def _watched(self) -> Iterator[None]:
         try:
-            return self._inner.work(assignment)
+            yield
         except MonthClosedError as error:
             self._closed.append(str(error))
             raise AttemptHeldError(str(error)) from error
+        except FundsHeldError as error:
+            self._held.append(str(error))
+            raise
+
+    def work(self, assignment: Assignment) -> TaskResult:
+        with self._watched():
+            return self._inner.work(assignment)
 
     def plan(self, assignment: Assignment) -> SplitPlan:
         planner = self._inner
         assert isinstance(planner, Planner)
-        try:
+        with self._watched():
             return planner.plan(assignment)
-        except MonthClosedError as error:
-            self._closed.append(str(error))
-            raise AttemptHeldError(str(error)) from error
 
     def _review(self, assignment: Assignment) -> ReviewVerdict:
         reviewer = self._inner
         assert isinstance(reviewer, Reviewer)
-        try:
+        with self._watched():
             return reviewer.review(assignment)
-        except MonthClosedError as error:
-            self._closed.append(str(error))
-            raise AttemptHeldError(str(error)) from error
 
     def _break_result(self, assignment: Assignment) -> BreakerReport:
         breaker = self._inner
         assert isinstance(breaker, Breaker)
-        try:
+        with self._watched():
             return breaker.break_result(assignment)
-        except MonthClosedError as error:
-            self._closed.append(str(error))
-            raise AttemptHeldError(str(error)) from error
 
 
 def work_run(
@@ -359,6 +361,7 @@ def work_run(
         except UnknownEnvironmentError as error:
             raise RefusedError(str(error)) from error
         closed: list[str] = []
+        crowded: list[str] = []
         with contextlib.ExitStack() as serve:
             if script is not None:
 
@@ -386,7 +389,7 @@ def work_run(
                         month_ends_attempt=True,
                         month_closed=lambda month: closed.append(month_closed_message(month)),
                     )
-                    return _MonthWatch(sdk, closed)
+                    return _MonthWatch(sdk, closed, crowded)
 
             result = carry(
                 records,
@@ -400,7 +403,7 @@ def work_run(
                 candidate_scan=candidate_scan,
                 evidence=evidence,
                 control=control,
-                pace=lambda _: bool(closed),
+                pace=lambda _: bool(closed or crowded),
                 bundles=bundles,
                 notes=notes,
             )
@@ -408,6 +411,8 @@ def work_run(
             warn(
                 f"{closed[0]} (the limit is ${month_limit_usd}); nothing new starts, and a task it cut short is not failed"
             )
+        if crowded:
+            warn(f"{crowded[0]}; run it again once those attempts have ended")
         if hold is not None:
             hold.check(_now())
         return result
