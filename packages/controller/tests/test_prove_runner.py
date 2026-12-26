@@ -271,6 +271,32 @@ def test_the_container_is_recorded_for_command_and_lean_checks_whose_lean_fell_b
     assert prove_runner.recorded_runner(handoff, "container", fell_back) == "container"
 
 
+def test_a_command_check_runs_through_a_runner_whose_lean_image_did_not_build(
+    repo: Repo, tmp_path: Path
+) -> None:
+    def add(checks: dict[str, Any]) -> None:
+        checks["checks"].append(command("has-reach", "sh", "-c", "exit 1"))
+
+    def both(directory: Path) -> None:
+        run = yaml.safe_load((directory / "run.yaml").read_text())
+        run["tasks"][0]["acceptance_checks"].append("has-reach")
+        (directory / "run.yaml").write_text(yaml.safe_dump(run, sort_keys=False))
+
+    handoff = load_handoff(
+        prepared(repo, "lean-proof", add, {PROOF_FILE: TRUSTED.read_text()}, both)
+    )
+    box = Box(FAILS)
+    runner = prove_runner.UnbuiltLean(Sandboxes(box), "no space left on device")
+    report = prove(handoff, tmp_path / "scratch", runner)
+    kinds = {line.check: line.classification for line in report.lines}
+    assert kinds.pop("has-reach") is Kind.FAILS
+    assert set(kinds.values()) == {Kind.NOT_EXECUTED}
+    assert box.runs == 1
+    lean = [line for line in report.lines if line.check != "has-reach"]
+    assert all(line.reason.endswith("no space left on device") for line in lean)
+    assert prove_runner.recorded_runner(handoff, "container", report) == "container"
+
+
 def test_the_environments_are_those_of_the_command_checks(repo: Repo) -> None:
     handoff = load_handoff(prepared(repo))
     assert prove_runner.command_environments(handoff) == ["shell@project"]
