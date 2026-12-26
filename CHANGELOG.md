@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.15.0](https://github.com/sean-reid/relay/compare/v0.14.0...v0.15.0) (2026-12-26)
+
+
+### Features
+
+* add a snapshot check that holds a command's output to an expected diff ([#560](https://github.com/sean-reid/relay/issues/560)) ([196296b](https://github.com/sean-reid/relay/commit/196296b4bf55fb0816b1214751fe9a61743f5d69))
+* add the change acceptance level with a blocking diff review ([#564](https://github.com/sean-reid/relay/issues/564)) ([6762147](https://github.com/sean-reid/relay/commit/6762147ce79e1f43ccb44883d5d1dbb124df39de))
+* **controller:** run Playwright checks in a Chromium sandbox ([#559](https://github.com/sean-reid/relay/issues/559)) ([9bc4e3a](https://github.com/sean-reid/relay/commit/9bc4e3a64c931bd802df1cdc69437ae00545c53f))
+* record what a handoff's checks cost to write ([#581](https://github.com/sean-reid/relay/issues/581)) ([0af5ef7](https://github.com/sean-reid/relay/commit/0af5ef75701049696f5b0fba8c6271233b8796a8))
+* **worker:** record a sandbox's anonymous and file memory beside its peak ([#569](https://github.com/sean-reid/relay/issues/569)) ([3d81d7f](https://github.com/sean-reid/relay/commit/3d81d7f77a5dd2b52e5698ec8e28bdc9eee54816))
+
+
+### Bug Fixes
+
+* **controller:** break a tie between review answers by when the question was asked ([#570](https://github.com/sean-reid/relay/issues/570)) ([549fb83](https://github.com/sean-reid/relay/commit/549fb83e4277e50cf9dc26145495a26e5a9fe1dc))
+* **controller:** clear a change task's disk holds when its merge conflicts ([#571](https://github.com/sean-reid/relay/issues/571)) ([116b0d7](https://github.com/sean-reid/relay/commit/116b0d7687fc681803829e965d94c8904055b05e))
+* **controller:** find sandbox cgroups inside nested systemd slices ([#567](https://github.com/sean-reid/relay/issues/567)) ([bec25fe](https://github.com/sean-reid/relay/commit/bec25fe800240b569d283ba2294e375c0b23539e))
+* **controller:** use a cgroup parent with a slash as written ([#572](https://github.com/sean-reid/relay/issues/572)) ([a7272f4](https://github.com/sean-reid/relay/commit/a7272f4de64fcb4e12e6149beb178fd3db533591))
+* **lean:** fail a test file whose code forges a pass ([#558](https://github.com/sean-reid/relay/issues/558)) ([d9b3e41](https://github.com/sean-reid/relay/commit/d9b3e41b1391ed920039ff7e1c379328db286c46))
+
+
+### Performance
+
+* weigh a Lean step at 5g and one CPU so two can run at once ([#578](https://github.com/sean-reid/relay/issues/578)) ([fddc83c](https://github.com/sean-reid/relay/commit/fddc83c4548260b52fec8d9985827e2c2f2eed13))
+
 ## [0.14.0](https://github.com/sean-reid/relay/compare/v0.13.0...v0.14.0) (2026-12-19)
 
 
