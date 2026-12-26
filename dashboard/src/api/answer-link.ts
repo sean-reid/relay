@@ -7,10 +7,12 @@ export interface LinkQuestion {
   text: string;
   choices: string[];
   default?: { choice: string; at: string };
+  answered?: { answer: string; by: string };
 }
 
 export interface LinkPage {
   question: LinkQuestion;
+  option?: { index: number };
 }
 
 export interface LinkAnswer {
@@ -62,6 +64,21 @@ export function linkPage(value: unknown): LinkPage {
   }
   if (found["default"] !== undefined) {
     strings(obj(found["default"], "an answer link"), ["choice", "at"], "an answer link");
+  }
+  if (found["answered"] !== undefined) {
+    strings(obj(found["answered"], "an answer link"), ["answer", "by"], "an answer link");
+  }
+  const picked = body["option"];
+  if (picked !== undefined) {
+    const index = obj(picked, "an answer link")["index"];
+    const choices = found["choices"] as string[];
+    if (!Number.isInteger(index) || (index as number) < 0 || (index as number) >= choices.length) {
+      throw new MalformedError("an answer link");
+    }
+    return {
+      question: found as unknown as LinkQuestion,
+      option: { index: index as number },
+    };
   }
   return { question: found as unknown as LinkQuestion };
 }

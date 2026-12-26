@@ -2,6 +2,7 @@ import {
   failureOf,
   type AnswerLinkApi,
   type LinkFailure,
+  type LinkPage,
   type LinkQuestion,
 } from "../api/answer-link.ts";
 import { h, replace } from "../dom.ts";
@@ -112,6 +113,62 @@ function sent(question: LinkQuestion, answer: string, drops: boolean): HTMLEleme
   );
 }
 
+function settled(question: LinkQuestion, answer: string, by: string): HTMLElement {
+  return card(
+    h("h1", { "data-key": "title" }, "Already answered"),
+    h("p", { class: "muted", role: "status" }, `The answer to ${question.task_id}:`),
+    h("p", { class: "q-text", "data-key": "given" }, answer),
+    h(
+      "p",
+      { class: "muted", "data-key": "by" },
+      by === "default"
+        ? "Nobody answered in time, so the default was taken. This link changed nothing."
+        : "This link changed nothing.",
+    ),
+    h("div", { class: "actions" }, dashboardLink(false)),
+  );
+}
+
+function confirming(
+  question: LinkQuestion,
+  index: number,
+  busy: boolean,
+  confirm: () => void,
+): HTMLElement {
+  const text = question.choices[index] ?? "";
+  return card(
+    h(
+      "div",
+      { class: "row" },
+      h("h1", { "data-key": "title" }, `Task ${question.task_id}`),
+      pill(kindLabel(question.kind), "warn"),
+    ),
+    h("p", { class: "q-text", "data-key": "text" }, question.text),
+    question.default !== undefined &&
+      h(
+        "p",
+        { class: "m", "data-key": "default" },
+        defaultLine(question.default.choice, question.default.at, Date.now()),
+      ),
+    h(
+      "div",
+      { class: "choices" },
+      h(
+        "button",
+        {
+          class: dropsTask({ asked_by: "worker" }, text) ? "btn choice danger" : "btn choice",
+          type: "button",
+          "data-key": "confirm",
+          disabled: busy,
+          "aria-busy": busy ? "true" : undefined,
+          onclick: confirm,
+        },
+        busy ? "Sending" : `Send "${text}"`,
+      ),
+    ),
+  );
+}
+
 function asking(
   question: LinkQuestion,
   busy: number | null,
@@ -168,31 +225,43 @@ export function mountAnswerLink(root: HTMLElement, api: AnswerLinkApi, token: st
     );
     api.show(token).then(
       (opened) => {
-        open(opened.question, null);
+        start(opened);
       },
       (error: unknown) => {
         show(failed(failureOf(error), load));
       },
     );
   };
-  const open = (question: LinkQuestion, busy: number | null): void => {
+  const start = (opened: LinkPage): void => {
+    const { question, option } = opened;
+    if (question.answered !== undefined) {
+      show(settled(question, question.answered.answer, question.answered.by));
+    } else {
+      open(question, null, option?.index ?? null);
+    }
+  };
+  const open = (question: LinkQuestion, busy: number | null, only: number | null): void => {
+    const send = (index: number): void => {
+      open(question, index, only);
+      api.choose(token, index).then(
+        (given) => {
+          show(sent(question, given.answer, given.drops));
+        },
+        (error: unknown) => {
+          show(
+            failed(failureOf(error), () => {
+              open(question, null, only);
+            }),
+          );
+        },
+      );
+    };
     show(
-      asking(question, busy, (index) => {
-        open(question, index);
-        api.choose(token, index).then(
-          (given) => {
-            show(sent(question, given.answer, given.drops));
-          },
-          (error: unknown) => {
-            const failure = failureOf(error);
-            show(
-              failed(failure, () => {
-                open(question, null);
-              }),
-            );
-          },
-        );
-      }),
+      only === null
+        ? asking(question, busy, send)
+        : confirming(question, only, busy !== null, () => {
+            send(only);
+          }),
     );
   };
   load();

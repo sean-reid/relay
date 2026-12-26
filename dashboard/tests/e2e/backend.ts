@@ -204,9 +204,14 @@ export async function questionDamaged(run: string, question: string): Promise<vo
   await control("/damage", { run, question });
 }
 
-/** The path a notification's link takes to answer the question, as the controller would send it. */
-export async function noticeLink(run: string, question: string): Promise<string> {
-  return (await control<{ path: string }>("/link", { run, question })).path;
+/** The path a notification's link takes to answer the question, as the controller would send it,
+ * or the path of its link for the choice at `option`. */
+export async function noticeLink(
+  run: string,
+  question: string,
+  option?: number,
+): Promise<string> {
+  return (await control<{ path: string }>("/link", { run, question, option })).path;
 }
 
 /** The controller works the run again, and says the state it ended in. */
