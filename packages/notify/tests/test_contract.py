@@ -1,5 +1,6 @@
 """A notice sent by the real SnsChannel reaches Pushover through the real handler."""
 
+import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -11,8 +12,9 @@ from pushover_server import Server
 from pushover_server import pushover as pushover
 
 from notify_support import TOKEN, USER, notifier, read_secrets
-from relay_controller.messages import Ident, Kind, compose, loop_key, run_key
+from relay_controller.messages import Ident, Kind, compose, loop_key, question_key, run_key
 from relay_controller.sns_channel import SnsChannel
+from relay_domain.answer_link import option_of, verify
 from relay_domain.states import RunState
 
 TOPIC = "arn:aws:sns:eu-west-2:123456789012:relay-owner"
@@ -21,7 +23,7 @@ WHEN = datetime(2026, 11, 29, 9, 0, tzinfo=UTC)
 DASHBOARD = "https://relay.example.com"
 
 
-def published(message: Any) -> dict[str, Any]:
+def published(message: Any, answer_key: str | None = None) -> dict[str, Any]:
     """The request the channel's client builds for `message`, as botocore validated it."""
     client = boto3.client("sns", region_name="eu-west-2")
     seen: list[dict[str, Any]] = []
@@ -31,7 +33,7 @@ def published(message: Any) -> dict[str, Any]:
     stubber = Stubber(client)
     stubber.add_response("publish", {"MessageId": "m-1"})
     with stubber:
-        SnsChannel(TOPIC, dashboard=DASHBOARD, client=client).send(message)
+        SnsChannel(TOPIC, dashboard=DASHBOARD, answer_key=answer_key, client=client).send(message)
     (request,) = seen
     return request
 
@@ -92,3 +94,75 @@ def test_a_message_without_a_link_arrives_without_a_url(
     assert seen.form["title"] == message.title
     assert seen.form["message"] == message.body
     assert "url" not in seen.form
+
+
+KEY = "answer-link-key-for-tests-0123456789abcdef"
+
+
+def question(choices: tuple[str, ...]) -> Any:
+    return compose(
+        Kind.QUESTION,
+        question_key(RUN, Ident("api-1")),
+        project=Ident("finite-model"),
+        run_id=RUN,
+        question_id=Ident("api-1-1"),
+        count=1,
+        at=WHEN,
+        answer_version=0,
+        answer_choices=choices,
+    )
+
+
+def anchors(text: str) -> list[tuple[str, str]]:
+    return re.findall(r'<a href="([^"]+)">([^<]+)</a>', text)
+
+
+def test_a_question_reaches_pushover_with_one_signed_link_for_each_choice(
+    pushover: Server, ssm: tuple[Any, Stubber]
+) -> None:
+    message = question(("Keep it", "Drop <it> & go", "Stop this task"))
+    read_secrets(ssm[1])
+    with ssm[1]:
+        notifier(ssm, pushover.base_url).process(delivered(published(message, KEY)))
+    (seen,) = pushover.seen
+    assert seen.form["html"] == "1"
+    assert len(seen.form["message"]) <= 1024
+    assert seen.form["message"].startswith(message.body)
+    links = anchors(seen.form["message"])
+    assert [label for _, label in links] == ["Keep it", "Drop &lt;it&gt; &amp; go"]
+    for index, (url, _) in enumerate(links):
+        assert url.startswith(f"{DASHBOARD}/a/")
+        claims = verify(KEY.encode(), url.removeprefix(f"{DASHBOARD}/a/"), WHEN)
+        assert claims.option == option_of(index, ("Keep it", "Drop <it> & go")[index])
+    assert seen.form["url"].startswith(f"{DASHBOARD}/a/")
+    assert (
+        verify(KEY.encode(), seen.form["url"].removeprefix(f"{DASHBOARD}/a/"), WHEN).option is None
+    )
+
+
+def test_option_links_off_the_dashboard_are_not_forwarded(
+    pushover: Server, ssm: tuple[Any, Stubber]
+) -> None:
+    message = question(("Keep it", "Drop it"))
+    read_secrets(ssm[1])
+    with ssm[1]:
+        notifier(ssm, pushover.base_url, "https://elsewhere.example.com/").process(
+            delivered(published(message, KEY))
+        )
+    (seen,) = pushover.seen
+    assert "html" not in seen.form
+    assert seen.form["message"] == message.body
+    assert "url" not in seen.form
+
+
+def test_a_question_whose_links_do_not_fit_arrives_with_the_page_link_only(
+    pushover: Server, ssm: tuple[Any, Stubber]
+) -> None:
+    message = question(tuple(f"{n} " + "x" * 76 for n in range(4)))
+    read_secrets(ssm[1])
+    with ssm[1]:
+        notifier(ssm, pushover.base_url).process(delivered(published(message, KEY)))
+    (seen,) = pushover.seen
+    assert "html" not in seen.form
+    assert seen.form["message"] == message.body
+    assert seen.form["url"].startswith(f"{DASHBOARD}/a/")

@@ -312,11 +312,14 @@ URGENT = {form.kind: form.urgent for form in FORMS}
 
 @dataclass(frozen=True)
 class Answerable:
-    """The question a message's link may answer, and the version it had when the message was made."""
+    """The question a message's link may answer, the version it had when the message was made, and
+    the choices a single-question notice links one by one. Only the question's own choices go here,
+    never into the message text."""
 
     run_id: Ident
     question_id: Ident
     version: int
+    choices: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

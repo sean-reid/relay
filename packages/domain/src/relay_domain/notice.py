@@ -12,11 +12,21 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-from relay_domain.pushover import MAX_BODY, MAX_TITLE, Notice, UndeliveredError, check_limits
+from relay_domain.pushover import (
+    MAX_BODY,
+    MAX_OPTIONS,
+    MAX_TITLE,
+    Notice,
+    OptionLink,
+    UndeliveredError,
+    check_limits,
+    with_options,
+)
 
 KIND = "relay.kind"
 URGENT = "relay.urgent"
 LINK = "relay.link"
+OPTIONS = "relay.options"
 NOTICE = "notice"
 DEFAULT_TITLE = "relay"
 MAX_SUBJECT = 100
@@ -38,6 +48,9 @@ def attributes(notice: Notice) -> dict[str, dict[str, str]]:
     }
     if notice.link is not None:
         found[LINK] = {"DataType": "String", "StringValue": notice.link}
+    if notice.options:
+        listed = [{"label": item.label, "url": item.url} for item in notice.options]
+        found[OPTIONS] = {"DataType": "String", "StringValue": json.dumps(listed)}
     return found
 
 
@@ -53,13 +66,35 @@ def read(subject: str | None, message: str, attributes: Mapping[str, Any]) -> No
         if isinstance(item, Mapping)
     }
     if values.get(KIND) == NOTICE:
-        return Notice(
+        found = Notice(
             title=subject or DEFAULT_TITLE,
             body=message,
             urgent=values.get(URGENT) == "true",
             link=_link(values.get(LINK)),
         )
+        return with_options(found, _options(values.get(OPTIONS)))
     return _plain(subject, message)
+
+
+def _options(value: str | None) -> tuple[OptionLink, ...]:
+    """The option links a message attribute lists, or none when it is not a list of them."""
+    if not value:
+        return ()
+    try:
+        listed = json.loads(value)
+    except ValueError:
+        return ()
+    if not isinstance(listed, list) or not 0 < len(listed) <= MAX_OPTIONS:
+        return ()
+    found = []
+    for item in listed:
+        if not isinstance(item, dict) or set(item) != {"label", "url"}:
+            return ()
+        label, url = item["label"], _link(item["url"] if isinstance(item["url"], str) else None)
+        if not isinstance(label, str) or not label.strip() or url is None:
+            return ()
+        found.append(OptionLink(label, url))
+    return tuple(found)
 
 
 def _link(value: str | None) -> str | None:

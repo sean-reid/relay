@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from urllib.parse import urlsplit
@@ -10,7 +11,8 @@ from relay_controller.channels import PushoverChannel, notice_of, pushover_from_
 from relay_controller.messages import Ident, Kind, Message, compose, defaulted_key, question_key
 from relay_controller.sns_channel import SnsChannel
 from relay_domain import notice as contract
-from relay_domain.answer_link import Claims, verify
+from relay_domain import pushover
+from relay_domain.answer_link import Claims, option_of, verify
 from relay_domain.events import Actor, ActorKind
 from relay_domain.questions import STOP, Asker, Question, QuestionKind
 from relay_domain.runs import RunRecord
@@ -282,3 +284,94 @@ def test_with_two_pending_questions_the_notice_names_no_default() -> None:
     )
     (found,) = detecting.questions(run(RunState.NEEDS_INPUT), PROJECT, [waiting(), second], CUTOVER)
     assert found.body == f"2 questions wait on run {RUN_ID[:8]} in {PROJECT}."
+
+
+def option_claims(url: str) -> Claims:
+    return verify(KEY.encode(), token_of(url), ASKED)
+
+
+def options_of(message: Message) -> tuple[tuple[str, Claims], ...]:
+    notice = notice_of(message, DASHBOARD, KEY.encode())
+    return tuple((item.label, option_claims(item.url)) for item in notice.options)
+
+
+def test_a_question_with_choices_gets_one_link_for_each_beside_the_page_link() -> None:
+    message = first_message(choices=("Use A", "Use B", "Use C"))
+    notice = notice_of(message, DASHBOARD, KEY.encode())
+    assert [item.label for item in notice.options] == ["Use A", "Use B", "Use C"]
+    for index, (label, claims) in enumerate(options_of(message)):
+        assert claims == Claims(
+            RUN_ID, "api-1-1", 0, ASKED + timedelta(hours=24), option_of(index, label)
+        )
+    assert option_claims(notice.link).option is None
+    assert len({item.url for item in notice.options}) == 3
+
+
+def test_the_stop_choice_has_no_link_and_the_others_keep_their_positions() -> None:
+    message = first_message(choices=(STOP, "Use A", "Use B"))
+    assert [(label, claims.option) for label, claims in options_of(message)] == [
+        ("Use A", option_of(1, "Use A")),
+        ("Use B", option_of(2, "Use B")),
+    ]
+
+
+@pytest.mark.parametrize(
+    "choices",
+    [("A", "B", "C", "D", "E"), tuple(f"{n} " + "x" * 76 for n in range(4))],
+    ids=["too many", "too long for the message"],
+)
+def test_a_notice_whose_links_do_not_fit_keeps_the_page_link_alone(
+    choices: tuple[str, ...],
+) -> None:
+    notice = notice_of(first_message(choices=choices), DASHBOARD, KEY.encode())
+    assert notice.options == ()
+    assert option_claims(notice.link).option is None
+
+
+def test_the_options_that_fit_make_a_message_within_pushover_limits() -> None:
+    message = first_message(choices=("x" * 80, "y" * 80))
+    notice = notice_of(message, DASHBOARD, KEY.encode())
+    assert len(notice.options) == 2
+    assert len(pushover.message_text(notice)) <= pushover.MAX_BODY
+    assert pushover.form("t", "u", notice)["html"] == "1"
+
+
+def test_without_a_key_or_a_dashboard_there_are_no_option_links() -> None:
+    message = first_message()
+    assert notice_of(message, DASHBOARD).options == ()
+    assert notice_of(message, None, KEY.encode()).options == ()
+
+
+def test_a_question_with_no_choices_to_link_gets_the_dashboard_page() -> None:
+    free = first_message(kind=QuestionKind.SCOPE, choices=("Approve", "Decline"))
+    notice = notice_of(free, DASHBOARD, KEY.encode())
+    assert notice.options == ()
+    assert notice.link == f"{DASHBOARD}/questions#question-{RUN_ID}-api-1-1"
+
+
+def test_two_waiting_questions_get_the_page_link_alone() -> None:
+    asked = [
+        question(1, ASKED).model_copy(update={"choices": ("A", "B")}),
+        question(2, ASKED).model_copy(update={"choices": ("A", "B")}),
+    ]
+    (found,) = detecting.questions(run(RunState.NEEDS_INPUT), PROJECT, asked, CUTOVER)
+    notice = notice_of(found, DASHBOARD, KEY.encode())
+    assert notice.options == ()
+    assert option_claims(notice.link).question_id == "api-1-1"
+
+
+def test_the_channel_posts_the_options_as_anchors_in_an_html_message() -> None:
+    sent: list[dict[str, str]] = []
+
+    def post(url: str, data: dict[str, str], timeout: float, stop: object) -> object:
+        sent.append(data)
+        return httpx2.Response(200, json={"status": 1})
+
+    channel = PushoverChannel("t", "u", dashboard=DASHBOARD, answer_key=KEY, post=post)  # type: ignore[arg-type]
+    channel.send(first_message(choices=("Use A", "Use B")))
+    (form,) = sent
+    assert form["html"] == "1"
+    found = re.findall(r'<a href="([^"]+)">([^<]+)</a>', form["message"])
+    assert [label for _, label in found] == ["Use A", "Use B"]
+    assert option_claims(found[1][0]).option == option_of(1, "Use B")
+    assert KEY not in "".join(form.values())
