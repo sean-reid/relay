@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -320,6 +321,7 @@ def test_a_symlinked_attachments_directory_is_refused(
     proof.write_text(prove(out, capsys)[1])
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
+    shutil.rmtree(out / "attachments")
     (out / "attachments").symlink_to(elsewhere)
     code, output = scope(out, proof)
     assert code == 2

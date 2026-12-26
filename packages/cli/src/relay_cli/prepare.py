@@ -26,6 +26,7 @@ from relay_domain.acceptance import (
     bundle_problems,
     bundle_warnings,
 )
+from relay_domain.authoring import AUTHORING_STATE_FILE
 from relay_domain.bundle import (
     ATTACHMENTS_DIR,
     DECISIONS_FILE,
@@ -55,7 +56,7 @@ from relay_domain.routes import escalation_refusal
 from relay_publish.pulltext import text_problems
 from relay_store.gitio import GitError, git
 
-REPORT_FILES = ("preflight.md", "preflight.json")
+REPORT_FILES = ("preflight.md", "preflight.json", AUTHORING_STATE_FILE)
 OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})
 PUBLICATION_LINES = {
     Publication.AUTO_MERGE_AFTER_CHECKS.value: (
