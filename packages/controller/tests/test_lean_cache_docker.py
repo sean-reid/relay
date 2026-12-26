@@ -122,6 +122,20 @@ def olean_of(cache: LeanCache, key: str) -> Path:
     return next((cache.root / "entries").glob(f"{key}.*")) / "tree" / "module.olean"
 
 
+def wrong_defs(box: DockerSandbox, tmp_path: Path) -> Path:
+    """The compiled file of a Lib.Defs that is not the one the chain pins, which compiles."""
+    other = LeanCache(tmp_path / "wrong-source", audit_rate=0.0)
+    upstream = [("Lib.Defs", OTHER_DEFS, None), ("Lib.A", A_STATEMENT, "a")]
+    ran = run(
+        box,
+        tmp_path / "wrong-run",
+        other,
+        chain(**{"Lib/Defs.lean": OTHER_DEFS}),
+        upstream=upstream,
+    )
+    return olean_of(other, keys_of(box, ran)[0])
+
+
 @pytest.fixture
 def cache(tmp_path: Path) -> LeanCache:
     return LeanCache(tmp_path / "cache", audit_rate=0.0)
@@ -218,10 +232,9 @@ def test_a_sampled_audit_finds_a_stored_file_that_a_fresh_compile_does_not_repro
     assert not (audited.root / FAILURES).exists()
     assert all(audited.has(key) for key in keys_of(box, first))
     key = keys_of(box, first)[0]
-    entry = next((audited.root / "entries").glob(f"{key}.*"))
-    manifest = json.loads((entry / "manifest.json").read_text())
-    manifest["sha256"] = "0" * 64
-    (entry / "manifest.json").write_text(json.dumps(manifest))
+    wrong = wrong_defs(box, tmp_path)
+    audited.discard(key)
+    assert audited.store(key, "Lib.Defs", box.image_id() or "", wrong)
     run(box, tmp_path / "third", audited)
     assert key in (audited.root / FAILURES).read_text()
     assert not audited.has(key)
@@ -268,3 +281,46 @@ def test_the_warm_step_keeps_the_chain_and_the_next_run_compiles_none_of_it(
     assert ran.outcomes == [(o, d) for o, d in HONEST]
     assert ran.sandbox.cached("trust") == [0, 1]
     assert LeanContainers(Recording(box), cache).warm(plan) == 0  # type: ignore[arg-type]
+
+
+def test_a_pass_built_on_a_wrong_entry_is_never_the_pass_a_later_honest_run_reuses(
+    box: DockerSandbox, tmp_path: Path, cache: LeanCache
+) -> None:
+    wrong_olean = wrong_defs(box, tmp_path)
+
+    honest = run(box, tmp_path / "honest", cache)
+    defs_key = keys_of(box, honest)[0]
+    assert olean_of(cache, defs_key).read_bytes() != wrong_olean.read_bytes()
+    cache.discard(defs_key)
+    assert cache.store(defs_key, "Lib.Defs", box.image_id() or "", wrong_olean)
+
+    seen: list[str | None] = []
+
+    def decide(digest: str | None) -> None:
+        seen.append(digest)
+
+    plan, checks, tree, target = staged(tmp_path / "wrong", chain())
+    logs = {item.id: tmp_path / f"w-{item.id}.log" for item in checks}
+    containers = LeanContainers(Recording(box), cache)  # type: ignore[arg-type]
+    wrong = containers.run(plan, checks, tree, target, logs, decide)
+    assert [(item.outcome, item.detail) for item in wrong.values()] == [(o, d) for o, d in HONEST]
+    assert seen[0] is not None
+    assert seen[0] != honest.digests[0]
+    assert [item.digest for item in wrong.values()] != honest.digests
+    assert next(item.digest for item in wrong.values()) == seen[0]
+
+    cache.discard(defs_key)
+    run(box, tmp_path / "refill", cache)
+    asked: list[str | None] = []
+
+    def reuse(digest: str | None) -> dict[str, Executed] | None:
+        asked.append(digest)
+        return wrong if digest in {item.digest for item in wrong.values()} else None
+
+    plan, checks, tree, target = staged(tmp_path / "later", chain())
+    logs = {item.id: tmp_path / f"l-{item.id}.log" for item in checks}
+    sandbox = Recording(box)
+    later = LeanContainers(sandbox, cache).run(plan, checks, tree, target, logs, reuse)  # type: ignore[arg-type]
+    assert asked == [honest.digests[0]]
+    assert sandbox.steps().count("trust") == 1
+    assert [item.digest for item in later.values()] == honest.digests

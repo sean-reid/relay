@@ -84,6 +84,10 @@ class ContainerRunner:
         try:
             containers = LeanContainers(self._sandboxes.get(plan.environment), self._lean_cache)
             return containers.warm(plan)
+        except OSError as error:
+            _full(error)
+            logging.getLogger("relay.lean-cache").warning("the warm step failed", exc_info=True)
+            return 0
         except Exception:
             logging.getLogger("relay.lean-cache").warning("the warm step failed", exc_info=True)
             return 0

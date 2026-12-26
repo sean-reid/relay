@@ -22,7 +22,7 @@ from relay_controller.heartbeat_limits import START_LIMIT
 from relay_controller.host_room import free_fraction, room_paths
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.idling import IDLE, NOT_RECORDED
-from relay_controller.lean_cache import LeanCache
+from relay_controller.lean_cache import lean_cache_at
 from relay_controller.lifebeat import LifeBeats
 from relay_controller.loop import DEFAULT_INTERVAL, run_loop
 from relay_controller.loop_main import stopping
@@ -466,7 +466,7 @@ def work_loop(
                     sleep=sleep or pause,
                     notifier=FileNotifier(scratch.root),
                     stop=stop,
-                    runner=ContainerRunner(sandboxes, LeanCache(scratch.root / "lean"))
+                    runner=ContainerRunner(sandboxes, lean_cache_at(scratch.root / "lean"))
                     if runner is None
                     else runner,
                     dependencies=prepare_for(scratch.root, sandboxes, warn)

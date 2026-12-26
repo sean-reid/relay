@@ -3,12 +3,14 @@
 import contextlib
 import dataclasses
 import hashlib
-from collections.abc import Mapping, Sequence
+import logging
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from relay_controller.check_result import Executed, blamed
 from relay_controller.checks import CheckRunner, _sha256, run_checks
+from relay_controller.crashes import DiskFullError
 from relay_controller.held_out import HeldOutFiles
 from relay_controller.lean_container import Decide
 from relay_controller.lean_reuse import Reuse
@@ -221,16 +223,29 @@ def warm_lean(
     runner: object,
     held_out: HeldOutFiles | None,
     owners: Mapping[str, str] | None = None,
+    stop: Callable[[], bool] = lambda: False,
 ) -> int:
     """Have `runner` compile the project modules the proofs of `definitions` import, the longest
-    chain first so the shorter ones find theirs kept. Returns how many modules were kept."""
+    chain first so the shorter ones find theirs kept. `stop` is asked before each plan. Returns
+    how many modules were kept. Nothing that goes wrong here reaches the run, except a full
+    disk, which the caller's disk handling must see."""
     if not isinstance(runner, LeanWarmer):
         return 0
-    plans: list[Plan] = []
-    for group in groups(definitions, owners):
-        steps = shared_steps(group)
-        upstream = None if steps is None else trusted_upstream(steps.challenge, held_out)
-        if steps is not None and upstream:
-            plans.append(dataclasses.replace(steps, trusted_upstream=upstream))
-    plans.sort(key=lambda plan: -len(plan.trusted_upstream))
-    return sum(runner.warm(plan) for plan in plans)
+    kept = 0
+    try:
+        plans: list[Plan] = []
+        for group in groups(definitions, owners):
+            steps = shared_steps(group)
+            upstream = None if steps is None else trusted_upstream(steps.challenge, held_out)
+            if steps is not None and upstream:
+                plans.append(dataclasses.replace(steps, trusted_upstream=upstream))
+        plans.sort(key=lambda plan: -len(plan.trusted_upstream))
+        for plan in plans:
+            if stop():
+                break
+            kept += runner.warm(plan)
+    except DiskFullError:
+        raise
+    except Exception:
+        logging.getLogger("relay.lean-cache").warning("the warm step failed", exc_info=True)
+    return kept

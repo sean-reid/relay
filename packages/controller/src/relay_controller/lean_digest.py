@@ -23,9 +23,10 @@ when relay-lean-test flags a sorry or axiom in a source the attempt changed and 
 Format 8 follows a CPU limit and a cgroup parent on every container, which can time out a build
 that finished before. Format 9 lets the trust and build containers take the compiled file of a
 project module from the cache of the controller instead of compiling it, so the oleans the
-verify container reads and the build's export can come from one earlier compile; the files
-mounted for that are derived from the hashed inputs and the image, and are not part of the
-digest.
+verify container reads and the build's export can come from one earlier compile. The digest
+holds the sha256 of each project module's olean as the verify container reads it, whether it
+came from the cache or a compile; the files mounted for the cache are not themselves hashed,
+so an honest hit and a fresh compile give one digest and a wrong entry gives another.
 """
 
 import hashlib
@@ -81,6 +82,7 @@ class Observed:
     files: dict[str, Staged] = field(default_factory=dict)
     steps: dict[str, dict[str, Any]] = field(default_factory=dict)
     unaccounted: bool = False
+    oleans: dict[str, str] = field(default_factory=dict)
 
     def stage(self, name: str, path: Path, data: bytes, *labels: str) -> None:
         staged = Staged(path, labels, hashlib.sha256(data).hexdigest())
@@ -121,6 +123,7 @@ class Observed:
             dict(self.files),
             {step: dict(found) for step, found in self.steps.items()},
             self.unaccounted,
+            dict(self.oleans),
         )
 
     def ran(self, step: str, image: str | None) -> None:
@@ -139,8 +142,10 @@ def _complete(observed: Observed, plan: Plan) -> bool:
     if plan.challenge.theorem is not None:
         wanted.add(THEOREM)
     steps = observed.steps
+    modules = {item.module for item in plan.challenge.upstream}
     return (
         not observed.unaccounted
+        and set(observed.oleans) == modules
         and set(observed.files) == wanted
         and tuple(steps) == STEPS
         and all(steps[step]["image"] for step in STEPS)
@@ -165,6 +170,7 @@ def input_digest(
         },
         "steps": observed.steps,
         "settings": settings,
+        "oleans": dict(sorted(observed.oleans.items())),
     }
     body = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(f"{DOMAIN}/{FORMAT}\n{body}".encode("ascii")).hexdigest()

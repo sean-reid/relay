@@ -10,17 +10,19 @@ equals the trusted key.
 """
 
 import contextlib
+import fcntl
 import hashlib
 import json
 import logging
 import os
 import random
 import shutil
+import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from relay_controller.deps_cache import MANIFEST, TREE, Cache, describe
 from relay_controller.lean_limits import CEILINGS
@@ -36,6 +38,25 @@ CACHE_BYTES = 4 << 30
 AUDIT_RATE = 0.05
 FAILURES = "audit-failures.log"
 IMAGES = "images.json"
+
+
+class Hit(NamedTuple):
+    """A compiled module copied into a run's scratch, and the hash its entry recorded."""
+
+    path: Path
+    sha256: str
+
+
+def lean_cache_at(root: Path) -> "LeanCache | None":
+    """The cache under `root`, or None when its directories cannot be made: a run goes on
+    without one."""
+    try:
+        return LeanCache(root)
+    except OSError:
+        LOG.warning(
+            "the compiled-module cache could not be opened; running without it", exc_info=True
+        )
+        return None
 
 
 def olean_path(module: str) -> str:
@@ -110,23 +131,45 @@ class LeanCache:
         self._audit_rate = audit_rate
         self._chance = chance
         self._seen: dict[str, str] = {}
+        self._auditing = threading.Lock()
+        self._threads: list[threading.Thread] = []
 
     def has(self, key: str) -> bool:
         return any((self.root / "entries").glob(f"{key}.*"))
 
     def hits(
-        self, stack: contextlib.ExitStack, keys: Sequence[str | None], wanted: Sequence[int]
-    ) -> dict[int, Path]:
-        """The compiled file of each module of `wanted` that has a whole entry. Each entry stays
-        in use, which keeps a prune from removing it, until `stack` closes."""
-        found: dict[int, Path] = {}
+        self,
+        stack: contextlib.ExitStack,
+        keys: Sequence[str | None],
+        wanted: Sequence[int],
+        scratch: Path,
+    ) -> dict[int, Hit]:
+        """The compiled file of each module of `wanted` that has a whole entry, copied into
+        `scratch` while the entry is held in use, and checked against the hash its manifest
+        recorded. Containers mount the copy, so the entry can be evicted or pruned at any time.
+        An entry whose file is not what its manifest says is evicted and is a miss."""
+        found: dict[int, Hit] = {}
+        scratch.mkdir(parents=True, exist_ok=True)
         for index in wanted:
             key = keys[index]
             if key is None or not self.has(key):
                 continue
             manifest = stack.enter_context(self._cache.using(key))
-            if manifest is not None:
-                found[index] = self._cache.entry(key) / TREE / MODULE_FILE
+            if manifest is None:
+                continue
+            target = scratch / f"{key}.olean"
+            target.unlink(missing_ok=True)
+            try:
+                shutil.copyfile(self._cache.entry(key) / TREE / MODULE_FILE, target)
+            except FileNotFoundError:
+                continue
+            kept = sha256_of(target)
+            if kept != manifest.get("sha256"):
+                self._cache.discard(key)
+                target.unlink(missing_ok=True)
+                continue
+            target.chmod(0o444)
+            found[index] = Hit(target, kept)
         return found
 
     def store(self, key: str, module: str, image: str, olean: Path) -> bool:
@@ -178,9 +221,9 @@ class LeanCache:
         wrong: list[str] = []
         for key, path in fresh.items():
             kept = self.sha256(key)
-            if kept is None:
+            if kept is None or self._cache.read(key) is None:
                 continue
-            if self._cache.read(key) is None or sha256_of(path) != kept:
+            if sha256_of(path) != kept:
                 wrong.append(key)
                 self._cache.discard(key)
         if wrong:
@@ -193,20 +236,48 @@ class LeanCache:
                 handle.write(line)
         return wrong
 
+    def start_audit(self, target: Callable[..., object], *args: object) -> bool:
+        """Run `target` in the background unless an audit is running already. Returns whether it
+        started."""
+        if not self._auditing.acquire(blocking=False):
+            return False
+
+        def run() -> None:
+            try:
+                target(*args)
+            finally:
+                self._auditing.release()
+
+        thread = threading.Thread(target=run)
+        self._threads = [item for item in self._threads if item.is_alive()]
+        self._threads.append(thread)
+        thread.start()
+        return True
+
+    def wait(self) -> None:
+        """Wait for the audit that is running, if any."""
+        for thread in self._threads:
+            thread.join()
+        self._threads.clear()
+
     def use_image(self, environment: str, image: str) -> None:
         """Note the image `environment` runs now, and evict every entry made under an image no
         environment runs any more: its keys cannot be asked for again."""
         if self._seen.get(environment) == image:
             return
         path = self.root / IMAGES
-        try:
-            known: dict[str, Any] = json.loads(path.read_text("utf-8"))
-        except (OSError, ValueError):
-            known = {}
-        known = {**known, environment: image} if isinstance(known, dict) else {environment: image}
-        scratch = path.with_suffix(f".{uuid.uuid4().hex[:6]}")
-        scratch.write_text(json.dumps(known, sort_keys=True), encoding="utf-8")
-        os.replace(scratch, path)
+        with (self.root / f"{IMAGES}.lock").open("a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                known: dict[str, Any] = json.loads(path.read_text("utf-8"))
+            except (OSError, ValueError):
+                known = {}
+            known = (
+                {**known, environment: image} if isinstance(known, dict) else {environment: image}
+            )
+            scratch = path.with_suffix(f".{uuid.uuid4().hex[:6]}")
+            scratch.write_text(json.dumps(known, sort_keys=True), encoding="utf-8")
+            os.replace(scratch, path)
         self._seen[environment] = image
         live = set(known.values())
         for entry in sorted((self.root / "entries").iterdir()):

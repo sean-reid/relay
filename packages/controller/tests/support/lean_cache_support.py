@@ -115,11 +115,21 @@ class Compiling(FakeSandbox):
                 "step": step,
                 "files": dict(files),
                 "cached": json.loads(listed.read_text()) if listed else None,
+                "bytes": {
+                    name: path.read_bytes()
+                    for name, path in files.items()
+                    if name.startswith("cached-")
+                },
+                "writable": [
+                    name
+                    for name, path in files.items()
+                    if name.startswith("cached-") and path.stat().st_mode & 0o222
+                ],
             }
         )
         if step not in ("trust", "warm"):
             return super().run_finished(argv, tree, files=files, out=out, **kwargs)
-        finished = Finished(0)
+        finished = Finished(0, False, IMAGE)
         if step == "trust":
             finished = super().run_finished(argv, tree, files=files, out=out, **kwargs)
         modules = json.loads(files["Upstream.json"].read_text())

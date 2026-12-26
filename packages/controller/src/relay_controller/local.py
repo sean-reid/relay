@@ -241,7 +241,13 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
     def _carry_tasks(self) -> RunRecord:
         self._warn_if_identity_changed()
         self._prepare()
-        warm_lean(self._run_definitions(), self.runner, self.held_out, self._owners())
+        warm_lean(
+            self._run_definitions(),
+            self.runner,
+            self.held_out,
+            self._owners(),
+            lambda: self.wishes.blocked(self.record) or self._cut() or self._past_deadline(),
+        )
         if (ended := self._take_over()) is not None:
             return ended
         self._reconcile()

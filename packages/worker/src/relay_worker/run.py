@@ -23,7 +23,7 @@ from relay_controller.environments import (
     names_in,
 )
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
-from relay_controller.lean_cache import LeanCache
+from relay_controller.lean_cache import lean_cache_at
 from relay_controller.local import CARRIED, carry
 from relay_controller.notices import FileNotifier, Notice
 from relay_controller.questions import heal, workability
@@ -395,7 +395,7 @@ def work_run(
                 scratch,
                 record.run_id,
                 make_worker,
-                runner=ContainerRunner(sandboxes, LeanCache(scratch.root / "lean")),
+                runner=ContainerRunner(sandboxes, lean_cache_at(scratch.root / "lean")),
                 dependencies=prepare_for(scratch.root, sandboxes, warn),
                 identity=identity,
                 candidate_scan=candidate_scan,
