@@ -15,8 +15,8 @@ import secrets
 from collections.abc import Sequence
 from pathlib import Path
 
-from relay_controller import evidence_pytest
-from relay_controller.runners import is_pytest, shell_script
+from relay_controller.pytest_sessions import sessions
+from relay_controller.runners import clears_variables, shell_script
 
 MODULE = "relay_pytest_report"
 MARKER = "relay-pytest-config"
@@ -24,7 +24,7 @@ PLUGIN_DIR = Path(__file__).parent / "pytest_report"
 DIRECTORY = "/tmp/relay-pytest"
 PASSED_AS = "RELAY_PYTEST_SOURCE"
 TREE = "/work"
-HEAD_BYTES = 65536
+LINE_BYTES = 1 << 20
 OVERRIDDEN = ("PYTHONPATH", "PYTEST_ADDOPTS")
 ROOT_FILES = (
     "pytest.toml",
@@ -35,10 +35,12 @@ ROOT_FILES = (
     "tox.ini",
     "setup.cfg",
 )
-INFORMATION = ("-h", "-V")
+PRELUDE_STATUS = 119
 WRITE = (
-    f'd={DIRECTORY}; mkdir -p "$d" && printf %s "${PASSED_AS}" | base64 -d > "$d/{MODULE}.py" '
-    '|| exit 1; exec "$@"'
+    f'd={DIRECTORY}; mkdir -p "$d" && python3 -c \'import base64, os, sys; '
+    f'open(sys.argv[1], "wb").write(base64.b64decode(os.environ["{PASSED_AS}"]))\' '
+    f'"$d/{MODULE}.py" || {{ echo "relay: the pytest plugin could not be written" >&2; '
+    f'exit {PRELUDE_STATUS}; }}; exec "$@"'
 )
 
 
@@ -46,8 +48,9 @@ class Reading:
     """A check run with the plugin loaded: the nonce it prints behind, and, once the runner has
     taken the variables, whether that run was in a container."""
 
-    def __init__(self, token: str) -> None:
+    def __init__(self, token: str, expected: int = 1) -> None:
         self.token = token
+        self.expected = expected
         self.isolated: bool | None = None
 
     def variables(self, tree: Path, isolated: bool) -> dict[str, str]:
@@ -72,46 +75,55 @@ class Reading:
         return DIRECTORY if self.isolated else str(PLUGIN_DIR.resolve())
 
 
-def _information(args: Sequence[str]) -> bool:
-    for word in args:
-        if word == "--":
-            return False
-        if word in INFORMATION or word.partition("=")[0] in evidence_pytest.NO_SESSION:
-            return True
-    return False
-
-
-def loads_plugin(argv: tuple[str, ...]) -> bool:
-    """Whether a check with this argv starts a pytest session the plugin loads into."""
-    if not is_pytest(argv):
-        return False
-    args = evidence_pytest.arguments(argv)
-    return args is None or not _information(args)
-
-
 def reading(argv: tuple[str, ...]) -> Reading | None:
-    return Reading(secrets.token_hex(16)) if loads_plugin(argv) else None
+    """The reading for a check whose argv starts pytest sessions that print a report."""
+    found = sessions(argv)
+    return Reading(secrets.token_hex(16), found.starts) if found.starts else None
+
+
+def relaxable(argv: tuple[str, ...]) -> bool:
+    """Whether every command of the argv is one the plugin reaches or one that starts no other
+    program, so a config file the task wrote is caught when the check runs."""
+    found = sessions(argv)
+    return found.starts > 0 and found.understood
 
 
 def overrides(argv: tuple[str, ...]) -> list[str]:
-    """The variables the plugin needs that this argv sets itself, which replaces them."""
-    words = [*argv, *(shell_script(argv) or ())]
-    return [
-        name
+    """What this argv does that replaces the variables the plugin needs, as a phrase each."""
+    script = shell_script(argv) or []
+    words = [*argv, *script]
+    found = [
+        f"sets {name}"
         for name in OVERRIDDEN
         if any(re.match(rf"(?:export\s+)?{name}=", word) for word in words)
     ]
+    if clears_variables(list(argv)) or any(
+        clears_variables(script[at:]) for at, word in enumerate(script) if word == "env"
+    ):
+        found.append("clears the environment with env")
+    return found
 
 
-def _lines(text: str, token: str) -> list[dict[str, object]]:
-    found = []
-    for match in re.finditer(rf"^{MARKER} {re.escape(token)} (\{{.*\}})$", text, re.MULTILINE):
-        try:
-            report = json.loads(match.group(1))
-        except ValueError:
-            continue
-        if isinstance(report, dict):
-            found.append(report)
+def reports(log: Path, token: str) -> list[dict[str, object]] | None:
+    """Every report line behind `token` in the stored log, read from its first byte to its last;
+    None when the log cannot be read."""
+    prefix = f"{MARKER} {token} ".encode()
+    found: list[dict[str, object]] = []
+    try:
+        with log.open("rb") as source:
+            continued = False
+            while chunk := source.readline(LINE_BYTES):
+                whole = chunk.endswith(b"\n")
+                if not continued and chunk.startswith(prefix) and whole:
+                    try:
+                        report = json.loads(chunk[len(prefix) :])
+                    except ValueError:
+                        report = None
+                    if isinstance(report, dict):
+                        found.append(report)
+                continued = not whole
+    except OSError:
+        return None
     return found
 
 
@@ -123,30 +135,33 @@ def _shadowing(touched: tuple[str, ...]) -> str | None:
     return None
 
 
-def head(log: Path) -> str | None:
-    """The first bytes of the log, where the plugin prints before any test output."""
-    try:
-        with log.open("rb") as source:
-            return source.read(HEAD_BYTES).decode(errors="replace")
-    except OSError:
-        return None
-
-
-def judge(text: str, read: Reading, touched: tuple[str, ...] | None) -> tuple[str, bool] | None:
+def judge(
+    found: list[dict[str, object]], read: Reading, touched: tuple[str, ...] | None
+) -> tuple[str, bool] | None:
     """Why the run's configuration report fails the check, or the path of the file the attempt
     wrote that pytest read, flagged True; None when it is sound or cannot be judged."""
     if touched is not None and (shadow := _shadowing(touched)) is not None:
         return f"the attempt wrote {shadow}, which would replace the report plugin", False
-    reports = _lines(text, read.token)
-    if not reports:
+    if read.isolated is None:
+        return (
+            "relay did not load its pytest plugin into this run, so the configuration pytest read is unknown",
+            False,
+        )
+    if not found:
         return "pytest passed without printing the configuration it read", False
-    for report in reports:
+    if len(found) < read.expected:
+        return (
+            f"the check started {read.expected} pytest sessions and {len(found)} printed the "
+            "configuration they read",
+            False,
+        )
+    for report in found:
         if report.get("plugin") != read.plugin:
             return "the report plugin that ran is not the one relay mounted", False
     if touched is None:
         return None
     written = set(touched)
-    for report in reports:
+    for report in found:
         ini = report.get("inifile")
         root = report.get("rootdir")
         if isinstance(ini, str):

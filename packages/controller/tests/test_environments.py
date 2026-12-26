@@ -591,3 +591,13 @@ def test_the_base_registry_is_passed_to_a_build_only_when_its_dockerfile_declare
     builds = [call for call in calls if call[0] == "build"]
     assert "--build-arg=RELAY_BASE_REGISTRY" in builds[0]
     assert "--build-arg=RELAY_BASE_REGISTRY" not in builds[1]
+
+
+def test_an_environment_may_not_declare_the_variable_that_loads_the_pytest_plugin() -> None:
+    from dataclasses import replace
+
+    shell = environment("shell@project")
+    with pytest.raises(ValueError, match="PYTEST_ADDOPTS"):
+        replace(shell, env={"PYTEST_ADDOPTS": "-q"})
+    with pytest.raises(ValueError, match="PYTHONPATH"):
+        replace(shell, env={"PYTHONPATH": "/x"})

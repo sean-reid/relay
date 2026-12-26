@@ -47,7 +47,7 @@ HELP = (
     "RELAY_EVIDENCE=off|warn|enforce (default enforce) a passed go test, cargo test, pytest, "
     "playwright test, node --test or relay-lean-test check whose test report is incomplete fails where no "
     "honest run ends without one, and is noted in its stored log where one can; warn only "
-    "notes, off reads nothing"
+    "notes, off reads nothing but the configuration pytest read, which is always judged"
 )
 CUT = re.compile(r"\[relay: log cut after \d+ bytes\]\s*\Z")
 
@@ -117,6 +117,20 @@ def _unjudged(why: list[str] | None, reason: str) -> None:
         why.append(reason)
 
 
+def config_finding(
+    log: Path, read: evidence_pytest_config.Reading, touched: tuple[str, ...] | None
+) -> Finding | None:
+    """Why the configuration pytest read fails a check that passed: a file the attempt wrote, a
+    plugin that did not print, or a plugin that never reached the run. Whatever the mode."""
+    found = evidence_pytest_config.reports(log, read.token) or []
+    wrong = evidence_pytest_config.judge(found, read, touched)
+    if wrong is None:
+        return None
+    problem, planted = wrong
+    held = "pytest read a configuration file the attempt wrote" if planted else None
+    return Finding(problem, True, held, enforced=True)
+
+
 def incomplete(
     definition: CheckDefinition,
     tree: Path,
@@ -125,7 +139,6 @@ def incomplete(
     files: Mapping[str, Path] | None = None,
     why: list[str] | None = None,
     touched: tuple[str, ...] | None = None,
-    read: evidence_pytest_config.Reading | None = None,
 ) -> Finding | None:
     """Why the report of a check that passed is incomplete, or None when it is complete or
     cannot be judged. The finding is fatal where no honest run ends without a report. `again` runs a definition once more and returns the log of the run if it
@@ -136,15 +149,7 @@ def incomplete(
     When a recognised runner's report is left unjudged, the reason is added to `why`. `touched` is
     the paths the attempt changed that the task may write; a Lean source among them that the
     report lists as using a sorry or an axiom fails the check, and none given leaves those
-    unjudged. `read` is the plugin run the check had: its first log must report the configuration
-    pytest read, and fails the check when that is a file in `touched`."""
-    if read is not None and read.isolated is not None:
-        printed = evidence_pytest_config.head(log)
-        wrong = evidence_pytest_config.judge(printed or "", read, touched)
-        if wrong is not None:
-            problem, planted = wrong
-            held = "pytest read a configuration file the attempt wrote" if planted else None
-            return Finding(problem, True, held, enforced=True)
+    unjudged."""
     lean = evidence_lean.arguments(definition)
     if lean is not None:
         wanted_files = evidence_lean.named(lean)

@@ -119,11 +119,37 @@ def _skip_uv(rest: list[str]) -> list[str] | None:
     return rest[at:]
 
 
-def shell_script(argv: tuple[str, ...]) -> list[str] | None:
-    """The words of the script a shell runs with a `-c` flag (`-lc`, `-ec` too), found through
-    `env`, `timeout`, `nice` and `uv run`; None when `argv` starts no such shell or the script
-    cannot be split."""
+ENV_CLEARING = frozenset({"-i", "--ignore-environment", "-"})
+PLUGIN_VARIABLES = ("PYTHONPATH", "PYTEST_ADDOPTS", "RELAY_PYTEST_NONCE")
+
+
+def clears_variables(words: list[str]) -> bool:
+    """Whether `words` start `env` with an option that removes the plugin's variables."""
+    if not words or os.path.basename(words[0]) != "env":
+        return False
+    at = 1
+    while at < len(words) and (ASSIGNMENT.match(words[at]) or words[at].startswith("-")):
+        word = words[at]
+        if word in ENV_CLEARING:
+            return True
+        if (
+            word in ("-u", "--unset")
+            and words[at + 1 : at + 2]
+            and words[at + 1] in PLUGIN_VARIABLES
+        ):
+            return True
+        if word.startswith("--unset=") and word.partition("=")[2] in PLUGIN_VARIABLES:
+            return True
+        at += 2 if word in ENV_VALUED else 1
+    return False
+
+
+def unwrap(argv: tuple[str, ...]) -> tuple[str, bool] | None:
+    """The script a shell runs with a `-c` flag (`-lc`, `-ec` too), found through `env`,
+    `timeout`, `nice` and `uv run`, and whether an `env` on the way removes the plugin's
+    variables; None when `argv` starts no such shell."""
     rest = list(argv)
+    cleared = False
     for _ in range(6):
         if not rest:
             return None
@@ -131,12 +157,10 @@ def shell_script(argv: tuple[str, ...]) -> list[str] | None:
         if name in SHELLS:
             for at in range(1, len(rest) - 1):
                 if SHELL_FLAG.fullmatch(rest[at]):
-                    try:
-                        return shlex.split(rest[at + 1])
-                    except ValueError:
-                        return None
+                    return rest[at + 1], cleared
             return None
         if name == "env":
+            cleared |= clears_variables(rest)
             rest = rest[_env_offset(tuple(rest)) :]
         elif name == "timeout":
             rest = _skip_timeout(rest)
@@ -150,6 +174,17 @@ def shell_script(argv: tuple[str, ...]) -> list[str] | None:
         else:
             return None
     return None
+
+
+def shell_script(argv: tuple[str, ...]) -> list[str] | None:
+    """The words of the script `unwrap` finds; None when there is none or it cannot be split."""
+    found = unwrap(argv)
+    if found is None:
+        return None
+    try:
+        return shlex.split(found[0])
+    except ValueError:
+        return None
 
 
 def is_pytest(argv: tuple[str, ...]) -> bool:

@@ -24,7 +24,7 @@ from relay_controller.crashes import DiskFullError, host_disk_full
 from relay_controller.deps import prepare_for
 from relay_controller.deps_types import Installed, Prepare
 from relay_controller.environments import Sandboxes
-from relay_controller.evidence_pytest_config import Reading
+from relay_controller.evidence_pytest_config import PRELUDE_STATUS, Reading
 from relay_controller.lean_container import Decide, LeanContainers
 from relay_controller.lean_steps import Plan
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
@@ -113,6 +113,13 @@ class ContainerRunner:
             log=log,
         )
         status = finished.status
+        if argv is not definition.argv and status == PRELUDE_STATUS:
+            return Executed(
+                CheckOutcome.ENVIRONMENT_ERROR,
+                status,
+                "relay could not write its pytest plugin in the sandbox",
+                Fault.SANDBOX,
+            )
         if status is None:
             return Executed(
                 CheckOutcome.INCONCLUSIVE,
