@@ -127,7 +127,11 @@ def init_handoff(
     it has them: conftest.py, pytest.ini, .pytest.ini, pytest.toml and .pytest.toml at any depth;
     pyproject.toml, tox.ini and setup.cfg at the root and in each directory that has one, and in
     each directory a pytest argv names and each directory above it, and at any depth when the argv
-    cannot be read (a cd, a $VARIABLE, a PYTEST variable, -p, -o python_files); for a pytest argv
+    cannot be read and some command in it is one the controller cannot load its pytest plugin
+    into (a cd or a $VARIABLE in a script of pytest commands does not widen it, since the plugin
+    reports the config pytest read; tox, make, a script file or env -i does); init refuses a
+    pytest check that sets PYTHONPATH or PYTEST_ADDOPTS or clears the environment, which the
+    plugin needs; for a pytest argv
     that names no path or a directory, or runs no pytest init can find, test_*.py and *_test.py
     files under it and the __init__.py a commit lacks beside or above a committed test file it
     collects; and uv.lock and requirements.txt at the root. init prints a warning for a task that

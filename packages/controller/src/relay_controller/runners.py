@@ -77,7 +77,7 @@ def _env_offset(argv: tuple[str, ...]) -> int:
         return 0
     at = 1
     while at < len(argv) and (ASSIGNMENT.match(argv[at]) or argv[at].startswith("-")):
-        at += 1
+        at += 2 if argv[at] in ENV_VALUED else 1
     return at
 
 
@@ -89,18 +89,113 @@ def _pytest_args(argv: tuple[str, ...]) -> tuple[str, ...] | None:
     return None if start is None else argv[offset + start :]
 
 
+SHELL_FLAG = re.compile(r"-[A-Za-z]*c")
+UV_VALUED = frozenset({"--directory", "--project", "--chdir", "--with", "--extra", "--group"})
+UV_PYTHON = frozenset({"--python", "-p"})
+ENV_VALUED = frozenset({"-C", "-u", "-S", "--chdir", "--unset", "--split-string"})
+TIMEOUT_VALUED = frozenset({"-k", "-s", "--kill-after", "--signal"})
+
+
+def _skip_timeout(rest: list[str]) -> list[str]:
+    at = 1
+    while at < len(rest) and rest[at].startswith("-"):
+        at += 2 if rest[at] in TIMEOUT_VALUED else 1
+    return rest[at + 1 :]
+
+
+def _skip_nice(rest: list[str]) -> list[str]:
+    at = 1
+    while at < len(rest) and rest[at].startswith("-"):
+        at += 2 if rest[at] in ("-n", "--adjustment") else 1
+    return rest[at:]
+
+
+def _skip_uv(rest: list[str]) -> list[str] | None:
+    if rest[1:2] != ["run"]:
+        return None
+    at = 2
+    while at < len(rest) and rest[at].startswith("-"):
+        at += 2 if rest[at] in UV_VALUED | UV_PYTHON else 1
+    return rest[at:]
+
+
+ENV_CLEARING = frozenset({"-i", "--ignore-environment", "-"})
+PLUGIN_VARIABLES = ("PYTHONPATH", "PYTEST_ADDOPTS", "RELAY_PYTEST_NONCE")
+
+
+def clears_variables(words: list[str]) -> bool:
+    """Whether `words` start `env` with an option that removes the plugin's variables."""
+    if not words or os.path.basename(words[0]) != "env":
+        return False
+    at = 1
+    while at < len(words) and (ASSIGNMENT.match(words[at]) or words[at].startswith("-")):
+        word = words[at]
+        if word in ENV_CLEARING:
+            return True
+        if (
+            word in ("-u", "--unset")
+            and words[at + 1 : at + 2]
+            and words[at + 1] in PLUGIN_VARIABLES
+        ):
+            return True
+        if word.startswith("--unset=") and word.partition("=")[2] in PLUGIN_VARIABLES:
+            return True
+        at += 2 if word in ENV_VALUED else 1
+    return False
+
+
+def unwrap(argv: tuple[str, ...]) -> tuple[str, bool] | None:
+    """The script a shell runs with a `-c` flag (`-lc`, `-ec` too), found through `env`,
+    `timeout`, `nice` and `uv run`, and whether an `env` on the way removes the plugin's
+    variables; None when `argv` starts no such shell."""
+    rest = list(argv)
+    cleared = False
+    for _ in range(6):
+        if not rest:
+            return None
+        name = os.path.basename(rest[0])
+        if name in SHELLS:
+            for at in range(1, len(rest) - 1):
+                if SHELL_FLAG.fullmatch(rest[at]):
+                    return rest[at + 1], cleared
+            return None
+        if name == "env":
+            cleared |= clears_variables(rest)
+            rest = rest[_env_offset(tuple(rest)) :]
+        elif name == "timeout":
+            rest = _skip_timeout(rest)
+        elif name == "nice":
+            rest = _skip_nice(rest)
+        elif name == "uv":
+            skipped = _skip_uv(rest)
+            if skipped is None:
+                return None
+            rest = skipped
+        else:
+            return None
+    return None
+
+
+def shell_script(argv: tuple[str, ...]) -> list[str] | None:
+    """The words of the script `unwrap` finds; None when there is none or it cannot be split."""
+    found = unwrap(argv)
+    if found is None:
+        return None
+    try:
+        return shlex.split(found[0])
+    except ValueError:
+        return None
+
+
 def is_pytest(argv: tuple[str, ...]) -> bool:
-    """Whether the program is pytest: directly, as `python -m pytest`, under `uv run`, or the
-    script of `sh -c`."""
+    """Whether the program is pytest: directly, as `python -m pytest`, under `uv run`, or in the
+    script of a shell run with `-c`, also behind `env`, `timeout`, `nice` and `uv run`."""
     if _pytest_args(argv) is not None:
         return True
-    if argv and os.path.basename(argv[0]) in SHELLS and "-c" in argv:
-        try:
-            words = tuple(shlex.split(argv[argv.index("-c") + 1]))
-        except (IndexError, ValueError):
-            return False
-        return any(start is not None for start in _pytest_starts(words)[:-1])
-    return False
+    words = shell_script(argv)
+    return words is not None and any(
+        start is not None for start in _pytest_starts(tuple(words))[:-1]
+    )
 
 
 def _command_programs(words: list[str]) -> list[str]:

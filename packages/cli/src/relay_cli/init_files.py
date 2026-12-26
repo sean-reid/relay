@@ -9,6 +9,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from relay_cli.init_pytest import PytestReach
 from relay_cli.source import looks_secret
+from relay_controller.evidence_pytest_config import relaxable
 from relay_domain import cargo_lock
 from relay_domain.cargo_lock import LockError
 from relay_domain.dependency_files import (
@@ -126,17 +127,19 @@ def default_protected(
     directory its pytest names and above one, and a `-c` file; test files under the directories it
     collects, which run with the task's code in the process; and the `__init__.py` a commit lacks
     beside or above a committed test file it collects. An argv that cannot be placed reads as
-    pytest run from the root, and covers the three files at any depth. All of these are covered in
-    a Python project whether or not the commit has them, so a task cannot add one. A path that
-    cannot stand as a pattern is added to `left_out`."""
+    pytest run from the root. Where every command of the argv is one the controller loads its pytest plugin into,
+    which catches a config file the task wrote when the check runs, the three files are not
+    covered at any depth; elsewhere they are. All of these are covered in a Python project whether or not the commit has them, so a task cannot
+    add one. A path that cannot stand as a pattern is added to `left_out`."""
     found = ["tests/**"] if any(path.startswith("tests/") for path in paths) else []
     if not looks_python(paths):
         return tuple(found)
     reach = PytestReach(paths, argv, root)
+    everywhere = reached and reach.unknown and not relaxable(argv)
     found += [f"**/{name}" for name in ("conftest.py", *PYTEST_ONLY_FILES)]
     vendored: set[str] = set()
     for name in SHARED_CONFIG_FILES:
-        found.append(f"**/{name}" if reached and reach.unknown else name)
+        found.append(f"**/{name}" if everywhere else name)
         nested = {p for p in paths if p.endswith(f"/{name}")}
         nested |= {f"{d}/{name}" for d in reach.config} if reached else set()
         for path in sorted(nested):

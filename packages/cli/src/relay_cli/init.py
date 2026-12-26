@@ -66,6 +66,7 @@ from relay_cli.init_writing import Plan, document_checks, document_plans
 from relay_cli.prepare import Prepared, check_bundle, list_files, load_manifest
 from relay_cli.repository import origin_url, repository_name
 from relay_cli.source import Capture, looks_secret
+from relay_controller.evidence_pytest_config import overrides, reading
 from relay_domain.acceptance import CheckAdapter, certainly_covers
 from relay_domain.bundle import BRIEF_FILE, DECISIONS_FILE, RUN_FILE
 from relay_domain.environments import GO, LEAN_ENVIRONMENTS, NODE_ENVIRONMENTS, OPS, RUST, TOFU
@@ -322,6 +323,7 @@ def _protection(
     creating: dict[str, tuple[str, ...]] = {}
     soft: dict[str, set[str]] = {}
     for check in spec.checks:
+        problems += _replaced_variables(check.id, check.argv)
         if check.protected_paths is not None:
             found[check.id] = check.protected_paths
             problems += _held_closed(spec, check.id, check.protected_paths)
@@ -374,6 +376,18 @@ def _protection(
             problems += _unwritable(spec, check.id, refusing)
     warnings += _could_add(spec, creating)
     return found
+
+
+def _replaced_variables(check_id: str, argv: tuple[str, ...]) -> list[str]:
+    """A problem for each way a pytest check replaces the variables relay sets to load its pytest
+    plugin: the plugin then never loads, so the check could never pass."""
+    if reading(argv) is None:
+        return []
+    return [
+        f"check {check_id} {what}, which removes the variables relay sets to load its pytest "
+        "plugin, so the check could never pass; use the pytest configuration instead"
+        for what in overrides(argv)
+    ]
 
 
 def _held_closed(spec: HandoffSpec, check_id: str, protected: tuple[str, ...]) -> list[str]:

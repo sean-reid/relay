@@ -4,6 +4,7 @@ import pytest
 
 from relay_cli.init_files import default_protected
 from relay_cli.init_pytest import PytestReach
+from relay_controller.evidence_pytest_config import overrides, reading, relaxable
 
 PATHS = frozenset(
     {
@@ -176,7 +177,24 @@ def test_a_root_level_test_protects_a_root_init_file() -> None:
     assert "src/suite/__init__.py" in protected("make test")
 
 
-STRICT = ["**/pyproject.toml", "**/tox.ini", "**/setup.cfg", "**/test_*.py", "**/*_test.py"]
+CONFIG = ["**/pyproject.toml", "**/tox.ini", "**/setup.cfg"]
+STRICT = ["**/test_*.py", "**/*_test.py"]
+KEEPS_THE_COVER = (
+    "make -C src/suite test pytest",
+    "sh -c 'pytest \"src/suite'",
+    "xargs sh -c 'pytest src/suite $0'",
+    "python -c 'import os; os.system(\"pytest src/suite\")'",
+    "script 'pytest src/suite'",
+    "bash -c 'pytest $(echo src/suite)'",
+    "bash -c 'pytest `echo src/suite`'",
+)
+REPLACING = (
+    "sh -c 'PYTEST_ADDOPTS=-c=x pytest src/suite'",
+    "env PYTEST_ADDOPTS=--rootdir=x pytest src/suite",
+    "sh -c 'PYTHONPATH=src pytest src/suite'",
+    "env PYTHONPATH=src pytest src/suite",
+    "bash -lc 'export PYTHONPATH=src; pytest src/suite'",
+)
 
 
 @pytest.mark.parametrize(
@@ -195,8 +213,6 @@ STRICT = ["**/pyproject.toml", "**/tox.ini", "**/setup.cfg", "**/test_*.py", "**
         "bash -c 'pytest $(echo src/suite)'",
         "bash -c 'pytest `echo src/suite`'",
         "pytest $TARGET",
-        "sh -c 'PYTEST_ADDOPTS=-c=x pytest src/suite'",
-        "env PYTEST_ADDOPTS=--rootdir=x pytest src/suite",
         "pytest -p myplugin src/suite",
         "pytest -pmyplugin src/suite",
         "pytest --pyargs pkg",
@@ -217,11 +233,58 @@ STRICT = ["**/pyproject.toml", "**/tox.ini", "**/setup.cfg", "**/test_*.py", "**
         "script 'pytest src/suite'",
     ],
 )
-def test_a_shape_that_cannot_be_placed_protects_config_at_any_depth(command: str) -> None:
+def test_a_shape_that_cannot_be_placed_protects_tests_and_conftest_at_any_depth(
+    command: str,
+) -> None:
     found = reach(command)
     assert found.unknown, command
     assert found.named[-1] == ""
     assert set(STRICT) <= set(protected(command)), command
+    assert "**/conftest.py" in protected(command)
+    covered = set(CONFIG) <= set(protected(command))
+    assert covered == (command in KEEPS_THE_COVER), command
+    argv = tuple(shlex.split(command))
+    assert relaxable(argv) == (not covered), command
+    if not covered:
+        assert reading(argv) is not None, command
+
+
+@pytest.mark.parametrize("command", REPLACING)
+def test_an_argv_that_sets_a_variable_the_plugin_needs_is_refused(command: str) -> None:
+    argv = tuple(shlex.split(command))
+    assert overrides(argv)
+
+
+@pytest.mark.parametrize("command", ["sh -c 'cd src && pytest'", "env FOO=1 pytest -q"])
+def test_an_argv_that_sets_neither_variable_is_not_refused(command: str) -> None:
+    assert not overrides(tuple(shlex.split(command)))
+
+
+def test_the_cover_does_not_depend_on_the_evidence_mode_of_the_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    command = "sh -c 'cd src/suite && pytest -q'"
+    for mode in ("off", "warn", "enforce"):
+        monkeypatch.setenv("RELAY_EVIDENCE", mode)
+        assert not set(CONFIG) <= set(protected(command))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sh -c 'tox -e py && pytest -q'",
+        "sh -c 'cd src/suite && make test && pytest -q'",
+        "sh -c 'env -i pytest && pytest'",
+        "sh -c 'nox -s tests; pytest -q'",
+        "sh -c './run.sh && pytest -q'",
+        "sh -c 'cd src/suite && pytest -q > out.txt'",
+    ],
+)
+def test_a_script_with_a_command_the_plugin_does_not_reach_keeps_the_cover(command: str) -> None:
+    assert not relaxable(tuple(shlex.split(command)))
+    found = reach(command)
+    if found.unknown:
+        assert set(CONFIG) <= set(protected(command)), command
 
 
 @pytest.mark.parametrize(
@@ -274,4 +337,5 @@ def test_a_whitespace_token_that_names_pytest_is_a_pytest_invocation_that_cannot
     assert found.real
     assert found.unknown
     assert set(STRICT) <= set(protected("script 'pytest src/suite'"))
+    assert set(CONFIG) <= set(protected("script 'pytest src/suite'"))
     assert not reach("script 'make test'").real

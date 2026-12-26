@@ -24,6 +24,7 @@ from relay_controller.crashes import DiskFullError, host_disk_full
 from relay_controller.deps import prepare_for
 from relay_controller.deps_types import Installed, Prepare
 from relay_controller.environments import Sandboxes
+from relay_controller.evidence_pytest_config import PRELUDE_STATUS, Reading
 from relay_controller.lean_container import Decide, LeanContainers
 from relay_controller.lean_steps import Plan
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
@@ -102,14 +103,23 @@ class ContainerRunner:
                 f"could not start {program}: not found",
                 Fault.UNSTARTABLE,
             )
+        env = ENVIRONMENT | replay_variables(definition, True)
+        argv = Reading.wrap(definition.argv) if "RELAY_PYTEST_NONCE" in env else definition.argv
         finished = sandbox.run_in_place(
-            definition.argv,
+            argv,
             tree,
-            env=ENVIRONMENT | replay_variables(definition),
+            env=env,
             timeout_seconds=definition.timeout_seconds,
             log=log,
         )
         status = finished.status
+        if argv is not definition.argv and status == PRELUDE_STATUS:
+            return Executed(
+                CheckOutcome.ENVIRONMENT_ERROR,
+                status,
+                "relay could not write its pytest plugin in the sandbox",
+                Fault.SANDBOX,
+            )
         if status is None:
             return Executed(
                 CheckOutcome.INCONCLUSIVE,
