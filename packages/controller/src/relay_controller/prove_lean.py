@@ -1,6 +1,8 @@
 """A proof's Lean checks run on the pinned commit as the verifier runs them, and sorted by why
 each one fails."""
 
+import contextlib
+import re
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -9,7 +11,7 @@ from relay_controller.check_result import is_sandbox_failure
 from relay_controller.checks import CheckRunner
 from relay_controller.held_out import HeldOutFiles
 from relay_controller.lean_checks import LeanRunner
-from relay_controller.lean_steps import AXIOM_NAMES
+from relay_controller.lean_steps import AXIOM_NAMES, PHASE_LINE
 from relay_controller.prove_classify import Kind, Verdict, clipped
 from relay_controller.verify import checked
 from relay_controller.workspace import Workspace
@@ -20,6 +22,9 @@ from relay_domain.tasks import CheckRecord
 NO_RUNNER = "the Lean image needs the container runner and Docker"
 UNFAILED = "it did not fail as a check"
 KERNEL_REJECTED = "kernel: rejected"
+DISK_FULL = re.compile(r"no space left on device|enospc|could not write the log", re.IGNORECASE)
+FILLED = "the build filled the disk or the log could not be written"
+HEAD_BYTES = 1 << 20
 
 
 def can_run(runner: CheckRunner) -> bool:
@@ -39,12 +44,36 @@ def _sorry_axioms(detail: str) -> bool:
     return "sorryAx" in names and set(names) <= AXIOM_NAMES
 
 
-def _verdict(item: CheckDefinition, record: CheckRecord, verified: bool) -> Verdict:
+def candidate_began(records: Sequence[CheckRecord], logs: Path) -> bool:
+    """Whether a log of the run holds the driver's marker that the candidate's code began to run.
+    The driver prints it first and the log keeps its head, so the candidate cannot hide it."""
+    for record in records:
+        if record.output is None:
+            continue
+        with contextlib.suppress(OSError), (logs / record.output).open("rb") as handle:
+            if PHASE_LINE.encode() in handle.read(HEAD_BYTES).splitlines():
+                return True
+    return False
+
+
+def _filled(record: CheckRecord, began: bool) -> bool:
+    """A sandbox failure that the candidate may have caused: it ran and the disk or log gave out."""
+    return (
+        began
+        and record.outcome is CheckOutcome.ENVIRONMENT_ERROR
+        and is_sandbox_failure(record.detail)
+        and DISK_FULL.search(record.detail) is not None
+    )
+
+
+def _verdict(item: CheckDefinition, record: CheckRecord, verified: bool, began: bool) -> Verdict:
     """`verified` says every check of the proof has a result of its own, so a failure line came
     from the verify step and not from a build log the candidate wrote."""
     status, detail = record.exit_status, record.detail
     if record.outcome is CheckOutcome.PASSED:
         return Verdict(Kind.PASSES, status, "passed on the pinned commit")
+    if _filled(record, began):
+        return Verdict(Kind.WRONG_REASON, status, clipped(f"{FILLED}: {detail}"))
     if record.outcome is not CheckOutcome.FAILED:
         return Verdict(Kind.WRONG_REASON, status, clipped(_unfinished(record)))
     right = (item.adapter is CheckAdapter.LEAN_AXIOMS and _sorry_axioms(detail)) or (
@@ -55,14 +84,16 @@ def _verdict(item: CheckDefinition, record: CheckRecord, verified: bool) -> Verd
     return Verdict(Kind.WRONG_REASON, status, clipped(f"{UNFAILED}: {detail}"))
 
 
-def unrunnable(records: Sequence[CheckRecord]) -> str | None:
+def unrunnable(records: Sequence[CheckRecord], began: bool = False) -> str | None:
     """The sandbox line of the first check the host's sandbox failed, which a rerun may fix. A
     trusted file that is missing or unusable, a verifier that left no result or stopped on a
     status it does not know are the handoff's or the candidate's, and stay failures."""
     failed = [
         item.detail
         for item in records
-        if item.outcome is CheckOutcome.ENVIRONMENT_ERROR and is_sandbox_failure(item.detail)
+        if item.outcome is CheckOutcome.ENVIRONMENT_ERROR
+        and is_sandbox_failure(item.detail)
+        and not _filled(item, began)
     ]
     return " ".join(failed[0].split()) if failed else None
 
@@ -98,13 +129,14 @@ def run_proof(
     started = time.monotonic()
     records = checked(workspace, definitions, commit, name, logs, task, runner, held_out)
     seconds = time.monotonic() - started
-    why = unrunnable(records)
+    began = candidate_began(records, logs)
+    why = unrunnable(records, began)
     if why is not None:
         return {}, why
     verified = verified_run(definitions, records)
     by_id = {record.check_id: record for record in records}
     found = {
-        item.id: (_verdict(item, by_id[item.id], verified), seconds if at == 0 else 0.0)
+        item.id: (_verdict(item, by_id[item.id], verified, began), seconds if at == 0 else 0.0)
         for at, item in enumerate(definitions)
     }
     return found, None
