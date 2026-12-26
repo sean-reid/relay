@@ -27,7 +27,6 @@ from relay_controller.dockerio import (
     image_tag,
     remove,
 )
-from relay_controller.evidence_pytest_config import MOUNT, PLUGIN_DIR
 from relay_controller.sandbox_cpu import cgroup_options, limit_cpus
 from relay_controller.sandbox_labels import label_options
 from relay_controller.sandbox_memory import MEMORY_KILLED, MemoryLimit, limit_now, shown
@@ -475,8 +474,6 @@ class DockerSandbox:
         creating = False
         failure: BaseException | None = None
         preface = b""
-        if not plain:
-            mounts = [*mounts, Mount(PLUGIN_DIR, MOUNT, False)]
         if self._installed is not None and not plain:
             eco = self._installed.ecosystem
             mounts = [
