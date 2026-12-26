@@ -74,6 +74,10 @@ class Environment:
 
     def __post_init__(self) -> None:
         check_variables(self.env)
+        if "PYTEST_ADDOPTS" in self.env:
+            raise ValueError(
+                "PYTEST_ADDOPTS is set by relay to load its pytest plugin, so it is refused"
+            )
         object.__setattr__(self, "env", MappingProxyType(dict(self.env)))
 
     @property

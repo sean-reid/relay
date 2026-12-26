@@ -27,7 +27,15 @@ from relay_controller.check_result import (
 )
 from relay_controller.copy_room import Took, keep
 from relay_controller.crashes import DiskFullError, host_disk_full
-from relay_controller.evidence import UNJUDGED_PREFIX, Mode, append_note, incomplete, mode
+from relay_controller.evidence import (
+    UNJUDGED_PREFIX,
+    Finding,
+    Mode,
+    append_note,
+    config_finding,
+    incomplete,
+    mode,
+)
 from relay_controller.evidence_pytest_config import Reading, reading
 from relay_controller.held_out import (
     HeldOutFiles,
@@ -385,12 +393,8 @@ def _execute_in(
 
 
 def _reading(definition: CheckDefinition) -> Reading | None:
-    """The plugin run a pytest command check gets, none when evidence is off."""
-    try:
-        off = mode() is Mode.OFF
-    except ValueError:
-        return None
-    if definition.adapter is not CheckAdapter.COMMAND or off:
+    """The plugin run a pytest command check gets, whatever the evidence mode."""
+    if definition.adapter is not CheckAdapter.COMMAND:
         return None
     return reading(definition.argv)
 
@@ -411,6 +415,15 @@ def _note_evidence(
     """Note an incomplete test report in the stored log. Where no honest run ends without a
     report the check fails, and the line to record as its detail is returned; elsewhere the note
     is a warning. A pass is never lost to an error here: it drops the note and says so on stderr."""
+    if read is not None:
+        try:
+            unsound = config_finding(log, read, touched)
+        except Exception as error:
+            said = f"the configuration pytest read could not be judged: {type(error).__name__}"
+            unsound = Finding(said, True, enforced=True)
+        if unsound is not None:
+            append_note(log, f"failed: {unsound}")
+            return _refusal(definition, unsound)
     try:
         wanted = mode()
         if wanted is Mode.OFF:
@@ -424,7 +437,6 @@ def _note_evidence(
             (held_out or {}).get(definition.id),
             why,
             touched,
-            read,
         )
         if note is None:
             if why:
@@ -449,6 +461,13 @@ def _refusal(definition: CheckDefinition, note: str) -> str:
     """What the next attempt is told when a check passed without a complete test report. A
     held-out check names nothing of its tests."""
     why = getattr(note, "held_out", None)
+    if getattr(note, "enforced", False) and not why:
+        if definition.held_out is not None:
+            return (
+                f"held-out check {definition.id} failed: "
+                "pytest did not report the configuration it read"
+            )
+        return f"check {definition.id} failed: {note[:MAX_ERROR_CHARS]}"
     if definition.held_out is not None:
         return (
             f"held-out check {definition.id} failed: "

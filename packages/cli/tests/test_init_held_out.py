@@ -1074,3 +1074,20 @@ def test_a_doctest_glob_run_does_not_warn_about_modules(origin: Repo, tmp_path: 
         tmp_path, origin, checks=[check], tasks=[task(writable_paths=["src/suite/**"])]
     )
     assert not [w for w in result.warnings if "runs pytest with doctests" in w]
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "PYTHONPATH=src pytest src/suite",
+        "env -i pytest src/suite",
+        "export PYTEST_ADDOPTS=-q; pytest",
+    ],
+)
+def test_the_refusal_covers_a_check_that_lists_its_own_protected_paths(
+    origin: Repo, tmp_path: Path, script: str
+) -> None:
+    python_repo(origin, "pyproject.toml", "src/suite/test_s.py")
+    check = CHECK | {"argv": ["sh", "-c", script], "protected_paths": ["tests/**"]}
+    _, result = run_init(tmp_path, origin, checks=[check], tasks=[task(writable_paths=["x/**"])])
+    assert any("could never pass" in problem for problem in result.problems)

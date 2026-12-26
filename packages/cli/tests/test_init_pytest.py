@@ -4,7 +4,7 @@ import pytest
 
 from relay_cli.init_files import default_protected
 from relay_cli.init_pytest import PytestReach
-from relay_controller.evidence_pytest_config import loads_plugin, overrides, reading
+from relay_controller.evidence_pytest_config import overrides, reading, relaxable
 
 PATHS = frozenset(
     {
@@ -185,6 +185,8 @@ KEEPS_THE_COVER = (
     "xargs sh -c 'pytest src/suite $0'",
     "python -c 'import os; os.system(\"pytest src/suite\")'",
     "script 'pytest src/suite'",
+    "bash -c 'pytest $(echo src/suite)'",
+    "bash -c 'pytest `echo src/suite`'",
 )
 REPLACING = (
     "sh -c 'PYTEST_ADDOPTS=-c=x pytest src/suite'",
@@ -241,13 +243,15 @@ def test_a_shape_that_cannot_be_placed_protects_tests_and_conftest_at_any_depth(
     assert "**/conftest.py" in protected(command)
     covered = set(CONFIG) <= set(protected(command))
     assert covered == (command in KEEPS_THE_COVER), command
-    assert (reading(tuple(shlex.split(command))) is None) == covered, command
+    argv = tuple(shlex.split(command))
+    assert relaxable(argv) == (not covered), command
+    if not covered:
+        assert reading(argv) is not None, command
 
 
 @pytest.mark.parametrize("command", REPLACING)
 def test_an_argv_that_sets_a_variable_the_plugin_needs_is_refused(command: str) -> None:
     argv = tuple(shlex.split(command))
-    assert loads_plugin(argv)
     assert overrides(argv)
 
 
@@ -256,13 +260,31 @@ def test_an_argv_that_sets_neither_variable_is_not_refused(command: str) -> None
     assert not overrides(tuple(shlex.split(command)))
 
 
-def test_nothing_is_relaxed_when_the_evidence_mode_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_cover_does_not_depend_on_the_evidence_mode_of_the_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     command = "sh -c 'cd src/suite && pytest -q'"
-    assert not set(CONFIG) <= set(protected(command))
-    monkeypatch.setenv("RELAY_EVIDENCE", "off")
-    assert set(CONFIG) <= set(protected(command))
-    monkeypatch.setenv("RELAY_EVIDENCE", "warn")
-    assert not set(CONFIG) <= set(protected(command))
+    for mode in ("off", "warn", "enforce"):
+        monkeypatch.setenv("RELAY_EVIDENCE", mode)
+        assert not set(CONFIG) <= set(protected(command))
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sh -c 'tox -e py && pytest -q'",
+        "sh -c 'cd src/suite && make test && pytest -q'",
+        "sh -c 'env -i pytest && pytest'",
+        "sh -c 'nox -s tests; pytest -q'",
+        "sh -c './run.sh && pytest -q'",
+        "sh -c 'cd src/suite && pytest -q > out.txt'",
+    ],
+)
+def test_a_script_with_a_command_the_plugin_does_not_reach_keeps_the_cover(command: str) -> None:
+    assert not relaxable(tuple(shlex.split(command)))
+    found = reach(command)
+    if found.unknown:
+        assert set(CONFIG) <= set(protected(command)), command
 
 
 @pytest.mark.parametrize(
