@@ -71,7 +71,7 @@ Steps:
 
    `--fakes` also reruns each failing check against trivial wrong implementations of the Python files its task may write (an empty module, constant returns, identity, `NotImplementedError`) and prints `rejects k/n` for it. A check that passes with one is weak, and a task is unproven when one fake passes every check of it that fails now: tighten the assertions until no fake does. Tasks in other languages print `fakes skipped`.
 
-   Each command check runs in the image of its environment, as a worker runs it, so Docker must be running (a Lean-only handoff needs none); the first run builds the images. Without Docker, prove exits 4 and says so. Only then pass `--runner local` to both commands, which runs the checks on this machine with its own tools, and the table says so.
+   Each command check runs in the image of its environment, as a worker runs it, so Docker must be running (a Lean-only handoff runs its checks in the Lean image when Docker answers, and otherwise reads structure, which the table shows as `not_executed` with the reason beside it); the first run builds the images. Without Docker, prove exits 4 and says so. Only then pass `--runner local` to both commands, which runs the checks on this machine with its own tools, and the table says so.
 
    Read the table. Exit 0 and a closing line of `every check fails as a check` is the goal; a handoff whose Lean checks could not run closes with how many were not executed (lean.md has the line). Fix every `unproven` and `wrong_reason` line; checks.md says what each strength means. Weak is allowed; tell the owner which task is weak and why.
 
