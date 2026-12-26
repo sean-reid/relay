@@ -10,13 +10,11 @@ fails when that file is one the attempt wrote, or when no line was printed.
 import base64
 import json
 import posixpath
-import re
 import secrets
 from collections.abc import Sequence
 from pathlib import Path
 
-from relay_controller.pytest_sessions import sessions
-from relay_controller.runners import clears_variables, shell_script
+from relay_controller.pytest_sessions import loads, single
 
 MODULE = "relay_pytest_report"
 MARKER = "relay-pytest-config"
@@ -25,7 +23,6 @@ DIRECTORY = "/tmp/relay-pytest"
 PASSED_AS = "RELAY_PYTEST_SOURCE"
 TREE = "/work"
 LINE_BYTES = 1 << 20
-OVERRIDDEN = ("PYTHONPATH", "PYTEST_ADDOPTS")
 ROOT_FILES = (
     "pytest.toml",
     ".pytest.toml",
@@ -38,9 +35,10 @@ ROOT_FILES = (
 PRELUDE_STATUS = 119
 WRITE = (
     f'd={DIRECTORY}; mkdir -p "$d" && python3 -c \'import base64, os, sys; '
-    f'open(sys.argv[1], "wb").write(base64.b64decode(os.environ["{PASSED_AS}"]))\' '
+    f'open(sys.argv[1], "wb").write(base64.b64decode(os.environ["{PASSED_AS}"], validate=True))\' '
     f'"$d/{MODULE}.py" || {{ echo "relay: the pytest plugin could not be written" >&2; '
-    f'exit {PRELUDE_STATUS}; }}; exec "$@"'
+    f'exit {PRELUDE_STATUS}; }}; "$@"; c=$?; '
+    f'[ "$c" -eq {PRELUDE_STATUS} ] && c=1; exit "$c"'
 )
 
 
@@ -48,9 +46,8 @@ class Reading:
     """A check run with the plugin loaded: the nonce it prints behind, and, once the runner has
     taken the variables, whether that run was in a container."""
 
-    def __init__(self, token: str, expected: int = 1) -> None:
+    def __init__(self, token: str) -> None:
         self.token = token
-        self.expected = expected
         self.isolated: bool | None = None
 
     def variables(self, tree: Path, isolated: bool) -> dict[str, str]:
@@ -76,32 +73,14 @@ class Reading:
 
 
 def reading(argv: tuple[str, ...]) -> Reading | None:
-    """The reading for a check whose argv starts pytest sessions that print a report."""
-    found = sessions(argv)
-    return Reading(secrets.token_hex(16), found.starts) if found.starts else None
+    """The reading for a check whose argv starts a pytest session the plugin loads into."""
+    return Reading(secrets.token_hex(16)) if loads(argv) else None
 
 
 def relaxable(argv: tuple[str, ...]) -> bool:
-    """Whether every command of the argv is one the plugin reaches or one that starts no other
-    program, so a config file the task wrote is caught when the check runs."""
-    found = sessions(argv)
-    return found.starts > 0 and found.understood
-
-
-def overrides(argv: tuple[str, ...]) -> list[str]:
-    """What this argv does that replaces the variables the plugin needs, as a phrase each."""
-    script = shell_script(argv) or []
-    words = [*argv, *script]
-    found = [
-        f"sets {name}"
-        for name in OVERRIDDEN
-        if any(re.match(rf"(?:export\s+)?{name}=", word) for word in words)
-    ]
-    if clears_variables(list(argv)) or any(
-        clears_variables(script[at:]) for at, word in enumerate(script) if word == "env"
-    ):
-        found.append("clears the environment with env")
-    return found
+    """Whether the argv starts exactly one pytest session as one command, so a config file the
+    task wrote is caught when the check runs and init need not cover config at any depth."""
+    return single(argv)
 
 
 def reports(log: Path, token: str) -> list[dict[str, object]] | None:
@@ -149,12 +128,6 @@ def judge(
         )
     if not found:
         return "pytest passed without printing the configuration it read", False
-    if len(found) < read.expected:
-        return (
-            f"the check started {read.expected} pytest sessions and {len(found)} printed the "
-            "configuration they read",
-            False,
-        )
     for report in found:
         if report.get("plugin") != read.plugin:
             return "the report plugin that ran is not the one relay mounted", False

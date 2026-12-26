@@ -1,8 +1,10 @@
 """The configuration pytest read, printed by the plugin on the check's own run: through real
 pytest in a shell that changes directory, and through the judgment of its lines."""
 
+import base64
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -14,10 +16,12 @@ from relay_controller.checks import run_check
 from relay_controller.evidence_pytest_config import (
     MARKER,
     MODULE,
+    PASSED_AS,
     PLUGIN_DIR,
+    PRELUDE_STATUS,
+    WRITE,
     Reading,
     judge,
-    overrides,
     reading,
     relaxable,
     reports,
@@ -97,13 +101,6 @@ def test_a_written_pyproject_without_a_pytest_section_still_fails_through_the_ro
     assert found.outcome is CheckOutcome.FAILED
 
 
-def test_a_check_that_replaces_the_options_loses_its_line_and_fails(tmp_path: Path) -> None:
-    tree = tree_with(tmp_path / "t", {})
-    found, _ = check(tree, tmp_path, (), "cd sub && PYTEST_ADDOPTS=-q pytest -q")
-    assert found.outcome is CheckOutcome.FAILED
-    assert "pytest passed without printing the configuration it read" in found.detail
-
-
 def test_a_module_in_the_tree_with_the_plugins_name_that_wins_the_import_fails_the_check(
     tmp_path: Path,
 ) -> None:
@@ -166,15 +163,6 @@ def test_a_line_behind_another_nonce_is_not_a_report(tmp_path: Path) -> None:
     log = stored(tmp_path / "log", line(), token="0" * 32)
     assert reports(log, TOKEN) == []
     assert len(reports(log, "0" * 32) or []) == 1
-
-
-def test_fewer_reports_than_sessions_started_fails_the_check() -> None:
-    two = Reading(TOKEN, 2)
-    two.isolated = False
-    found = judge([line()], two, ())
-    assert found is not None
-    assert "started 2 pytest sessions and 1 printed" in found[0]
-    assert judge([line(), line()], two, ()) is None
 
 
 def test_a_run_whose_variables_the_runner_never_took_is_not_judged_as_a_pass() -> None:
@@ -316,57 +304,85 @@ def test_a_pytest_check_whose_runner_never_took_the_variables_fails_with_a_clear
 
 
 @pytest.mark.parametrize(
-    ("script", "starts", "relaxed"),
+    ("script", "relaxed"),
     [
-        ("cd sub && pytest -q", 1, True),
-        ("cd sub && pytest -q | tee out.txt", 1, True),
-        ("tox -e py && pytest -q", 1, False),
-        ("nox -s tests; pytest -q", 1, False),
-        ("make test && pytest -q", 1, False),
-        ("./run.sh && pytest -q", 1, False),
-        ("env -i pytest && pytest", 2, False),
-        ("env -u PYTEST_ADDOPTS pytest", 1, False),
-        ("pytest -q\ntox", 1, False),
-        ("pytest -q > out.txt", 1, False),
-        ("pytest $(find . -name tests)", 1, False),
-        ("pytest --version", 0, False),
-        ("pytest -hq", 0, False),
-        ("pytest --vers", 0, False),
-        ("pytest -kh", 1, True),
-        ("pytest a || pytest b", 1, True),
-        ("PYTHONPATH=src pytest", 1, False),
+        ("cd sub && pytest -q", True),
+        ("pytest -q", True),
+        ("FOO=1 pytest -q", True),
+        ("cd sub && timeout 60 pytest -q", True),
+        ("cd sub && pytest -q | tee out.txt", False),
+        ("cd sub && pytest -q && cp a b", False),
+        ("cd sub && echo x > out && pytest -q", False),
+        ("tox -e py && pytest -q", False),
+        ("./scripts/test && pytest -q", False),
+        ("make test && pytest -q", False),
+        ("pytest a && pytest b", False),
+        ("pytest a || pytest b", False),
+        ("pytest a; pytest b", False),
+        ("cd a && cd b && pytest -q", False),
+        ("cd sub; pytest -q", False),
+        ("pytest -q\ntox", False),
+        ("pytest -q > out.txt", False),
+        ("pytest $(find . -name tests)", False),
+        ("pytest --version", False),
+        ("pytest -hq", False),
+        ("pytest -kh", True),
+        ("PYTHONPATH=src pytest", False),
+        ("env -i pytest", False),
+        ("python -I -m pytest", False),
+        ("python -Em pytest", False),
+        ("export PYTEST_ADDOPTS=-q; pytest", False),
     ],
 )
-def test_what_a_script_starts_and_whether_all_of_it_is_understood(
-    script: str, starts: int, relaxed: bool
+def test_init_relaxes_only_for_one_pytest_session_as_one_command(
+    script: str, relaxed: bool
 ) -> None:
-    argv = ("sh", "-c", script)
-    found = reading(argv)
-    assert (found.expected if found else 0) == starts
-    assert relaxable(argv) is relaxed
+    assert relaxable(("sh", "-c", script)) is relaxed
 
 
 @pytest.mark.parametrize(
     "script",
-    ["tox -e py && cd sub && pytest -q", 'cd sub && env -i PATH="$PATH" pytest -q && pytest -q'],
-)
-def test_a_script_with_a_session_the_plugin_does_not_reach_fails_for_the_missing_report(
-    tmp_path: Path, script: str
-) -> None:
-    tree = tree_with(tmp_path / "t", {"pyproject.toml": SECTION})
-    found, _ = check(tree, tmp_path, (), script)
-    assert found.outcome is CheckOutcome.FAILED
-
-
-@pytest.mark.parametrize(
-    "argv",
     [
-        ("sh", "-c", "PYTHONPATH=src pytest"),
-        ("env", "PYTEST_ADDOPTS=-q", "pytest"),
-        ("bash", "-lc", "export PYTHONPATH=src; pytest"),
-        ("env", "-i", "pytest"),
-        ("sh", "-c", "env -i pytest"),
+        "cd sub && PYTHONPATH=src pytest -q",
+        "cd sub && env PYTEST_ADDOPTS=-q pytest -q",
+        'cd sub && env -i PATH="$PATH" pytest -q',
+        "cd sub && python -I -m pytest -q",
+        "cd sub && python -E -m pytest -q",
     ],
 )
-def test_an_argv_that_replaces_the_plugins_variables_is_named(argv: tuple[str, ...]) -> None:
-    assert overrides(argv)
+def test_an_argv_that_replaces_or_ignores_the_variables_loads_no_plugin_and_is_not_judged(
+    tmp_path: Path, script: str
+) -> None:
+    assert reading(("sh", "-c", script)) is None
+    tree = tree_with(tmp_path / "t", {"pyproject.toml": SECTION})
+    found, _ = check(tree, tmp_path, ("sub/pyproject.toml",), script)
+    assert found.outcome is CheckOutcome.PASSED
+
+
+def test_a_second_session_that_overwrites_the_plugin_and_forges_a_line_keeps_the_cover() -> None:
+    forge = 'python -c \'open("x", "w")\' && pytest -q'
+    assert not relaxable(("sh", "-c", f"{forge} && pytest -q"))
+    assert not relaxable(("sh", "-c", "pytest a && pytest b"))
+
+
+def test_a_report_line_over_the_chunk_size_is_ignored_and_the_real_line_still_found(
+    tmp_path: Path,
+) -> None:
+    log = tmp_path / "log"
+    big = f"{MARKER} {TOKEN} {json.dumps({'plugin': 'x' * (2 << 20)})}\n"
+    log.write_text(big + f"{MARKER} {TOKEN} {json.dumps(line())}\n")
+    assert reports(log, TOKEN) == [line()]
+
+
+def test_the_prelude_maps_only_its_own_failure_to_its_status() -> None:
+    good = base64.b64encode(b"X = 1\n").decode()
+
+    def status(source: str, script: str) -> int:
+        env = {"PATH": os.environ["PATH"], PASSED_AS: source}
+        done = subprocess.run(["sh", "-c", WRITE, "sh", "sh", "-c", script], env=env)
+        return done.returncode
+
+    assert status(good, "exit 0") == 0
+    assert status(good, "exit 7") == 7
+    assert status(good, f"exit {PRELUDE_STATUS}") == 1
+    assert status("!", "exit 0") == PRELUDE_STATUS

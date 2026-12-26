@@ -333,3 +333,10 @@ def test_a_module_run_reads_its_config_the_same_way(
     assert found.outcome is CheckOutcome.FAILED
     found, log = run_in_sub(python_box, tmp_path / "b", (), script)
     assert found.outcome is CheckOutcome.PASSED, log.read_text()
+
+
+def test_a_check_that_exits_with_the_preludes_own_status_is_a_failure_in_the_container(
+    python_box: DockerSandbox, tmp_path: Path
+) -> None:
+    found, _ = run_in_sub(python_box, tmp_path, (), "cd sub && pytest -q; exit 119")
+    assert found.outcome is CheckOutcome.FAILED

@@ -144,12 +144,10 @@ def clears_variables(words: list[str]) -> bool:
     return False
 
 
-def unwrap(argv: tuple[str, ...]) -> tuple[str, bool] | None:
+def unwrap(argv: tuple[str, ...]) -> str | None:
     """The script a shell runs with a `-c` flag (`-lc`, `-ec` too), found through `env`,
-    `timeout`, `nice` and `uv run`, and whether an `env` on the way removes the plugin's
-    variables; None when `argv` starts no such shell."""
+    `timeout`, `nice` and `uv run`; None when `argv` starts no such shell."""
     rest = list(argv)
-    cleared = False
     for _ in range(6):
         if not rest:
             return None
@@ -157,10 +155,9 @@ def unwrap(argv: tuple[str, ...]) -> tuple[str, bool] | None:
         if name in SHELLS:
             for at in range(1, len(rest) - 1):
                 if SHELL_FLAG.fullmatch(rest[at]):
-                    return rest[at + 1], cleared
+                    return rest[at + 1]
             return None
         if name == "env":
-            cleared |= clears_variables(rest)
             rest = rest[_env_offset(tuple(rest)) :]
         elif name == "timeout":
             rest = _skip_timeout(rest)
@@ -182,7 +179,7 @@ def shell_script(argv: tuple[str, ...]) -> list[str] | None:
     if found is None:
         return None
     try:
-        return shlex.split(found[0])
+        return shlex.split(found)
     except ValueError:
         return None
 

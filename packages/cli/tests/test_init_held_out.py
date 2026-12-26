@@ -1025,72 +1025,18 @@ def test_an_argv_init_cannot_read_leaves_nested_config_to_the_controller_but_cov
     )
 
 
-@pytest.mark.parametrize("name", ["PYTHONPATH", "PYTEST_ADDOPTS"])
-def test_a_pytest_check_that_sets_a_variable_the_plugin_needs_is_refused(
-    origin: Repo, tmp_path: Path, name: str
-) -> None:
-    python_repo(origin, "pyproject.toml", "src/suite/test_s.py")
-    check = CHECK | {"argv": ["sh", "-c", f"{name}=src pytest src/suite"]}
-    _, result = run_init(tmp_path, origin, checks=[check], tasks=[task(writable_paths=["x/**"])])
-    assert any(
-        f"sets {name}" in problem and "could never pass" in problem for problem in result.problems
-    )
-
-
-def test_a_doctest_run_warns_a_task_that_may_write_a_module_it_imports(
-    origin: Repo, tmp_path: Path
-) -> None:
-    python_repo(origin, "pyproject.toml", "src/suite/a.py")
-    check = pytest_check("--doctest-modules", "src/suite")
-    tasks = [task(writable_paths=["src/suite/**", "docs/*.md"])]
-    _, result = run_init(tmp_path, origin, checks=[check], tasks=tasks)
-    said = [w for w in result.warnings if "runs pytest with doctests" in w]
-    assert len(said) == 1
-    assert said[0].startswith("task api may write src/suite/**, and check has-reach")
-    other = [task(writable_paths=["libs/**"])]
-    _, result = run_init(tmp_path / "b", origin, checks=[check], tasks=other)
-    assert not [w for w in result.warnings if "runs pytest with doctests" in w]
-    _, result = run_init(tmp_path / "c", origin, checks=[pytest_check("src/suite")], tasks=tasks)
-    assert not [w for w in result.warnings if "runs pytest with doctests" in w]
-
-
-def test_a_doctest_run_of_one_module_warns_a_task_that_may_write_it(
-    origin: Repo, tmp_path: Path
-) -> None:
-    python_repo(origin, "pyproject.toml", "src/suite/a.py", "src/suite/b.py")
-    check = pytest_check("--doctest-modules", "src/suite/a.py::thing")
-    for writable, expected in ((["src/suite/a.py"], 1), (["src/suite/b.py"], 0)):
-        _, result = run_init(
-            tmp_path / writable[0].replace("/", "_"),
-            origin,
-            checks=[check],
-            tasks=[task(writable_paths=writable)],
-        )
-        said = [w for w in result.warnings if "runs pytest with doctests" in w]
-        assert len(said) == expected, writable
-
-
-def test_a_doctest_glob_run_does_not_warn_about_modules(origin: Repo, tmp_path: Path) -> None:
-    python_repo(origin, "pyproject.toml", "src/suite/a.py")
-    check = pytest_check("--doctest-glob=*.rst", "src/suite")
-    _, result = run_init(
-        tmp_path, origin, checks=[check], tasks=[task(writable_paths=["src/suite/**"])]
-    )
-    assert not [w for w in result.warnings if "runs pytest with doctests" in w]
-
-
 @pytest.mark.parametrize(
-    "script",
+    ("script", "kept"),
     [
-        "PYTHONPATH=src pytest src/suite",
-        "env -i pytest src/suite",
-        "export PYTEST_ADDOPTS=-q; pytest",
+        ("PYTHONPATH=src pytest src/suite", "src/suite/pyproject.toml"),
+        ("cd src && PYTHONPATH=. pytest -q", "**/pyproject.toml"),
     ],
 )
-def test_the_refusal_covers_a_check_that_lists_its_own_protected_paths(
-    origin: Repo, tmp_path: Path, script: str
+def test_a_src_layout_check_that_sets_pythonpath_is_accepted_and_keeps_the_cover(
+    origin: Repo, tmp_path: Path, script: str, kept: str
 ) -> None:
     python_repo(origin, "pyproject.toml", "src/suite/test_s.py")
-    check = CHECK | {"argv": ["sh", "-c", script], "protected_paths": ["tests/**"]}
-    _, result = run_init(tmp_path, origin, checks=[check], tasks=[task(writable_paths=["x/**"])])
-    assert any("could never pass" in problem for problem in result.problems)
+    check = CHECK | {"argv": ["sh", "-c", script]}
+    out, result = run_init(tmp_path, origin, checks=[check], tasks=[task(writable_paths=["x/**"])])
+    assert result.problems == []
+    assert kept in acceptance_of(out)["has-reach"]["protected_paths"]
