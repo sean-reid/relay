@@ -199,6 +199,24 @@ def test_the_example_goes_from_init_to_a_queued_run(work: Path) -> None:
     assert re.fullmatch(r"run [0-9a-f-]{36}  queued", run(submit).strip())
 
 
+def test_the_commands_handed_to_the_owner_run_from_outside_the_checkout(tmp_path: Path) -> None:
+    given = re.findall(r"`uv run --project CHECKOUT ([^`]+)`", SKILL)
+    assert [" ".join(command.split()[:2]) for command in given] == [
+        "relay-worker run",
+        "agentctl status",
+        "agentctl publish",
+    ]
+    for command in given:
+        words = command.replace("AMOUNT", "5").split()
+        done = subprocess.run(
+            ["uv", "run", "--project", str(ROOT), *words, "--help"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+        )
+        assert done.returncode == 0, f"{command}\n{done.stderr}"
+
+
 FOLDER = ROOT / "skills" / "handoff"
 SIDE_FILES = sorted(p.name for p in FOLDER.glob("*.md") if p.name != "SKILL.md")
 TABLE = re.findall(r"^\| `([^`]+)` \|", SKILL, re.M)
