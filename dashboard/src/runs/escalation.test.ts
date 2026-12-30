@@ -53,14 +53,14 @@ function task(attempts: AttemptRecord[], escalated?: boolean): RunTask {
 
 describe("attemptEscalation", () => {
   it("names the policy an attempt above rung 0 ran under", () => {
-    expect(attemptEscalation(attempt(2, 1, "top-code@1"))).toBe("escalated to top-code@1");
+    expect(attemptEscalation(attempt(2, 1, "top-code@1"))).toBe("moved up to top-code@1");
   });
 
-  it('says nothing on its own policy, and says "escalated" without a policy', () => {
+  it('says nothing on its own policy, and says "stronger model" without a policy', () => {
     expect(attemptEscalation(attempt(1, 0, "standard-code@1"))).toBeNull();
     const bare: AttemptRecord = { ...attempt(2, 1, "") };
     delete bare.route_policy;
-    expect(attemptEscalation(bare)).toBe("escalated");
+    expect(attemptEscalation(bare)).toBe("stronger model");
   });
 });
 
@@ -72,8 +72,8 @@ describe("tierText", () => {
 
   it("adds the policy the latest attempt above its own ran under", () => {
     const found = task([attempt(1, 0, "standard-code@1"), attempt(2, 1, "top-code@1")]);
-    expect(tierText(found, POOL)).toBe("standard-code@1, escalated to top-code@1");
-    expect(tierText(found, null)).toBe("standard-code@1, escalated to top-code@1");
+    expect(tierText(found, POOL)).toBe("standard-code@1, moved up to top-code@1");
+    expect(tierText(found, null)).toBe("standard-code@1, moved up to top-code@1");
   });
 
   it("names the run's target for a task moved up that has not run there yet", () => {
@@ -86,21 +86,21 @@ describe("tierText", () => {
 describe("poolText", () => {
   it("gives the pool, what is committed, what is free and what one more escalation needs", () => {
     expect(poolText(POOL)).toBe(
-      "Escalation pool $8.00: $1.75 committed, $6.25 free. Another escalation needs $4.00.",
+      "Set aside for stronger models: $8.00, $1.75 used or reserved, $6.25 free. Moving another task up needs $4.00.",
     );
   });
 
   it("says when the pool is over-committed and shows the free figure it is given", () => {
     const over = { ...POOL, committed_usd: "8.00", free_usd: "0.00", over_committed: true };
     expect(poolText({ ...over, pool_usd: "6.00" })).toBe(
-      "Escalation pool $6.00: $8.00 committed, over the pool, $0.00 free. Another escalation needs $4.00.",
+      "Set aside for stronger models: $6.00, $8.00 used or reserved, more than was set aside, $0.00 free. Moving another task up needs $4.00.",
     );
   });
 
   it("says the spend cannot be read and shows no free figure", () => {
     const text = poolText({ ...POOL, committed_usd: null, free_usd: null });
     expect(text).toBe(
-      "Escalation pool $8.00: what it has committed cannot be read. Another escalation needs $4.00.",
+      "Set aside for stronger models: $8.00. How much of it is used cannot be read. Moving another task up needs $4.00.",
     );
     expect(text).not.toContain("free");
   });

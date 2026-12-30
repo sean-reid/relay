@@ -43,7 +43,7 @@ describe("the breaker section", () => {
         spent_up_to: true,
       }),
     ).textContent;
-    expect(text).toContain("A model tried to break the combined result with 2 probes.");
+    expect(text).toContain("A model tried to break the combined change 2 times.");
     expect(text).toContain("Its budget ran out before it finished.");
     expect(text).toContain("It cost up to $0.31.");
     expect(text).toContain("never block a publish");
@@ -51,7 +51,7 @@ describe("the breaker section", () => {
 
   it("says so when the step did not finish or reported no probes", () => {
     const text = shown(record([], { ended: "unfinished" })).textContent;
-    expect(text).toContain("reported no probes. It did not finish.");
+    expect(text).toContain("reported no tries. It did not finish.");
     expect(text).not.toContain("found nothing");
   });
 
@@ -73,7 +73,7 @@ describe("the breaker section", () => {
     expect(text).toContain("Special-cased to the checks");
     expect(text).not.toContain("special_cased");
     expect(page.querySelector('[data-key="breaker-nothing"]')?.textContent).toBe(
-      "2 probes found nothing.",
+      "2 tries found nothing.",
     );
     expect(text.match(/make check/g)).toHaveLength(3);
     expect(page.querySelector('[data-key="breaker-probe:3"]')).toBeNull();
@@ -100,7 +100,7 @@ describe("the breaker section", () => {
 
   it("gives one line when the record could not be read", () => {
     const text = shown(null, true).textContent;
-    expect(text).toContain("breaker findings could not be read");
+    expect(text).toContain("trying to break this run's result could not be read");
     expect(text).not.toContain("A model tried");
   });
 });

@@ -59,7 +59,7 @@ describe("whatHappened", () => {
   it("names a failed combined check", () => {
     const combined = [check("builds", "environment_error", "no image")];
     expect(whatHappened(detail("failed", [], combined), [])).toBe(
-      "builds environment error on the combined result: no image",
+      "builds could not run on the combined result: no image",
     );
   });
 
