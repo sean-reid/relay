@@ -4,8 +4,10 @@ import contextlib
 import dataclasses
 import errno
 import json
+import shutil
 import stat
 from pathlib import Path
+from typing import Any
 
 import pytest
 from lean_cache_support import (
@@ -864,3 +866,116 @@ def test_one_carry_runs_one_audit(tmp_path: Path, audited: LeanCache) -> None:
         run(held(tmp_path / "one"), sandbox, audited)
         run(held(tmp_path / "two"), sandbox, audited)
     assert [step for step, _ in sandbox.compiled] == ["trust", "warm", "warm", "warm", "trust"]
+
+
+def test_a_warm_step_does_not_compile_against_a_file_the_cache_has_since_dropped(
+    tmp_path: Path, cache: LeanCache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task = held(tmp_path / "two")
+    first = held(tmp_path / "one")
+    shorter = dataclasses.replace(
+        first.plan,
+        challenge=first.plan.challenge.model_copy(
+            update={"upstream": first.plan.challenge.upstream[:2]}
+        ),
+        trusted_upstream=first.plan.trusted_upstream[:2],
+    )
+    assert LeanContainers(Compiling(), cache).warm(shorter) == 2  # type: ignore[arg-type]
+    real = LeanCache.hits
+    asked: list[int] = []
+
+    def refilled(self: LeanCache, *args: Any) -> Any:
+        asked.append(1)
+        if len(asked) == 2:
+            self.discard(key_of(0))
+            assert self.store(key_of(0), "Lib.Base", IMAGE, olean(tmp_path, b"another"))
+        return real(self, *args)
+
+    monkeypatch.setattr(LeanCache, "hits", refilled)
+    sandbox = Compiling()
+    assert fill(sandbox, cache, task) == 0
+    assert len(asked) == 2
+    assert sandbox.all_calls == []
+    assert cache.failed == set()
+
+
+def test_a_parent_that_appears_after_it_missed_does_not_make_its_child_a_hit(
+    tmp_path: Path, cache: LeanCache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fill(Compiling(), cache, held(tmp_path / "one"))
+    parent = cache.sha256(key_of(0))
+    cache.discard(key_of(0))
+    real = LeanCache.has
+
+    def appearing(self: LeanCache, key: str) -> bool:
+        found = real(self, key)
+        if key == key_of(0) and not found:
+            made = tmp_path / "again.olean"
+            made.write_bytes(olean_of(BASE.encode()))
+            assert self.store(key, "Lib.Base", IMAGE, made)
+        return found
+
+    monkeypatch.setattr(LeanCache, "has", appearing)
+    with contextlib.ExitStack() as stack:
+        assert cache.hits(stack, keys(), [0, 1], tmp_path / "scratch") == {}
+    assert cache.sha256(key_of(0)) == parent
+    with contextlib.ExitStack() as stack:
+        assert list(cache.hits(stack, keys(), [1], tmp_path / "alone")) == [1]
+
+
+@pytest.mark.parametrize("left", ["nothing", "an oversized file"])
+def test_a_module_that_compiles_and_leaves_no_file_to_keep_is_not_tried_again(
+    tmp_path: Path, cache: LeanCache, monkeypatch: pytest.MonkeyPatch, left: str
+) -> None:
+    class Leaving(Compiling):
+        def run_finished(self, argv, tree, *, files, out, **kwargs):  # type: ignore[no-untyped-def]
+            found = super().run_finished(argv, tree, files=files, out=out, **kwargs)
+            if left == "nothing":
+                shutil.rmtree(out / "oleans")
+            return found
+
+    if left != "nothing":
+        monkeypatch.setattr(lean_container, "MAX_OLEAN_BYTES", 3)
+    sandbox = Leaving()
+    assert fill(sandbox, cache, held(tmp_path)) == 0
+    assert cache.failed == {key_of(0)}
+    assert fill(sandbox, cache, held(tmp_path / "again")) == 0
+    assert len(sandbox.all_calls) == 1
+
+
+@pytest.mark.parametrize("imports", [[], ["a key"]])
+def test_an_entry_whose_manifest_lists_its_imports_without_hashes_is_discarded(
+    tmp_path: Path, cache: LeanCache, imports: list[str]
+) -> None:
+    key = key_of(0)
+    assert cache.store(key, "Lib.Base", IMAGE, olean(tmp_path))
+    manifest = next((cache.root / "entries").glob(f"{key}.*")) / "manifest.json"
+    manifest.parent.chmod(0o700)
+    manifest.chmod(0o600)
+    manifest.write_text(json.dumps(json.loads(manifest.read_text()) | {"imports": imports}))
+    with contextlib.ExitStack() as stack:
+        assert cache.hits(stack, [key], [0], tmp_path / "scratch") == {}
+    assert not cache.has(key)
+
+
+def test_the_audit_reports_the_file_trust_was_given_when_the_build_was_given_another(
+    tmp_path: Path, audited: LeanCache
+) -> None:
+    fill(Compiling(), audited, held(tmp_path / "one"))
+    replace_entry(audited, tmp_path, 0, b"what trust is given")
+    honest = tmp_path / "honest.olean"
+    honest.write_bytes(olean_of(BASE.encode()))
+
+    class Replacing(Compiling):
+        def run_finished(self, argv, tree, *, files, out, **kwargs):  # type: ignore[no-untyped-def]
+            found = super().run_finished(argv, tree, files=files, out=out, **kwargs)
+            if argv[3] == "trust":
+                audited.discard(key_of(0))
+                assert audited.store(key_of(0), "Lib.Base", IMAGE, honest)
+            return found
+
+    sandbox = Replacing()
+    run(held(tmp_path / "two"), sandbox, audited)
+    assert listed(sandbox, "build") == [0]
+    assert key_of(0) in (audited.root / lean_cache.FAILURES).read_text()
+    assert not audited.has(key_of(0))

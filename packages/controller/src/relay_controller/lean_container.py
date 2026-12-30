@@ -241,11 +241,12 @@ def _candidate_inputs(
 
 
 def _compile_failed(finished: Finished, full: bool) -> bool:
-    """Whether a warm container ended by the module's own doing: it did not compile, or it ran
-    out of its whole time limit. A memory kill or a machine fault is neither."""
+    """Whether a warm container that left no file to keep did so by the module's own doing: it
+    did not compile, it exited cleanly without an acceptable file, or it ran out of its whole
+    time limit. A memory kill or a machine fault is none of these."""
     if _memory_ended(finished):
         return False
-    if finished.status == EXIT_TRUSTED_UNUSABLE:
+    if finished.status in (0, EXIT_TRUSTED_UNUSABLE):
         return True
     return full and finished.status in (None, EXIT_BUDGET_SPENT)
 
@@ -895,13 +896,17 @@ class LeanContainers:
                     needs = _closure(chain.imports, index)
                     if any(other not in hits for other in needs):
                         continue
-                    hits |= cache.hits(held, chain.keys, [*needs, index], root / "cached")
-                    if index in hits:
+                    wanted = [*needs, index]
+                    current = cache.hits(held, chain.keys, wanted, root / "cached")
+                    for other in wanted:
+                        hits.pop(other, None)
+                    hits |= current
+                    if index in current or any(other not in current for other in needs):
                         continue
                     seconds = int(min(plan.verify_seconds, left()))
                     if seconds < MIN_COMPILE_SECONDS:
                         break
-                    compiled = {other: hits[other].path for other in needs}
+                    compiled = {other: current[other].path for other in needs}
                     try:
                         finished, made = self._compile_one(
                             chain, index, copies, compiled, root, seconds
@@ -919,7 +924,9 @@ class LeanContainers:
                         if _compile_failed(finished, seconds >= plan.verify_seconds):
                             cache.failed.add(key)
                         continue
-                    below = {k: hits[i].sha256 for i in needs if (k := chain.keys[i]) is not None}
+                    below = {
+                        k: current[i].sha256 for i in needs if (k := chain.keys[i]) is not None
+                    }
                     if cache.store(key, chain.modules[index], image, made, below):
                         kept += 1
                         hits |= cache.hits(held, chain.keys, [index], root / "cached")

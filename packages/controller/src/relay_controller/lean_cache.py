@@ -216,6 +216,7 @@ class LeanCache:
         has no entry is a miss that stays."""
         found: dict[int, Hit] = {}
         taken: dict[str, str] = {}
+        requested = {keys[index] for index in wanted}
         scratch.mkdir(parents=True, exist_ok=True)
         for index in wanted:
             key = keys[index]
@@ -232,7 +233,10 @@ class LeanCache:
             if any(now[parent] not in (None, sha256) for parent, sha256 in imports.items()):
                 self._cache.discard(key)
                 continue
-            if any(taken.get(parent, now[parent]) != sha256 for parent, sha256 in imports.items()):
+            if any(
+                (taken.get(parent) if parent in requested else now[parent]) != sha256
+                for parent, sha256 in imports.items()
+            ):
                 continue
             target = scratch / f"{key}.olean"
             target.unlink(missing_ok=True)
