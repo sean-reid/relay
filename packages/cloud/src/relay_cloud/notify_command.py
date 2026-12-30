@@ -1,7 +1,8 @@
 """`notify ntfy`: store the ntfy settings of an install in Parameter Store, or remove them.
 
-The token is read from a named environment variable and, like the topic of another run, is never
-in an argument, a file, a log or an error. The topic is printed, as the address to subscribe to.
+The token is read from a named environment variable and is never in an argument, a file, a log or
+an error. The topic is printed as the address to subscribe to, and in the error that says how to
+get it back after a write that stopped halfway.
 """
 
 import os
@@ -143,7 +144,14 @@ def _store(ssm: Any, changes: Mapping[str, str], drop: list[str]) -> None:
         try:
             ssm.put_parameter(Name=name, Value=changes[name], Type="SecureString", Overwrite=True)
         except (ClientError, BotoCoreError) as error:
-            raise _refused("write", name, "ssm:PutParameter", error) from None
+            refused = _refused("write", name, "ssm:PutParameter", error)
+            if ntfy_params.TOPIC not in drop:
+                raise refused from None
+            raise CloudError(
+                f"{refused} No topic is stored now, so relay sends nothing to ntfy. To keep the "
+                f"same address, pass --topic {changes[ntfy_params.TOPIC]} along with the flags "
+                "you gave."
+            ) from None
 
 
 def _remove(ssm: Any, account: str, region: str, read: Callable[[str], str]) -> int:
@@ -245,7 +253,7 @@ def notify_ntfy(
     moved = url != (stored_url or ntfy.NTFY).rstrip("/")
     drop: list[str] = []
     # A token is for one server, and a change of server or token passes through no topic at all.
-    if moved and token is None and _read(ssm, ntfy_params.TOKEN) is not None:
+    if moved and _read(ssm, ntfy_params.TOKEN) is not None:
         drop.append(ntfy_params.TOKEN)
     if stored is not None and (moved or token is not None):
         drop.insert(0, ntfy_params.TOPIC)
@@ -257,10 +265,8 @@ def notify_ntfy(
             replaced = " (replaces the topic there)" if name == ntfy_params.TOPIC and stored else ""
             say(f"  {name}{replaced if topic != stored else ''}")
         if ntfy_params.TOKEN in drop:
-            say(
-                f"Delete {ntfy_params.TOKEN}: the stored token is for the old server. Pass "
-                "--token-env if the new one needs a token."
-            )
+            hint = "" if token else " Pass --token-env if the new one needs a token."
+            say(f"Delete {ntfy_params.TOKEN}: the stored token is for the old server.{hint}")
         say(
             f"The function {prefix}-notify then sends each notice to {url}: its title, its text, "
             "its urgency and a link to the dashboard. Anyone who has the topic's name can read "

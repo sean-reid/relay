@@ -253,6 +253,34 @@ def test_a_move_that_stops_halfway_leaves_no_topic_for_the_function_to_use(
     assert ntfy_params.TOKEN not in stored()
 
 
+def test_a_move_that_stops_at_the_new_token_never_keeps_the_old_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    function()
+    private_server()
+    real = Connection.client
+    connection_that_refuses(monkeypatch, "put_parameter", ntfy_params.TOKEN)
+    with pytest.raises(CloudError, match=f"pass --topic {TOPIC}"):
+        run(url="https://other.example.com", token_env="T", environ={"T": "tk_new"})
+    monkeypatch.setattr(Connection, "client", real)
+    run(url="https://other.example.com", topic=TOPIC)
+    assert stored() == {
+        ntfy_params.TOPIC: TOPIC,
+        ntfy_params.URL: "https://other.example.com",
+    }
+
+
+def test_a_new_token_that_is_refused_on_the_same_server_leaves_no_topic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    function()
+    private_server()
+    connection_that_refuses(monkeypatch, "put_parameter", ntfy_params.TOKEN)
+    with pytest.raises(CloudError, match="sends nothing to ntfy"):
+        run(token_env="T", environ={"T": "tk_new"})
+    assert ntfy_params.TOPIC not in stored()
+
+
 def test_remove_deletes_the_settings_after_yes(capsys: pytest.CaptureFixture[str]) -> None:
     function()
     run(topic=TOPIC, url="https://ntfy.example.com")
