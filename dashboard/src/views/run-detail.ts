@@ -15,13 +15,14 @@ import {
 import { DAMAGED_LINE, taskRows, UNTRIED_LINE, type TaskRow } from "../runs/carry.ts";
 import { poolText } from "../runs/escalation.ts";
 import { sourceText } from "../runs/estimate.ts";
-import { pillFor } from "../runs/group.ts";
+import { whatHappened } from "../runs/failure.ts";
+import { groupOf, pillFor } from "../runs/group.ts";
 import { here } from "../router.ts";
 import { pageHeader, pill } from "./chrome.ts";
 import { publishPanel } from "./publish-panel.ts";
 import { runControls } from "./run-controls.ts";
 import { emptyDraft, takesHints, type HintDraft } from "../hints/state.ts";
-import { damagedLine } from "../questions/state.ts";
+import { damagedLine, questionAnchor } from "../questions/state.ts";
 import { taskQuestions } from "./question-history.ts";
 import { taskHints, type HintHooks } from "./task-hints.ts";
 import { candidateCard, history, safeHttpsUrl, taskCard, type TaskContext } from "./run-parts.ts";
@@ -43,6 +44,26 @@ function otherQuestions(detail: RunDetail, now: number): HTMLElement[] {
   return found === null
     ? []
     : [h("h2", { class: "sec" }, "Other questions"), h("div", { class: "card" }, found)];
+}
+
+/** The way to the oldest open question, while the run can still take an answer. */
+function answerButton({ run, questions }: RunDetail): HTMLElement | null {
+  if (groupOf(run.state) === "finished") return null;
+  const open = questions
+    .filter((question) => question.state === "pending")
+    .sort((a, b) => Date.parse(a.asked_at) - Date.parse(b.asked_at));
+  const [oldest] = open;
+  if (oldest === undefined) return null;
+  return h(
+    "a",
+    {
+      class: "btn primary",
+      href: `/questions#${questionAnchor(oldest)}`,
+      "data-link": true,
+      "data-key": "answer",
+    },
+    open.length === 1 ? "Answer 1 question" : `Answer ${open.length} questions`,
+  );
 }
 
 function taskRow(
@@ -287,7 +308,9 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     const control = controls.render(detail, now);
     if (view.kind !== "ready") confirming = false;
     if (lastView !== null && lastView.kind !== view.kind) publishError = null;
+    const happened = whatHappened(detail);
     header.title.textContent = run.project_id;
+    document.title = `${run.project_id} - relay`;
     header.sub.textContent = `${shortId(run.run_id)} · ${run.repository}@${shortId(run.source_commit)} → ${run.target_branch}`;
     header.sub.className = "sub mono";
     const active = document.activeElement;
@@ -313,6 +336,9 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
           pill(label, tone),
           h("span", { class: "m" }, `updated ${relativeTime(run.updated_at, now)}`),
         ),
+        happened !== null &&
+          h("p", { class: "blocker", "data-key": "happened" }, `What happened: ${happened}`),
+        answerButton(detail),
         h(
           "p",
           { class: "m" },

@@ -2,6 +2,7 @@ import {
   extendLong,
   seedDefault,
   seedEmpty,
+  seedGaveUp,
   seedLong,
   seedLongLarge,
   type Seeded,
@@ -66,6 +67,7 @@ test("run detail shows the header, state, tasks, candidate, and history", async 
   await expect(history.last()).toContainText("the owner submitted this exact revision");
   await expect(history.last()).toContainText("owner");
   expect(await history.count()).toBeGreaterThan(8);
+  await expect(page).toHaveTitle("iso-durations - relay");
   await shot(page, info, "run-detail");
   await expectAccessible(page);
 });
@@ -79,14 +81,34 @@ test("a run with a pull request links to it", async ({ page }, info) => {
   await shot(page, info, "run-detail-pr");
 });
 
-test("a run waiting on the owner shows its blocked task", async ({ page }, info) => {
+test("a run waiting on the owner shows its blocked task @layout", async ({ page }, info) => {
   await signIn(page, `/runs/${ids.question}`);
   await expect(page.getByRole("region", { name: "State" })).toContainText("question");
   const api = page.locator("article", { has: page.getByRole("heading", { name: "api" }) });
   await expect(api).toContainText("blocked");
   await expect(api).toContainText("Blocked:");
   await expect(page.locator(".timeline li").first()).toContainText("needs input");
+  const state = page.getByRole("region", { name: "State" });
+  const answer = state.getByRole("link", { name: "Answer 1 question" });
+  expect((await answer.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
   await shot(page, info, "run-detail-question");
+  await expectAccessible(page);
+  await answer.click();
+  await expect(page).toHaveURL(new RegExp(`/questions#question-${ids.question}-api-1-1$`));
+  await expect(page.locator(`[id='question-${ids.question}-api-1-1']`)).toBeFocused();
+});
+
+test("a run that gave up says what happened in its state card @layout", async ({ page }, info) => {
+  const { gaveUp } = await seedGaveUp();
+  await signIn(page, `/runs/${gaveUp}`);
+  const state = page.getByRole("region", { name: "State" });
+  await expect(state).toContainText("incomplete");
+  await expect(state.locator('[data-key="happened"]')).toHaveText(
+    /^What happened: [a-z0-9-]+ failed in task api: \S/,
+  );
+  await expect(state.getByRole("link", { name: /^Answer/ })).toHaveCount(0);
+  await shot(page, info, "run-detail-failed");
+  await expectAccessible(page);
 });
 
 test("a run nothing has started on says so", async ({ page }, info) => {
@@ -179,6 +201,7 @@ test("an empty list says there are no runs yet", async ({ page }, info) => {
   await signIn(page);
   await expect(page.getByRole("heading", { name: "No runs yet" })).toBeVisible();
   await expect(page.locator(".run-card")).toHaveCount(0);
+  await expect(page.getByText("Type /handoff in your coding agent")).toBeVisible();
   await shot(page, info, "runs-empty");
   await expectAccessible(page);
 });

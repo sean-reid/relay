@@ -3,6 +3,7 @@ import {
   seedDamagedRun,
   seedDefault,
   seedEmpty,
+  seedGaveUp,
   seedPaged,
   seedWide,
   urls,
@@ -10,7 +11,7 @@ import {
 } from "./backend.ts";
 import { advanceUntil, expect, expectAccessible, quiesce, shot, signIn, test } from "./helpers.ts";
 
-test("runs are grouped as needs you, active, finished, each with a text label", async ({
+test("runs are grouped as needs you, active, finished, each with a text label @layout", async ({
   page,
 }, info) => {
   await seedDefault();
@@ -19,9 +20,12 @@ test("runs are grouped as needs you, active, finished, each with a text label", 
   await expect(headings).toHaveText(["Needs you", "Active", "Finished"]);
 
   const needs = page.locator("section", { has: page.getByRole("heading", { name: "Needs you" }) });
-  await expect(needs.locator(".run-card")).toHaveCount(2);
+  await expect(needs.locator(".run-card")).toHaveCount(3);
   await expect(needs).toContainText("question");
   await expect(needs).toContainText("ready to publish");
+  await expect(needs.locator(".run-card", { hasText: "durations-parse" })).toContainText(
+    "This run failed. Open it to see why.",
+  );
 
   const active = page.locator("section", { has: page.getByRole("heading", { name: "Active" }) });
   await expect(active.locator(".run-card")).toHaveCount(1);
@@ -30,9 +34,8 @@ test("runs are grouped as needs you, active, finished, each with a text label", 
   const finished = page.locator("section", {
     has: page.getByRole("heading", { name: "Finished" }),
   });
-  await expect(finished.locator(".run-card")).toHaveCount(3);
+  await expect(finished.locator(".run-card")).toHaveCount(2);
   await expect(finished).toContainText("pull request");
-  await expect(finished).toContainText("failed");
   await expect(finished).toContainText("cancelled");
 
   const card = page.locator(".run-card", { hasText: "store-seam" });
@@ -42,6 +45,31 @@ test("runs are grouped as needs you, active, finished, each with a text label", 
   await expect(page.getByRole("button", { name: /open pull request/i })).toHaveCount(0);
   await shot(page, info, "runs");
   await expectAccessible(page);
+});
+
+test("a failure older than three days is filed under finished", async ({ page }) => {
+  const ids = await seedDefault();
+  await page.clock.setFixedTime(Date.now() + 4 * 86_400_000);
+  await signIn(page);
+  const finished = page.locator("section", {
+    has: page.getByRole("heading", { name: "Finished" }),
+  });
+  const failed = finished.locator(`[data-key="run:${ids.failed}"]`);
+  await expect(failed).toContainText("failed");
+  await expect(failed.locator(".run-blocker")).toHaveCount(0);
+});
+
+test("a run that just ended incomplete is in needs you @layout", async ({ page }, info) => {
+  const ids = await seedGaveUp();
+  await signIn(page);
+  const needs = page.locator("section", { has: page.getByRole("heading", { name: "Needs you" }) });
+  const card = needs.locator(`[data-key="run:${ids.gaveUp}"]`);
+  await expect(card.locator(".run-blocker")).toHaveText(
+    "This run ended incomplete. Open it to see why.",
+  );
+  await page.getByRole("button", { name: "Needs you" }).click();
+  await expect(card).toBeVisible();
+  await shot(page, info, "runs-gave-up");
 });
 
 test("a card shows task counts and settled spend from its summary", async ({ page }, info) => {
@@ -87,7 +115,7 @@ test("a run with no summary is the card it always was", async ({ page }) => {
   await expect(running.locator(".counts, .run-blocker, .bar")).toHaveCount(0);
   await expect(running).not.toContainText(/\$0\.00|tasks accepted|n\/a|unknown/i);
   const failed = page.locator(`[data-key="run:${ids.failed}"]`);
-  await expect(failed.locator(":scope > *")).toHaveCount(3);
+  await expect(failed.locator(":scope > *")).toHaveCount(4);
   await expect(failed).toContainText("$6.00 run budget");
 });
 
@@ -104,6 +132,7 @@ test("a long unbroken project name and blocker wrap without sideways scrolling @
   page,
 }, info) => {
   const ids = await seedWide();
+  await page.clock.setFixedTime(Date.now() + 4 * 86_400_000);
   await signIn(page);
   const card = page.locator(`[data-key="run:${ids.wide}"]`);
   await expect(card.locator(".run-blocker")).toContainText("xxxxxxxxxxxxxxxxxxxxxxxx");
@@ -134,6 +163,8 @@ test("the filter chips narrow the list", async ({ page }) => {
     "true",
   );
   await page.getByRole("button", { name: "Finished", exact: true }).click();
+  await expect(page.locator(".run-card")).toHaveCount(2);
+  await page.getByRole("button", { name: "Needs you", exact: true }).click();
   await expect(page.locator(".run-card")).toHaveCount(3);
   await page.getByRole("button", { name: "All", exact: true }).click();
   await expect(page.locator(".run-card")).toHaveCount(6);

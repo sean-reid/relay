@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type Api } from "../api/client.ts";
-import type { RunDetail } from "../api/types.ts";
+import type { Question, RunDetail } from "../api/types.ts";
 import type { Ctx } from "../ctx.ts";
 import { FakeNode, page, stubDom } from "../testing/fake-dom.ts";
 import { runDetailScreen } from "./run-detail.ts";
@@ -50,11 +50,15 @@ async function flush(): Promise<void> {
 }
 
 /** A run page over a fake API whose polls answer with a fresh copy of the run each time. */
-async function open(state: "running" | "publishing") {
+async function open(state: "running" | "publishing", extra: Partial<RunDetail> = {}) {
   let polls = 0;
   const timers: (() => void)[] = [];
   const api = {
-    run: () => Promise.resolve(detail(state, `2026-11-27T09:${String(10 + polls++)}:00Z`)),
+    run: () =>
+      Promise.resolve({
+        ...detail(state, `2026-11-27T09:${String(10 + polls++)}:00Z`),
+        ...extra,
+      }),
     storeControl: () => Promise.reject(new Error("none")),
     events: () => Promise.resolve({ items: [], next: null }),
     pauseRun: offline,
@@ -84,6 +88,7 @@ async function open(state: "running" | "publishing") {
       await flush();
     },
     notice: () => body.find((node) => node.className === "notice"),
+    node: (key: string) => body.querySelector(key),
     has: (key: string) => body.querySelector(key) !== null,
     focused: () => page.active?.attributes["data-key"],
     dispose: () => {
@@ -133,6 +138,53 @@ describe("the run page's notices", () => {
     await run.press(key("publish"));
     expect(run.has(key("confirm-text"))).toBe(true);
     expect(run.notice()).toBeNull();
+    run.dispose();
+  });
+});
+
+const asked = (id: string, at: string, state: "pending" | "answered"): Question => ({
+  question_id: id,
+  run_id: "0194f5a0-0000-7000-8000-000000000001",
+  task_id: "api",
+  attempt_id: "api-1",
+  kind: "scope",
+  text: "Which?",
+  choices: [],
+  asked_by: "worker",
+  asked_at: at,
+  state,
+  answer: null,
+  answered_by: null,
+  answered_at: null,
+  version: 1,
+});
+
+describe("the run page's State card", () => {
+  it("links to the oldest open question and counts the open ones", async () => {
+    const run = await open("running", {
+      questions: [
+        asked("new", "2026-11-27T09:30:00Z", "pending"),
+        asked("done", "2026-11-27T09:00:00Z", "answered"),
+        asked("old", "2026-11-27T09:20:00Z", "pending"),
+      ],
+    });
+    const button = run.node(key("answer"));
+    expect(button?.textContent).toBe("Answer 2 questions");
+    expect(button?.getAttribute("href")).toBe(
+      "/questions#question-0194f5a0-0000-7000-8000-000000000001-old",
+    );
+    run.dispose();
+  });
+
+  it("has no answer button when nothing is open", async () => {
+    const run = await open("running");
+    expect(run.has(key("answer"))).toBe(false);
+    run.dispose();
+  });
+
+  it("titles the browser with the project once it is known", async () => {
+    const run = await open("running");
+    expect(document.title).toBe("p - relay");
     run.dispose();
   });
 });

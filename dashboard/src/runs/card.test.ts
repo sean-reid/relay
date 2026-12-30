@@ -47,13 +47,24 @@ function summary(over: Partial<RunSummary> = {}): RunSummary {
 
 describe("cardText", () => {
   it("is the card as it was for a run with no summary: no counts, no blocker, no bar", () => {
-    for (const state of ["needs_input", "running", "failed"] as const) {
+    for (const state of ["needs_input", "running", "merged"] as const) {
       const text = cardText(item(state, null), NOW);
       expect(text.counts).toBeNull();
       expect(text.blocker).toBeNull();
       expect(text.bar).toBeNull();
       expect(text.money).toBe("$1.00 run budget");
     }
+  });
+
+  it("says a lately failed run failed, in place of the summary's blocker", () => {
+    for (const held of [null, summary()]) {
+      expect(cardText(item("failed", held), NOW).blocker).toBe(
+        "This run failed. Open it to see why.",
+      );
+    }
+    expect(cardText(item("failed", summary()), NOW + 4 * 86_400_000).blocker).toBe(
+      "blocked: parse-weeks",
+    );
   });
 
   it("says deadline for a run that is going and updated for one that is over", () => {

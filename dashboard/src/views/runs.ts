@@ -200,8 +200,8 @@ export function runsScreen(ctx: Ctx): Screen {
       );
       return;
     }
-    const grouped = groupRuns(runs);
     const now = ctx.now();
+    const grouped = groupRuns(runs, now);
     const shown = GROUP_ORDER.filter((id) => filter === "all" || filter === id);
     const damaged = damagedToShow(firstDamaged, olderDamaged, runs);
     const damagedSection =
@@ -231,10 +231,7 @@ export function runsScreen(ctx: Ctx): Screen {
     const empty =
       sections.length === 0 &&
       (runs.length === 0
-        ? notice(
-            "No runs yet",
-            "Submit a handoff with agentctl submit and its run will show up here.",
-          )
+        ? notice("No runs yet", "Type /handoff in your coding agent and its run will show up here.")
         : notice(
             "Nothing here",
             `No runs are ${GROUP_TITLES[filter as GroupId].toLowerCase()} right now.`,
