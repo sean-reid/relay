@@ -116,7 +116,7 @@ def _open_log(log: Path, failed: LogFailed) -> Iterator[BinaryIO]:
     try:
         sink = log.open("wb")
     except OSError as error:
-        raise SandboxError(f"could not write the log {log}") from error
+        raise SandboxError(f"could not write the log {log}: {error}") from error
     try:
         yield sink
     finally:
@@ -205,7 +205,7 @@ def start(
                 except OSError as error:
                     failed.fail(error)
     if failed.is_set():
-        raise SandboxError(f"could not write the log {log}") from failed.cause
+        raise SandboxError(f"could not write the log {log}: {failed.cause}") from failed.cause
     if timed_out:
         return Finished(None)
     return replace(_finished(name), stopped=stopped)
