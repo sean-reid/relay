@@ -205,7 +205,10 @@ export function checkLogs(hooks: CheckLogHooks): CheckLogs {
     lines(taskId, attempt) {
       if (attempt.state !== "rejected") return [];
       return attempt.checks
-        .filter((check) => check.outcome === "failed" && check.held_out !== true)
+        .filter(
+          (check) =>
+            check.outcome === "failed" && check.held_out !== true && check.output_withheld !== true,
+        )
         .map((check) => item(taskId, attempt.number, check));
     },
     restore() {
