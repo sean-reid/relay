@@ -121,7 +121,7 @@ def test_a_stopped_loop_reaches_pushover_once_however_often_the_command_runs(
     write_beat(store, at=LONG_AGO.isoformat(), host="other-mac")
     assert [watch(store, "--once") for _ in range(3)] == [1, 1, 1]
     (seen,) = pushover.seen
-    assert seen.form["title"] == "The loop stopped"
+    assert seen.form["title"] == "Relay has stopped"
     assert seen.form["priority"] == "1"
     assert seen.form["url"] == "https://relay.example/app/"
     assert (store / "outbox").is_dir()

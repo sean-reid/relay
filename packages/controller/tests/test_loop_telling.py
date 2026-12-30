@@ -140,7 +140,7 @@ def test_a_run_whose_only_failure_the_owner_stopped_is_told_without_urgency(shop
     settle(shop, channel)
     (message,) = about(channel, Kind.RUN_FAILED)
     assert message.key == f"run/{run}/incomplete"
-    assert message.body == f"Run {run[:8]} in slice-asks ended as incomplete."
+    assert message.body == f"Run {run[:8]} in slice-asks: stopped with work left undone."
     assert not message.urgent
 
 
