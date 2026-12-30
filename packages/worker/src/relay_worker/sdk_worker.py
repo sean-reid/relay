@@ -14,7 +14,12 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from relay_controller.container import DockerSandbox, MemoryKilledError
+from relay_controller.container import (
+    DockerSandbox,
+    MemoryKilledError,
+    OverfilledError,
+    SetupOverfilledError,
+)
 from relay_controller.environments import Sandboxes, sandbox_of
 from relay_controller.sandbox_labels import attempt_key, attempting
 from relay_controller.sandbox_usage import discard, take
@@ -82,6 +87,10 @@ MAX_SUBJECT = 200
 TIME_LIMIT_ADVICE = (
     "The session ran out of time. Finish in less time or in smaller steps: do the most "
     "important part first and leave the rest for a later attempt."
+)
+SCRATCH_ADVICE = (
+    "The session wrote more to the disk than it may and was ended. Keep build outputs and "
+    "temporary files in /tmp, and write less."
 )
 CREDENTIAL_GRACE = timedelta(minutes=1)
 INTERRUPT_DRAIN_SECONDS = 3.0
@@ -445,7 +454,14 @@ class SdkWorker:
             isinstance(failure, TimedOutError)
             and self._gateway.provider_outcome(binding.attempt_scope) == ANSWERED
         ):
-            result = self._timed_out()
+            result = self._ended(
+                f"the session ran past its time limit of {self._timeout} seconds and was ended",
+                TIME_LIMIT_ADVICE,
+            )
+            facts |= {"outcome": "failed", "detail": result.summary, "commit": None}
+            failure = None
+        elif isinstance(failure, OverfilledError | SetupOverfilledError):
+            result = self._ended(str(failure), SCRATCH_ADVICE)
             facts |= {"outcome": "failed", "detail": result.summary, "commit": None}
             failure = None
         elif isinstance(report, SplitPlan | BreakerReport | ReviewVerdict):
@@ -509,16 +525,17 @@ class SdkWorker:
         spent = refusal.settled_short and refusal.scope in binding.scopes[1:]
         return result.model_copy(update={"budget_spent": spent})
 
-    def _timed_out(self) -> TaskResult:
+    def _ended(self, summary: str, advice: str) -> TaskResult:
+        """The failed result of a session that a limit of its own ended."""
         return TaskResult(
             status=ResultStatus.FAILED,
-            summary=f"the session ran past its time limit of {self._timeout} seconds and was ended",
+            summary=summary,
             candidate_commit=None,
             artifacts=(),
             checks_claimed=(),
             uncertainties=(),
             proposed_decisions=(),
-            next_context=TIME_LIMIT_ADVICE,
+            next_context=advice,
         )
 
     def _timeout_ttl(self) -> timedelta:

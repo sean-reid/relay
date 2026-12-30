@@ -53,10 +53,11 @@ def test_files_that_vanish_while_it_walks_are_skipped(
     (tmp_path / "stays").write_bytes(b"x" * 100)
     real = os.open
 
-    def vanishing(path: str, flags: int) -> int:
-        if path.endswith("gone"):
+    def vanishing(path: str, flags: int, *, dir_fd: int | None = None) -> int:
+        if path == str(tmp_path / "gone"):
+            monkeypatch.setattr(os, "open", real)
             shutil.rmtree(path)
-        return real(path, flags)
+        return real(path, flags, dir_fd=dir_fd)
 
     monkeypatch.setattr(os, "open", vanishing)
     found = measure(tmp_path)
@@ -151,3 +152,35 @@ def test_the_watch_thread_ends_however_the_body_ends(tmp_path: Path) -> None:
             fail(error)
         assert alive() == []
     assert scratch_watch._running == set()
+
+
+def test_a_file_with_two_names_is_counted_once(tmp_path: Path) -> None:
+    (tmp_path / "one").write_bytes(b"x" * MIB)
+    os.link(tmp_path / "one", tmp_path / "two")
+    found = measure(tmp_path)
+    assert (found.size, found.entries) == (MIB, 2)
+
+
+def test_what_was_hidden_in_a_closed_directory_is_counted_after_the_exit(tmp_path: Path) -> None:
+    if os.getuid() == 0:
+        pytest.skip("root reads every directory")
+    watched = watch(tmp_path)
+    hidden = tmp_path / "hidden"
+    hidden.mkdir()
+    (hidden / "big").write_bytes(b"x" * (2 * MIB))
+    hidden.chmod(0)
+    watched.finish()
+    assert watched.overfilled == "it wrote over 1 MiB to /work (2 MiB reached)"
+
+
+def test_a_closed_directory_is_the_same_one_after_a_rename(tmp_path: Path) -> None:
+    if os.getuid() == 0:
+        pytest.skip("root reads every directory")
+    watched = watch(tmp_path)
+    (tmp_path / "hidden").mkdir()
+    (tmp_path / "hidden").chmod(0)
+    assert not watched.check()
+    (tmp_path / "hidden").rename(tmp_path / "moved")
+    watched._due = 0
+    assert watched.check()
+    (tmp_path / "moved").chmod(0o755)

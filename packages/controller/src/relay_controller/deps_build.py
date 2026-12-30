@@ -99,8 +99,10 @@ class Builder:
             except MemoryUnreadableError as error:
                 raise DependencyOutageError(f"{phase}: {error}") from error
             text = log.read_bytes()[-LOG_BYTES:].decode(errors="replace") if log.exists() else ""
-        if stopped := finished.overfilled or finished.crowded:
-            raise DependencyError(f"{phase} was stopped: {stopped}")
+        if finished.overfilled:
+            raise DependencyError(f"{phase} was stopped: {finished.overfilled}")
+        if finished.crowded:
+            raise DependencyOutageError(f"{phase} was stopped: {finished.crowded}")
         if finished.status is None:
             raise DependencyTimeoutError(
                 f"{phase} timed out after {seconds:g} seconds", network=phase == "the fetch"

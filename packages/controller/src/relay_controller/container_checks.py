@@ -21,6 +21,7 @@ from relay_controller.container import (
     SetupError,
     SetupLimitError,
     SetupOutageError,
+    SetupOverfilledError,
 )
 from relay_controller.crashes import DiskFullError, host_disk_full
 from relay_controller.deps import prepare_for
@@ -106,6 +107,8 @@ class ContainerRunner:
             if isinstance(error, SetupOutageError):
                 detail = sandbox_failed_line(error)
                 return Executed(CheckOutcome.ENVIRONMENT_ERROR, None, detail, Fault.SANDBOX)
+            if isinstance(error, SetupOverfilledError):
+                return Executed(CheckOutcome.FAILED, None, str(error))
             if isinstance(error, SetupLimitError):
                 return Executed(CheckOutcome.ENVIRONMENT_ERROR, None, str(error))
             return Executed(CheckOutcome.ENVIRONMENT_ERROR, None, str(error), Fault.SETUP)

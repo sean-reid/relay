@@ -9,7 +9,7 @@ from lean_support import lean
 from scratch_support import MIB, Engine, write
 from scratch_support import engine as engine
 
-from relay_controller import deps_build, prove_lean, scratch_watch
+from relay_controller import prove_lean, scratch_watch
 from relay_controller.check_result import SCRATCH_OVER, Executed, Fault, is_sandbox_failure
 from relay_controller.container import (
     DockerSandbox,
@@ -18,6 +18,7 @@ from relay_controller.container import (
     RefusedError,
     SetupError,
     SetupOutageError,
+    SetupOverfilledError,
 )
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.crashes import DiskFullError, is_outage
@@ -25,7 +26,9 @@ from relay_controller.environments import Sandboxes
 from relay_controller.lean_container import LeanContainers
 from relay_controller.lean_steps import Plan, shared_steps
 from relay_controller.prove_classify import Kind, classify
+from relay_controller.sandbox_tree import Limits
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
+from relay_domain.tasks import CheckRecord
 
 GOOD = "export=ok\nkind=ok\nstatement=ok\ndeclarations=ok\naxioms=ok\nkernel=ok\n"
 REACHED = "it wrote over 2 MiB to {} (3 MiB reached)"
@@ -124,11 +127,18 @@ def test_a_command_check_past_the_limit_fails_the_candidate_with_the_size(
     assert verdict.reason == executed.detail
 
 
-def test_a_setup_past_the_limit_is_the_trees_own_failure(engine: Engine, tmp_path: Path) -> None:
+def test_a_setup_past_the_limit_fails_the_check_that_ran_it(engine: Engine, tmp_path: Path) -> None:
     engine.behaviour = lambda mounts, argv: write(mounts["/work"], 3 * MIB)
-    with pytest.raises(SetupError, match="setup was over the scratch limit") as caught:
+    with pytest.raises(SetupOverfilledError, match="over the scratch limit during setup") as caught:
         sandbox(setup=("fill",)).set_up(tree_at(tmp_path))
+    assert isinstance(caught.value, SetupError)
     assert not isinstance(caught.value, SetupOutageError)
+    runner = ContainerRunner(Sandboxes(sandbox(setup=("fill",))))
+    tree = tmp_path / "other"
+    tree.mkdir()
+    executed = runner.execute(command(), tree, tmp_path / "check.log")
+    assert (executed.outcome, executed.fault) == (CheckOutcome.FAILED, None)
+    assert classify(command(), executed, "", b"").kind is Kind.WRONG_REASON
 
 
 def test_a_short_disk_is_the_machines_failure_and_not_the_tasks(
@@ -154,7 +164,7 @@ def test_a_dependency_step_keeps_its_own_limits(engine: Engine, tmp_path: Path) 
         "none",
         60,
         tmp_path / "log",
-        scratch_watch.Watched({out.resolve(): deps_build.Limits(8 * MIB, 10)}, 0),
+        scratch_watch.Watched({out.resolve(): Limits(8 * MIB, 10)}, 0),
     )
     assert finished.overfilled == ""
 
@@ -216,8 +226,8 @@ def test_a_lean_step_past_the_limit_is_a_failure_that_says_so(
             assert found[check_id].detail == f"the verification was {SCRATCH_OVER}: {said}"
 
 
-def _record(item: CheckDefinition, done: Executed) -> prove_lean.CheckRecord:
-    return prove_lean.CheckRecord(
+def _record(item: CheckDefinition, done: Executed) -> CheckRecord:
+    return CheckRecord(
         check_id=item.id,
         version=item.version,
         adapter=item.adapter,

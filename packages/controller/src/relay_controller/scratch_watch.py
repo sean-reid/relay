@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from relay_controller.sandbox_tree import Limits
+from relay_controller.sandbox_tree import Limits, open_up
 
 LOG = logging.getLogger("relay.scratch")
 
@@ -26,6 +26,7 @@ INTERVAL_SECONDS = 0.5
 WALK_SHARE = 4
 # Time for a stopped container's scratch to be removed before the full disk stops another.
 GRACE_SECONDS = 10.0
+UNMEASURED = "it left a directory that cannot be read, so its size cannot be measured"
 UNREADABLE = frozenset({errno.EACCES, errno.EPERM, errno.ENAMETOOLONG})
 
 
@@ -46,12 +47,23 @@ class Measured:
     unread: frozenset[str]
 
 
+def _identity(directory: str) -> str:
+    """What names a directory the host cannot open, through a rename where its stat is allowed."""
+    try:
+        info = os.lstat(directory)
+    except OSError:
+        return directory
+    return f"{info.st_dev}:{info.st_ino}"
+
+
 def measure(root: Path, max_bytes: int = sys.maxsize, max_entries: int = sys.maxsize) -> Measured:
-    """The bytes (the larger of apparent and allocated size) of the regular files under `root`
-    and the entries there, counted only until either limit is passed. No link is followed.
-    `unread` names the directories the host was not allowed to look into."""
+    """The bytes (the larger of apparent and allocated size) of the regular files under `root`,
+    each file once however many names it has, and the entries there, counted only until either
+    limit is passed. No link is followed. `unread` names the directories the host was not
+    allowed to look into."""
     size, count = 0, 0
     unread: set[str] = set()
+    linked: set[tuple[int, int]] = set()
     pending = [os.fspath(root)]
     while pending and size <= max_bytes and count <= max_entries:
         directory = pending.pop()
@@ -59,7 +71,7 @@ def measure(root: Path, max_bytes: int = sys.maxsize, max_entries: int = sys.max
             opened = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         except OSError as error:
             if error.errno in UNREADABLE:
-                unread.add(directory)
+                unread.add(_identity(directory))
             continue
         try:
             with os.scandir(opened) as entries:
@@ -69,9 +81,13 @@ def measure(root: Path, max_bytes: int = sys.maxsize, max_entries: int = sys.max
                         info = entry.stat(follow_symlinks=False)
                     except OSError as error:
                         if error.errno in UNREADABLE:
-                            unread.add(directory)
+                            unread.add(_identity(directory))
                         continue
                     if stat.S_ISREG(info.st_mode):
+                        if info.st_nlink > 1:
+                            if (info.st_dev, info.st_ino) in linked:
+                                continue
+                            linked.add((info.st_dev, info.st_ino))
                         size += max(info.st_size, info.st_blocks * 512)
                     elif stat.S_ISDIR(info.st_mode):
                         pending.append(os.path.join(directory, entry.name))
@@ -151,7 +167,7 @@ class ScratchWatch:
             if added > each.limit.max_bytes:
                 why = why or (
                     f"it wrote over {each.limit.max_bytes >> 20} MiB to {each.target} "
-                    f"({added >> 20} MiB reached)"
+                    f"({-(-added >> 20)} MiB reached)"
                 )
             elif entries > each.limit.max_entries:
                 why = why or (
@@ -173,7 +189,7 @@ class ScratchWatch:
             took = time.monotonic() - now
             self._due, self._free = now + WALK_SHARE * took, free
             if not why and unread & self._unread:
-                why = "it left a directory that cannot be read, so its size cannot be measured"
+                why = UNMEASURED
             self._unread = unread
             if why:
                 self.overfilled = why
@@ -186,8 +202,18 @@ class ScratchWatch:
     def finish(self) -> None:
         """Measure once more after the container ended, so that one that wrote past its limit
         between two polls ends the same way as one caught while it ran."""
-        if not self.overfilled and not self.crowded:
-            self.overfilled = self._walk()[0]
+        if self.overfilled or self.crowded:
+            return
+        why, unread = self._walk()
+        if not why and unread:
+            # Nothing runs in the folders now, so their owner may open them and look.
+            for each in self._mounts:
+                with contextlib.suppress(OSError):
+                    open_up(each.source)
+            why, unread = self._walk()
+            if not why and unread:
+                why = UNMEASURED
+        self.overfilled = why
 
 
 _lock = threading.Lock()

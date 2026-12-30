@@ -15,7 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from relay_controller import sandbox_tree
-from relay_controller.container_start import IMAGE_ID, Finished, start
+from relay_controller.container_start import (
+    IMAGE_ID,
+    SCRATCH_OVER,
+    Finished,
+    start,
+)
 from relay_controller.container_variables import (
     check_names,
     check_variables,
@@ -49,6 +54,7 @@ __all__ = [
     "SetupError",
     "SetupLimitError",
     "SetupOutageError",
+    "SetupOverfilledError",
     "available",
     "bind_address",
     "build_image",
@@ -99,6 +105,10 @@ class MemoryKilledError(Exception):
         super().__init__(f"the agent was {said}")
         self.status = status
         self.lowered = finished.lowered_kill
+
+
+class SetupOverfilledError(SetupError):
+    """The setup wrote more to the tree than it may."""
 
 
 class SetupLimitError(SetupError):
@@ -385,7 +395,9 @@ class DockerSandbox:
             tail = _tail(log)
             said = f": {tail}" if tail else ""
             if finished.overfilled:
-                raise SetupError(f"setup was {finished.over_scratch()}{said}")
+                raise SetupOverfilledError(
+                    f"{SCRATCH_OVER} during setup: {finished.overfilled}{said}"
+                )
             outage = True
             if finished.status is None:
                 why = f"timed out after {self._setup_seconds:g} seconds"
