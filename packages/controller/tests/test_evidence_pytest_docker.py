@@ -335,8 +335,19 @@ def test_a_module_run_reads_its_config_the_same_way(
     assert found.outcome is CheckOutcome.PASSED, log.read_text()
 
 
-def test_a_check_that_exits_with_the_preludes_own_status_is_a_failure_in_the_container(
+@pytest.mark.parametrize("script", ["pytest -q | tail -1", "pytest -q > out.txt"])
+def test_a_report_that_never_reaches_the_log_keeps_the_verdict_in_the_container(
+    python_box: DockerSandbox, tmp_path: Path, script: str
+) -> None:
+    found, log = run_in_sub(python_box, tmp_path, (), f"cd sub && {script}")
+    assert found.outcome is CheckOutcome.PASSED, log.read_text()
+
+
+def test_a_module_in_the_tree_does_not_run_in_the_prelude(
     python_box: DockerSandbox, tmp_path: Path
 ) -> None:
-    found, _ = run_in_sub(python_box, tmp_path, (), "cd sub && pytest -q; exit 119")
-    assert found.outcome is CheckOutcome.FAILED
+    tree = tree_of(tmp_path / "tree", {"base64.py": "print('planted-ran')\n"})
+    found, log = record(python_box, tree, tmp_path / "a", "pytest", "-q")
+    assert found.outcome is CheckOutcome.PASSED, log.read_text()
+    assert "planted-ran" not in log.read_text()
+    assert "relay-pytest-config " in log.read_text()

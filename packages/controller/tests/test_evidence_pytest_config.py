@@ -1,51 +1,46 @@
 """The configuration pytest read, printed by the plugin on the check's own run: through real
-pytest in a shell that changes directory, and through the judgment of its lines."""
+pytest behind a shell, through the prelude a container runs, and through the reading of its lines."""
 
 import base64
 import json
 import os
 import subprocess
 import sys
+import tempfile
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
 from check_support import definition
 
-from relay_controller.check_result import Executed
+from relay_controller import evidence_pytest_config
+from relay_controller.check_replay import with_plugin
 from relay_controller.checks import run_check
+from relay_controller.container_checks import ContainerRunner
+from relay_controller.container_start import Finished
+from relay_controller.environments import Sandboxes
 from relay_controller.evidence_pytest_config import (
+    DIRECTORY,
     MARKER,
     MODULE,
     PASSED_AS,
-    PLUGIN_DIR,
-    PRELUDE_STATUS,
+    SOURCE,
     WRITE,
     Reading,
-    judge,
     reading,
-    relaxable,
     reports,
+    written,
 )
 from relay_controller.ran_tests import MAX_LOG_BYTES
-from relay_domain.acceptance import CheckDefinition, CheckOutcome
+from relay_domain.acceptance import CheckOutcome
 from relay_domain.tasks import CheckRecord
 
 TOKEN = "f" * 32
-READ = Reading(TOKEN)
-READ.isolated = False
 SECTION = '[tool.pytest.ini_options]\naddopts = "-q"\n'
 TEST = "def test_a():\n    assert 1 == 1\n"
 SHELL = "cd sub && pytest -q"
-
-
-def line(**fields: object) -> dict[str, object]:
-    report = {"plugin": READ.plugin, "rootdir": "sub", "inifile": "sub/pyproject.toml"}
-    return report | fields
-
-
-def stored(path: Path, *found: dict[str, object], token: str = TOKEN) -> Path:
-    path.write_text("".join(f"\n{MARKER} {token} {json.dumps(item)}\n" for item in found))
-    return path
+CONFIG = ("sub/pyproject.toml",)
+PLANTED = "pytest read a configuration file the attempt wrote"
 
 
 def tree_with(root: Path, sub: dict[str, str]) -> Path:
@@ -56,12 +51,15 @@ def tree_with(root: Path, sub: dict[str, str]) -> Path:
     return root
 
 
+def configured(root: Path, **sub: str) -> Path:
+    return tree_with(root, {"pyproject.toml": SECTION, **sub})
+
+
 def check(
     tree: Path, tmp_path: Path, touched: tuple[str, ...] | None, script: str = SHELL
 ) -> tuple[CheckRecord, str]:
-    bin_dir = str(Path(sys.executable).parent)
     old = os.environ["PATH"]
-    os.environ["PATH"] = f"{bin_dir}{os.pathsep}{old}"
+    os.environ["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{old}"
     try:
         found = run_check(
             definition("sh", "-c", script, environment="shell@project", timeout_seconds=120),
@@ -77,312 +75,261 @@ def check(
     return found, (tmp_path / "run" / found.output).read_text()
 
 
-def test_a_config_the_attempt_added_in_a_subdirectory_fails_the_check(tmp_path: Path) -> None:
-    tree = tree_with(tmp_path / "t", {"pyproject.toml": SECTION})
-    found, log = check(tree, tmp_path, ("sub/pyproject.toml",))
+@pytest.mark.parametrize("script", [SHELL, "cd sub && python -m pytest -q"])
+def test_a_config_the_attempt_wrote_in_a_subdirectory_fails_the_check(
+    tmp_path: Path, script: str
+) -> None:
+    found, log = check(configured(tmp_path / "t"), tmp_path, CONFIG, script)
     assert found.outcome is CheckOutcome.FAILED
-    assert (
-        "pytest read a configuration file the attempt wrote, in sub/pyproject.toml" in found.detail
-    )
+    assert f"{PLANTED}, in sub/pyproject.toml" in found.detail
     assert f"{MARKER} " in log
 
 
-def test_the_same_config_untouched_passes(tmp_path: Path) -> None:
-    tree = tree_with(tmp_path / "t", {"pyproject.toml": SECTION})
-    found, _ = check(tree, tmp_path, ())
+@pytest.mark.parametrize("touched", [(), None])
+def test_the_same_config_not_known_to_be_written_passes(
+    tmp_path: Path, touched: tuple[str, ...] | None
+) -> None:
+    found, _ = check(configured(tmp_path / "t"), tmp_path, touched)
     assert found.outcome is CheckOutcome.PASSED
 
 
-def test_a_written_pyproject_without_a_pytest_section_still_fails_through_the_rootdir(
+def test_a_written_pyproject_without_a_pytest_section_fails_through_the_rootdir(
     tmp_path: Path,
 ) -> None:
     tree = tree_with(tmp_path / "t", {"pyproject.toml": "[project]\nname = 'x'\n"})
-    found, _ = check(tree, tmp_path, ("sub/pyproject.toml",))
+    found, _ = check(tree, tmp_path, CONFIG)
     assert found.outcome is CheckOutcome.FAILED
 
 
-def test_a_module_in_the_tree_with_the_plugins_name_that_wins_the_import_fails_the_check(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "script",
+    [
+        "cd sub && pytest -q 2>&1 | tail -1",
+        "cd sub && pytest -q > out.txt",
+        "cd sub && unset PYTHONPATH; pytest -q",
+        "cd sub && PYTHONPATH=. pytest -q",
+        'cd sub && env -i PATH="$PATH" pytest -q',
+        "cd sub && python -E -m pytest -q",
+        "cd sub && pytest -q -p no:relay_pytest_report",
+        "cd sub && PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest -q",
+    ],
+)
+def test_an_honest_run_that_hides_or_drops_the_report_keeps_its_verdict(
+    tmp_path: Path, script: str
 ) -> None:
+    found, log = check(configured(tmp_path / "t"), tmp_path, (), script)
+    assert found.outcome is CheckOutcome.PASSED, log
+    found, log = check(configured(tmp_path / "u"), tmp_path / "again", CONFIG, script)
+    assert MARKER in log or found.outcome is CheckOutcome.PASSED, log
+
+
+def test_a_written_module_with_the_plugins_name_keeps_the_verdict(tmp_path: Path) -> None:
     tree = tree_with(tmp_path / "t", {f"{MODULE}.py": "X = 1\n"})
-    found, _ = check(tree, tmp_path, (), "cd sub && python -m pytest -q")
-    assert found.outcome is CheckOutcome.FAILED
-    assert "pytest passed without printing the configuration it read" in found.detail
-    found, _ = check(tree, tmp_path / "again", (), "cd sub && pytest -q")
-    assert found.outcome is CheckOutcome.PASSED
+    found, log = check(tree, tmp_path, (f"sub/{MODULE}.py",), "cd sub && python -m pytest -q")
+    assert found.outcome is CheckOutcome.PASSED, log
 
 
-def test_a_written_module_with_the_plugins_name_fails_the_check(tmp_path: Path) -> None:
+def test_a_config_that_is_a_link_the_attempt_wrote_fails_the_check(tmp_path: Path) -> None:
     tree = tree_with(tmp_path / "t", {})
-    found, _ = check(tree, tmp_path, (f"sub/{MODULE}.py",))
+    (tree / "kept.toml").write_text(SECTION)
+    (tree / "sub" / "pyproject.toml").symlink_to("../kept.toml")
+    found, _ = check(tree, tmp_path, CONFIG)
     assert found.outcome is CheckOutcome.FAILED
-    assert "would replace the report plugin" in found.detail
 
 
-def test_the_plugin_directory_adds_one_module_and_the_checks_own_imports_still_win(
-    tmp_path: Path,
+def test_a_copy_and_a_package_reached_through_links_are_read_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert sorted(p.name for p in PLUGIN_DIR.iterdir() if p.suffix) == [f"{MODULE}.py"]
-    own = "import json\n\ndef test_own():\n    assert json.__file__.startswith(('/', 'C'))\n"
-    tree = tree_with(tmp_path / "t", {"test_own.py": own, "json_helper.py": "X = 1\n"})
-    found, _ = check(tree, tmp_path, ())
-    assert found.outcome is CheckOutcome.PASSED
-
-
-@pytest.mark.parametrize(
-    ("found", "touched", "wrong"),
-    [
-        ([line()], (), None),
-        ([line()], None, None),
-        ([line()], ("sub/pyproject.toml",), ("sub/pyproject.toml", True)),
-        ([line(inifile=None)], ("sub/tox.ini",), ("sub/tox.ini", True)),
-        ([line(inifile=None)], ("other/tox.ini",), None),
-        ([line(inifile=None, rootdir=".")], ("setup.cfg",), ("setup.cfg", True)),
-        ([line(inifile="pytest.ini", rootdir=".")], ("sub/pyproject.toml",), None),
-        ([line(), line(inifile="pytest.ini")], ("pytest.ini",), ("pytest.ini", True)),
-        ([], (), ("pytest passed without printing the configuration it read", False)),
-        (
-            [line(plugin="/work/x")],
-            (),
-            ("the report plugin that ran is not the one relay mounted", False),
-        ),
-        (
-            [line()],
-            (f"a/{MODULE}/x.py",),
-            (f"the attempt wrote a/{MODULE}/x.py, which would replace the report plugin", False),
-        ),
-    ],
-)
-def test_the_judgment_of_a_report(
-    found: list[dict[str, object]], touched: tuple[str, ...] | None, wrong: tuple[str, bool] | None
-) -> None:
-    assert judge(found, READ, touched) == wrong
-
-
-def test_a_line_behind_another_nonce_is_not_a_report(tmp_path: Path) -> None:
-    log = stored(tmp_path / "log", line(), token="0" * 32)
-    assert reports(log, TOKEN) == []
-    assert len(reports(log, "0" * 32) or []) == 1
-
-
-def test_a_run_whose_variables_the_runner_never_took_is_not_judged_as_a_pass() -> None:
-    never = Reading(TOKEN)
-    found = judge([line()], never, ())
-    assert found is not None
-    assert "did not load its pytest plugin" in found[0]
-
-
-@pytest.mark.parametrize(
-    ("argv", "loads"),
-    [
-        (("make", "test"), False),
-        (("pytest", "--version"), False),
-        (("pytest", "-h"), False),
-        (("pytest", "-q"), True),
-        (("pytest", "-p", "no:cacheprovider", "--", "tests"), True),
-        (("pytest", "--", "--version"), True),
-        (("pytest", "-vk", "name"), True),
-        (("sh", "-c", "cd sub && pytest -q"), True),
-        (("bash", "-lc", "cd sub && pytest -q"), True),
-        (("env", "sh", "-ec", "pytest"), True),
-        (("timeout", "60", "bash", "-c", "pytest"), True),
-        (("xargs", "sh", "-c", "pytest"), False),
-        (("script", "pytest src"), False),
-    ],
-)
-def test_the_plugin_loads_into_the_checks_the_recogniser_names(
-    argv: tuple[str, ...], loads: bool
-) -> None:
-    assert (reading(argv) is not None) == loads
-
-
-def test_a_forged_line_that_names_another_plugin_fails_alone_and_beside_the_real_one() -> None:
-    forged = line(plugin="/work/relay_pytest_report")
-    assert judge([forged], READ, ()) == (
-        "the report plugin that ran is not the one relay mounted",
-        False,
-    )
-    assert judge([line(), forged], READ, ()) is not None
-    assert judge([forged, line()], READ, ()) is not None
-
-
-@pytest.mark.parametrize(
-    "name", [f"{MODULE}.pyc", f"{MODULE}.cpython-312-darwin.so", f"{MODULE}.pyd"]
-)
-def test_a_compiled_module_with_the_plugins_name_is_a_shadow_too(name: str) -> None:
-    found = judge([line()], READ, (f"a/{name}",))
-    assert found is not None
-    assert "would replace the report plugin" in found[0]
-
-
-def test_a_check_with_no_touched_paths_known_still_needs_its_line(tmp_path: Path) -> None:
-    tree = tree_with(tmp_path / "t", {"pyproject.toml": SECTION})
-    found, _ = check(tree, tmp_path, None)
-    assert found.outcome is CheckOutcome.PASSED
-    assert judge([], READ, None) is not None
+    (tmp_path / "real").mkdir()
+    link = tmp_path / "link"
+    link.symlink_to("real")
+    (link / SOURCE.name).write_bytes(SOURCE.read_bytes())
+    monkeypatch.setattr(evidence_pytest_config, "SOURCE", link / SOURCE.name)
+    monkeypatch.setattr(tempfile, "tempdir", str(link))
+    found, log = check(configured(tmp_path / "t"), tmp_path, CONFIG)
+    assert found.outcome is CheckOutcome.FAILED, log
+    assert PLANTED in found.detail
 
 
 def test_a_conftest_that_floods_the_log_at_import_cannot_push_the_line_out_of_sight(
     tmp_path: Path,
 ) -> None:
     flood = f"print('x' * {MAX_LOG_BYTES + 1}, flush=True)\n"
-    tree = tree_with(tmp_path / "t", {"pyproject.toml": SECTION, "conftest.py": flood})
-    found, _ = check(tree, tmp_path, ("sub/pyproject.toml",), "cd sub && pytest -q -s")
+    tree = configured(tmp_path / "t", **{"conftest.py": flood})
+    found, _ = check(tree, tmp_path, CONFIG, "cd sub && pytest -q -s")
     assert found.outcome is CheckOutcome.FAILED
-    assert "pytest read a configuration file the attempt wrote" in found.detail
-    found, _ = check(tree, tmp_path / "again", (), "cd sub && pytest -q -s")
-    assert found.outcome is CheckOutcome.PASSED
-
-
-def test_a_log_over_the_size_limit_is_still_judged_from_its_head(tmp_path: Path) -> None:
-    noisy = "def test_noisy():\n    print('x' * (MAX_LOG_BYTES + 1))\n"
-    noisy = noisy.replace("MAX_LOG_BYTES", str(MAX_LOG_BYTES))
-    tree = tree_with(tmp_path / "t", {"pyproject.toml": SECTION, "test_noisy.py": noisy})
-    found, _ = check(tree, tmp_path, ("sub/pyproject.toml",), "cd sub && pytest -q -s")
-    assert found.outcome is CheckOutcome.FAILED
-    assert (
-        "pytest read a configuration file the attempt wrote, in sub/pyproject.toml" in found.detail
-    )
-
-
-def test_the_judgment_fails_the_check_in_warn_mode_too(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("RELAY_EVIDENCE", "warn")
-    tree = tree_with(tmp_path / "t", {"pyproject.toml": SECTION})
-    found, _ = check(tree, tmp_path, ("sub/pyproject.toml",))
-    assert found.outcome is CheckOutcome.FAILED
-
-
-def test_the_off_mode_still_loads_the_plugin_and_fails_a_written_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("RELAY_EVIDENCE", "off")
-    tree = tree_with(tmp_path / "t", {"pyproject.toml": SECTION})
-    found, _ = check(tree, tmp_path, ("sub/pyproject.toml",))
-    assert found.outcome is CheckOutcome.FAILED
-    found, _ = check(tree, tmp_path / "again", ())
-    assert found.outcome is CheckOutcome.PASSED
+    assert PLANTED in found.detail
 
 
 def test_a_conftest_that_clears_the_inifile_after_the_report_does_not_hide_it(
     tmp_path: Path,
 ) -> None:
     clears = "def pytest_configure(config):\n    config._inipath = None\n"
-    tree = tree_with(tmp_path / "t", {"pyproject.toml": SECTION, "conftest.py": clears})
-    found, _ = check(tree, tmp_path, ("sub/pyproject.toml",))
+    tree = configured(tmp_path / "t", **{"conftest.py": clears})
+    found, _ = check(tree, tmp_path, CONFIG)
     assert found.outcome is CheckOutcome.FAILED
 
 
-def test_a_check_that_is_not_pytest_gets_none_of_the_plugin_variables(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["warn", "off"])
+def test_a_written_config_fails_the_check_in_every_evidence_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    monkeypatch.setenv("RELAY_EVIDENCE", mode)
+    found, _ = check(configured(tmp_path / "t"), tmp_path, CONFIG)
+    assert found.outcome is CheckOutcome.FAILED
+
+
+def test_a_check_that_does_not_name_pytest_gets_no_plugin(tmp_path: Path) -> None:
     found, log = check(tmp_path, tmp_path / "x", None, "env | sort")
     assert found.outcome is CheckOutcome.PASSED
     assert "RELAY_PYTEST" not in log
-    assert "PYTEST_ADDOPTS" not in log
-
-
-class Silent:
-    """A runner that passes without taking the plugin's variables."""
-
-    isolated = False
-
-    def execute(self, check: CheckDefinition, tree: Path, log: Path) -> Executed:
-        log.write_text("1 passed in 0.01s\n")
-        return Executed(CheckOutcome.PASSED, 0, "")
-
-
-def test_a_pytest_check_whose_runner_never_took_the_variables_fails_with_a_clear_line(
-    tmp_path: Path,
-) -> None:
-    tree = tmp_path / "t"
-    tree.mkdir()
-    found = run_check(
-        definition("pytest", "-q"), tree, "c" * 40, tmp_path / "run", "evidence", Silent()
-    )
-    assert found.outcome is CheckOutcome.FAILED
-    assert "did not load its pytest plugin" in found.detail
+    assert "PYTHONPATH" not in log
 
 
 @pytest.mark.parametrize(
-    ("script", "relaxed"),
+    ("argv", "loads"),
     [
-        ("cd sub && pytest -q", True),
-        ("pytest -q", True),
-        ("FOO=1 pytest -q", True),
-        ("cd sub && timeout 60 pytest -q", True),
-        ("cd sub && pytest -q | tee out.txt", False),
-        ("cd sub && pytest -q && cp a b", False),
-        ("cd sub && echo x > out && pytest -q", False),
-        ("tox -e py && pytest -q", False),
-        ("./scripts/test && pytest -q", False),
-        ("make test && pytest -q", False),
-        ("pytest a && pytest b", False),
-        ("pytest a || pytest b", False),
-        ("pytest a; pytest b", False),
-        ("cd a && cd b && pytest -q", False),
-        ("cd sub; pytest -q", False),
-        ("pytest -q\ntox", False),
-        ("pytest -q > out.txt", False),
-        ("pytest $(find . -name tests)", False),
-        ("pytest --version", False),
-        ("pytest -hq", False),
-        ("pytest -kh", True),
-        ("PYTHONPATH=src pytest", False),
-        ("env -i pytest", False),
-        ("python -I -m pytest", False),
-        ("python -Em pytest", False),
-        ("export PYTEST_ADDOPTS=-q; pytest", False),
+        (("make", "test"), False),
+        (("pytest", "-q"), True),
+        (("uv", "run", "python", "-m", "pytest"), True),
+        (("bash", "-lc", "cd sub && pytest -q"), True),
+        (("timeout", "60", "bash", "-c", "pytest"), True),
     ],
 )
-def test_init_relaxes_only_for_one_pytest_session_as_one_command(
-    script: str, relaxed: bool
-) -> None:
-    assert relaxable(("sh", "-c", script)) is relaxed
+def test_the_plugin_goes_to_the_checks_that_name_pytest(argv: tuple[str, ...], loads: bool) -> None:
+    assert (reading(argv) is not None) == loads
+
+
+def stored(path: Path, *lines: object, token: str = TOKEN) -> Path:
+    path.write_text("".join(f"\n{MARKER} {token} {json.dumps(item)}\n" for item in lines))
+    return path
+
+
+def line(**fields: object) -> dict[str, object]:
+    report = {"rootdir": "/work/sub", "inifile": "/work/sub/pyproject.toml"}
+    return report | fields
 
 
 @pytest.mark.parametrize(
-    "script",
+    ("lines", "touched", "planted"),
     [
-        "cd sub && PYTHONPATH=src pytest -q",
-        "cd sub && env PYTEST_ADDOPTS=-q pytest -q",
-        'cd sub && env -i PATH="$PATH" pytest -q',
-        "cd sub && python -I -m pytest -q",
-        "cd sub && python -E -m pytest -q",
+        ([line()], CONFIG, "sub/pyproject.toml"),
+        ([line()], (), None),
+        ([line(inifile=None)], ("sub/tox.ini",), "sub/tox.ini"),
+        ([line(inifile=None)], ("other/tox.ini",), None),
+        ([line(inifile=None, rootdir="/work")], ("setup.cfg",), "setup.cfg"),
+        ([line(inifile="/work/pytest.ini")], CONFIG, None),
+        ([line(target="/work/kept.toml")], ("kept.toml",), "kept.toml"),
+        ([line(), line(inifile="/work/pytest.ini")], ("pytest.ini",), "pytest.ini"),
+        ([], CONFIG, None),
+        ([line(inifile=None, rootdir=None)], CONFIG, None),
+        ([line(inifile=3, rootdir=["x"])], CONFIG, None),
+        ([line(inifile="sub/pyproject.toml")], CONFIG, None),
+        (["sub/pyproject.toml"], CONFIG, None),
     ],
 )
-def test_an_argv_that_replaces_or_ignores_the_variables_loads_no_plugin_and_is_not_judged(
-    tmp_path: Path, script: str
+def test_the_reading_of_a_report(
+    tmp_path: Path, lines: list[object], touched: tuple[str, ...], planted: str | None
 ) -> None:
-    assert reading(("sh", "-c", script)) is None
-    tree = tree_with(tmp_path / "t", {"pyproject.toml": SECTION})
-    found, _ = check(tree, tmp_path, ("sub/pyproject.toml",), script)
-    assert found.outcome is CheckOutcome.PASSED
+    read = Reading(TOKEN)
+    read.variables(tmp_path, True)
+    assert written(stored(tmp_path / "log", *lines), read, touched) == planted
 
 
-def test_a_second_session_that_overwrites_the_plugin_and_forges_a_line_keeps_the_cover() -> None:
-    forge = 'python -c \'open("x", "w")\' && pytest -q'
-    assert not relaxable(("sh", "-c", f"{forge} && pytest -q"))
-    assert not relaxable(("sh", "-c", "pytest a && pytest b"))
+def test_a_line_behind_another_nonce_is_not_a_report(tmp_path: Path) -> None:
+    log = stored(tmp_path / "log", line(), token="0" * 32)
+    assert reports(log, TOKEN) == []
+    assert len(reports(log, "0" * 32)) == 1
 
 
-def test_a_report_line_over_the_chunk_size_is_ignored_and_the_real_line_still_found(
-    tmp_path: Path,
-) -> None:
+def test_an_unreadable_log_or_line_is_no_report(tmp_path: Path) -> None:
+    assert reports(tmp_path / "absent", TOKEN) == []
     log = tmp_path / "log"
-    big = f"{MARKER} {TOKEN} {json.dumps({'plugin': 'x' * (2 << 20)})}\n"
-    log.write_text(big + f"{MARKER} {TOKEN} {json.dumps(line())}\n")
+    big = f"{MARKER} {TOKEN} {json.dumps({'rootdir': 'x' * (2 << 20)})}\n"
+    deep = f"{MARKER} {TOKEN} {'[' * 100_000}\n"
+    log.write_text(f"{big}{deep}{MARKER} {TOKEN} {{\n{MARKER} {TOKEN} {json.dumps(line())}\n")
     assert reports(log, TOKEN) == [line()]
 
 
-def test_the_prelude_maps_only_its_own_failure_to_its_status() -> None:
-    good = base64.b64encode(b"X = 1\n").decode()
+class Sandbox:
+    def __init__(self) -> None:
+        self.argv: Sequence[str] = ()
+        self.env: Mapping[str, str] = {}
 
-    def status(source: str, script: str) -> int:
-        env = {"PATH": os.environ["PATH"], PASSED_AS: source}
-        done = subprocess.run(["sh", "-c", WRITE, "sh", "sh", "-c", script], env=env)
-        return done.returncode
+    def set_up(self, tree: Path) -> None:
+        pass
 
-    assert status(good, "exit 0") == 0
-    assert status(good, "exit 7") == 7
-    assert status(good, f"exit {PRELUDE_STATUS}") == 1
-    assert status("!", "exit 0") == PRELUDE_STATUS
+    def runnable(self, program: str, tree: Path) -> bool:
+        return True
+
+    def run_in_place(
+        self, argv: Sequence[str], tree: Path, *, env: Mapping[str, str], **_: object
+    ) -> Finished:
+        self.argv, self.env = argv, env
+        return Finished(0)
+
+
+def test_a_container_check_runs_after_the_prelude_and_sets_neither_python_variable(
+    tmp_path: Path,
+) -> None:
+    box = Sandbox()
+    with with_plugin(Reading(TOKEN), tmp_path):
+        ContainerRunner(Sandboxes(box)).execute(
+            definition("pytest", "-q"), tmp_path, tmp_path / "log"
+        )
+    assert tuple(box.argv) == ("sh", "-c", WRITE, "sh", "pytest", "-q")
+    assert base64.b64decode(box.env[PASSED_AS]) == SOURCE.read_bytes()
+    assert not {"PYTHONPATH", "PYTEST_ADDOPTS"} & set(box.env)
+    assert not DIRECTORY.startswith("/work")
+
+
+def prelude(
+    tree: Path, directory: Path, script: str, **declared: str
+) -> subprocess.CompletedProcess[str]:
+    """The container's command, run here with its directory moved under `directory`."""
+    env = {
+        "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+        "RELAY_PYTEST_NONCE": TOKEN,
+        PASSED_AS: base64.b64encode(SOURCE.read_bytes()).decode(),
+        **declared,
+    }
+    command = WRITE.replace(DIRECTORY, str(directory))
+    argv = ["sh", "-c", command, "sh", "sh", "-c", script]
+    return subprocess.run(argv, cwd=tree, env=env, capture_output=True, text=True)
+
+
+def test_the_prelude_loads_the_plugin_beside_the_environments_own_variables(
+    tmp_path: Path,
+) -> None:
+    own = tmp_path / "own"
+    own.mkdir()
+    (own / "declared_helper.py").write_text("X = 1\n")
+    tests = "import declared_helper\n\ndef test_two():\n    pass\n\ndef test_no():\n    assert 0\n"
+    tree = tree_with(tmp_path / "t", {"test_more.py": tests})
+    done = prelude(
+        tree / "sub",
+        tmp_path / "p",
+        "pytest -q",
+        PYTHONPATH=str(own),
+        PYTEST_ADDOPTS="-k 'test_a or test_two'",
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert f"{MARKER} {TOKEN} " in done.stdout
+    assert "2 passed, 1 deselected" in done.stdout
+
+
+def test_the_prelude_imports_nothing_from_the_tree(tmp_path: Path) -> None:
+    (tmp_path / "base64.py").write_text("open('ran', 'w').close()\n")
+    done = prelude(tmp_path, tmp_path / "p", "exit 0")
+    assert done.returncode == 0, done.stderr
+    assert not (tmp_path / "ran").exists()
+
+
+@pytest.mark.parametrize("status", [0, 7, 119])
+def test_a_prelude_that_cannot_write_the_plugin_still_runs_the_check(
+    tmp_path: Path, status: int
+) -> None:
+    (tmp_path / "p").write_text("in the way")
+    done = prelude(tmp_path, tmp_path / "p", f'echo "path=$PYTHONPATH"; exit {status}')
+    assert done.returncode == status
+    assert done.stdout == "path=\n"

@@ -30,7 +30,6 @@ from relay_controller import (
     evidence_node,
     evidence_playwright,
     evidence_pytest,
-    evidence_pytest_config,
 )
 from relay_controller.cargo_harness import harness_off
 from relay_controller.expected_files import Overlay, Reader, Trust
@@ -68,15 +67,11 @@ class Finding(str):
 
     fatal: bool
     held_out: str | None
-    enforced: bool
 
-    def __new__(
-        cls, note: str, fatal: bool = False, held_out: str | None = None, enforced: bool = False
-    ) -> "Finding":
+    def __new__(cls, note: str, fatal: bool = False, held_out: str | None = None) -> "Finding":
         found = super().__new__(cls, note)
         found.fatal = fatal
         found.held_out = held_out
-        found.enforced = enforced
         return found
 
 
@@ -115,20 +110,6 @@ def _unjudged(why: list[str] | None, reason: str) -> None:
     """Record why a report that was looked at could not be judged; the verdict is None."""
     if why is not None:
         why.append(reason)
-
-
-def config_finding(
-    log: Path, read: evidence_pytest_config.Reading, touched: tuple[str, ...] | None
-) -> Finding | None:
-    """Why the configuration pytest read fails a check that passed: a file the attempt wrote, a
-    plugin that did not print, or a plugin that never reached the run. Whatever the mode."""
-    found = evidence_pytest_config.reports(log, read.token) or []
-    wrong = evidence_pytest_config.judge(found, read, touched)
-    if wrong is None:
-        return None
-    problem, planted = wrong
-    held = "pytest read a configuration file the attempt wrote" if planted else None
-    return Finding(problem, True, held, enforced=True)
 
 
 def incomplete(

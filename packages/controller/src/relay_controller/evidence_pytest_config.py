@@ -1,24 +1,27 @@
-"""The configuration pytest read, which a plugin prints at any verbosity.
+"""The configuration pytest read, a second line behind the protected paths init lists.
 
-A pytest check runs with a small plugin loaded through the environment of its own run. The plugin
-is written under /tmp in a container, from a variable of the run, and read from the controller's
-own package locally; it prints
-the rootdir and inifile, relative to the tree, behind a nonce the controller chose. The check
-fails when that file is one the attempt wrote, or when no line was printed.
+A check that names pytest gets a small plugin on PYTHONPATH, loaded through its pytest11 entry
+point, so a run that loses PYTHONPATH runs without it. The plugin prints the rootdir and inifile
+behind a nonce the controller chose, and a report that names a file the attempt wrote fails the
+check. Code in the test process can blank the lines, so a missing one decides nothing.
 """
 
 import base64
+import contextlib
 import json
+import os
 import posixpath
 import secrets
-from collections.abc import Sequence
+import tempfile
+from collections.abc import Iterator, Sequence
 from pathlib import Path
-
-from relay_controller.pytest_sessions import loads, single
 
 MODULE = "relay_pytest_report"
 MARKER = "relay-pytest-config"
-PLUGIN_DIR = Path(__file__).parent / "pytest_report"
+SOURCE = Path(__file__).parent / "pytest_report" / f"{MODULE}.py"
+DIST = f"{MODULE}-0.dist-info"
+METADATA = f"Metadata-Version: 2.1\nName: {MODULE}\nVersion: 0\n"
+ENTRY_POINTS = f"[pytest11]\n{MODULE} = {MODULE}\n"
 DIRECTORY = "/tmp/relay-pytest"
 PASSED_AS = "RELAY_PYTEST_SOURCE"
 TREE = "/work"
@@ -32,60 +35,68 @@ ROOT_FILES = (
     "tox.ini",
     "setup.cfg",
 )
-PRELUDE_STATUS = 119
+
+
+def _printed(text: str) -> str:
+    return text.replace("\n", "\\n")
+
+
+# `-I` keeps a module in the tree from being imported in place of the standard library's.
 WRITE = (
-    f'd={DIRECTORY}; mkdir -p "$d" && python3 -c \'import base64, os, sys; '
-    f'open(sys.argv[1], "wb").write(base64.b64decode(os.environ["{PASSED_AS}"], validate=True))\' '
-    f'"$d/{MODULE}.py" || {{ echo "relay: the pytest plugin could not be written" >&2; '
-    f'exit {PRELUDE_STATUS}; }}; "$@"; c=$?; '
-    f'[ "$c" -eq {PRELUDE_STATUS} ] && c=1; exit "$c"'
+    f'd={DIRECTORY}; mkdir -p "$d/{DIST}" && python3 -I -c \'import base64, os, sys; '
+    f'open(sys.argv[1], "wb").write(base64.b64decode(os.environ["{PASSED_AS}"]))\' '
+    f'"$d/{MODULE}.py" && printf \'{_printed(METADATA)}\' > "$d/{DIST}/METADATA" && '
+    f"printf '{_printed(ENTRY_POINTS)}' > \"$d/{DIST}/entry_points.txt\" && "
+    'export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$d"; '
+    f'unset {PASSED_AS}; exec "$@"'
 )
 
 
 class Reading:
-    """A check run with the plugin loaded: the nonce it prints behind, and, once the runner has
-    taken the variables, whether that run was in a container."""
+    """A check run with the plugin: the nonce it prints behind and, once the runner has taken the
+    variables, the paths the tree had in that run."""
 
     def __init__(self, token: str) -> None:
         self.token = token
-        self.isolated: bool | None = None
+        self.trees: tuple[str, ...] = ()
+        self._directory = ""
+
+    @contextlib.contextmanager
+    def written_out(self) -> Iterator[None]:
+        """Keep the plugin on disk, outside the tree, for a run on this machine."""
+        with tempfile.TemporaryDirectory(prefix="relay-pytest-") as directory:
+            dist = Path(directory, DIST)
+            dist.mkdir()
+            (dist / "METADATA").write_text(METADATA)
+            (dist / "entry_points.txt").write_text(ENTRY_POINTS)
+            Path(directory, f"{MODULE}.py").write_bytes(SOURCE.read_bytes())
+            self._directory = directory
+            yield
 
     def variables(self, tree: Path, isolated: bool) -> dict[str, str]:
-        self.isolated = isolated
-        found = {
-            "PYTHONPATH": DIRECTORY if isolated else str(PLUGIN_DIR),
-            "PYTEST_ADDOPTS": f"-p {MODULE}",
-            "RELAY_PYTEST_NONCE": self.token,
-            "RELAY_PYTEST_TREE": TREE if isolated else str(tree),
-        }
+        found = {"RELAY_PYTEST_NONCE": self.token}
         if isolated:
-            found[PASSED_AS] = base64.b64encode((PLUGIN_DIR / f"{MODULE}.py").read_bytes()).decode()
+            self.trees = (TREE,)
+            found[PASSED_AS] = base64.b64encode(SOURCE.read_bytes()).decode()
+        else:
+            self.trees = (str(tree), os.path.realpath(tree))
+            found["PYTHONPATH"] = self._directory
         return found
 
     @staticmethod
     def wrap(argv: Sequence[str]) -> tuple[str, ...]:
-        """`argv` run after the plugin is written to a directory outside the tree."""
+        """`argv` run after the plugin is written to a directory outside the tree. It runs
+        all the same when the plugin cannot be written."""
         return ("sh", "-c", WRITE, "sh", *argv)
-
-    @property
-    def plugin(self) -> str:
-        return DIRECTORY if self.isolated else str(PLUGIN_DIR.resolve())
 
 
 def reading(argv: tuple[str, ...]) -> Reading | None:
-    """The reading for a check whose argv starts a pytest session the plugin loads into."""
-    return Reading(secrets.token_hex(16)) if loads(argv) else None
+    """The reading for a check whose argv names pytest."""
+    return Reading(secrets.token_hex(16)) if any("pytest" in word for word in argv) else None
 
 
-def relaxable(argv: tuple[str, ...]) -> bool:
-    """Whether the argv starts exactly one pytest session as one command, so a config file the
-    task wrote is caught when the check runs and init need not cover config at any depth."""
-    return single(argv)
-
-
-def reports(log: Path, token: str) -> list[dict[str, object]] | None:
-    """Every report line behind `token` in the stored log, read from its first byte to its last;
-    None when the log cannot be read."""
+def reports(log: Path, token: str) -> list[dict[str, object]]:
+    """Every report line behind `token` in the stored log, read from its first byte to its last."""
     prefix = f"{MARKER} {token} ".encode()
     found: list[dict[str, object]] = []
     try:
@@ -96,54 +107,36 @@ def reports(log: Path, token: str) -> list[dict[str, object]] | None:
                 if not continued and chunk.startswith(prefix) and whole:
                     try:
                         report = json.loads(chunk[len(prefix) :])
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         report = None
                     if isinstance(report, dict):
                         found.append(report)
                 continued = not whole
     except OSError:
-        return None
+        return []
     return found
 
 
-def _shadowing(touched: tuple[str, ...]) -> str | None:
-    for path in touched:
-        for part in path.split("/"):
-            if part == MODULE or part.startswith(f"{MODULE}."):
-                return path
-    return None
+def _named(report: dict[str, object]) -> list[str]:
+    """The absolute paths of the files a report says pytest read."""
+    root, ini = report.get("rootdir"), report.get("inifile")
+    if isinstance(ini, str):
+        found = [ini, report.get("target")]
+    elif ini is None and isinstance(root, str):
+        found = [posixpath.join(root, name) for name in ROOT_FILES]
+    else:
+        found = []
+    return [path for path in found if isinstance(path, str) and posixpath.isabs(path)]
 
 
-def judge(
-    found: list[dict[str, object]], read: Reading, touched: tuple[str, ...] | None
-) -> tuple[str, bool] | None:
-    """Why the run's configuration report fails the check, or the path of the file the attempt
-    wrote that pytest read, flagged True; None when it is sound or cannot be judged."""
-    if touched is not None and (shadow := _shadowing(touched)) is not None:
-        return f"the attempt wrote {shadow}, which would replace the report plugin", False
-    if read.isolated is None:
-        return (
-            "relay did not load its pytest plugin into this run, so the configuration pytest read is unknown",
-            False,
-        )
-    if not found:
-        return "pytest passed without printing the configuration it read", False
-    for report in found:
-        if report.get("plugin") != read.plugin:
-            return "the report plugin that ran is not the one relay mounted", False
-    if touched is None:
+def written(log: Path, read: Reading, touched: tuple[str, ...] | None) -> str | None:
+    """The file the attempt wrote that pytest says it read, relative to the tree."""
+    if not touched:
         return None
-    written = set(touched)
-    for report in found:
-        ini = report.get("inifile")
-        root = report.get("rootdir")
-        if isinstance(ini, str):
-            candidates = [ini]
-        elif ini is None and isinstance(root, str):
-            candidates = [posixpath.normpath(posixpath.join(root, name)) for name in ROOT_FILES]
-        else:
-            candidates = []
-        for path in candidates:
-            if path in written:
-                return path, True
+    for report in reports(log, read.token):
+        for path in _named(report):
+            for tree in read.trees:
+                relative = posixpath.relpath(posixpath.normpath(path), tree)
+                if relative in touched:
+                    return relative
     return None

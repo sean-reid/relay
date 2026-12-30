@@ -19,11 +19,12 @@ _ACTIVE: ContextVar[tuple[Reading, Path] | None] = ContextVar("relay_pytest_read
 @contextlib.contextmanager
 def with_plugin(read: Reading, tree: Path) -> Iterator[None]:
     """Run a check whose runner takes the plugin's variables from `replay_variables`."""
-    token = _ACTIVE.set((read, tree))
-    try:
-        yield
-    finally:
-        _ACTIVE.reset(token)
+    with read.written_out():
+        token = _ACTIVE.set((read, tree))
+        try:
+            yield
+        finally:
+            _ACTIVE.reset(token)
 
 
 def replay_variables(definition: CheckDefinition, isolated: bool = False) -> dict[str, str]:
