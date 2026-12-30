@@ -4,7 +4,6 @@ import pytest
 
 from relay_cli.init_files import default_protected
 from relay_cli.init_pytest import PytestReach
-from relay_controller.evidence_pytest_config import reading, relaxable
 
 PATHS = frozenset(
     {
@@ -177,18 +176,7 @@ def test_a_root_level_test_protects_a_root_init_file() -> None:
     assert "src/suite/__init__.py" in protected("make test")
 
 
-CONFIG = ["**/pyproject.toml", "**/tox.ini", "**/setup.cfg"]
-STRICT = ["**/test_*.py", "**/*_test.py"]
-KEEPS_THE_COVER = (
-    "sh -c 'pushd src && pytest'",
-    "make -C src/suite test pytest",
-    "sh -c 'pytest \"src/suite'",
-    "bash -c 'pytest $(echo src/suite)'",
-    "bash -c 'pytest `echo src/suite`'",
-    "xargs sh -c 'pytest src/suite $0'",
-    "python -c 'import os; os.system(\"pytest src/suite\")'",
-    "script 'pytest src/suite'",
-)
+STRICT = ["**/pyproject.toml", "**/tox.ini", "**/setup.cfg", "**/test_*.py", "**/*_test.py"]
 
 
 @pytest.mark.parametrize(
@@ -207,6 +195,8 @@ KEEPS_THE_COVER = (
         "bash -c 'pytest $(echo src/suite)'",
         "bash -c 'pytest `echo src/suite`'",
         "pytest $TARGET",
+        "sh -c 'PYTEST_ADDOPTS=-c=x pytest src/suite'",
+        "env PYTEST_ADDOPTS=--rootdir=x pytest src/suite",
         "pytest -p myplugin src/suite",
         "pytest -pmyplugin src/suite",
         "pytest --pyargs pkg",
@@ -227,59 +217,11 @@ KEEPS_THE_COVER = (
         "script 'pytest src/suite'",
     ],
 )
-def test_a_shape_that_cannot_be_placed_protects_tests_and_conftest_at_any_depth(
-    command: str,
-) -> None:
+def test_a_shape_that_cannot_be_placed_protects_config_at_any_depth(command: str) -> None:
     found = reach(command)
     assert found.unknown, command
     assert found.named[-1] == ""
     assert set(STRICT) <= set(protected(command)), command
-    assert "**/conftest.py" in protected(command)
-    covered = set(CONFIG) <= set(protected(command))
-    assert covered == (command in KEEPS_THE_COVER), command
-    argv = tuple(shlex.split(command))
-    assert relaxable(argv) == (not covered), command
-    if not covered:
-        assert reading(argv) is not None, command
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "sh -c 'tox -e py && pytest -q'",
-        "sh -c 'cd src/suite && make test && pytest -q'",
-        "sh -c 'env -i pytest && pytest'",
-        "sh -c 'nox -s tests; pytest -q'",
-        "sh -c './scripts/test && pytest -q'",
-        "sh -c 'cd src/suite && pytest -q > out.txt'",
-        "sh -c 'cd src/suite && pytest -q | tee out.txt'",
-        "sh -c 'cd src/suite && pytest -q && cp a b'",
-        "sh -c 'pytest a && pytest b'",
-        "sh -c 'pytest a || pytest b'",
-    ],
-)
-def test_a_script_that_is_not_one_pytest_command_keeps_the_cover(command: str) -> None:
-    assert not relaxable(tuple(shlex.split(command)))
-    if reach(command).unknown:
-        assert set(CONFIG) <= set(protected(command)), command
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "sh -c 'cd src/suite && PYTHONPATH=src pytest -q'",
-        "env PYTEST_ADDOPTS=--rootdir=x pytest src/suite",
-        "python -I -m pytest $TARGET",
-    ],
-)
-def test_an_argv_that_replaces_the_plugins_variables_loads_none_keeps_the_cover_and_is_not_refused(
-    command: str,
-) -> None:
-    argv = tuple(shlex.split(command))
-    assert reading(argv) is None
-    assert not relaxable(argv)
-    if reach(command).unknown:
-        assert set(CONFIG) <= set(protected(command)), command
 
 
 @pytest.mark.parametrize(
@@ -332,5 +274,4 @@ def test_a_whitespace_token_that_names_pytest_is_a_pytest_invocation_that_cannot
     assert found.real
     assert found.unknown
     assert set(STRICT) <= set(protected("script 'pytest src/suite'"))
-    assert set(CONFIG) <= set(protected("script 'pytest src/suite'"))
     assert not reach("script 'make test'").real
