@@ -19,6 +19,7 @@ from typing import Self
 from urllib.parse import urlsplit
 
 from relay_domain.outbox import KEY_PATTERN
+from relay_domain.questions import ABOUT_RUN_SUFFIX
 from relay_domain.states import RunState
 
 MAX_TITLE = 90
@@ -449,7 +450,12 @@ def _names(
     match prefix, parts:
         case "question", [run, attempt]:
             return (
-                run == run_id and question_id is not None and question_id.startswith(f"{attempt}-")
+                run == run_id
+                and question_id is not None
+                and (
+                    question_id.startswith(f"{attempt}-")
+                    or attempt == f"{question_id}{ABOUT_RUN_SUFFIX}"
+                )
             )
         case "defaulted", [run, question]:
             return run == run_id and question == question_id

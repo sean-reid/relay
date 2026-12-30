@@ -76,6 +76,7 @@ RUN_TRANSITIONS: dict[RunState, frozenset[RunState]] = {
         {
             RunState.RUNNING,
             RunState.PUBLISHING,
+            RunState.NEEDS_INPUT,
             RunState.PAUSED,
             RunState.INCOMPLETE,
             RunState.FAILED,

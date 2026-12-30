@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from relay_domain.questions import Question, drops
+from relay_domain.questions import Question, about_run, drops
 from relay_domain.runs import RunRecord
 from relay_domain.states import CARRIED, RunState, TaskState
 from relay_domain.tasks import TaskRecord
@@ -61,9 +61,19 @@ def workability_of(
     if run.state is not RunState.NEEDS_INPUT:
         return Workability(False)
     task_list = tuple(tasks)
+    if task_list and all(task.state is TaskState.ACCEPTED for task in task_list):
+        return _asked_about_run(questions, damaged_ids)
     waiting, resumable, damaged = resumable_in(task_list, questions, damaged_ids)
     held = any(task.state is TaskState.READY for task in task_list)
     return Workability(bool(resumable) or held, waiting, resumable, damaged)
+
+
+def _asked_about_run(questions: Iterable[Question], damaged_ids: Iterable[str]) -> Workability:
+    """A run that waits with every task accepted waits on a question about the run itself."""
+    asked = tuple(q for q in questions if about_run(q))
+    waiting = tuple(q for q in asked if q.pending)
+    damaged = tuple((task_of(question_id), question_id) for question_id in damaged_ids)
+    return Workability(bool(asked) and not waiting and not damaged, waiting, (), damaged)
 
 
 def unasked_blocked(

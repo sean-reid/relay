@@ -31,6 +31,8 @@ LEGACY_DROP = "Drop the task"
 RUN_PLAN = "Run the plan"
 RUN_AS_WRITTEN = "Run the task as written"
 ACCEPT_AS_IS = "Accept it as it is"
+CANCEL_RUN = "Cancel the run"
+ABOUT_RUN_SUFFIX = "-combined"
 QUESTION_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,79}$"
 QuestionId = Annotated[str, StringConstraints(pattern=QUESTION_ID_PATTERN)]
 
@@ -151,6 +153,19 @@ def drops(question: Question) -> bool:
     return question.answer == STOP or (
         question.asked_by is Asker.CONTROLLER and question.answer == LEGACY_DROP
     )
+
+
+def about_run(question: Question) -> bool:
+    """Whether the controller asked about the run as a whole. It is filed under a task, and
+    that task is not blocked by it."""
+    return question.asked_by is Asker.CONTROLLER and CANCEL_RUN in question.choices
+
+
+def cancels(question: Question) -> bool:
+    """Whether the owner's answer to a question about the run cancels it."""
+    if not about_run(question) or question.answer is None:
+        return False
+    return drops(question) or question.answer.strip().casefold() == CANCEL_RUN.casefold()
 
 
 def is_stop(text: str) -> bool:
