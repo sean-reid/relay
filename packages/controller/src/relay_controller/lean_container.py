@@ -560,7 +560,7 @@ class LeanContainers:
         leave its target list and compiled modules where the build and verify containers mount
         them. None when it passed; otherwise how it ended, with its log copied to `log`. A
         trusted side that is unusable with cached modules in it is tried once more without them,
-        and the entries it was given are evicted."""
+        and the entries it was given are replaced if that passes."""
         stopped = self._trust_once(prepared, log, observed)
         unusable = stopped is not None and stopped.status == EXIT_TRUSTED_UNUSABLE
         if unusable and prepared.trust_hits and self._cache is not None:
