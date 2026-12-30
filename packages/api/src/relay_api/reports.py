@@ -27,7 +27,13 @@ DAMAGED = "damaged"
 def build_report(stores: Services, run_id: str, *, brief: bool = False) -> dict[str, Any]:
     """The single place the API reads evidence for a report; it takes what `build` takes."""
     return report.build(
-        stores.records, stores.inputs, stores.evidence, run_id, stores.digested, brief=brief
+        stores.records,
+        stores.inputs,
+        stores.evidence,
+        run_id,
+        stores.digested,
+        brief=brief,
+        memo=stores.held_out,
     )
 
 

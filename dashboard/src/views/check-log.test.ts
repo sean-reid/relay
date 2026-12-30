@@ -143,15 +143,17 @@ describe("a failed check's output", () => {
     run.dispose();
   });
 
-  it("is offered for failed checks of a rejected attempt only, never a held-out one", async () => {
+  it("is offered for failed checks of a rejected attempt only, never a withheld one", async () => {
     const checks = [
       failed("unit"),
       failed("secret", { held_out: true }),
+      failed("proof", { output_withheld: true }),
       failed("lint", { outcome: "passed" }),
     ];
     const run = await open(() => Promise.resolve("boom"), checks);
     expect(run.node(SHOW)).not.toBeNull();
     expect(run.node('[data-key="log:api:1:secret"]')).toBeNull();
+    expect(run.node('[data-key="log:api:1:proof"]')).toBeNull();
     expect(run.node('[data-key="log:api:1:lint"]')).toBeNull();
     await run.press(SHOW);
     expect(run.read.mock.calls.map((call) => call[3])).toEqual(["unit"]);

@@ -39,7 +39,7 @@ from relay_store.errors import (
 from relay_store.evidence import EvidenceStore
 from relay_store.handoff_notes import read_attached
 from relay_store.history import run_rows
-from relay_store.inputs import Inputs
+from relay_store.inputs import Inputs, read_acceptance
 from relay_store.plans import plans_of
 from relay_store.records import Records
 
@@ -62,8 +62,7 @@ class Handoff:
 def read_inputs(inputs: Inputs, revision: str) -> Handoff:
     manifest = inputs.manifest(revision)
     index = inputs.index(revision)
-    checks = inputs.input_file(revision, manifest.acceptance.checks_manifest)
-    acceptance = AcceptanceManifest.model_validate(load_json(checks.read_text("utf-8")))
+    acceptance = read_acceptance(inputs, revision, manifest)
     return Handoff(manifest, protect(acceptance, read_attached(inputs, revision)), index.files)
 
 

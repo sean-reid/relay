@@ -7,7 +7,6 @@ from decimal import ROUND_CEILING, Decimal
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
-from relay_domain.base import Contract
 from relay_domain.conventional import prose
 from relay_domain.escalation import FINISHED, EscalatedTask, pool_standing
 from relay_domain.events import EntityKind, Event
@@ -17,7 +16,7 @@ from relay_domain.review import ReviewFinding, finding_text
 from relay_domain.splitting import SplitPlan
 from relay_domain.states import RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord, attempt_route_policy
-from relay_store import report_advice, report_breaker
+from relay_store import report_advice, report_breaker, report_held_out
 from relay_store.errors import StoreError, StoreUnavailableError
 from relay_store.evidence import (
     FAILED,
@@ -56,12 +55,14 @@ def build(
     digested: DigestedEvidence | None = None,
     *,
     brief: bool = False,
+    memo: report_held_out.Memo | None = None,
 ) -> dict[str, Any]:
     """The run record, its tasks and attempts, its candidate, inputs, and history, as data.
 
     With `digested`, the run's evidence is read through its digests. With `brief`, the routing
     advice, the breaker record and the input index, which a caller that does not show them need
-    not read, are left out. A run the breaker did not try has no `breaker` key.
+    not read, are left out, and the acceptance manifest is read only for a run that has checks
+    to show. A run the breaker did not try has no `breaker` key.
     """
     run = records.run(run_id)
     manifest = inputs.manifest(run.input_revision)
@@ -74,6 +75,16 @@ def build(
     every = every_task(manifest, plans)
     attempts = records.attempts_by_task(run.run_id, [task.id for task in every])
     events = records.events(run.run_id)
+    checked = (
+        bool(candidate and candidate.checks)
+        or any(record.carried for record in held.values())
+        or any(attempt.checks for found in attempts.values() for attempt in found)
+    )
+    withheld = (
+        report_held_out.read(inputs, run, manifest, memo)
+        if checked or not brief
+        else report_held_out.Withheld(None, None)
+    )
     escalation = manifest.execution.escalation
     pooled = (
         None
@@ -93,12 +104,12 @@ def build(
                 "model_budget_usd": str(task.model_budget_usd),
                 "checks": list(task.acceptance_checks),
                 **({"change": True} if task.change else {}),
-                "record": _dump(held.get(task.id)),
+                "record": withheld.task(held.get(task.id)),
                 **_plan_of(task, plans),
                 **({} if pooled is None else {"escalation": pooled["tasks"][task.id]}),
                 "attempts": [
                     {
-                        **attempt.model_dump(mode="json"),
+                        **withheld.attempt(attempt),
                         "route_policy": attempt_route_policy(attempt, task.route_policy),
                         "evidence": metered.get((attempt.task_id, attempt.attempt_id)),
                     }
@@ -107,11 +118,11 @@ def build(
             }
             for task in every
         ],
-        "candidate": _dump(candidate),
+        "candidate": withheld.candidate(candidate),
         **({} if brief else {"advice": report_advice.view(records, run.run_id)}),
         **({} if brief or tried is None else {"breaker": tried}),
         "pull_request": pull_request(events),
-        **({} if brief else {"inputs": inputs.index(run.input_revision).model_dump(mode="json")}),
+        **({} if brief else {"inputs": withheld.inputs(inputs.index(run.input_revision))}),
         "events": [event.model_dump(mode="json") for event in events],
     }
 
@@ -284,10 +295,6 @@ def pull_request(events: tuple[Event, ...]) -> str | None:
     return None
 
 
-def _dump(record: Contract | None) -> dict[str, Any] | None:
-    return None if record is None else record.model_dump(mode="json")
-
-
 def _state(task: dict[str, Any]) -> str:
     return task["record"]["state"] if task["record"] else "not started"
 
@@ -448,15 +455,7 @@ def render(report: dict[str, Any]) -> str:
         *_candidate_lines(report["candidate"]),
         *report_breaker.lines(report.get("breaker")),
         *(report_advice.lines(report["advice"], _local) if "advice" in report else []),
-        "## Inputs",
-        "",
-        "| File | Bytes | sha256 |",
-        "| --- | --- | --- |",
-        *(
-            f"| `{file['path']}` | {file['size']} | `{file['sha256']}` |"
-            for file in inputs["files"]
-        ),
-        "",
+        *report_held_out.input_lines(inputs),
         "## History",
         "",
         "| When | Actor | From | To | Why |",

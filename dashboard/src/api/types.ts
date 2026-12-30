@@ -67,8 +67,9 @@ export interface CheckRecord {
   check_id: string;
   outcome: string;
   detail: string;
-  /** True when the check holds out files; its log is never asked for. */
   held_out?: boolean;
+  /** True when the API shows no log of the check; it is never asked for. */
+  output_withheld?: boolean;
 }
 
 export interface AttemptEvidence {

@@ -1,7 +1,7 @@
 """What every route is handed: the stores, and the caller."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated
 
 from fastapi import Depends, Request
@@ -18,6 +18,7 @@ from relay_store.evidence_digest import DigestedEvidence
 from relay_store.lifecycle import LifecycleRecords
 from relay_store.notes import NoteRecords
 from relay_store.records import Records
+from relay_store.report_held_out import Memo
 from relay_store.s3 import S3Inputs
 
 
@@ -42,6 +43,7 @@ class Services:
     answer_key: Callable[[], str | None] = no_key
     pass_chance: PassChance | None = None
     bundles: Bundles | None = None
+    held_out: Memo = field(default_factory=Memo)
 
 
 def services(request: Request) -> Services:
