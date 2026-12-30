@@ -163,7 +163,7 @@ def test_two_hung_steps_of_one_run_are_both_in_the_notice_and_a_later_one_is_tol
 ) -> None:
     now = rig.now
     launched = now - 5 * HOUR
-    first, second = slot(now - 3 * HOUR, task="parse"), slot(now - 2 * HOUR, task="lint")
+    first, second = slot(now - 2 * HOUR, task="parse"), slot(now - 100 * MIN, task="lint")
     boot(rig, launched, (now - MIN,))
     listed(rig, now - MIN, first, second)
     found = running(rig, now, launched, message=True)
@@ -173,7 +173,7 @@ def test_two_hung_steps_of_one_run_are_both_in_the_notice_and_a_later_one_is_tol
     assert f"Run {RUN} task lint has been in step carry since" in text
     assert stops(rig) == []
 
-    third = slot(now - 90 * MIN, task="docs")
+    third = slot(now - 80 * MIN, task="docs")
     beat(rig, now + 4 * MIN, started_at=launched + 2 * MIN)
     listed(rig, now + 4 * MIN, first, second, third)
     again = running(rig, now + 5 * MIN, launched, message=True)
