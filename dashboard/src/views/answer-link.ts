@@ -156,7 +156,9 @@ function confirming(
       h(
         "button",
         {
-          class: dropsTask({ asked_by: "worker" }, text) ? "btn choice danger" : "btn choice",
+          class: dropsTask({ asked_by: "worker" }, text)
+            ? "btn choice danger"
+            : "btn choice primary",
           type: "button",
           "data-key": "confirm",
           disabled: busy,
