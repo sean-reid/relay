@@ -38,14 +38,14 @@ The last line links the skill to this checkout, so keep the folder where it is. 
 In AWS, the run starts by itself. On your own machine, set `RELAY_PROVIDER_API_KEY` and use the run id that `/handoff` gives you, from the relay folder:
 
 ```sh
-uv run relay-worker run RUN --month-limit-usd 20
-uv run agentctl status RUN
-uv run agentctl publish RUN --as owner
+uv run relay run RUN --month-limit-usd 20
+uv run relay status RUN
+uv run relay publish RUN --as owner
 ```
 
 `--as owner` opens the pull request with your own SSH key and GitHub CLI login. Without it, relay uses a GitHub App if configured, and your login if not. It never merges.
 
-You can also write a handoff yourself. `uv run agentctl init --help` describes the spec, and [the skill](skills/handoff/SKILL.md) has an example with every step.
+You can also write a handoff yourself. `uv run relay init --help` describes the spec, and [the skill](skills/handoff/SKILL.md) has an example with every step.
 
 ## What it can check
 
@@ -69,21 +69,21 @@ In the cloud, you submit from your laptop and can then turn it off. A worker mac
 You need an AWS profile with administrator rights, [OpenTofu](https://opentofu.org), Node and an Anthropic API key. Then, from the relay folder:
 
 ```sh
-uv run relay-cloud up
+uv run relay cloud up
 ```
 
 It asks a few questions, shows everything it will create and what that costs, and waits for your yes. Expect about $6 a month while idle and 7 cents for each hour the worker runs, plus what the models cost.
 
-Already using Terraform or OpenTofu? Run `uv run relay-cloud module` instead. Paste the block it prints into your stack, apply it as usual, then run `uv run relay-cloud finish`.
+Already using Terraform or OpenTofu? Run `uv run relay cloud module` instead. Paste the block it prints into your stack, apply it as usual, then run `uv run relay cloud finish`.
 
 | Command | What it does |
 | --- | --- |
-| `relay-cloud up` | Set relay up in your AWS account, or check the install that's there. |
-| `relay-cloud status` | Show what relay is doing and whether anything needs you. |
-| `relay-cloud update` | Bring relay in AWS to the commit you have checked out. |
-| `relay-cloud down` | Remove relay from your AWS account, with its run history. |
-| `relay-cloud module` | Get a module block for a Terraform or OpenTofu stack you already have. |
-| `relay-cloud finish` | Finish the setup after your stack has applied that block. |
+| `relay cloud up` | Set relay up in your AWS account, or check the install that's there. |
+| `relay cloud status` | Show what relay is doing and whether anything needs you. |
+| `relay cloud update` | Bring relay in AWS to the commit you have checked out. |
+| `relay cloud down` | Remove relay from your AWS account, with its run history. |
+| `relay cloud module` | Get a module block for a Terraform or OpenTofu stack you already have. |
+| `relay cloud finish` | Finish the setup after your stack has applied that block. |
 
 Each one explains its options with `--help`.
 

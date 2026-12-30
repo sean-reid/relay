@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "relay-app"
+dynamic = ["version"]
+description = "The relay command"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]
+dependencies = [
+  "relay-cli",
+  "relay-cloud",
+  "relay-controller",
+  "relay-domain",
+  "relay-worker",
+  "typer>=0.29.2",
+]
+
+[project.scripts]
+relay = "relay_app.main:app"
+
+[tool.uv.sources]
+relay-cli = { workspace = true }
+relay-cloud = { workspace = true }
+relay-controller = { workspace = true }
+relay-domain = { workspace = true }
+relay-worker = { workspace = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/relay_app"]
+
+[tool.hatch.version]
+source = "regex"
+path = "../../version.txt"
+pattern = '(?P<version>\S+)'
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "../../version.txt" }]

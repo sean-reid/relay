@@ -26,7 +26,7 @@ def test_every_command_is_listed_with_its_summary_in_the_order_they_are_needed()
 
 def test_the_readme_lists_the_same_commands_with_the_same_words() -> None:
     readme = (Path(__file__).resolve().parents[3] / "README.md").read_text()
-    rows = re.findall(r"^\| `relay-cloud (\w+)` \| (.+) \|$", readme, re.MULTILINE)
+    rows = re.findall(r"^\| `relay cloud (\w+)` \| (.+) \|$", readme, re.MULTILINE)
     assert rows == list(help_text.SUMMARIES.items())
 
 

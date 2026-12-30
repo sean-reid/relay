@@ -15,6 +15,7 @@ from typing import Final
 
 from relay_domain.lifecycle import Alert, AlertKind, Beat, LifecycleRecord
 from relay_domain.owed_notices import Owed, OwedNotices
+from relay_domain.pushover import MAX_BODY
 from relay_domain.recoveries import Action, Recoveries
 from relay_domain.running_slots import BEAT_SILENT as BEAT_SILENT
 from relay_domain.running_slots import RunningSlot, RunningSlots, current_slots
@@ -275,13 +276,22 @@ def _told_of(launched_at: datetime, slots: tuple[RunningSlot, ...], held: Alert 
 
 def _slot_over(launched_at: datetime, slots: tuple[RunningSlot, ...], now: datetime) -> Raise:
     by = slots[0].overdue_since(SLOT_GRACE) + SLOT_ESCALATE_AFTER
-    heard = " ".join(_slot_heard(slot) for slot in slots)
-    text = (
-        f"relay worker has a stuck run. {heard} The machine still answers, so relay "
-        f"left it. If the first is still stuck at {utc_text(by)}, relay stops the machine. "
-        f"Checked {utc_text(now)}."
+    close = (
+        f"The machine still answers, so relay left it. Checked {utc_text(now)}. "
+        f"If the first is still stuck at {utc_text(by)}, relay stops the machine."
     )
+    named = len(slots)
+    while len(text := _stuck_text(slots, named, close)) > MAX_BODY and named > 1:
+        named -= 1
     return Raise(AlertKind.NO_HEARTBEAT, slot_key(launched_at, slots), text)
+
+
+def _stuck_text(slots: tuple[RunningSlot, ...], named: int, close: str) -> str:
+    """The stuck-run notice with the first `named` slots in words and the others counted."""
+    rest = len(slots) - named
+    more = [f"And {rest} more {'is' if rest == 1 else 'are'} stuck."] if rest else []
+    heard = [_slot_heard(slot) for slot in slots[:named]]
+    return " ".join(["relay worker has a stuck run.", *heard, *more, close])
 
 
 def _slot_stopped(launched_at: datetime, slot: RunningSlot, now: datetime) -> Raise:
