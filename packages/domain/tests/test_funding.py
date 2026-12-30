@@ -9,7 +9,6 @@ from relay_domain.funding import PROMPT_ALLOWANCE_TOKENS, first_request_nanos, f
 from relay_domain.manifest import RunManifest
 from relay_domain.money import format_usd, from_nanos
 from relay_domain.routes import (
-    DEFAULT_ROUTES,
     GROUNDED_WRITING,
     SMALL_CODE,
     STANDARD_CODE,
@@ -52,7 +51,8 @@ def test_the_figures_are_the_gateways_reservations() -> None:
     assert least_usd(GROUNDED_WRITING) == Decimal("0.19")
     assert least_usd(SMALL_CODE) == Decimal("0.0875")
     assert least_usd(TOP_CODE) == Decimal("0.70")
-    assert set(DEFAULT_ROUTES) == {STANDARD_CODE, GROUNDED_WRITING, SMALL_CODE, TOP_CODE}
+    for policy in (STANDARD_CODE, GROUNDED_WRITING, SMALL_CODE, TOP_CODE):
+        assert least_usd(policy) == least_usd(policy.replace("@2", "@1"))
 
 
 def test_the_reference_handoff_and_its_escalation_are_funded(run_data: dict[str, Any]) -> None:

@@ -29,7 +29,7 @@ execution:
   max_parallel_tasks: 1
   deadline_hours: 168
   escalation:
-    to: top-code@1
+    to: top-code@2
     task_budget_usd: '{task}'
     max_attempts: {attempts}
 """
@@ -189,7 +189,7 @@ def test_a_documentation_task_beside_code_tasks_is_not_counted_and_is_warned(
     assert result.problems == []
     assert manifest_of(out).budget.escalation_model_usd == Decimal("24.00")
     assert (
-        "task doc runs on grounded-writing@1, which is not a code tier and will not escalate"
+        "task doc runs on grounded-writing@2, which is not a code tier and will not escalate"
         in result.warnings
     )
 
@@ -202,7 +202,7 @@ def test_a_task_dearer_than_the_target_is_not_counted_and_is_warned(
     assert result.problems == []
     assert manifest_of(out).budget.escalation_model_usd == Decimal("3.00")
     assert any(
-        "task b runs on top-code@1, dearer than standard-code@1" in w for w in result.warnings
+        "task b runs on top-code@2, dearer than standard-code@2" in w for w in result.warnings
     )
 
 

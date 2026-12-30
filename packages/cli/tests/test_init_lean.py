@@ -103,7 +103,7 @@ def test_a_proof_task_needs_only_its_file_and_theorem(origin: Repo, tmp_path: Pa
     assert made.environment == "lean@4.36.0"
     assert made.writable_paths == (PROOF,)
     assert made.trusted_target == "trusted/EvenAdd.lean"
-    assert made.route_policy == "small-code@1"
+    assert made.route_policy == "small-code@2"
     assert (
         made.goal
         == f"Replace the sorry in {PROOF} with a proof of even_add_even, leaving the statement as given."
@@ -163,7 +163,7 @@ def test_the_derived_checks_carry_the_hash_the_timeouts_and_the_environment(
     assert {checks[f"even-add-{n}"]["environment"] for n in ("builds", "axioms", "kernel")} == {
         "lean@4.36.0"
     }
-    assert manifest_of(out).tasks[0].route_policy == "top-code@1"
+    assert manifest_of(out).tasks[0].route_policy == "top-code@2"
     assert str(manifest_of(out).budget.model_usd) == "14.40"
 
 

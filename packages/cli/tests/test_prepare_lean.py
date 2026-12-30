@@ -222,7 +222,8 @@ def test_a_route_policy_the_worker_cannot_route_is_refused_at_prepare(
     (problem,) = refused(repo, handoff)
     assert problem.endswith(
         "names the route policy x@1, which does not exist; the known ones are "
-        "grounded-writing@1, small-code@1, standard-code@1, top-code@1"
+        "grounded-writing@1, grounded-writing@2, small-code@1, small-code@2, standard-code@1, "
+        "standard-code@2, top-code@1, top-code@2"
     )
 
 

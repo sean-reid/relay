@@ -16,7 +16,7 @@ from relay_domain.identifiers import CommitId, Sha256, Slug
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import RunManifest, TaskKind
 from relay_domain.money import Usd
-from relay_domain.routes import SMALL_CODE, STANDARD_CODE, TOP_CODE
+from relay_domain.routes import CODE_RANK
 
 PROOF_SCHEMA_VERSION = "3.0"
 PROOF_CAUTION_VERSION = "3.1"
@@ -34,7 +34,7 @@ MAX_CHECKS_PER_TASK = 50
 MAX_FAKES = 20
 AGAIN = "run relay-controller prove and agentctl scope again"
 
-TIERS = {SMALL_CODE: "small", STANDARD_CODE: "standard", TOP_CODE: "top"}
+TIERS = {policy: ("small", "standard", "top")[rank] for policy, rank in CODE_RANK.items()}
 
 
 class Strength(StrEnum):
