@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "relay-notify"
 dynamic = ["version"]
-description = "Posts the owner topic's messages to the owner's phone through Pushover"
+description = "Posts the owner topic's messages to the owner's phone through Pushover and ntfy"
 requires-python = ">=3.12"
 license = { text = "MIT" }
 authors = [{ name = "Sean Reid", email = "seanreid.mail@gmail.com" }]

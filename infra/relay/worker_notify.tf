@@ -7,6 +7,13 @@ locals {
     for name in local.pushover_parameter_names :
     "${local.worker_arn_base}:ssm:${local.region}:${local.worker_account}:parameter${name}"
   ]
+  ntfy_topic_parameter = "/relay/secrets/ntfy-topic"
+  ntfy_url_parameter   = "/relay/secrets/ntfy-url"
+  ntfy_token_parameter = "/relay/secrets/ntfy-token"
+  ntfy_parameter_arns = [
+    for name in [local.ntfy_topic_parameter, local.ntfy_url_parameter, local.ntfy_token_parameter] :
+    "${local.worker_arn_base}:ssm:${local.region}:${local.worker_account}:parameter${name}"
+  ]
 }
 
 resource "aws_ssm_parameter" "worker_notice_topic" {
@@ -55,6 +62,12 @@ data "aws_iam_policy_document" "notify" {
     sid       = "ReadTheTwoPushoverParameters"
     actions   = ["ssm:GetParameter"]
     resources = local.pushover_parameter_arns
+  }
+
+  statement {
+    sid       = "ReadTheNtfyParameters"
+    actions   = ["ssm:GetParameter"]
+    resources = local.ntfy_parameter_arns
   }
 
   statement {
@@ -113,7 +126,7 @@ resource "aws_lambda_function" "notify" {
   handler       = "relay_notify.handler.handle"
   architectures = ["arm64"]
   memory_size   = 128
-  timeout       = 20
+  timeout       = 30
   publish       = true
 
   filename          = var.api_artifact.filename
@@ -126,6 +139,9 @@ resource "aws_lambda_function" "notify" {
     variables = {
       RELAY_PUSHOVER_TOKEN_PARAMETER = local.pushover_token_parameter
       RELAY_PUSHOVER_USER_PARAMETER  = local.pushover_user_parameter
+      RELAY_NTFY_TOPIC_PARAMETER     = local.ntfy_topic_parameter
+      RELAY_NTFY_URL_PARAMETER       = local.ntfy_url_parameter
+      RELAY_NTFY_TOKEN_PARAMETER     = local.ntfy_token_parameter
       RELAY_LINK_PREFIX              = "${local.dashboard_origin}/"
       RELAY_TABLE_NAME               = aws_dynamodb_table.main.name
     }

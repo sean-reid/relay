@@ -1,40 +1,62 @@
-"""Reads the topic's records and posts each to Pushover, holding the two credentials only in memory."""
+"""Reads the topic's records and posts each to Pushover and ntfy, holding the credentials only in
+memory."""
 
 import logging
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from relay_domain import notice, pushover
+from relay_domain import notice, ntfy, pushover
 from relay_domain.phone import Notice, UndeliveredError
 from relay_domain.pushover import PUSHOVER
 from relay_notify.cap import Admitted, Announce, Cap, CapBusyError, CapError, Dropped
-from relay_notify.pushover import TIMEOUT_SECONDS, deliver
+from relay_notify.delivery import TIMEOUT_SECONDS, deliver, publish
 
 log = logging.getLogger("relay_notify")
 DROPPED = "a notice was dropped"
 NOT_FOUND = "ParameterNotFound"
+SIGNED_PATH = "a/"
 
 
 class NotSetUpError(Exception):
     """Neither of the two Pushover parameters exists."""
 
 
-class Notifier:
-    """Posts each record of an SNS event to Pushover.
+@dataclass(frozen=True)
+class NtfyParameters:
+    """The names of the SSM parameters that hold ntfy's settings."""
 
-    The token and user key are read from the two SSM parameters named at construction, on the first
-    record, and kept for the life of this object. A refusal Pushover will always give is logged and
-    dropped, and the next record reads the parameters again. Anything that may pass raises after
-    every record has been tried, so the topic retries the delivery. A link that does not start
-    with `link_prefix` is left off the notice, and the option links are all left off if any one
-    does not; with no prefix every link is. An install with no Pushover parameters forwards
-    nothing, and that is not an error: the owner's email subscription still gets every message.
-    One parameter without the other is a misconfiguration and raises.
+    topic: str
+    url: str
+    token: str
+
+
+@dataclass(frozen=True)
+class _Sink:
+    name: str
+    send: Callable[[Notice], None]
+
+
+class Notifier:
+    """Posts each record of an SNS event to every phone service that is set up.
+
+    Pushover's token and user key are read from the two SSM parameters named at construction, on
+    the first record, and kept for the life of this object. ntfy's topic, server and token are
+    read for every record, so a changed or removed topic takes effect at once. A link that does
+    not start with `link_prefix` is left off the notice, and the option links are all left off if
+    any one does not; with no prefix every link is. ntfy gets no options and no signed link. An
+    install with no parameters of either service forwards nothing, and that is not an error: the
+    owner's email subscription still gets every message.
+
+    A record is done when one service accepts it; what the others did is logged. When none
+    accepts it and one of the failures may pass, it raises after every record has been tried, so
+    the topic retries the delivery. A refusal that will always be given is logged and dropped.
+    A service whose parameters can't be read, or one Pushover parameter without the other, counts
+    as a failure that may pass.
 
     With a `cap`, a message over it is dropped, and the first drop in each window forwards one
     notice saying until when. A count that cannot be used lets the message through.
@@ -46,6 +68,7 @@ class Notifier:
         token_parameter: str,
         user_parameter: str,
         *,
+        ntfy_parameters: NtfyParameters | None = None,
         base_url: str = PUSHOVER,
         link_prefix: str = "",
         timeout: float = TIMEOUT_SECONDS,
@@ -57,6 +80,7 @@ class Notifier:
         self._prefix = link_prefix
         self._ssm = ssm
         self._names = (token_parameter, user_parameter)
+        self._ntfy_names = ntfy_parameters
         self._url = pushover.messages_url(base_url)
         self._timeout = timeout
         self._secrets: tuple[str, str] | None = None
@@ -74,13 +98,12 @@ class Notifier:
                     log.warning("a notice was not delivered: %s", error)
                     retry = retry or error
                     continue
-                self._secrets = None
                 log.error("%s: %s", DROPPED, error)
             except CapBusyError as error:
                 log.warning("the notice count was busy, so a message waits for its retry")
                 retry = retry or error
             except (ClientError, BotoCoreError) as error:
-                log.warning("the Pushover parameters could not be read (%s)", type(error).__name__)
+                log.warning("the notice parameters could not be read (%s)", type(error).__name__)
                 retry = retry or error
         if retry is not None:
             raise retry
@@ -96,26 +119,103 @@ class Notifier:
             found = replace(found, link=None)
         if not all(self._allowed(item.url) for item in found.options):
             found = replace(found, options=())
-        try:
-            token, user = self._credentials()
-        except NotSetUpError:
-            log.warning("Pushover is not set up, so this notice was not forwarded")
-            return
+        sinks, broken = self._sinks()
+        if not sinks:
+            if not broken:
+                log.warning("no phone service is set up, so this notice was not forwarded")
+                return
+            _raise(broken)
         slot = self._take(found)
         if isinstance(slot, Dropped):
-            self._drop(slot, token, user)
+            self._drop(slot, sinks)
             return
-        try:
-            deliver(self._url, pushover.form(token, user, found), self._timeout)
-        except Exception:
+        accepted, failed = self._send(sinks, found)
+        failed = broken + failed
+        if not accepted:
             if (
                 slot is not None
                 and self._cap is not None
                 and not self._cap.release(found.urgent, slot.at)
             ):
                 log.warning("a slot in the notice count could not be given back")
-            raise
+            _raise(failed)
         log.info("a notice was delivered")
+        for error in failed:
+            _say_refused(error)
+
+    def _sinks(self) -> tuple[list[_Sink], list[Exception]]:
+        """The services that are set up, and why any other could not be looked at."""
+        sinks: list[_Sink] = []
+        broken: list[Exception] = []
+        for find in (self._pushover, self._ntfy):
+            try:
+                sink = find()
+            except (ClientError, BotoCoreError, UndeliveredError) as error:
+                broken.append(error)
+                continue
+            if sink is not None:
+                sinks.append(sink)
+        return sinks, broken
+
+    def _pushover(self) -> _Sink | None:
+        try:
+            token, user = self._credentials()
+        except NotSetUpError:
+            return None
+
+        def send(found: Notice) -> None:
+            try:
+                deliver(self._url, pushover.form(token, user, found), self._timeout)
+            except UndeliveredError as error:
+                if error.permanent:
+                    self._secrets = None
+                raise
+
+        return _Sink("Pushover", send)
+
+    def _ntfy(self) -> _Sink | None:
+        if self._ntfy_names is None:
+            return None
+        topic = self._read(self._ntfy_names.topic)
+        if not topic:
+            return None
+        url = self._read(self._ntfy_names.url) or ntfy.NTFY
+        token = self._read(self._ntfy_names.token)
+        try:
+            ntfy.checked_topic(topic)
+            url = ntfy.checked_url(url)
+            if token:
+                ntfy.checked_token(token)
+        except ValueError:
+            raise UndeliveredError("the ntfy settings are not valid", permanent=True) from None
+
+        def send(found: Notice) -> None:
+            plain = replace(found, link=self._plain_link(found), page=None, options=())
+            publish(url, topic, token, plain, self._timeout)
+
+        return _Sink("ntfy", send)
+
+    def _plain_link(self, found: Notice) -> str | None:
+        """The link to the page that asks for a login, never one that answers by itself."""
+        link = found.page or found.link
+        if link is None or not self._allowed(link):
+            return None
+        return None if link.startswith(self._prefix + SIGNED_PATH) else link
+
+    def _send(self, sinks: list[_Sink], found: Notice) -> tuple[bool, list[Exception]]:
+        accepted = False
+        failed: list[Exception] = []
+        for sink in sinks:
+            try:
+                sink.send(found)
+            except UndeliveredError as error:
+                failed.append(error)
+            except Exception as error:
+                # One service's fault must not make the topic send again to another.
+                failed.append(UndeliveredError(f"{sink.name} failed ({type(error).__name__})"))
+            else:
+                accepted = True
+        return accepted, failed
 
     def _allowed(self, link: str) -> bool:
         return bool(self._prefix) and link.startswith(self._prefix)
@@ -132,21 +232,21 @@ class Notifier:
             log.warning("the notice count could not be used (%s)", type(error).__name__)
             return None
 
-    def _drop(self, dropped: Dropped, token: str, user: str) -> None:
+    def _drop(self, dropped: Dropped, sinks: list[_Sink]) -> None:
         until = datetime.fromtimestamp(dropped.until, UTC)
         kind = "an urgent notice" if dropped.urgent else "a notice"
         log.error("%s: %s is over the cap until %s", DROPPED, kind, _when(until, False))
         if dropped.announce is not None:
-            self._announce(dropped.announce, token, user)
+            self._announce(dropped.announce, sinks)
 
-    def _announce(self, due: Announce, token: str, user: str) -> None:
+    def _announce(self, due: Announce, sinks: list[_Sink]) -> None:
         until = _when(datetime.fromtimestamp(due.until, UTC), due.day)
         who = "notices, urgent ones too, are" if due.urgent else "ordinary notices are"
         text = Notice(notice.DEFAULT_TITLE, f"{who} being dropped until {until}", due.urgent)
-        try:
-            deliver(self._url, pushover.form(token, user, text), self._timeout)
-        except UndeliveredError as error:
+        accepted, failed = self._send(sinks, text)
+        for error in failed:
             log.warning("the notice that notices are being dropped was not delivered: %s", error)
+        if not accepted:
             return
         if self._cap is not None and not self._cap.told(due.marker, int(self._clock())):
             log.warning("the notice that notices are being dropped could not be recorded")
@@ -172,6 +272,28 @@ class Notifier:
                 return None
             raise
         return str(reply["Parameter"]["Value"]).strip()
+
+
+def _raise(failed: list[Exception]) -> None:
+    """Raises for a record no service took: what may pass wins, so that it is tried again."""
+    for error in failed:
+        if not isinstance(error, UndeliveredError):
+            raise error
+    text = "; ".join(str(error) for error in failed)
+    errors = [error for error in failed if isinstance(error, UndeliveredError)]
+    raise UndeliveredError(text, permanent=all(error.permanent for error in errors))
+
+
+def _say_refused(error: Exception) -> None:
+    """Logs what a service did with a notice another one took, which is not sent again."""
+    if isinstance(error, UndeliveredError):
+        level = logging.ERROR if error.permanent else logging.WARNING
+        log.log(level, "one service did not take a notice another took: %s", error)
+    else:
+        log.warning(
+            "one service's parameters could not be read, and another took the notice (%s)",
+            type(error).__name__,
+        )
 
 
 def _when(at: datetime, day: bool) -> str:

@@ -18,13 +18,15 @@ class OptionLink:
 @dataclass(frozen=True)
 class Notice:
     """What the owner's phone is told. `link` is a full URL; `options` are one link for each
-    choice, for a service that may show the choices."""
+    choice, for a service that may show the choices. When `link` is signed, `page` is the plain
+    address of the same question, for a service that may not be given the signed one."""
 
     title: str
     body: str
     urgent: bool = False
     link: str | None = None
     options: tuple[OptionLink, ...] = ()
+    page: str | None = None
 
 
 class UndeliveredError(Exception):

@@ -5,9 +5,11 @@ import json
 from datetime import timedelta
 from typing import Any
 
+import boto3
 import pytest
 from held_out_support import submit_held_out
 from loop_support import Shop
+from moto import mock_aws
 from pushover_server import Reply, serving
 from pydantic import ValidationError
 from recording_channel import RecordingChannel
@@ -29,11 +31,13 @@ from relay_controller.ntfy_channel import ntfy_from_environment
 from relay_controller.publisher import Stuck
 from relay_controller.scripted import OutageError, ScriptedWorker, Step, WorkerCrashError
 from relay_controller.session import ControllerError
+from relay_controller.sns_channel import SnsChannel
 from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace
 from relay_domain.questions import STOP, AskedQuestion, QuestionKind
 from relay_domain.results import ResultStatus
 from relay_domain.states import RunState, TaskState
+from relay_notify.service import Notifier, NtfyParameters
 from relay_store.local import RUN_RECORD_FILE
 
 QUESTION = "LEAK-the-question-text"
@@ -110,6 +114,47 @@ def check_ntfy(sent: list[Message]) -> None:
             assert set(published) <= {"topic", "title", "message", "priority", "click"}
             assert published.get("click") == notice_of(message, "https://dash.example.net").link
             assert "/a/" not in body
+
+
+def check_function_ntfy(sent: list[Message]) -> None:
+    """The same for the cloud: published to the topic with a signing key, then forwarded by the
+    notify function, no request holds a secret or a signed link."""
+    key, topic = "k" * 32, "t" * 22
+    names = NtfyParameters("/n/topic", "/n/url", "/n/token")
+    with mock_aws(), serving() as server:
+        ssm = boto3.client("ssm", region_name="eu-west-2")
+        for name, value in ((names.topic, topic), (names.url, server.base_url)):
+            ssm.put_parameter(Name=name, Value=value, Type="SecureString")
+        sns = boto3.client("sns", region_name="eu-west-2")
+        sqs = boto3.client("sqs", region_name="eu-west-2")
+        owner = sns.create_topic(Name="relay-owner")["TopicArn"]
+        queue = sqs.create_queue(QueueName="seen")["QueueUrl"]
+        arn = sqs.get_queue_attributes(QueueUrl=queue, AttributeNames=["QueueArn"])
+        sns.subscribe(TopicArn=owner, Protocol="sqs", Endpoint=arn["Attributes"]["QueueArn"])
+        channel = SnsChannel(
+            owner, dashboard="https://dash.example.net", answer_key=key, client=sns
+        )
+        notifier = Notifier(
+            ssm,
+            "/p/token",
+            "/p/user",
+            ntfy_parameters=names,
+            link_prefix="https://dash.example.net/",
+        )
+        server.reply = Reply(body='{"id":"abc"}')
+        for message in sent:
+            channel.send(message)
+            (received,) = sqs.receive_message(QueueUrl=queue)["Messages"]
+            sqs.delete_message(QueueUrl=queue, ReceiptHandle=received["ReceiptHandle"])
+            notifier.process({"Records": [{"Sns": json.loads(received["Body"])}]})
+        assert len(server.seen) == len(sent)
+        for message, seen in zip(sent, server.seen, strict=True):
+            assert not found_in(seen.raw + str(seen.headers) + seen.path)
+            assert key not in seen.raw
+            assert "/a/" not in seen.raw
+            published = json.loads(seen.raw)
+            assert set(published) <= {"topic", "title", "message", "priority", "click"}
+            assert published.get("click") == notice_of(message, "https://dash.example.net").link
 
 
 def check_messages(sent: list[Message], asking: str) -> None:
@@ -207,6 +252,7 @@ def test_no_secret_reaches_a_message_a_delivery_or_a_notice(shop: Shop) -> None:
     assert all(CRASH in task.blocker for task in failed)
     check_messages(channel.sent, asks)
     check_ntfy(channel.sent)
+    check_function_ntfy(channel.sent)
     stored = " ".join(path.read_text() for path in (shop.root / "outbox").glob("*.json"))
     notices = (shop.root / "loop" / "notices.jsonl").read_text()
     assert notices

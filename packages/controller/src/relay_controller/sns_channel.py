@@ -1,5 +1,6 @@
 """The owner's phone through the platform's owner topic: a publish, with no Pushover credential here."""
 
+import json
 import re
 import threading
 import time
@@ -44,7 +45,8 @@ class SnsChannel:
     """Tells the owner's phone by publishing a notice to the owner topic, once per `send`.
 
     `topic_arn` is the topic's. `dashboard` is the address links point at; without it a message
-    goes without one. `answer_key` signs the links of questions a notice may answer. The outcomes are `PushoverChannel`'s: a notice outside the limits, or a
+    goes without one. `answer_key` signs the links of questions a notice may answer. A subscriber by email gets the
+    text with the plain page link, never a signed one, and every other subscriber the text alone. The outcomes are `PushoverChannel`'s: a notice outside the limits, or a
     request the topic will always refuse is permanent; everything else, a denied caller included,
     may pass.
     """
@@ -106,7 +108,8 @@ class SnsChannel:
             self._client.publish(
                 TopicArn=self._topic,
                 Subject=notice.title,
-                Message=notice.body,
+                Message=_message(notice),
+                MessageStructure="json",
                 MessageAttributes=contract.attributes(notice),
             )
         except ClientError as error:
@@ -114,6 +117,13 @@ class SnsChannel:
         except (BotoCoreError, OSError):
             return ChannelError("the notice topic could not be reached")
         return None
+
+
+def _message(notice: Notice) -> str:
+    """The text for each protocol: the function reads `default`."""
+    page = notice.page or notice.link
+    email = notice.body if page is None else f"{notice.body}\n\n{page}"
+    return json.dumps({"default": notice.body, "email": email}, ensure_ascii=False)
 
 
 def _refusal(error: ClientError) -> ChannelError:

@@ -1,0 +1,266 @@
+"""The function with ntfy beside Pushover: what goes to each, and when a record is retried.
+
+SSM is moto's and both services are local HTTP servers."""
+
+import itertools
+import json
+import logging
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Any
+
+import boto3
+import pytest
+from botocore.exceptions import ClientError
+from moto import mock_aws
+from pushover_server import Reply, Server, serving
+
+from notify_support import LINK_PREFIX, TOKEN, TOKEN_PARAMETER, USER, USER_PARAMETER, record
+from relay_domain.phone import UndeliveredError
+from relay_notify.cap import Cap
+from relay_notify.service import Notifier, NtfyParameters
+
+TOPIC = "octo-example-topic-0123"
+NTFY_TOKEN = "tk_octoexampletoken0123"
+NAMES = NtfyParameters(
+    "/relay/secrets/ntfy-topic", "/relay/secrets/ntfy-url", "/relay/secrets/ntfy-token"
+)
+TITLE, TEXT = "A title of the run", "The text of the notice."
+PUSHOVER_OK, NTFY_OK = Reply(), Reply(body='{"id":"abc123"}')
+OUTCOMES = {"ok": None, "retry": 503, "refused": 403}
+
+
+@dataclass
+class World:
+    ssm: Any
+    pushover: Server
+    ntfy: Server
+
+    def store(self, name: str, value: str) -> None:
+        self.ssm.put_parameter(Name=name, Value=value, Type="SecureString", Overwrite=True)
+
+    def pushover_set_up(self) -> None:
+        self.store(TOKEN_PARAMETER, TOKEN)
+        self.store(USER_PARAMETER, USER)
+
+    def ntfy_set_up(self) -> None:
+        self.store(NAMES.topic, TOPIC)
+        self.store(NAMES.url, self.ntfy.base_url)
+
+    def notifier(self, **options: Any) -> Notifier:
+        options = {"ntfy_parameters": NAMES, "link_prefix": LINK_PREFIX, **options}
+        return Notifier(
+            self.ssm,
+            TOKEN_PARAMETER,
+            USER_PARAMETER,
+            base_url=self.pushover.base_url,
+            **options,
+        )
+
+    def answer(self, pushover: str, ntfy: str) -> None:
+        for server, outcome, fine in (
+            (self.pushover, pushover, PUSHOVER_OK),
+            (self.ntfy, ntfy, NTFY_OK),
+        ):
+            status = OUTCOMES[outcome]
+            server.reply = fine if status is None else Reply(status=status, body=TOPIC)
+
+    def published(self) -> list[dict[str, Any]]:
+        return [json.loads(seen.raw) for seen in self.ntfy.seen]
+
+
+@pytest.fixture
+def world() -> Iterator[World]:
+    with mock_aws(), serving() as pushover, serving() as ntfy:
+        ntfy.reply = NTFY_OK
+        yield World(boto3.client("ssm", region_name="eu-west-2"), pushover, ntfy)
+
+
+def event(**attributes: str) -> dict[str, Any]:
+    return {"Records": [record(TITLE, TEXT, relay_kind="notice", **attributes)]}
+
+
+def quiet(caplog: pytest.LogCaptureFixture, *more: object) -> None:
+    text = " ".join(
+        [r.getMessage() + repr(r.__dict__) for r in caplog.records] + [str(m) for m in more]
+    )
+    for secret in (TOPIC, NTFY_TOKEN, TOKEN, USER, TITLE, TEXT):
+        assert secret not in text
+
+
+@pytest.mark.parametrize(("pushover", "ntfy"), itertools.product(OUTCOMES, OUTCOMES))
+def test_a_record_is_retried_only_when_neither_took_it_and_one_may_yet(
+    world: World, caplog: pytest.LogCaptureFixture, pushover: str, ntfy: str
+) -> None:
+    caplog.set_level(logging.INFO, "relay_notify")
+    world.pushover_set_up()
+    world.ntfy_set_up()
+    world.answer(pushover, ntfy)
+    taken = "ok" in (pushover, ntfy)
+    retried = not taken and "retry" in (pushover, ntfy)
+    if retried:
+        with pytest.raises(UndeliveredError) as raised:
+            world.notifier().process(event())
+        assert not raised.value.permanent
+        quiet(caplog, raised.value)
+    else:
+        world.notifier().process(event())
+        quiet(caplog)
+    assert (len(world.pushover.seen), len(world.ntfy.seen)) == (1, 1)
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    dropped = [m for m in errors if m.startswith("a notice was dropped")]
+    assert bool(dropped) == (pushover == ntfy == "refused")
+    if taken and "refused" in (pushover, ntfy):
+        (said,) = errors
+        assert "another took" in said
+    if taken and "retry" in (pushover, ntfy):
+        assert [r for r in caplog.records if r.levelno == logging.WARNING]
+
+
+def test_ntfy_alone_gets_the_title_text_priority_token_and_link(world: World) -> None:
+    world.ntfy_set_up()
+    world.store(NAMES.token, NTFY_TOKEN)
+    link = f"{LINK_PREFIX}runs/r"
+    world.notifier().process(event(relay_urgent="true", relay_link=link))
+    assert world.published() == [
+        {"topic": TOPIC, "title": TITLE, "message": TEXT, "priority": 4, "click": link}
+    ]
+    assert world.ntfy.seen[0].headers["authorization"] == f"Bearer {NTFY_TOKEN}"
+    assert world.pushover.seen == []
+
+
+def test_a_plain_alarm_goes_to_ntfy_too(world: World) -> None:
+    world.ntfy_set_up()
+    alarm = json.dumps({"AlarmName": "relay-worker", "NewStateReason": "1 error"})
+    world.notifier().process({"Records": [record("ALARM", alarm)]})
+    assert world.published()[0]["message"] == "relay-worker: 1 error"
+
+
+def test_with_neither_service_set_up_nothing_is_sent_or_raised(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    world.notifier().process(event())
+    assert world.pushover.seen == []
+    assert world.ntfy.seen == []
+    assert [r.levelno for r in caplog.records] == [logging.WARNING]
+
+
+def test_a_removed_topic_stops_at_the_next_record(world: World) -> None:
+    world.ntfy_set_up()
+    sender = world.notifier()
+    sender.process(event())
+    world.ssm.delete_parameter(Name=NAMES.topic)
+    sender.process(event())
+    assert len(world.ntfy.seen) == 1
+
+
+SIGNED = f"{LINK_PREFIX}a/signed-token"
+PAGE = f"{LINK_PREFIX}questions#question-r-q"
+OPTIONS = json.dumps([{"label": "LEAK-choice", "url": f"{SIGNED}-1"}])
+
+
+@pytest.mark.parametrize(
+    ("attributes", "click"),
+    [
+        ({"relay_link": SIGNED, "relay_page": PAGE, "relay_options": OPTIONS}, PAGE),
+        ({"relay_link": SIGNED, "relay_options": OPTIONS}, None),
+        ({"relay_link": SIGNED, "relay_page": SIGNED}, None),
+        ({"relay_link": PAGE, "relay_page": "https://evil.example/runs/r"}, None),
+    ],
+)
+def test_ntfy_never_gets_a_choice_or_a_signed_link(
+    world: World, attributes: dict[str, str], click: str | None
+) -> None:
+    world.ntfy_set_up()
+    world.notifier().process(event(**attributes))
+    (seen,) = world.ntfy.seen
+    assert "LEAK" not in seen.raw
+    assert "signed-token" not in seen.raw
+    assert json.loads(seen.raw).get("click") == click
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [(NAMES.topic, "short"), (NAMES.url, "http://ntfy.example.com"), (NAMES.token, "a b")],
+)
+def test_settings_that_are_not_valid_are_logged_without_their_values_and_dropped(
+    world: World, caplog: pytest.LogCaptureFixture, name: str, value: str
+) -> None:
+    world.ntfy_set_up()
+    world.store(name, value)
+    world.notifier().process(event())
+    assert world.ntfy.seen == []
+    assert [r for r in caplog.records if r.levelno == logging.ERROR]
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert value not in text
+
+
+def test_one_pushover_parameter_alone_does_not_hold_back_a_notice_ntfy_took(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    world.store(TOKEN_PARAMETER, TOKEN)
+    world.ntfy_set_up()
+    world.notifier().process(event())
+    assert len(world.ntfy.seen) == 1
+    assert "could not be read" in " ".join(r.getMessage() for r in caplog.records)
+
+
+def test_one_pushover_parameter_alone_with_ntfy_down_is_retried(world: World) -> None:
+    world.store(TOKEN_PARAMETER, TOKEN)
+    world.ntfy_set_up()
+    world.answer("ok", "retry")
+    with pytest.raises(ClientError):
+        world.notifier().process(event())
+
+
+def denied_ntfy(world: World) -> None:
+    read = world.ssm.get_parameter
+
+    def get_parameter(**options: Any) -> Any:
+        if options["Name"] == NAMES.topic:
+            raise ClientError({"Error": {"Code": "AccessDeniedException"}}, "GetParameter")
+        return read(**options)
+
+    world.ssm.get_parameter = get_parameter
+
+
+def test_an_unreadable_ntfy_topic_does_not_send_pushover_twice(world: World) -> None:
+    world.pushover_set_up()
+    denied_ntfy(world)
+    world.notifier().process(event())
+    assert len(world.pushover.seen) == 1
+
+
+def test_an_unreadable_ntfy_topic_and_no_pushover_is_retried(world: World) -> None:
+    denied_ntfy(world)
+    with pytest.raises(ClientError):
+        world.notifier().process(event())
+
+
+def test_a_server_that_drips_its_reply_is_given_up_on_and_pushover_is_not_sent_again(
+    world: World,
+) -> None:
+    world.pushover_set_up()
+    world.ntfy_set_up()
+    world.ntfy.reply = Reply(drip=0.05)
+    world.notifier(timeout=0.3).process(event())
+    assert len(world.pushover.seen) == 1
+
+
+@pytest.mark.parametrize(("ntfy", "kept"), [("ok", 1), ("retry", 0)])
+def test_a_place_in_the_cap_is_kept_when_either_service_takes_the_notice(
+    world: World, table: str, dynamodb: Any, ntfy: str, kept: int
+) -> None:
+    world.pushover_set_up()
+    world.ntfy_set_up()
+    world.answer("retry", ntfy)
+    cap = Cap(dynamodb, table)
+    released: list[bool] = []
+    give_back = cap.release
+    cap.release = lambda urgent, at: released.append(urgent) or give_back(urgent, at)  # type: ignore[method-assign,func-returns-value]
+    if kept:
+        world.notifier(cap=cap).process(event())
+    else:
+        with pytest.raises(UndeliveredError):
+            world.notifier(cap=cap).process(event())
+    assert len(released) == 1 - kept
