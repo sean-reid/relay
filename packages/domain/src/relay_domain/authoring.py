@@ -26,7 +26,8 @@ class AuthoringRecord(Contract):
     """The checks as init found them. `checks` leaves out regression guards, which are counted in
     `guards`. `check_lines` counts the committed files the authored visible checks run: a word of
     the command that is a file, or a directory, which counts every file under it, less files over
-    1 MiB and past 8 MiB in all. Lock files, manifests and vendored sources are never counted.
+    1 MiB and past 8 MiB in all. Lock files, manifests and vendored sources are never counted. It is
+    null when the files could not be read.
     `held_out_lines` counts the files init found for the held-out checks, not the Lean statement
     files or the upstream copies."""
 
@@ -34,7 +35,7 @@ class AuthoringRecord(Contract):
     checks: int = Field(ge=0)
     guards: int = Field(ge=0)
     held_out_checks: int = Field(ge=0)
-    check_lines: int = Field(ge=0)
+    check_lines: int | None = Field(ge=0)
     held_out_lines: int = Field(ge=0)
     drafting_usd: Usd | None = None
 
@@ -79,7 +80,7 @@ def authoring_data(
         "checks": record.checks,
         "guards": record.guards,
         "held_out_checks": record.held_out_checks,
-        "lines": record.check_lines + record.held_out_lines,
+        "lines": None if record.check_lines is None else record.check_lines + record.held_out_lines,
         "scoped_proofs": None if state is None else state.scoped_proofs,
         "inits": None if state is None else state.inits,
         "minutes_since_first_init": None
