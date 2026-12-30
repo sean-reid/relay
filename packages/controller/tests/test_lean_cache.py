@@ -226,10 +226,7 @@ def mounted(sandbox: Compiling, step: str) -> dict[str, Path]:
 
 
 def listed(sandbox: Compiling, step: str) -> list[int] | None:
-    found: list[int] | None = next(
-        call["cached"] for call in sandbox.all_calls if call["step"] == step
-    )
-    return found
+    return next(call["cached"] for call in sandbox.all_calls if call["step"] == step)
 
 
 def test_a_cold_run_compiles_every_module_and_keeps_none_from_the_trust_container(

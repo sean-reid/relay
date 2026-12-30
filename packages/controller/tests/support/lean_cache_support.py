@@ -4,7 +4,7 @@ import hashlib
 import json
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 
 from lean_fake import GOOD, FakeSandbox, Script, built, make_tree, make_trusted
 from lean_support import lean
@@ -94,6 +94,16 @@ def fill(sandbox: "Compiling", cache: "LeanCache", task: Held) -> int:
     return LeanContainers(sandbox, cache).warm(task.plan)  # type: ignore[arg-type]
 
 
+class Call(TypedDict):
+    """What one container was given."""
+
+    step: str
+    files: NotRequired[dict[str, Path]]
+    cached: NotRequired[list[int] | None]
+    bytes: NotRequired[dict[str, bytes]]
+    writable: NotRequired[list[str]]
+
+
 class Compiling(FakeSandbox):
     """The scripted sandbox, whose trust and warm containers leave a compiled file for each
     module they were not given one for, a function of that module's source."""
@@ -106,7 +116,7 @@ class Compiling(FakeSandbox):
         )
         self.image = image
         self.compiled: list[tuple[str, list[str]]] = []
-        self.all_calls: list[dict[str, Any]] = []
+        self.all_calls: list[Call] = []
 
     def image_id(self) -> str | None:
         return self.image

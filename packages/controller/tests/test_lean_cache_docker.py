@@ -7,7 +7,7 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import pytest
 from lean_project_support import A_PROOF, A_STATEMENT, DEFS, HONEST, chain, staged
@@ -34,12 +34,18 @@ OVERWRITE = "import Lib.A\n\n" + "".join(
 )
 
 
+class Call(TypedDict):
+    step: str
+    cached: list[int]
+    seconds: float
+
+
 class Recording:
     """The sandbox, saying what each container was given and how long each took."""
 
     def __init__(self, sandbox: DockerSandbox) -> None:
         self._sandbox = sandbox
-        self.calls: list[dict[str, Any]] = []
+        self.calls: list[Call] = []
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._sandbox, name)
@@ -62,7 +68,7 @@ class Recording:
         return next(call["cached"] for call in self.calls if call["step"] == step)
 
     def seconds(self, step: str) -> float:
-        return sum(float(call["seconds"]) for call in self.calls if call["step"] == step)
+        return sum(call["seconds"] for call in self.calls if call["step"] == step)
 
     def steps(self) -> list[str]:
         return [call["step"] for call in self.calls]
