@@ -1,4 +1,11 @@
-import { runWorked, seedEmpty, seedManyQuestions, seedQuestions, type Asked } from "./backend.ts";
+import {
+  runWorked,
+  seedCombinedQuestion,
+  seedEmpty,
+  seedManyQuestions,
+  seedQuestions,
+  type Asked,
+} from "./backend.ts";
 import { advanceUntil, advanceUntilRequest, expect, quiesce, signIn, test } from "./helpers.ts";
 import {
   SENT,
@@ -376,4 +383,26 @@ test("nothing waiting says so in one sentence", async ({ page }, info) => {
   await expect(page.locator(".badge")).toBeHidden();
   await expect(tabs(page).getByRole("link", { name: "Questions", exact: true })).toBeVisible();
   await inBoth(page, info, "questions-6-empty");
+});
+
+test("a run blocked on its combined check is under Needs you and can be cancelled @layout", async ({
+  page,
+}, info) => {
+  const { combined } = await seedCombinedQuestion();
+  await signIn(page);
+  await expect(page.getByRole("heading", { name: /^Needs you/ })).toBeVisible();
+  await expect(page.getByText("1 question waits for your answer, on api.")).toBeVisible();
+
+  await tabs(page).getByRole("link", { name: "Questions, 1 waiting", exact: true }).click();
+  const card = cardOf(page, "durations-combined");
+  await expect(card).toContainText("The combined check was cut short 1 times in a row");
+  await expect(card).toContainText("api-has-reach 30 s");
+  await card.getByRole("button", { name: "Cancel the run" }).click();
+  await expect(card).toContainText("Sending this cancels the run when it is next worked.");
+  expect((await overflow(page, "article.question")).page).toBeLessThanOrEqual(0);
+  await inBoth(page, info, "questions-combined");
+
+  await send(card).click();
+  await expect(sentBlock(card)).toContainText("The run will be cancelled");
+  expect(await runWorked(combined)).toBe("cancelled");
 });

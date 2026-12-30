@@ -5,6 +5,8 @@ import { listOptions, withLiftedOptions } from "../questions/options.ts";
 import { runPath } from "../router.ts";
 import { swallowRepeat } from "../publish/state.ts";
 import {
+  CANCEL_WARNING,
+  cancelsRun,
   canSend,
   countLine,
   defaultLine,
@@ -35,6 +37,7 @@ export interface QuestionCard {
   runId: string;
   questionId: string;
   text(): string;
+  cancels(): boolean;
   update(item: WaitingQuestion, now: number): void;
   setState(state: CardState): void;
 }
@@ -99,8 +102,9 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
     const line = countLine(text);
     count.textContent = line ?? "";
     count.hidden = line === null;
-    const drops = dropsTask(question, typedAnswer(text));
-    warning.textContent = drops ? dropWarning(question.task_id) : "";
+    const cancels = cancelsRun(question, typedAnswer(text));
+    const drops = cancels || dropsTask(question, typedAnswer(text));
+    warning.textContent = cancels ? CANCEL_WARNING : drops ? dropWarning(question.task_id) : "";
     warning.hidden = !drops;
     field.setAttribute("aria-invalid", String(verdict(text) === "long"));
     const busy = state.kind === "sending";
@@ -132,7 +136,10 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
     h(
       "button",
       {
-        class: dropsTask(question, text) ? "btn choice danger" : "btn choice",
+        class:
+          cancelsRun(question, text) || dropsTask(question, text)
+            ? "btn choice danger"
+            : "btn choice",
         type: "button",
         "data-key": `choice:${key}:${index}`,
         "aria-describedby": describedBy,
@@ -223,6 +230,7 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
     runId: question.run_id,
     questionId: question.question_id,
     text: () => typedAnswer(field.value),
+    cancels: () => cancelsRun(question, typedAnswer(field.value)),
     update(next, at) {
       card.version = next.question.version;
       prose.measure();
@@ -242,7 +250,7 @@ export function questionCard(item: WaitingQuestion, now: number, hooks: CardHook
         const done = h(
           "div",
           { class: "sent", tabindex: "-1", "data-key": `sent:${key}` },
-          h("p", { class: "t" }, sentLine(next.drops)),
+          h("p", { class: "t" }, sentLine(next.drops, next.cancels)),
           h("p", { class: "m" }, "Your answer"),
           h("p", { class: "q-text" }, typedAnswer(field.value)),
         );

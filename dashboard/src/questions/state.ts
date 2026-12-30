@@ -6,6 +6,7 @@ export const MAX_ANSWER = 2000;
 export const NEAR_LIMIT = 1800;
 export const STOP = "Stop this task";
 export const LEGACY_DROP = "Drop the task";
+export const CANCEL_RUN = "Cancel the run";
 const BADGE_CAP = 9;
 /** A count past the cap, for when pages remain unread and none held a question. */
 export const MANY = BADGE_CAP + 1;
@@ -67,6 +68,17 @@ export function dropsTask(question: Pick<Question, "asked_by">, text: string): b
   return text === STOP || (question.asked_by === "controller" && text === LEGACY_DROP);
 }
 
+/** Whether sending `text` cancels the run: only on the controller's question that offers to. */
+export function cancelsRun(
+  question: Pick<Question, "asked_by" | "choices">,
+  text: string,
+): boolean {
+  if (question.asked_by !== "controller" || !question.choices.includes(CANCEL_RUN)) return false;
+  return text === STOP || text.trim().toLowerCase() === CANCEL_RUN.toLowerCase();
+}
+
+export const CANCEL_WARNING = "Sending this cancels the run when it is next worked.";
+
 export function dropWarning(taskId: string): string {
   return `Sending this fails the task ${taskId} when the run is next worked.`;
 }
@@ -100,14 +112,14 @@ export function damagedLine(damaged: readonly DamagedQuestion[]): string | null 
 export type CardState =
   | { kind: "open" }
   | { kind: "sending" }
-  | { kind: "sent"; drops: boolean }
+  | { kind: "sent"; drops: boolean; cancels?: boolean }
   | { kind: "failed"; error: unknown };
 
 export type MovedReason = "answered" | "changed" | "damaged";
 
 export type CardEvent =
   | { type: "send" }
-  | { type: "sent"; drops: boolean }
+  | { type: "sent"; drops: boolean; cancels?: boolean }
   | { type: "failed"; error: unknown }
   | { type: "moved"; reason: MovedReason };
 
@@ -120,7 +132,9 @@ export function step(state: CardState, event: CardEvent): CardState {
     case "sending":
       switch (event.type) {
         case "sent":
-          return { kind: "sent", drops: event.drops };
+          return event.cancels === true
+            ? { kind: "sent", drops: event.drops, cancels: true }
+            : { kind: "sent", drops: event.drops };
         case "failed":
           return { kind: "failed", error: event.error };
         case "moved":
@@ -200,9 +214,7 @@ export function announcement(before: CardState, after: CardState): string | null
     case "sending":
       return "Sending your answer.";
     case "sent":
-      return after.drops
-        ? "Answer recorded. The task will be failed when the run is next worked."
-        : "Answer recorded. The run continues when the controller next works it.";
+      return sentLine(after.drops, after.cancels);
     case "failed": {
       const reason = after.error instanceof Error ? after.error.message : "";
       return `The answer was not sent. ${reason}`.trim();
@@ -213,7 +225,8 @@ export function announcement(before: CardState, after: CardState): string | null
 }
 
 /** The sentence a sent card shows. */
-export function sentLine(drops: boolean): string {
+export function sentLine(drops: boolean, cancels = false): string {
+  if (cancels) return "Answer recorded. The run will be cancelled when it is next worked.";
   return drops
     ? "Answer recorded. The task will be failed when the run is next worked."
     : "Answer recorded. The run continues when the controller next works it.";
