@@ -15,6 +15,7 @@ from help_plain import help_of
 from aws_sandbox import Sandbox
 from relay_cloud import (
     destroy_plan,
+    down_params,
     down_read,
     down_screen,
     down_stack,
@@ -1836,3 +1837,12 @@ def test_the_way_on_after_a_cancel_in_a_stack_is_to_cancel_once_more() -> None:
     )
     assert "relay-cloud up" in removal.way_on(cancelled)
     assert "`uv run relay-cloud down --cancel` once more" in removal.way_on(cancelled, stack=True)
+
+
+def test_the_screen_names_the_ntfy_settings_when_any_is_stored() -> None:
+    only = screen(stored_keys=("/relay/secrets/ntfy-topic",))
+    assert "Parameter Store: the ntfy settings." in only
+    assert "Pushover" not in only
+    assert {f"/relay/secrets/ntfy-{part}" for part in ("topic", "url", "token")} <= set(
+        down_params.removable(keep_app_key=True)
+    )

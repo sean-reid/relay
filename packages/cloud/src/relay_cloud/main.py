@@ -12,6 +12,7 @@ from relay_cloud.errors import CloudError, Terminated
 from relay_cloud.finish_step import FinishOptions, finish
 from relay_cloud.github_step import AppOptions
 from relay_cloud.module_step import ModuleOptions, module
+from relay_cloud.notify_command import NotifyOptions, notify_ntfy
 from relay_cloud.prompts import warn
 from relay_cloud.standin import StandIn
 from relay_cloud.status import StatusOptions, status
@@ -286,6 +287,47 @@ def update_command(
             )
         )
     )
+
+
+notify = typer.Typer(no_args_is_help=True, help=help_text.NOTIFY)
+app.add_typer(notify, name="notify")
+
+
+def run_notify(options: NotifyOptions) -> int:
+    return _guarded(lambda: notify_ntfy(options), "Run me again.")
+
+
+@notify.command("ntfy", help=help_text.NOTIFY_NTFY)
+def notify_ntfy_command(
+    profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
+    region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
+    name_prefix: Annotated[str, typer.Option(help="Prefix of the install's names.")] = "relay",
+    topic: Annotated[
+        str | None,
+        typer.Option(
+            help="Use this topic, 22 to 64 characters of A-Z, a-z, 0-9, - and _. Without it "
+            "the stored one is kept, or a random one is made."
+        ),
+    ] = None,
+    new: Annotated[
+        bool, typer.Option("--new", help="Make a new topic even when one is stored.")
+    ] = False,
+    url: Annotated[
+        str | None, typer.Option(help="An ntfy server of your own, in place of https://ntfy.sh.")
+    ] = None,
+    token_env: Annotated[
+        str | None,
+        typer.Option(help="Name of an environment variable that holds the server's access token."),
+    ] = None,
+    test: Annotated[
+        bool, typer.Option("--test", help="Publish one test notice to the owner topic.")
+    ] = False,
+    remove: Annotated[
+        bool, typer.Option("--remove", help="Delete the stored ntfy settings.")
+    ] = False,
+) -> None:
+    options = NotifyOptions(profile, region, name_prefix, topic, new, url, token_env, test, remove)
+    raise typer.Exit(run_notify(options))
 
 
 @app.command("down", help=help_text.of("down"))

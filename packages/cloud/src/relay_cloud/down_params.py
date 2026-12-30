@@ -6,7 +6,7 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from relay_cloud import provider_key
+from relay_cloud import ntfy_params, provider_key
 from relay_cloud.errors import CloudError
 from relay_cloud.github_params import ID_PARAMETER, KEY_PARAMETER
 
@@ -17,6 +17,7 @@ SECRETS = (
     "/relay/secrets/typesafe-api-key",
     "/relay/secrets/pushover-api-token",
     "/relay/secrets/pushover-user-key",
+    *ntfy_params.ALL,
 )
 APP = (ID_PARAMETER, KEY_PARAMETER)
 BATCH = 10

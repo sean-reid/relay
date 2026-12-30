@@ -11,6 +11,13 @@ SUMMARIES = {
     "finish": "Finish the setup after your stack has applied that block.",
 }
 
+NOTIFY = "Set up the notices your phone gets."
+NOTIFY_NTFY = (
+    "Send relay's notices to an ntfy topic, and show the address to subscribe to.\n\n"
+    "ntfy is free and needs no account. It stores the topic in Parameter Store, encrypted, and "
+    "writes nothing until you type yes. Anyone who has the topic's name reads its notices."
+)
+
 _DETAILS = {
     "up": (
         "It asks a few questions, shows everything it will create and what that costs, and "
