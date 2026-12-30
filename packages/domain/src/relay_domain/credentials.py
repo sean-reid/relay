@@ -5,7 +5,7 @@ import re
 USERINFO = re.compile(r"(?<=://)[^/\s@]+@")
 KEYS = (
     r"\b(?:gh[pousr]_|github_pat_)\w+|\beyJ[\w-]+\.[\w-]+\.[\w-]+|\bAKIA[0-9A-Z]{16}\b"
-    r"|\bsk-[\w-]{20,}"
+    r"|\bsk-[\w-]{20,}|\btk_[A-Za-z0-9]{29}\b"
 )
 BEARER = r"(?i:bearer\s+)"
 TOKEN = re.compile(KEYS + "|" + BEARER + r"[\w.~+/=-]+")

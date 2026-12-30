@@ -2,6 +2,7 @@
 
 import hashlib
 import posixpath
+import re
 import shlex
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -16,6 +17,7 @@ from relay_domain.authoring import (
     AuthoringState,
     read_state,
 )
+from relay_domain.bundle import ATTACHMENTS_DIR
 from relay_domain.identifiers import glob_matches
 from relay_store.attachment import write_attachment
 from relay_store.gitio import GitError, git
@@ -56,20 +58,31 @@ def _blobs(repo: Path, commit: str) -> list[str]:
 
 
 SHELLS = frozenset({"sh", "bash", "dash", "zsh"})
+COMMAND_OPTION = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")
 FILE_BYTES = 1 << 20
 TOTAL_BYTES = 8 << 20
+
+
+def _split(script: str) -> list[str]:
+    """The words of a shell script, with `&&`, `;`, `|` and redirections as words of their own."""
+    lexer = shlex.shlex(script, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return script.split()
 
 
 def _words(argv: tuple[str, ...]) -> list[str]:
     """The words of a check's command that can name a file: every argument, the words of a
     `sh -c` string, and the value of an `--option=path`."""
     words = list(argv)
-    if PurePosixPath(argv[0]).name in SHELLS and "-c" in argv[1:]:
-        script = argv[argv.index("-c") + 1 :][:1]
-        try:
-            words += shlex.split(script[0]) if script else []
-        except ValueError:
-            words += script[0].split()
+    if PurePosixPath(argv[0]).name in SHELLS:
+        for place, word in enumerate(argv[1:], 1):
+            if COMMAND_OPTION.fullmatch(word):
+                words += [part for script in argv[place + 1 :][:1] for part in _split(script)]
+                break
     return [word.partition("=")[2] if word.startswith("-") else word for word in words]
 
 
@@ -77,7 +90,7 @@ def _operand(word: str) -> str | None:
     """The repository path a word names: a pytest node id loses its `::` part and a leading `./`
     goes. None for a word that cannot be a path inside the repository."""
     name = posixpath.normpath(word.split("::", 1)[0]) if word else ""
-    if name in ("", ".") or name.startswith(("/", "..")):
+    if name in ("", ".", "..") or name.startswith(("/", "../")):
         return None
     return name
 
@@ -108,6 +121,8 @@ def _within_budget(repo: Path, commit: str, paths: list[str]) -> list[str]:
     kept: list[str] = []
     used = 0
     for path, row in zip(paths, out.split(b"\n"), strict=False):
+        if row.endswith(b" missing"):
+            raise GitError(f"git cannot read {path} at {commit}")
         head = row.split(b" ")
         if len(head) != 3 or head[1] != b"blob" or not head[2].isdigit():
             continue
@@ -120,7 +135,7 @@ def _within_budget(repo: Path, commit: str, paths: list[str]) -> list[str]:
 
 def _blob_lines(repo: Path, commit: str, paths: list[str]) -> int:
     """The lines of `paths` at `commit`: files over `FILE_BYTES` are skipped, the rest are read in
-    one `git cat-file --batch` until `TOTAL_BYTES`, and a path git cannot read is skipped."""
+    one `git cat-file --batch` until `TOTAL_BYTES`. An object git does not have is a `GitError`."""
     paths = [path for path in paths if "\n" not in path]
     paths = _within_budget(repo, commit, paths) if paths else []
     if not paths:
@@ -143,13 +158,13 @@ def _blob_lines(repo: Path, commit: str, paths: list[str]) -> int:
     return total
 
 
-def _visible_lines(spec: HandoffSpec, repo: Path, commit: str) -> int:
-    """The count, or what could be counted: no failure of reading the tree stops init."""
+def _visible_lines(spec: HandoffSpec, repo: Path, commit: str) -> int | None:
+    """The count, or None when git or the filesystem cannot read the tree."""
     try:
         wanted = sorted(_run_by(spec, _blobs(repo, commit)))[:MAX_COUNTED_FILES]
         return _blob_lines(repo, commit, wanted) if wanted else 0
-    except (GitError, ValueError, OSError):
-        return 0
+    except (GitError, OSError):
+        return None
 
 
 def _state(directory: Path) -> AuthoringState | None:
@@ -172,6 +187,9 @@ def record_init(
     """Write the counts for the handoff init just wrote, and the state. A re-init into the same
     directory keeps the first init time and the proofs already scoped, and counts one more init.
     `held` is the files init found for the held-out checks, by bundle path."""
+    # A record left by an earlier init must not outlive a failure to write this one.
+    if not (directory / ATTACHMENTS_DIR).is_symlink():
+        (directory / AUTHORING_FILE).unlink(missing_ok=True)
     guards = sum(1 for check in spec.checks if check.regression_guard)
     held_checks = [check for check in spec.checks if check.held_out is not None]
     prefixes = tuple(f"heldout/{check.id}/" for check in held_checks)

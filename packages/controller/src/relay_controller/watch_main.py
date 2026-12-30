@@ -1,15 +1,13 @@
-"""The `relay-controller watch` command: the watcher wired to the clocks, the signals, and Pushover."""
+"""The `relay-controller watch` command: the watcher wired to the clocks, the signals, and the phone channel."""
 
 import argparse
-import os
 import sys
 import threading
 import time
 from datetime import UTC, datetime
 
-from relay_controller.channels import DASHBOARD_VARIABLE, pushover_from_environment
+from relay_controller.channel_factory import CHANNEL_HELP, channel_from_settings
 from relay_controller.loop_main import seconds, stopping
-from relay_controller.messages import join_link
 from relay_controller.watching import Finding, Verdict, Watcher
 from relay_store.backend import open_backend
 
@@ -28,10 +26,10 @@ EXIT_CODES = {
 
 def add_watch_options(parser: argparse.ArgumentParser) -> None:
     parser.epilog = (
-        "Tells the owner's phone through Pushover, once per stopped loop, when the loop's "
+        "Tells the owner's phone, once per stopped loop, when the loop's "
         "heartbeat shows it died or hung; a loop stopped on request or for want of work is not "
-        "announced. "
-        "PUSHOVER_API_TOKEN and PUSHOVER_USER_KEY select the channel and "
+        "announced. It is told through the owner topic when RELAY_NOTICE_TOPIC_ARN is set, else "
+        f"{CHANNEL_HELP} "
         "RELAY_DASHBOARD_URL is the address its link opens. Without a channel it only says so. "
         "With --once the exit status is 0 for running, stopped on request or idle, or never started, "
         "1 for stopped, 2 for unreadable; an interrupt exits 130."
@@ -62,10 +60,7 @@ def watch(args: argparse.Namespace) -> int:
 
 
 def _watch(args: argparse.Namespace) -> int:
-    dashboard = os.environ.get(DASHBOARD_VARIABLE)
-    if dashboard:
-        join_link(dashboard, "/")
-    channel = pushover_from_environment(os.environ)
+    channel = channel_from_settings()
     backend = open_backend(args.store)
     stopped = threading.Event()
     watcher = Watcher(

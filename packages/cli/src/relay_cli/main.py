@@ -21,6 +21,7 @@ from relay_cli.hints import hint
 from relay_cli.init import initialize
 from relay_cli.login_commands import AuthDirOption, login, logout, whoami
 from relay_cli.notes import notes
+from relay_cli.notify import notify
 from relay_cli.options import (
     RunArgument,
     StoreOption,
@@ -97,6 +98,7 @@ def _root(
 
 
 app.add_typer(attempts, name="attempt")
+app.add_typer(notify, name="notify")
 app.command()(login)
 app.command()(logout)
 app.command()(whoami)

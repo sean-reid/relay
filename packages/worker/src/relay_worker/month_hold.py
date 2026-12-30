@@ -26,7 +26,7 @@ __all__ = ["MONTH_ACTOR", "MonthHold", "held_for_month", "least_request", "month
 HOLD_FILE = "month-hold.json"
 SHARED_WAIT = timedelta(seconds=60)
 SHARED_REASON = (
-    "attempts running beside this one held part of the model spending limit, so this run "
+    "attempts running beside this one held part of the funds it needs, so this run "
     "waits before it asks again"
 )
 

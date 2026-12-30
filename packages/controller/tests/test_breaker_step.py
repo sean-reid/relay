@@ -38,7 +38,7 @@ from relay_domain.breaker import BreakerRecord, BreakerReport, Finding, Reported
 from relay_domain.evidence import Evidence
 from relay_domain.states import RunState
 from relay_store import report as reports
-from relay_store.evidence import PROVISIONAL_DETAIL, FileEvidence
+from relay_store.evidence import FUNDS_HELD, PROVISIONAL_DETAIL, FileEvidence
 from relay_store.local import LocalStore
 from relay_store.summary import summarise
 from relay_worker.run import _MonthWatch
@@ -661,6 +661,21 @@ def test_a_month_that_is_closed_waits_and_does_not_count_against_the_retries(
     found = store.breaker(run_id)
     assert found is not None
     assert found.ended == "finished"
+
+
+def test_attempts_held_for_funds_neither_end_the_breaker_nor_count_against_its_retries(
+    store: LocalStore, submit_slice: Callable[..., str], clock: Clock
+) -> None:
+    run_id = submit_slice(breaking)
+    for number in range(1, 5):
+        leave(store, run_id, number, outcome=FUNDS_HELD, ledger=1_000_000)
+    run = run_with(
+        store, run_id, lambda ws: Recording(report(probe(Finding.NOTHING_FOUND)), ws), clock
+    )
+    assert run.state is RunState.PUBLISHING
+    found = store.breaker(run_id)
+    assert found is not None
+    assert (found.ended, found.spent_usd) == ("finished", Decimal("0.004"))
 
 
 def never(workspace: Workspace) -> Worker:

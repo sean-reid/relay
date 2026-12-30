@@ -3,8 +3,16 @@
 import html
 import ipaddress
 import json
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from urllib.parse import urlsplit
+
+from relay_domain.phone import (
+    MAX_REPLY,
+    Notice,
+    OptionLink,
+    UndeliveredError,
+    retry_after_seconds,
+)
 
 PUSHOVER = "https://api.pushover.net"
 ENDPOINT = "/1/messages.json"
@@ -13,29 +21,6 @@ MAX_TITLE = 250
 MAX_BODY = 1024
 MAX_URL = 512
 MAX_OPTIONS = 4
-MAX_REPLY = 65536
-MIN_RETRY_AFTER = 1
-MAX_RETRY_AFTER = 3600
-
-
-@dataclass(frozen=True)
-class OptionLink:
-    """One answer the phone can tap: the text of the choice and the full URL that confirms it."""
-
-    label: str
-    url: str
-
-
-@dataclass(frozen=True)
-class Notice:
-    """What the owner's phone is told. `link` is a full URL; `options` are shown as links under
-    the text, at most `MAX_OPTIONS`, and only when the whole message still fits."""
-
-    title: str
-    body: str
-    urgent: bool = False
-    link: str | None = None
-    options: tuple[OptionLink, ...] = ()
 
 
 def message_text(notice: Notice) -> str:
@@ -59,20 +44,6 @@ def with_options(notice: Notice, options: tuple[OptionLink, ...]) -> Notice:
     if len(message_text(fitted)) > MAX_BODY:
         return notice
     return fitted
-
-
-class UndeliveredError(Exception):
-    """Pushover did not take a message. `permanent` means sending it again fails the same way.
-
-    The text never holds a credential or what Pushover said back.
-    """
-
-    def __init__(
-        self, message: str, *, retry_after: float | None = None, permanent: bool = False
-    ) -> None:
-        super().__init__(message)
-        self.retry_after = retry_after
-        self.permanent = permanent
 
 
 def loopback(base_url: str) -> bool:
@@ -149,13 +120,3 @@ def accepted(body: bytes) -> bool:
     except ValueError:
         return False
     return isinstance(reply, dict) and type(reply.get("status")) is int and reply["status"] == 1
-
-
-def retry_after_seconds(header: str | None) -> float | None:
-    """The wait in seconds the header asks for, 1 to 3600; anything else is no hint."""
-    raw = (header or "").strip()
-    if raw.isascii() and raw.isdigit() and len(raw) <= 4:
-        seconds = int(raw)
-        if MIN_RETRY_AFTER <= seconds <= MAX_RETRY_AFTER:
-            return float(seconds)
-    return None
