@@ -286,7 +286,7 @@ def test_with_two_pending_questions_the_notice_names_no_default() -> None:
     assert found.body == f"2 questions wait on run {RUN_ID[:8]} in {PROJECT}."
 
 
-def option_claims(url: str) -> Claims:
+def option_claims(url: str | None) -> Claims:
     return verify(KEY.encode(), token_of(url), ASKED)
 
 
@@ -347,6 +347,14 @@ def test_a_question_with_no_choices_to_link_gets_the_dashboard_page() -> None:
     notice = notice_of(free, DASHBOARD, KEY.encode())
     assert notice.options == ()
     assert notice.link == f"{DASHBOARD}/questions#question-{RUN_ID}-api-1-1"
+
+
+@pytest.mark.parametrize("choices", [(), (STOP,)], ids=["free text", "stop only"])
+def test_a_free_text_question_gets_the_one_dashboard_page_link(choices: tuple[str, ...]) -> None:
+    notice = notice_of(first_message(choices=choices), DASHBOARD, KEY.encode())
+    assert notice.options == ()
+    assert notice.link == f"{DASHBOARD}/questions#question-{RUN_ID}-api-1-1"
+    assert "<a " not in pushover.message_text(notice)
 
 
 def test_two_waiting_questions_get_the_page_link_alone() -> None:
