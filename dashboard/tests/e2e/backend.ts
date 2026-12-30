@@ -218,6 +218,9 @@ export async function runWorked(run: string): Promise<string> {
 /** One run whose project name and blocker are long and unbroken. */
 export const seedWide = async (): Promise<{ wide: string }> => seeded<{ wide: string }>("wide");
 
+/** One run that ended incomplete after its only attempt failed a check. */
+export const seedGaveUp = (): Promise<{ gaveUp: string }> => seeded<{ gaveUp: string }>("gave-up");
+
 export const seedEmpty = async (): Promise<void> => {
   await seeded<object>("empty");
 };

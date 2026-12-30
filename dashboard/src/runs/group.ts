@@ -1,4 +1,4 @@
-import type { RunItem, RunState } from "../api/types.ts";
+import type { RunItem, RunRecord, RunState } from "../api/types.ts";
 
 export type GroupId = "needs_you" | "active" | "finished";
 export type Tone = "warn" | "info" | "good" | "bad" | "idle";
@@ -54,6 +54,24 @@ export function groupOf(state: string): GroupId {
   return (GROUPS as Partial<Record<string, GroupId>>)[state] ?? "needs_you";
 }
 
+/** How long a run that failed or ended incomplete stays under "Needs you" after it ended. */
+const RECENT_FAILURE_MS = 3 * 86_400_000;
+
+const FAILURE_LINES: Partial<Record<string, string>> = {
+  failed: "This run failed. Open it to see why.",
+  incomplete: "This run ended incomplete. Open it to see why.",
+};
+
+/** The sentence for a run that lately failed or ended incomplete, else null. */
+export function failureLine(
+  run: Pick<RunRecord, "state" | "updated_at">,
+  now: number,
+): string | null {
+  // A terminal state has no later move, so `updated_at` is when the run ended.
+  const line = FAILURE_LINES[run.state];
+  return line !== undefined && now - Date.parse(run.updated_at) <= RECENT_FAILURE_MS ? line : null;
+}
+
 export function pillFor(state: string): Pill {
   return (
     (PILLS as Partial<Record<string, Pill>>)[state] ?? {
@@ -66,9 +84,12 @@ export function pillFor(state: string): Pill {
 export type Grouped = Record<GroupId, RunItem[]>;
 
 /** Runs in each group, each group keeping the order the API gave (newest first). */
-export function groupRuns(items: readonly RunItem[]): Grouped {
+export function groupRuns(items: readonly RunItem[], now: number): Grouped {
   const grouped: Grouped = { needs_you: [], active: [], finished: [] };
-  for (const item of items) grouped[groupOf(item.run.state)].push(item);
+  for (const item of items) {
+    const group = failureLine(item.run, now) === null ? groupOf(item.run.state) : "needs_you";
+    grouped[group].push(item);
+  }
   return grouped;
 }
 

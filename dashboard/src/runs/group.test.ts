@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunItem, RunState } from "../api/types.ts";
-import { groupOf, groupRuns, mergeRuns, pillFor } from "./group.ts";
+import { failureLine, groupOf, groupRuns, mergeRuns, pillFor } from "./group.ts";
 
 const ALL: RunState[] = [
   "draft",
@@ -18,6 +18,9 @@ const ALL: RunState[] = [
   "failed",
   "cancelled",
 ];
+
+const NOW = Date.parse("2026-11-26T12:00:00Z");
+const LATER = Date.parse("2026-12-26T12:00:00Z");
 
 function run(id: string, state: RunState): RunItem {
   return {
@@ -75,23 +78,59 @@ describe("groupOf", () => {
 describe("an unknown state", () => {
   it("goes to needs you, where the owner will look at it", () => {
     expect(groupOf("something_new")).toBe("needs_you");
-    const grouped = groupRuns([withState(run("r-9", "running"), "something_new" as RunState)]);
+    const grouped = groupRuns([withState(run("r-9", "running"), "something_new" as RunState)], NOW);
     expect(grouped.needs_you).toHaveLength(1);
   });
 });
 
 describe("groupRuns", () => {
   it("keeps the order it was given inside each group", () => {
-    const grouped = groupRuns([
-      run("r-1", "running"),
-      run("r-2", "failed"),
-      run("r-3", "needs_input"),
-      run("r-4", "running"),
-      run("r-5", "merged"),
-    ]);
+    const grouped = groupRuns(
+      [
+        run("r-1", "running"),
+        run("r-2", "failed"),
+        run("r-3", "needs_input"),
+        run("r-4", "running"),
+        run("r-5", "merged"),
+      ],
+      LATER,
+    );
     expect(grouped.active.map((r) => r.run.run_id)).toEqual(["r-1", "r-4"]);
     expect(grouped.needs_you.map((r) => r.run.run_id)).toEqual(["r-3"]);
     expect(grouped.finished.map((r) => r.run.run_id)).toEqual(["r-2", "r-5"]);
+  });
+});
+
+describe("a run that failed or ended incomplete", () => {
+  const ended = Date.parse("2026-11-26T10:00:00Z");
+  const threeDays = 3 * 86_400_000;
+
+  it("needs me for three days after it ended, then is finished", () => {
+    for (const state of ["failed", "incomplete"] as const) {
+      const items = [run("r-1", state)];
+      expect(groupRuns(items, ended + threeDays).needs_you).toHaveLength(1);
+      expect(groupRuns(items, ended + threeDays + 1).finished).toHaveLength(1);
+    }
+  });
+
+  it("goes by when it ended, not when it was submitted", () => {
+    const item = run("r-1", "failed");
+    item.run.submitted_at = "2026-11-01T10:00:00Z";
+    expect(groupRuns([item], NOW).needs_you).toHaveLength(1);
+  });
+
+  it("says so and to open it", () => {
+    expect(failureLine(run("r-1", "failed").run, NOW)).toBe("This run failed. Open it to see why.");
+    expect(failureLine(run("r-1", "incomplete").run, NOW)).toBe(
+      "This run ended incomplete. Open it to see why.",
+    );
+  });
+
+  it("leaves the other finished states where they were", () => {
+    for (const state of ["merged", "completed_with_pr", "cancelled"] as const) {
+      expect(groupRuns([run("r-1", state)], NOW).finished).toHaveLength(1);
+      expect(failureLine(run("r-1", state).run, NOW)).toBeNull();
+    }
   });
 });
 

@@ -538,6 +538,14 @@ class Seeder:
         assert run.state is RunState.INCOMPLETE, run.state
         return run.run_id
 
+    def gave_up(self) -> str:
+        """A run a real carry gave up on after its one attempt failed a check."""
+        wrong = Step(write={"src/api.txt": "nothing to see\n"}, summary="first try")
+        script = Script(tasks={**GOOD.tasks, "api": (wrong,)})
+        run = self.carried("supplier-import", datetime.now(UTC) - MINUTE, script, attempts=1)
+        assert run.state is RunState.INCOMPLETE, run.state
+        return run.run_id
+
     def finished(self, count: int) -> list[str]:
         """`count` runs that merged: one real prepare and submit, the same stored bundle queued
         again under new keys, and every state after queued advanced directly."""

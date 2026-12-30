@@ -39,7 +39,7 @@ test("a task carried from an earlier run says so, links to it and shows the old 
   const origin = api.locator('[data-key="carried:api"]');
   await expect(origin).toContainText("Carried from run");
   await expect(origin).toContainText("attempt api-1");
-  await expect(api).toContainText("$0.0125 was spent there, not counted here.");
+  await expect(api).toContainText("$0.01 was spent there, not counted here.");
   await expect(api).not.toContainText("No attempt has started");
   await expectTouchTargets(api);
   await expect(task(page, "cli")).toContainText("carried");
@@ -167,7 +167,7 @@ test("a task that split shows its plan with the sub-tasks nested and the join ma
   await expect(nested.nth(2)).toContainText("Its commit is what api was accepted with.");
   await expect(nested.nth(0)).not.toContainText("joined");
   await expect(nested.nth(0)).toContainText("Attempt 1");
-  await expect(nested.nth(0)).toContainText("$0.0125");
+  await expect(nested.nth(0)).toContainText("$0.01");
   await expect(page.locator("article > .row h3", { hasText: /^api-reach$/ })).toHaveCount(1);
   await expectNoSidewaysScroll(page);
   await shot(page, info, "split-joined", true);

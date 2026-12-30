@@ -61,6 +61,7 @@ class Telling:
         self._limits: dict[str, tuple[bool, int]] = {}
         self._waits: dict[str, bool] = {}
         self._damaged: dict[str, Sequence[Message]] = {}
+        self._projects: dict[str, str | None] = {}
 
     def begin(self) -> None:
         """Start a cycle. The first start against a store stores the cutover; a later one reads it."""
@@ -272,8 +273,29 @@ class Telling:
         """What the owner is told of each run parked as damaged: one message per run and version."""
         for run_id, held in self._damage.ripe().items():
             yield from detecting.parked(
-                run_id, held.kind.value, held.version, held.last, held.cancel
+                run_id,
+                held.kind.value,
+                held.version,
+                held.last,
+                held.cancel,
+                self._project(run_id),
             )
+
+    def _project(self, run_id: str) -> str | None:
+        """The project of a parked run: from its record, else from the manifest its last audit
+        event names, else None. Read once, since a parked run stays unreadable."""
+        if run_id not in self._projects:
+            try:
+                project = self._backend.records.run(run_id).project_id
+            except Exception:
+                try:
+                    events = self._backend.records.events(run_id)
+                    last = max(events, key=lambda event: event.at)
+                    project = self._backend.inputs.manifest(last.input_revision).project_id
+                except Exception:
+                    project = None
+            self._projects[run_id] = project
+        return self._projects[run_id]
 
     def _damage_message(self, run_id: str) -> Sequence[Message]:
         """The message for a run whose record is damaged, from its last audit event."""

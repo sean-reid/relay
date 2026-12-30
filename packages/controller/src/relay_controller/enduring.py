@@ -171,6 +171,7 @@ class Enduring(Session):
         """Retry the task after its worker crashed, or fail it when its latest attempts, as many
         as `max_infrastructure_retries` plus one, all ended in the same crash that no outage
         explains, or twice as many ended in any such crash."""
+        record = record.model_copy(update={"base_cuts": 0})
         if rationale.startswith(LIMITED):
             self._unfit(record, rationale)
             return
