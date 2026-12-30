@@ -31,7 +31,7 @@ from relay_domain.money import from_nanos
 from relay_domain.routes import SMALL_CODE
 from relay_domain.tasks import CandidateRecord
 from relay_store.errors import DamagedBreakerError
-from relay_store.evidence import NOT_STARTED
+from relay_store.evidence import FUNDS_HELD, NOT_STARTED
 from relay_store.summary import Spent, attempt_name, breaker_key, breaker_spends
 
 PATCH_BYTES = 60_000
@@ -104,7 +104,8 @@ class Breaking(Session):
         except DamagedBreakerError:
             return
         spends = self._spends(budget)
-        if any(each.nanos for each in spends) or self._given_up(spends):
+        spent = any(each.nanos for each in spends if each.outcome != FUNDS_HELD)
+        if spent or self._given_up(spends):
             self._keep(candidate, "unfinished", (), spends)
             return
         number = len(spends) + 1
@@ -175,9 +176,11 @@ class Breaking(Session):
 
     def _given_up(self, spends: list[Spent]) -> bool:
         """Whether attempts that spent nothing, because the provider was away or denied the model,
-        have used up the run's infrastructure retries. A month that was closed does not count: it
-        ends by itself. Nor does an attempt whose marker was undone before any model call."""
-        failed = sum(1 for each in spends if each.outcome not in (MONTH_CLOSED, NOT_STARTED))
+        have used up the run's infrastructure retries. A month that was closed or funds that
+        others held do not count: both end by themselves. Nor does an attempt whose marker was
+        undone before any model call."""
+        waited = (MONTH_CLOSED, FUNDS_HELD, NOT_STARTED)
+        failed = sum(1 for each in spends if each.outcome not in waited)
         return failed > self.manifest.execution.max_infrastructure_retries
 
     def _environment(self, definitions: Sequence[CheckDefinition], command: str = "") -> str:

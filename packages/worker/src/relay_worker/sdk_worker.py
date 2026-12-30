@@ -47,6 +47,7 @@ from relay_gateway.admission import AttemptBinding, month_scope
 from relay_gateway.runtime import ANSWERED, AWAY, BILLING, DENIED, LIMITED, REFUSED
 from relay_gateway.serve import FundsRefusal, Limits, Serving, Spent
 from relay_store.evidence import (
+    FUNDS_HELD,
     NOT_STARTED,
     PROVISIONAL_DETAIL,
     EvidenceStore,
@@ -118,6 +119,14 @@ class MonthClosedError(Exception):
     def __init__(self, message: str, settled_short: bool = True) -> None:
         super().__init__(message)
         self.settled_short = settled_short
+
+
+class FundsHeldError(AttemptHeldError):
+    """The run's funds refused a request only because attempts running beside this one hold
+    them. The attempt ends with no count against the task, which waits for those attempts."""
+
+
+FUNDS_HELD_NOTE = "; attempts running at the same time hold part of it, so the task waits for them"
 
 
 def month_closed_message(month: str) -> str:
@@ -421,6 +430,13 @@ class SdkWorker:
             facts |= {"outcome": "month_closed", "detail": str(closed), "commit": None}
             self._record(assignment, route, stem, facts)
             raise closed from failure
+        elif (
+            refusal is not None and not refusal.settled_short and refusal.scope == binding.scopes[1]
+        ):
+            held = FundsHeldError(f"{_out_of_funds(refusal, binding).summary}{FUNDS_HELD_NOTE}")
+            facts |= {"outcome": FUNDS_HELD, "detail": str(held), "commit": None}
+            self._record(assignment, route, stem, facts)
+            raise held from failure
         elif refusal is not None:
             result = _out_of_funds(refusal, binding)
             earlier = f"; the attempt had also failed: {facts['detail']}" if failure else ""
@@ -490,7 +506,8 @@ class SdkWorker:
             if refusal.settled_short:
                 self._month_closed(binding.month)
             return result
-        return result.model_copy(update={"budget_spent": refusal.scope in binding.scopes[1:]})
+        spent = refusal.settled_short and refusal.scope in binding.scopes[1:]
+        return result.model_copy(update={"budget_spent": spent})
 
     def _timed_out(self) -> TaskResult:
         return TaskResult(

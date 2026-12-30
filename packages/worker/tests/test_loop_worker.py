@@ -26,7 +26,7 @@ from relay_store.evidence import EVIDENCE_DIRECTORY, FileEvidence
 from relay_store.local import LocalStore
 from relay_worker.loop_worker import SHARED_NOTE, LoopWorker
 from relay_worker.request_journal import SUFFIX, AttemptJournals
-from relay_worker.sdk_worker import MonthClosedError, SdkWorker
+from relay_worker.sdk_worker import FundsHeldError, MonthClosedError, SdkWorker
 from relay_worker.spend import Seeding, tally
 
 NOW = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
@@ -222,6 +222,34 @@ def test_a_month_refusal_the_settled_spend_does_not_explain_is_held_softly_and_n
     assert (SHARED_NOTE in str(held.value)) is (not settled_short)
     assert told == (["2026-11"] if settled_short else [])
     assert soft == ([] if settled_short else [run_id])
+
+
+def test_funds_a_sibling_holds_make_the_run_wait_before_it_asks_again(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    journaled_gateway: Serving,
+    tmp_path: Path,
+    tree: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def held(self: SdkWorker, assignment: Assignment) -> SplitPlan:
+        raise FundsHeldError("the model budget ran out")
+
+    monkeypatch.setattr(SdkWorker, "plan", held)
+    told: list[str] = []
+    soft: list[str] = []
+    worker = worker_for(
+        store,
+        journaled_gateway,
+        Workspace(tmp_path / "w", NOW).commit_all,
+        lambda: NOW,
+        month_closed=told.append,
+        month_soft=soft.append,
+    )
+    run_id = submit_one()
+    with pytest.raises(FundsHeldError):
+        worker.plan(assign(store, run_id, tree))
+    assert (told, soft) == ([], [run_id])
 
 
 def test_the_loop_worker_reviews_through_its_runs_own_sdk_worker(

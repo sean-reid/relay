@@ -77,10 +77,10 @@ class Gateway:
         if event == "settled" and tokens:
             self._count_tokens(attempt, tokens)
         if event == "refused" and fields.get("reason") == "funds":
-            self.funds_refusals.setdefault(attempt, str(fields["scope"]))
-            self.settled_short[attempt] = self.settled_short.get(attempt, False) or bool(
-                fields.get("settled_short", True)
-            )
+            short = bool(fields.get("settled_short", True))
+            if attempt not in self.funds_refusals or (short and not self.settled_short[attempt]):
+                self.funds_refusals[attempt] = str(fields["scope"])
+                self.settled_short[attempt] = short
 
     def keep_rate_limits(self, attempt: str, headers: Mapping[str, Any]) -> None:
         """Keep the provider's rate-limit headers from the latest answer to an attempt, and no
