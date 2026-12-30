@@ -40,6 +40,10 @@ class Estimated:
     tasks: tuple[EstimatedTask, ...] = ()
 
 
+def _history_key(route_policy: str) -> str:
+    return tier_of(route_policy).partition("@")[0]
+
+
 def estimate_tasks(
     manifest: RunManifest, history: SpentHistory, chances: PassChanceReply | None = None
 ) -> tuple[EstimatedTask, ...]:
@@ -52,11 +56,11 @@ def estimate_tasks(
     )
     past: dict[tuple[str, TaskKind], list[Decimal]] = defaultdict(list)
     for row in history.items:
-        past[tier_of(row.route_policy), row.kind].append(row.spent_usd)
+        past[_history_key(row.route_policy), row.kind].append(row.spent_usd)
     found = []
     for task in manifest.tasks:
         tier = tier_of(task.route_policy)
-        spent = past[tier, task.kind]
+        spent = past[_history_key(task.route_policy), task.kind]
         low = high = None
         if len(spent) >= MIN_HISTORY:
             low, high = (min(each, task.model_budget_usd) for each in spread(spent))
