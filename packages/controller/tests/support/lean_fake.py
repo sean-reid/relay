@@ -47,6 +47,9 @@ class FakeSandbox:
         self.calls: list[dict[str, Any]] = []
         self.memory = "10g"
 
+    def compile_inputs(self, env: dict[str, str]) -> dict[str, str]:
+        return dict(env)
+
     def settings(self) -> dict[str, object]:
         return {"memory": self.memory}
 

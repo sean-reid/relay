@@ -4,6 +4,7 @@ import contextlib
 import dataclasses
 import hashlib
 import logging
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -12,6 +13,7 @@ from relay_controller.check_result import Executed, blamed
 from relay_controller.checks import CheckRunner, _sha256, run_checks
 from relay_controller.crashes import DiskFullError
 from relay_controller.held_out import HeldOutFiles
+from relay_controller.lean_cache import WARM_SECONDS
 from relay_controller.lean_container import Decide
 from relay_controller.lean_reuse import Reuse
 from relay_controller.lean_steps import Plan, groups, shared_steps
@@ -42,8 +44,9 @@ class LeanRunner(Protocol):
 
 @runtime_checkable
 class LeanWarmer(Protocol):
-    def warm(self, plan: Plan) -> int:
-        """Compile and keep the project modules of `plan` that are not kept yet."""
+    def warm(self, plan: Plan, left: Callable[[], float]) -> int:
+        """Compile and keep the project modules of `plan` that are not kept yet, within the
+        seconds `left` gives."""
         ...
 
 
@@ -226,7 +229,8 @@ def warm_lean(
     stop: Callable[[], bool] = lambda: False,
 ) -> int:
     """Have `runner` compile the project modules the proofs of `definitions` import, the longest
-    chain first so the shorter ones find theirs kept. `stop` is asked before each plan. Returns
+    chain first so the shorter ones find theirs kept, for WARM_SECONDS at most. `stop` is asked
+    before each plan and each module. Returns
     how many modules were kept. Nothing that goes wrong here reaches the run, except a full
     disk, which the caller's disk handling must see."""
     if not isinstance(runner, LeanWarmer):
@@ -240,10 +244,15 @@ def warm_lean(
             if steps is not None and upstream:
                 plans.append(dataclasses.replace(steps, trusted_upstream=upstream))
         plans.sort(key=lambda plan: -len(plan.trusted_upstream))
+        until = time.monotonic() + WARM_SECONDS
+
+        def left() -> float:
+            return 0.0 if stop() else max(until - time.monotonic(), 0.0)
+
         for plan in plans:
             if stop():
                 break
-            kept += runner.warm(plan)
+            kept += runner.warm(plan, left)
     except DiskFullError:
         raise
     except Exception:

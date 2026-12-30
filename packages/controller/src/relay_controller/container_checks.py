@@ -2,6 +2,7 @@
 
 import contextlib
 import logging
+import math
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
@@ -80,14 +81,14 @@ class ContainerRunner:
             failed = Executed(CheckOutcome.ENVIRONMENT_ERROR, None, detail, Fault.SANDBOX)
             return dict.fromkeys(logs, failed)
 
-    def warm(self, plan: Plan) -> int:
+    def warm(self, plan: Plan, left: Callable[[], float] = lambda: math.inf) -> int:
         """Compile and keep the project modules of `plan` for the tasks that import them. A run
         goes on whatever happens here."""
         if self._lean_cache is None:
             return 0
         try:
             containers = LeanContainers(self._sandboxes.get(plan.environment), self._lean_cache)
-            return containers.warm(plan)
+            return containers.warm(plan, left)
         except OSError as error:
             _full(error)
             logging.getLogger("relay.lean-cache").warning("the warm step failed", exc_info=True)

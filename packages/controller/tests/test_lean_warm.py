@@ -1,6 +1,7 @@
 """The warm step at the start of a run: which plans it asks for, and that nothing it does stops
 the run."""
 
+import json
 import logging
 from collections.abc import Callable
 from datetime import datetime
@@ -15,7 +16,7 @@ from lean_support import lean
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.crashes import DiskFullError
 from relay_controller.environments import Sandboxes
-from relay_controller.lean_cache import LeanCache
+from relay_controller.lean_cache import WARM_SECONDS, LeanCache
 from relay_controller.lean_checks import warm_lean
 from relay_controller.lean_steps import Plan
 from relay_domain.acceptance import CheckDefinition
@@ -29,7 +30,7 @@ class Warmer:
         self.asked: list[int] = []
         self.fail = fail
 
-    def warm(self, plan: Plan) -> int:
+    def warm(self, plan: Plan, left: Callable[[], float]) -> int:
         self.asked.append(len(plan.trusted_upstream))
         if self.fail is not None:
             raise self.fail
@@ -152,4 +153,48 @@ def test_a_run_warms_the_chains_of_its_proofs_once_before_its_tasks_start(
     run_id = submitted(tmp_path, repo, store)
     sandbox = Lean()
     carried(store, run_id, clock, sandbox)
-    assert sandbox.warms == 1
+    assert sandbox.warms > 0
+
+
+def test_the_seconds_a_plan_is_given_are_capped_and_end_when_the_run_stops(tmp_path: Path) -> None:
+    checks, files = two_proofs(tmp_path)
+    given: list[float] = []
+    stopped = [False]
+
+    class Timing(Warmer):
+        def warm(self, plan: Plan, left: Callable[[], float]) -> int:
+            given.append(left())
+            stopped[0] = True
+            given.append(left())
+            stopped[0] = False
+            return 0
+
+    warm_lean(checks, Timing(), files, stop=lambda: stopped[0])
+    assert 0 < given[0] <= WARM_SECONDS
+    assert given[1] == 0
+
+
+def test_an_entry_a_run_finds_wrong_reaches_the_notifier_with_the_run_and_task(
+    tmp_path: Path,
+    store: LocalStore,
+    repo: Repo,
+    clock: Callable[[], datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Drifting(Lean):
+        def run_finished(self, argv: Any, tree: Path, **kwargs: Any) -> Any:
+            found = super().run_finished(argv, tree, **kwargs)
+            if argv[3] == "warm" and self.warms > 1:
+                for made in (kwargs["out"] / "oleans").rglob("*.olean"):
+                    made.write_bytes(made.read_bytes() + b"drift")
+            return found
+
+    monkeypatch.setattr(LeanCache, "sampled", lambda self: True)
+    run_id = submitted(tmp_path, repo, store)
+    carried(store, run_id, clock, Drifting())
+    (notices,) = tmp_path.rglob("notices.jsonl")
+    said = [json.loads(line) for line in notices.read_text().splitlines()]
+    wrong = [item for item in said if "differs from a fresh compile" in item["reason"]]
+    assert wrong
+    assert {item["run_id"] for item in wrong} == {run_id}
+    assert wrong[0]["task_id"]

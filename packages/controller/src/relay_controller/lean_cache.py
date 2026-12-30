@@ -1,8 +1,9 @@
 """Compiled project modules kept across tasks, each under a key the controller computes.
 
-An entry is the .olean `lean -o` makes for one trusted module. It is written only from what the
-trust or warm container left, never from a container that ran a candidate's code, and the
-containers mount it read-only, so a task cannot change or add one. Its key covers everything the
+An entry is the .olean `lean -o` makes for one trusted module. It is written only from a warm
+container that compiled that module alone, with its imports mounted from other entries, so code
+that runs while another module elaborates cannot change it. No container that ran a candidate's
+code writes one, and the containers mount entries read-only. Its key covers everything the
 compile reads: the image, the compiler's flags and environment, the compile-limit ceilings, the
 module's name and source hash, and the keys of the project modules it imports. A candidate's
 build takes an entry only for a module whose own key, worked out from the candidate's bytes,
@@ -10,6 +11,7 @@ equals the trusted key.
 """
 
 import contextlib
+import contextvars
 import fcntl
 import hashlib
 import json
@@ -20,12 +22,14 @@ import shutil
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from relay_controller.deps_cache import MANIFEST, TREE, Cache, describe
 from relay_controller.lean_limits import CEILINGS
+from relay_controller.notices import Notice, Notifier
 from relay_domain.lean_imports import HeaderError, header_imports
 
 LOG = logging.getLogger("relay.lean-cache")
@@ -38,6 +42,30 @@ CACHE_BYTES = 4 << 30
 AUDIT_RATE = 0.05
 FAILURES = "audit-failures.log"
 IMAGES = "images.json"
+WARM_SECONDS = 20 * 60
+AUDIT_SECONDS = 10 * 60
+MISMATCH = "a cached compiled Lean module differs from a fresh compile and was evicted"
+
+
+class Using(NamedTuple):
+    """The task whose checks are running on this thread, and who hears of a wrong entry."""
+
+    run_id: str
+    task_id: str
+    notifier: Notifier
+
+
+_USING: contextvars.ContextVar[Using | None] = contextvars.ContextVar("lean_using", default=None)
+
+
+@contextlib.contextmanager
+def used_by(run_id: str, task_id: str, notifier: Notifier) -> Iterator[None]:
+    """Name the run and task that entries taken inside the block are used by."""
+    token = _USING.set(Using(run_id, task_id, notifier))
+    try:
+        yield
+    finally:
+        _USING.reset(token)
 
 
 class Hit(NamedTuple):
@@ -141,8 +169,8 @@ class LeanCache:
         self._audit_rate = audit_rate
         self._chance = chance
         self._seen: dict[str, str] = {}
-        self._auditing = threading.Lock()
-        self._threads: list[threading.Thread] = []
+        self.auditing = threading.Lock()
+        self.failed: set[str] = set()
 
     def has(self, key: str) -> bool:
         return any((self.root / "entries").glob(f"{key}.*"))
@@ -182,9 +210,12 @@ class LeanCache:
             found[index] = Hit(target, kept)
         return found
 
-    def store(self, key: str, module: str, image: str, olean: Path) -> bool:
-        """Keep `olean`, a file the trust or warm container left, as the entry for `key`. Refused
-        when it is not a regular file that is not a link, or is over the size cap."""
+    def store(
+        self, key: str, module: str, image: str, olean: Path, imports: Sequence[str] = ()
+    ) -> bool:
+        """Keep `olean`, a file a warm container left, as the entry for `key`; `imports` are the
+        keys of every module it was compiled against, direct or not. Refused when it is not a
+        regular file that is not a link, or is over the size cap."""
         info = olean.lstat()
         if not olean.is_file() or olean.is_symlink() or info.st_size > MAX_OLEAN_BYTES:
             return False
@@ -200,6 +231,7 @@ class LeanCache:
                 "bytes": info.st_size,
                 "files": found,
                 "image": image,
+                "imports": sorted(imports),
                 "module": module,
                 "sha256": digest,
             }
@@ -218,6 +250,21 @@ class LeanCache:
         """Take the entry for `key` out of use; a run that has it mounted keeps it until it ends."""
         self._cache.discard(key)
 
+    def evict(self, keys: Iterable[str]) -> list[str]:
+        """Discard the entries for `keys` and every entry compiled against one of them. Returns
+        the keys discarded."""
+        gone = set(keys)
+        for entry in sorted((self.root / "entries").iterdir()):
+            try:
+                made = json.loads((entry / MANIFEST).read_text("utf-8")).get("imports", [])
+                if not gone.isdisjoint(made):
+                    gone.add(entry.name.split(".")[0])
+            except (OSError, ValueError, AttributeError, TypeError):
+                continue
+        for key in gone:
+            self._cache.discard(key)
+        return sorted(gone)
+
     def prune(self, keep: frozenset[str] = frozenset()) -> int:
         return self._cache.prune(keep)
 
@@ -225,50 +272,37 @@ class LeanCache:
         """Whether this hit is one to audit."""
         return self._chance() < self._audit_rate
 
-    def audit(self, fresh: Mapping[str, Path]) -> list[str]:
+    def audit(self, fresh: Mapping[str, Path], used: Mapping[str, str]) -> list[str]:
         """Compare each file of `fresh`, keyed by entry key and compiled now from the same source,
-        with its entry. An entry that differs is evicted and reported, and the keys are returned."""
+        with its entry and with the hash in `used` of the file a run was given under that key.
+        Where either differs the entry and all compiled against it are evicted, the run is told,
+        and the keys that differed are returned."""
         wrong: list[str] = []
         for key, path in fresh.items():
-            kept = self.sha256(key)
-            if kept is None or self._cache.read(key) is None:
-                continue
-            if sha256_of(path) != kept:
+            digest = sha256_of(path)
+            kept = None if self._cache.read(key) is None else self.sha256(key)
+            if {kept, used.get(key)} - {None, digest}:
                 wrong.append(key)
-                self._cache.discard(key)
         if wrong:
-            line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {' '.join(wrong)}\n"
-            LOG.critical(
-                "a cached compiled module differs from a fresh compile of the same source: %s",
-                " ".join(key[:12] for key in wrong),
-            )
-            with contextlib.suppress(OSError), (self.root / FAILURES).open("a") as handle:
-                handle.write(line)
+            self.evict(wrong)
+            self._report(wrong)
         return wrong
 
-    def start_audit(self, target: Callable[..., object], *args: object) -> bool:
-        """Run `target` in the background unless an audit is running already. Returns whether it
-        started."""
-        if not self._auditing.acquire(blocking=False):
-            return False
-
-        def run() -> None:
+    def _report(self, wrong: Sequence[str]) -> None:
+        user = _USING.get()
+        named = " ".join(key[:12] for key in wrong)
+        who = "" if user is None else f" run={user.run_id} task={user.task_id}"
+        LOG.critical("%s: %s%s", MISMATCH, named, who)
+        line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}{who} {' '.join(wrong)}\n"
+        with contextlib.suppress(OSError), (self.root / FAILURES).open("a") as handle:
+            handle.write(line)
+        if user is not None:
+            reason = f"{MISMATCH}: {named}"
+            notice = Notice(user.run_id, user.task_id, reason, 1, datetime.now(UTC))
             try:
-                target(*args)
-            finally:
-                self._auditing.release()
-
-        thread = threading.Thread(target=run)
-        self._threads = [item for item in self._threads if item.is_alive()]
-        self._threads.append(thread)
-        thread.start()
-        return True
-
-    def wait(self) -> None:
-        """Wait for the audit that is running, if any."""
-        for thread in self._threads:
-            thread.join()
-        self._threads.clear()
+                user.notifier.notify(notice)
+            except Exception:
+                LOG.warning("the notice of a wrong entry was not delivered", exc_info=True)
 
     def use_image(self, environment: str, image: str) -> None:
         """Note the image `environment` runs now, and evict every entry made under an image no

@@ -10,7 +10,8 @@ from lean_fake import GOOD, FakeSandbox, Script, built, make_tree, make_trusted
 from lean_support import lean
 
 from relay_controller.container_start import Finished
-from relay_controller.lean_cache import olean_path
+from relay_controller.lean_cache import LeanCache, olean_path
+from relay_controller.lean_container import LeanContainers
 from relay_controller.lean_steps import Plan, shared_steps
 from relay_domain.acceptance import CheckDefinition
 
@@ -86,6 +87,11 @@ def held(tmp_path: Path, sources: dict[str, str] | None = None, proof: str = TOP
     return Held(
         replace(plan, trusted_upstream=tuple(paths)), checks, tree, make_trusted(tmp_path), logs
     )
+
+
+def fill(sandbox: "Compiling", cache: "LeanCache", task: Held) -> int:
+    """Put the modules of `task` in `cache`, as a run's warm step does."""
+    return LeanContainers(sandbox, cache).warm(task.plan)  # type: ignore[arg-type]
 
 
 class Compiling(FakeSandbox):

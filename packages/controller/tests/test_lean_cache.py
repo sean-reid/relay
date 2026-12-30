@@ -17,6 +17,7 @@ from lean_cache_support import (
     TOP_PROVED,
     Compiling,
     Held,
+    fill,
     held,
     olean_of,
     sha,
@@ -27,6 +28,7 @@ from relay_controller.check_result import Executed
 from relay_controller.container_start import Finished
 from relay_controller.lean_cache import LeanCache, module_keys, olean_path, project_imports
 from relay_controller.lean_container import ENVIRONMENT, LeanContainers
+from relay_controller.notices import Notice
 from relay_domain.acceptance import CheckOutcome
 
 ENV = {"LANG": "C.UTF-8"}
@@ -183,7 +185,7 @@ def test_an_entry_that_differs_from_a_fresh_compile_is_evicted_and_reported(
     fresh.mkdir()
     (fresh / "a").write_bytes(b"same")
     (fresh / "b").write_bytes(b"compiled now")
-    assert cache.audit({good: fresh / "a", wrong: fresh / "b"}) == [wrong]
+    assert cache.audit({good: fresh / "a", wrong: fresh / "b"}, {}) == [wrong]
     assert cache.has(good)
     assert not cache.has(wrong)
     assert wrong in (cache.root / lean_cache.FAILURES).read_text()
@@ -206,9 +208,7 @@ def run(
     task: Held, sandbox: Compiling, cache: LeanCache | None, **kwargs: object
 ) -> dict[str, Executed]:
     containers = LeanContainers(sandbox, cache)  # type: ignore[arg-type]
-    done = containers.run(task.plan, task.checks, task.tree, task.trusted, task.logs, **kwargs)  # type: ignore[arg-type]
-    containers.wait()
-    return done
+    return containers.run(task.plan, task.checks, task.tree, task.trusted, task.logs, **kwargs)  # type: ignore[arg-type]
 
 
 def mounted(sandbox: Compiling, step: str) -> dict[str, Path]:
@@ -222,12 +222,27 @@ def listed(sandbox: Compiling, step: str) -> list[int] | None:
     return found
 
 
-def test_a_cold_run_compiles_every_module_and_keeps_each(tmp_path: Path, cache: LeanCache) -> None:
+def test_a_cold_run_compiles_every_module_and_keeps_none_from_the_trust_container(
+    tmp_path: Path, cache: LeanCache
+) -> None:
     task, sandbox = held(tmp_path), Compiling()
     done = run(task, sandbox, cache)
     assert all(item.outcome is CheckOutcome.PASSED for item in done.values())
     assert sandbox.compiled == [("trust", NAMES)]
     assert not [name for name in mounted(sandbox, "trust") if name.startswith("cached")]
+    assert not list((cache.root / "entries").iterdir())
+
+
+def test_the_warm_step_compiles_one_module_to_a_container_with_only_what_it_imports(
+    tmp_path: Path, cache: LeanCache
+) -> None:
+    sandbox = Compiling()
+    assert fill(sandbox, cache, held(tmp_path)) == 3
+    assert sandbox.compiled == [("warm", [name]) for name in NAMES]
+    assert [call["cached"] for call in sandbox.all_calls] == [None, [0], [0, 1]]
+    assert [
+        sorted(n for n in call["files"] if n.startswith("trusted-")) for call in sandbox.all_calls
+    ] == [[f"trusted-{i}.lean" for i in range(count)] for count in (1, 2, 3)]
     for index in range(3):
         assert cache.has(key_of(index))
 
@@ -235,7 +250,7 @@ def test_a_cold_run_compiles_every_module_and_keeps_each(tmp_path: Path, cache: 
 def test_a_second_run_is_given_each_kept_module_and_compiles_none(
     tmp_path: Path, cache: LeanCache
 ) -> None:
-    run(held(tmp_path / "one"), Compiling(), cache)
+    fill(Compiling(), cache, held(tmp_path / "one"))
     sandbox = Compiling()
     run(held(tmp_path / "two"), sandbox, cache)
     assert sandbox.compiled == [("trust", [])]
@@ -255,6 +270,7 @@ def test_a_run_with_hits_has_the_digest_and_results_of_a_run_without(
 ) -> None:
     plain = run(held(tmp_path / "plain"), Compiling(), None)
     cold = run(held(tmp_path / "cold"), Compiling(), cache)
+    fill(Compiling(), cache, held(tmp_path / "fill"))
     warm = run(held(tmp_path / "warm"), Compiling(), cache)
     assert plain.keys() == cold.keys() == warm.keys()
     for check_id, done in plain.items():
@@ -265,6 +281,7 @@ def test_a_run_with_hits_has_the_digest_and_results_of_a_run_without(
 def test_the_build_is_given_the_modules_whose_candidate_copy_is_the_trusted_one_and_no_other(
     tmp_path: Path, cache: LeanCache
 ) -> None:
+    fill(Compiling(), cache, held(tmp_path / "fill"))
     sandbox = Compiling()
     run(held(tmp_path), sandbox, cache)
     build = mounted(sandbox, "build")
@@ -280,7 +297,7 @@ def test_the_build_is_given_the_modules_whose_candidate_copy_is_the_trusted_one_
 def test_a_changed_upstream_file_misses_with_every_module_importing_it(
     tmp_path: Path, cache: LeanCache
 ) -> None:
-    run(held(tmp_path / "one"), Compiling(), cache)
+    fill(Compiling(), cache, held(tmp_path / "one"))
     sandbox = Compiling()
     changed = MIDDLE + "\ndef c : Nat := 3\n"
     task = held(tmp_path / "two", {"Lib.Middle": changed})
@@ -292,6 +309,7 @@ def test_a_changed_upstream_file_misses_with_every_module_importing_it(
 def test_a_candidate_that_changes_a_module_it_may_write_gets_no_entry_for_it_or_its_importers(
     tmp_path: Path, cache: LeanCache
 ) -> None:
+    fill(Compiling(), cache, held(tmp_path / "fill"))
     sandbox = Compiling()
     task = held(tmp_path, proof=TOP_PROVED + "\ndef extra : Nat := 1\n")
     run(task, sandbox, cache)
@@ -313,6 +331,7 @@ def test_what_the_build_container_leaves_is_never_kept(tmp_path: Path, cache: Le
                 (out / "Base.olean").write_bytes(b"planted")
             return found
 
+    fill(Planting(), cache, held(tmp_path / "fill"))
     run(held(tmp_path), Planting(), cache)
     with contextlib.ExitStack() as stack:
         found = cache.hits(stack, keys(), [0, 1, 2], tmp_path / "scratch")
@@ -320,24 +339,21 @@ def test_what_the_build_container_leaves_is_never_kept(tmp_path: Path, cache: Le
         assert len(found) == 3
 
 
-def test_the_trust_container_cannot_name_an_entry_or_leave_a_link(
+def test_a_warm_container_cannot_name_an_entry_or_leave_a_link(
     tmp_path: Path, cache: LeanCache
 ) -> None:
     class Hostile(Compiling):
         def run_finished(self, argv, tree, *, files, out, **kwargs):  # type: ignore[no-untyped-def]
             found = super().run_finished(argv, tree, files=files, out=out, **kwargs)
-            if argv[3] == "trust":
+            if argv[3] == "warm" and (out / "oleans/Lib/Base.olean").exists():
                 (out / "oleans/Lib/Base.olean").unlink()
                 (out / "oleans/Lib/Base.olean").symlink_to("/etc/hosts")
                 (out / "oleans/Lib/Extra.olean").write_bytes(b"not asked for")
                 (out / "oleans/Lib/Big.olean").write_bytes(b"x")
             return found
 
-    run(held(tmp_path), Hostile(), cache)
-    assert not cache.has(key_of(0))
-    assert cache.has(key_of(1))
-    assert cache.has(key_of(2))
-    assert len(list((cache.root / "entries").iterdir())) == 2
+    assert fill(Hostile(), cache, held(tmp_path)) == 0
+    assert not list((cache.root / "entries").iterdir())
 
 
 def test_a_trusted_side_unusable_with_cached_modules_is_tried_again_without_them(
@@ -350,13 +366,13 @@ def test_a_trusted_side_unusable_with_cached_modules_is_tried_again_without_them
                 return Finished(3)
             return super().run_finished(argv, tree, files=files, out=out, **kwargs)
 
-    run(held(tmp_path / "one"), Compiling(), cache)
+    fill(Compiling(), cache, held(tmp_path / "one"))
     sandbox = Refusing()
     done = run(held(tmp_path / "two"), sandbox, cache)
     assert all(item.outcome is CheckOutcome.PASSED for item in done.values())
     assert [call["step"] for call in sandbox.all_calls[:3]] == ["trust", "trust", "build"]
     assert sandbox.compiled == [("trust", NAMES)]
-    assert all(cache.has(key_of(index)) for index in range(3))
+    assert not list((cache.root / "entries").iterdir())
 
 
 def test_a_run_without_a_cache_or_an_image_id_mounts_nothing_from_one(tmp_path: Path) -> None:
@@ -387,39 +403,89 @@ def test_a_cached_file_mounted_in_the_verify_step_is_unaccounted() -> None:
     assert observed.unaccounted
 
 
-def test_a_hit_is_audited_by_a_fresh_compile_and_a_wrong_entry_is_evicted(
+def replace_entry(cache: LeanCache, tmp_path: Path, index: int, data: bytes) -> None:
+    below = [key_of(other) for other in range(index)]
+    cache.discard(key_of(index))
+    assert cache.store(key_of(index), NAMES[index], IMAGE, olean(tmp_path, data), below)
+
+
+def test_a_hit_is_audited_by_a_fresh_compile_and_a_wrong_entry_is_evicted_with_all_built_on_it(
     tmp_path: Path, audited: LeanCache
 ) -> None:
     cache = audited
-    run(held(tmp_path / "one"), Compiling(), cache)
-    base = key_of(0)
-    cache.discard(base)
-    cache.store(base, "Lib.Base", IMAGE, olean(tmp_path, b"whole but wrong"))
-    sha_before = cache.sha256(base)
+    fill(Compiling(), cache, held(tmp_path / "one"))
+    replace_entry(cache, tmp_path, 0, b"whole but wrong")
     sandbox = Compiling()
-    containers = LeanContainers(sandbox, cache)  # type: ignore[arg-type]
-    containers.run(
-        (second := held(tmp_path / "two")).plan,
-        second.checks,
-        second.tree,
-        second.trusted,
-        second.logs,
-    )
-    containers.wait()
-    assert [step for step, _ in sandbox.compiled] == ["trust", "warm"]
-    assert sha_before != cache.sha256(base)
-    assert not cache.has(base)
+    notices: list[Notice] = []
+
+    class Heard:
+        def notify(self, notice: Notice) -> None:
+            notices.append(notice)
+
+    with lean_cache.used_by("run-1", "task-a", Heard()):
+        run(held(tmp_path / "two"), sandbox, cache)
+    assert [step for step, _ in sandbox.compiled] == ["trust", "warm", "warm", "warm"]
+    assert not list((cache.root / "entries").iterdir())
+    assert [(n.run_id, n.task_id) for n in notices] == [("run-1", "task-a")]
+    assert key_of(0)[:12] in notices[0].reason
+    assert "run=run-1 task=task-a" in (cache.root / lean_cache.FAILURES).read_text()
+
+
+def test_the_audit_compares_a_module_the_run_did_not_take_from_the_cache(
+    tmp_path: Path, audited: LeanCache
+) -> None:
+    cache = audited
+    fill(Compiling(), cache, held(tmp_path / "one"))
+    replace_entry(cache, tmp_path, 1, b"built on a wrong import")
+    cache.discard(key_of(0))
+    with contextlib.ExitStack() as stack:
+        assert list(cache.hits(stack, keys(), [0, 1, 2], tmp_path / "s")) == [1, 2]
+    task = held(tmp_path / "two")
+    containers = LeanContainers(Compiling(), cache)  # type: ignore[arg-type]
+    chain = lean_container.chain_of(task.plan, IMAGE, task.plan.trusted_upstream, ENV)
+    assert chain is not None
+    prepared = lean_container.Prepared(task.plan, task.trusted, tmp_path, lean_container.Observed())
+    for index, path in enumerate(task.plan.trusted_upstream):
+        prepared.observed.stage(f"trusted-{index}.lean", path, path.read_bytes())
+    directory = tmp_path / "audit"
+    directory.mkdir()
+    assert containers.audit(prepared, chain, directory, {}) == [key_of(1)]
+    assert not cache.has(key_of(1))
+    assert not cache.has(key_of(2))
+
+
+def test_a_bad_base_and_a_module_built_on_it_that_the_run_never_hit_are_both_evicted(
+    tmp_path: Path, audited: LeanCache
+) -> None:
+    cache = audited
+    fill(Compiling(), cache, held(tmp_path / "one"))
+    replace_entry(cache, tmp_path, 0, b"bad base")
+    replace_entry(cache, tmp_path, 1, b"compiled against the bad base")
+    fresh = tmp_path / "fresh"
+    fresh.write_bytes(olean_of(BASE.encode()))
+    assert cache.audit({key_of(0): fresh}, {}) == [key_of(0)]
+    assert not list((cache.root / "entries").iterdir())
+
+
+def test_the_audit_compares_what_the_run_was_given_even_after_the_entry_was_replaced(
+    tmp_path: Path, cache: LeanCache
+) -> None:
+    fill(Compiling(), cache, held(tmp_path))
+    fresh = tmp_path / "fresh"
+    fresh.write_bytes(olean_of(BASE.encode()))
+    assert cache.audit({key_of(0): fresh}, {key_of(0): sha(BASE)}) == [key_of(0)]
+    assert not cache.has(key_of(0))
+    assert cache.audit({key_of(0): fresh}, {key_of(0): sha("other")}) == [key_of(0)]
 
 
 def test_a_sampled_hit_that_matches_leaves_every_entry_in_place(
     tmp_path: Path, audited: LeanCache
 ) -> None:
     cache = audited
-    run(held(tmp_path / "one"), Compiling(), cache)
+    fill(Compiling(), cache, held(tmp_path / "one"))
     sandbox = Compiling()
     run(held(tmp_path / "two"), sandbox, cache)
-    assert [step for step, _ in sandbox.compiled] == ["trust", "warm"]
-    assert sandbox.compiled[1][1] == NAMES
+    assert sandbox.compiled[1:] == [("warm", [name]) for name in NAMES]
     assert all(cache.has(key_of(index)) for index in range(3))
     assert not (cache.root / lean_cache.FAILURES).exists()
 
@@ -429,9 +495,8 @@ def test_the_warm_step_keeps_each_module_once_and_a_later_run_compiles_none(
 ) -> None:
     task, sandbox = held(tmp_path / "one"), Compiling()
     assert LeanContainers(sandbox, cache).warm(task.plan) == 3  # type: ignore[arg-type]
-    assert sandbox.compiled == [("warm", NAMES)]
     assert LeanContainers(sandbox, cache).warm(task.plan) == 0  # type: ignore[arg-type]
-    assert len(sandbox.compiled) == 1
+    assert len(sandbox.compiled) == 3
     later = Compiling()
     run(held(tmp_path / "two"), later, cache)
     assert later.compiled == [("trust", [])]
@@ -452,6 +517,43 @@ def test_the_warm_step_compiles_only_what_is_missing_and_ends_without_a_cache_or
     assert sandbox.compiled == [("warm", ["Lib.Top"])]
     assert LeanContainers(Compiling(), None).warm(task.plan) == 0  # type: ignore[arg-type]
     assert LeanContainers(Compiling(image=None), cache).warm(task.plan) == 0  # type: ignore[arg-type]
+
+
+def test_a_module_that_fails_to_compile_is_not_tried_again_nor_are_those_that_import_it(
+    tmp_path: Path, cache: LeanCache
+) -> None:
+    class Failing(Compiling):
+        def run_finished(self, argv, tree, *, files, out, **kwargs):  # type: ignore[no-untyped-def]
+            found = super().run_finished(argv, tree, files=files, out=out, **kwargs)
+            return Finished(3, False, IMAGE) if "trusted-1.lean" in files else found
+
+    sandbox = Failing()
+    assert fill(sandbox, cache, held(tmp_path / "one")) == 1
+    assert len(sandbox.all_calls) == 2
+    assert fill(sandbox, cache, held(tmp_path / "two")) == 0
+    assert len(sandbox.all_calls) == 2
+
+
+def test_the_warm_step_starts_no_container_without_time_left_for_one(
+    tmp_path: Path, cache: LeanCache
+) -> None:
+    task, sandbox = held(tmp_path), Compiling()
+    containers = LeanContainers(sandbox, cache)  # type: ignore[arg-type]
+    assert containers.warm(task.plan, lambda: 1.0) == 0
+    assert sandbox.all_calls == []
+    left = iter([100.0, 0.0])
+    assert containers.warm(task.plan, lambda: next(left)) == 1
+
+
+def test_an_install_mounted_in_the_sandbox_changes_every_key(
+    tmp_path: Path, cache: LeanCache
+) -> None:
+    class Installed(Compiling):
+        def compile_inputs(self, env: dict[str, str]) -> dict[str, str]:
+            return dict(env) | {"mount:/deps": "abc"}
+
+    fill(Compiling(), cache, held(tmp_path / "one"))
+    assert fill(Installed(), cache, held(tmp_path / "two")) == 3
 
 
 def test_a_trusted_copy_that_is_not_its_pinned_file_is_neither_kept_nor_warmed(
@@ -505,6 +607,7 @@ def test_a_prediction_before_the_containers_names_the_hash_of_each_hit_and_none_
         seen.append(digest)
 
     first = run(held(tmp_path / "one"), Compiling(), cache, reuse=decide)
+    fill(Compiling(), cache, held(tmp_path / "fill"))
     second = run(held(tmp_path / "two"), Compiling(), cache, reuse=decide)
     assert seen[0] is None
     assert seen[1] == second["lean-build"].digest == first["lean-build"].digest
@@ -516,12 +619,12 @@ def test_a_prediction_before_the_containers_names_the_hash_of_each_hit_and_none_
 def test_a_pass_on_a_wrong_entry_is_not_the_pass_a_later_honest_run_predicts(
     tmp_path: Path, cache: LeanCache
 ) -> None:
-    run(held(tmp_path / "one"), Compiling(), cache)
+    fill(Compiling(), cache, held(tmp_path / "one"))
     cache.discard(key_of(0))
     cache.store(key_of(0), "Lib.Base", IMAGE, olean(tmp_path, olean_of(b"another compile")))
     wrong = run(held(tmp_path / "two"), Compiling(), cache)
     cache.discard(key_of(0))
-    run(held(tmp_path / "three"), Compiling(), cache)
+    fill(Compiling(), cache, held(tmp_path / "three"))
     asked: list[str | None] = []
 
     def decide(digest: str | None) -> dict[str, Executed] | None:
@@ -538,20 +641,17 @@ def test_a_pass_on_a_wrong_entry_is_not_the_pass_a_later_honest_run_predicts(
 def test_a_container_that_ran_another_image_than_the_keys_name_fills_nothing(
     tmp_path: Path, cache: LeanCache
 ) -> None:
-    sandbox = Compiling()
-    sandbox.scripts["trust"].image = "sha256:" + "e" * 64
-    run(held(tmp_path), sandbox, cache)
-    assert not any(cache.has(key_of(index)) for index in range(3))
     other = Compiling()
     other.image = "sha256:" + "e" * 64
-    assert LeanContainers(other, cache).warm(held(tmp_path / "w").plan) == 0  # type: ignore[arg-type]
-    assert not any(cache.has(key_of(index)) for index in range(3))
+    assert fill(other, cache, held(tmp_path)) == 0
+    assert len(other.all_calls) == 1
+    assert not list((cache.root / "entries").iterdir())
 
 
 def test_an_image_that_changes_while_a_run_is_going_gets_no_entry_for_the_build(
     tmp_path: Path, cache: LeanCache
 ) -> None:
-    run(held(tmp_path / "one"), Compiling(), cache)
+    fill(Compiling(), cache, held(tmp_path / "one"))
 
     class Moving(Compiling):
         asked = 0
@@ -594,7 +694,7 @@ def test_a_trusted_side_unusable_with_and_without_cached_modules_keeps_the_entri
     def listed_in(files: dict[str, Path]) -> list[int] | None:
         return json.loads(files["Cached.json"].read_text()) if "Cached.json" in files else None
 
-    run(held(tmp_path / "one"), Compiling(), cache)
+    fill(Compiling(), cache, held(tmp_path / "one"))
     before = [cache.sha256(key_of(index)) for index in range(3)]
     sandbox = Failing()
     done = run(held(tmp_path / "two"), sandbox, cache)
@@ -604,7 +704,7 @@ def test_a_trusted_side_unusable_with_and_without_cached_modules_keeps_the_entri
     assert [cache.sha256(key_of(index)) for index in range(3)] == before
 
 
-def test_an_unusable_trusted_side_replaces_the_entries_it_was_given_once_the_retry_passes(
+def test_an_unusable_trusted_side_evicts_the_entries_it_was_given_once_the_retry_passes(
     tmp_path: Path, cache: LeanCache
 ) -> None:
     class Refusing(Compiling):
@@ -613,35 +713,18 @@ def test_an_unusable_trusted_side_replaces_the_entries_it_was_given_once_the_ret
                 return Finished(3, False, IMAGE)
             return super().run_finished(argv, tree, files=files, out=out, **kwargs)
 
-    run(held(tmp_path / "one"), Compiling(), cache)
-    cache.discard(key_of(0))
-    cache.store(key_of(0), "Lib.Base", IMAGE, olean(tmp_path, b"wrong but whole"))
+    fill(Compiling(), cache, held(tmp_path / "one"))
+    replace_entry(cache, tmp_path, 0, b"wrong but whole")
     run(held(tmp_path / "two"), Refusing(), cache)
-    with contextlib.ExitStack() as stack:
-        found = cache.hits(stack, [key_of(0)], [0], tmp_path / "scratch")
-        assert found[0].path.read_bytes() == olean_of(BASE.encode())
+    assert not list((cache.root / "entries").iterdir())
 
 
-def test_one_audit_runs_at_a_time_and_waiting_joins_it(cache: LeanCache) -> None:
-    import threading
-
-    release, started = threading.Event(), threading.Event()
-    ran: list[int] = []
-
-    def slow(number: int) -> None:
-        started.set()
-        release.wait(5)
-        ran.append(number)
-
-    assert cache.start_audit(slow, 1)
-    assert started.wait(5)
-    assert not cache.start_audit(slow, 2)
-    release.set()
-    cache.wait()
-    assert ran == [1]
-    assert cache.start_audit(slow, 3)
-    cache.wait()
-    assert ran == [1, 3]
+def test_no_audit_starts_while_another_is_running(tmp_path: Path, audited: LeanCache) -> None:
+    fill(Compiling(), audited, held(tmp_path / "one"))
+    sandbox = Compiling()
+    with audited.auditing:
+        run(held(tmp_path / "two"), sandbox, audited)
+    assert [step for step, _ in sandbox.compiled] == ["trust"]
 
 
 def test_an_entry_that_is_gone_when_an_audit_ends_is_a_skip_not_a_difference(
@@ -652,7 +735,7 @@ def test_an_entry_that_is_gone_when_an_audit_ends_is_a_skip_not_a_difference(
     fresh = tmp_path / "fresh"
     fresh.write_bytes(b"compiled now")
     cache.discard(key)
-    assert cache.audit({key: fresh}) == []
+    assert cache.audit({key: fresh}, {}) == []
     assert not (cache.root / lean_cache.FAILURES).exists()
 
 
@@ -706,7 +789,23 @@ def test_a_cache_that_cannot_be_opened_is_none_and_a_full_disk_in_a_fill_is_rais
     monkeypatch.setattr(LeanCache, "store", full)
     monkeypatch.setattr(lean_container, "host_disk_full", lambda error: True)
     with pytest.raises(OSError, match="No space"):
-        run(held(tmp_path / "task"), Compiling(), cache)
+        fill(Compiling(), cache, held(tmp_path / "task"))
     monkeypatch.setattr(lean_container, "host_disk_full", lambda error: False)
-    done = run(held(tmp_path / "again"), Compiling(), cache)
-    assert all(item.outcome is CheckOutcome.PASSED for item in done.values())
+    assert fill(Compiling(), cache, held(tmp_path / "again")) == 0
+
+
+@pytest.mark.parametrize("status", [None, 4])
+def test_a_compile_cut_short_by_the_time_left_is_tried_again(
+    tmp_path: Path, cache: LeanCache, status: int | None
+) -> None:
+    class Slow(Compiling):
+        def run_finished(self, argv, tree, *, files, out, **kwargs):  # type: ignore[no-untyped-def]
+            super().run_finished(argv, tree, files=files, out=out, **kwargs)
+            return Finished(status, False, IMAGE)
+
+    task = held(tmp_path)
+    containers = LeanContainers(Slow(), cache)  # type: ignore[arg-type]
+    assert containers.warm(task.plan, lambda: 60.0) == 0
+    assert cache.failed == set()
+    assert containers.warm(task.plan) == 0
+    assert cache.failed == {key_of(0)}
