@@ -200,7 +200,7 @@ def test_the_example_goes_from_init_to_a_queued_run(work: Path) -> None:
 
 
 def test_the_commands_handed_to_the_owner_run_from_outside_the_checkout(tmp_path: Path) -> None:
-    given = re.findall(r"`uv run --project CHECKOUT ([^`]+)`", SKILL)
+    given = re.findall(r'`uv run --project "CHECKOUT" ([^`]+)`', SKILL)
     assert [" ".join(command.split()[:2]) for command in given] == [
         "relay-worker run",
         "agentctl status",
