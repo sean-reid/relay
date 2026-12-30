@@ -9,6 +9,7 @@ description = "Workspace root for relay"
 requires-python = ">=3.12"
 dependencies = [
   "relay-api[serve]",
+  "relay-app",
   "relay-auth",
   "relay-broker",
   "relay-cli",
@@ -49,6 +50,7 @@ members = ["packages/*"]
 
 [tool.uv.sources]
 relay-api = { workspace = true }
+relay-app = { workspace = true }
 relay-auth = { workspace = true }
 relay-broker = { workspace = true }
 relay-domain = { workspace = true }
@@ -74,6 +76,7 @@ ignore = ["E501"]
 [tool.ruff.lint.isort]
 known-first-party = [
   "api_server",
+  "relay_app",
   "bundle_fixture",
   "cloud_fixtures",
   "relay_api",
@@ -135,6 +138,7 @@ mypy_path = [
   "packages/cli/src",
   "packages/cloud/src",
   "packages/publish/src",
+  "packages/relay/src",
   "packages/cli/tests",
   "packages/cloud/tests/support",
   "packages/controller/tests/support",

@@ -87,6 +87,8 @@ LEAF = (
     "scripts/tests/test_ci_provider_mirror.py",
     "scripts/tests/test_cloud_tests_leave_no_aws_variables.py",
 )
+# The one package that imports the leaf. Its tests run in `tests`, which a leaf change leaves on.
+LEAF_IMPORTER = "packages/relay/"
 NO_JOBS = frozenset(
     {
         "README.md",

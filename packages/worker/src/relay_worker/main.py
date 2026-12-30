@@ -18,6 +18,7 @@ from relay_controller.loop_main import add_loop_options, positive, seconds
 from relay_controller.main import ASKED_FOR
 from relay_controller.questions import waiting_lines, workability
 from relay_controller.scripted import Script, load_script
+from relay_domain.commandline import parse
 from relay_domain.states import RunState
 from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_store.backend import open_backend
@@ -108,10 +109,10 @@ def _options(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="relay-worker", description=__doc__, epilog=f"environment: {HELP}"
-    )
+def _parser(
+    name: str,
+) -> "tuple[argparse.ArgumentParser, argparse._SubParsersAction[argparse.ArgumentParser]]":
+    parser = argparse.ArgumentParser(prog=name, description=__doc__, epilog=f"environment: {HELP}")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser(
         "run",
@@ -247,7 +248,7 @@ def _parser() -> argparse.ArgumentParser:
         "and RELAY_STORE, RELAY_TABLE_NAME, RELAY_INPUTS_BUCKET, and RELAY_EVIDENCE_BUCKET "
         "select DynamoDB and S3",
     )
-    return parser
+    return parser, commands
 
 
 MODEL_OPTIONS = ("model", "effort", "max_turns", "max_output_tokens", "provider_base")
@@ -270,8 +271,9 @@ def _terminate(signum: int, frame: object) -> None:
     raise KeyboardInterrupt
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+def main(argv: list[str] | None = None, prog: str | None = None) -> int:
+    parser, commands = _parser(prog.rsplit(" ", 1)[0] if prog else "relay-worker")
+    args = parse(parser, commands, argv, prog)
     if args.command == "images":
         if args.action == "pull":
             return pull_images(room=not args.no_room)
