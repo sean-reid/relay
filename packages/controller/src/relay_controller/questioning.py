@@ -122,6 +122,7 @@ class Questioning(Session):
         ends the search. A task that can escalate, and whose pool has room, moves to the dearer
         tier instead of asking.
         """
+        record = record.model_copy(update={"base_cuts": 0})
         attempts = self.records.attempts(self.run_id, record.task_id)
         used = record.semantic_attempts + 1
         earlier = feedback.earlier_failure(attempts) if attempts else None
@@ -229,4 +230,5 @@ class Questioning(Session):
                     TaskState.READY,
                     "every question on it was answered",
                     infrastructure_retries=retries,
+                    base_cuts=0,
                 )

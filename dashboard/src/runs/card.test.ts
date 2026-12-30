@@ -47,13 +47,24 @@ function summary(over: Partial<RunSummary> = {}): RunSummary {
 
 describe("cardText", () => {
   it("is the card as it was for a run with no summary: no counts, no blocker, no bar", () => {
-    for (const state of ["needs_input", "running", "failed"] as const) {
+    for (const state of ["needs_input", "running", "merged"] as const) {
       const text = cardText(item(state, null), NOW);
       expect(text.counts).toBeNull();
       expect(text.blocker).toBeNull();
       expect(text.bar).toBeNull();
       expect(text.money).toBe("$1.00 run budget");
     }
+  });
+
+  it("says a lately failed run failed, in place of the summary's blocker", () => {
+    for (const held of [null, summary()]) {
+      expect(cardText(item("failed", held), NOW).blocker).toBe(
+        "This run failed. Open it to see why.",
+      );
+    }
+    expect(cardText(item("failed", summary()), NOW + 4 * 86_400_000).blocker).toBe(
+      "blocked: parse-weeks",
+    );
   });
 
   it("says deadline for a run that is going and updated for one that is over", () => {
@@ -64,7 +75,7 @@ describe("cardText", () => {
   it("shows counts, spend against the budget, the blocker, and a bar from a summary", () => {
     const text = cardText(item("needs_input", summary()), NOW);
     expect(text.counts).toBe("1 of 2 tasks accepted, 1 blocked");
-    expect(text.money).toBe("$0.2200 of $1.00");
+    expect(text.money).toBe("$0.22 of $1.00");
     expect(text.blocker).toBe("blocked: parse-weeks");
     expect(text.bar).toEqual({ percent: 22, over: false });
   });
@@ -77,6 +88,6 @@ describe("cardText", () => {
   it("marks a bar past the budget, and holds it at full width", () => {
     const text = cardText(item("running", summary({ settled_usd: "1.50" })), NOW);
     expect(text.bar).toEqual({ percent: 100, over: true });
-    expect(text.money).toBe("$1.5000 of $1.00");
+    expect(text.money).toBe("$1.50 of $1.00");
   });
 });

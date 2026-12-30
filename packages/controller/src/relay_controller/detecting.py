@@ -340,7 +340,12 @@ def damaged(run_id: str, project: str, last_move: datetime, cutover: datetime) -
 
 
 def parked(
-    run_id: str, kind: str, version: int | None, parked_at: datetime, cancel: bool = True
+    run_id: str,
+    kind: str,
+    version: int | None,
+    parked_at: datetime,
+    cancel: bool = True,
+    project: str | None = None,
 ) -> Found:
     """A run the loop stopped retrying because its stored record or manifest stays damaged."""
     if version is None:
@@ -358,6 +363,7 @@ def parked(
             lambda: compose(
                 Kind.LOOP_TROUBLE,
                 parked_key(prefix, Ident(run_id), version),
+                project=None if project is None else Ident(project),
                 run_id=Ident(run_id),
                 at=parked_at,
             )

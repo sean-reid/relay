@@ -12,16 +12,19 @@ from records_fixture import CONTROLLER, T0, make_attempt, make_task, submit_run
 from relay_controller import messages
 from relay_controller.messages import (
     FORMS,
+    STATE_PHRASES,
     URGENT,
     Ident,
     Key,
     Kind,
     compose,
     damaged_key,
+    defaulted_key,
     join_link,
     late_key,
     loop_key,
     month_key,
+    parked_key,
     publish_key,
     publishing_key,
     question_key,
@@ -48,7 +51,7 @@ CASES: list[tuple[Kind, Key, dict[str, Any], str, str, str | None, bool]] = [
         Kind.QUESTION,
         question_key(RUN, ATTEMPT),
         {"project": PROJECT, "run_id": RUN, "question_id": QUESTION, "count": 1},
-        "A run needs an answer",
+        "finite-model: a question is waiting",
         "1 question waits on run 0194f5a0 in finite-model.",
         f"/questions#question-{RUN}-rust-port-2-1",
         True,
@@ -57,16 +60,42 @@ CASES: list[tuple[Kind, Key, dict[str, Any], str, str, str | None, bool]] = [
         Kind.QUESTION,
         question_key(RUN, ATTEMPT),
         {"project": PROJECT, "run_id": RUN, "question_id": QUESTION, "count": 3},
-        "A run needs an answer",
+        "finite-model: a question is waiting",
         "3 questions wait on run 0194f5a0 in finite-model.",
         f"/questions#question-{RUN}-rust-port-2-1",
         True,
     ),
     (
+        Kind.QUESTION,
+        question_key(RUN, ATTEMPT),
+        {
+            "project": PROJECT,
+            "run_id": RUN,
+            "question_id": QUESTION,
+            "count": 1,
+            "choice": 2,
+            "default_at": WHEN,
+        },
+        "finite-model: a question is waiting",
+        "1 question waits on run 0194f5a0 in finite-model. With no answer, choice 2 is taken "
+        "at 09:00 UTC on Nov 29.",
+        f"/questions#question-{RUN}-rust-port-2-1",
+        True,
+    ),
+    (
+        Kind.QUESTION_DEFAULTED,
+        defaulted_key(RUN, QUESTION),
+        {"project": PROJECT, "run_id": RUN, "question_id": QUESTION, "choice": 2},
+        "finite-model: a question took its default",
+        "No answer came on run 0194f5a0 in finite-model, so choice 2 was taken and the run goes on.",
+        f"/runs/{RUN}",
+        False,
+    ),
+    (
         Kind.READY_TO_PUBLISH,
         publishing_key(RUN, 7),
         {"project": PROJECT, "run_id": RUN},
-        "A run is ready to publish",
+        "finite-model: run ready to publish",
         "Run 0194f5a0 in finite-model passed its checks and is ready to publish.",
         f"/runs/{RUN}",
         False,
@@ -75,8 +104,8 @@ CASES: list[tuple[Kind, Key, dict[str, Any], str, str, str | None, bool]] = [
         Kind.RUN_FINISHED,
         run_key(RUN, RunState.COMPLETED_WITH_PR),
         {"project": PROJECT, "run_id": RUN, "state": RunState.COMPLETED_WITH_PR},
-        "A run finished",
-        "Run 0194f5a0 in finite-model finished as completed with pr.",
+        "finite-model: run finished",
+        "Run 0194f5a0 in finite-model: finished, pull request opened.",
         f"/runs/{RUN}",
         False,
     ),
@@ -84,8 +113,8 @@ CASES: list[tuple[Kind, Key, dict[str, Any], str, str, str | None, bool]] = [
         Kind.RUN_FAILED,
         run_key(RUN, RunState.FAILED),
         {"project": PROJECT, "run_id": RUN, "state": RunState.FAILED},
-        "A run failed",
-        "Run 0194f5a0 in finite-model ended as failed.",
+        "finite-model: run failed",
+        "Run 0194f5a0 in finite-model: failed.",
         f"/runs/{RUN}",
         True,
     ),
@@ -93,16 +122,26 @@ CASES: list[tuple[Kind, Key, dict[str, Any], str, str, str | None, bool]] = [
         Kind.PUBLISH_STUCK,
         publish_key(RUN, WHEN),
         {"project": PROJECT, "run_id": RUN},
-        "Publishing a run is stuck",
+        "finite-model: publishing is stuck",
         "Publishing run 0194f5a0 in finite-model did not go through. Open the run to try again.",
         f"/runs/{RUN}",
         True,
     ),
     (
+        Kind.PUBLISH_LATE,
+        late_key(RUN, WHEN),
+        {"project": PROJECT, "run_id": RUN},
+        "finite-model: check for a pull request",
+        "Run 0194f5a0 in finite-model ended, and GitHub may hold a pull request for it. "
+        "Open the run to see it.",
+        f"/runs/{RUN}",
+        False,
+    ),
+    (
         Kind.TASK_INFRASTRUCTURE,
         task_key(RUN, TASK, 3),
         {"project": PROJECT, "run_id": RUN, "task_id": TASK, "count": 3},
-        "A task keeps failing",
+        "finite-model: a task keeps failing",
         "Task rust-port of run 0194f5a0 in finite-model failed 3 times for reasons outside the task.",
         f"/runs/{RUN}",
         False,
@@ -112,7 +151,9 @@ CASES: list[tuple[Kind, Key, dict[str, Any], str, str, str | None, bool]] = [
         month_key(MONTH),
         {"month": MONTH},
         "The monthly budget is used up",
-        "The budget for 2026-11 is used up. Runs wait until it resets or you raise it.",
+        "2026-11 is spent. Runs wait for next month unless you raise it. AWS, in its region: "
+        "aws ssm put-parameter --overwrite --name /relay/config/month_limit_usd --value USD. "
+        "Local: restart relay-worker loop with --month-limit-usd USD.",
         "/budget",
         True,
     ),
@@ -120,8 +161,8 @@ CASES: list[tuple[Kind, Key, dict[str, Any], str, str, str | None, bool]] = [
         Kind.LOOP_TROUBLE,
         step_key(RUN, 5),
         {"project": PROJECT, "run_id": RUN, "count": 5},
-        "The loop is in trouble",
-        "Run 0194f5a0 in finite-model failed 5 steps in a row. Waiting will not fix it.",
+        "Relay is stuck on a run in finite-model",
+        "Run 0194f5a0 failed 5 steps in a row and waiting won't fix it. The worker's log says why.",
         f"/runs/{RUN}",
         False,
     ),
@@ -129,8 +170,9 @@ CASES: list[tuple[Kind, Key, dict[str, Any], str, str, str | None, bool]] = [
         Kind.LOOP_TROUBLE,
         damaged_key(RUN),
         {"project": PROJECT, "run_id": RUN},
-        "The loop is in trouble",
-        "A record of run 0194f5a0 in finite-model is damaged, so the loop skips it.",
+        "Relay can't read part of a run in finite-model",
+        "Run 0194f5a0 can't be read, so relay skips it. Update relay if a newer version wrote it, "
+        "or repair its record.",
         f"/runs/{RUN}",
         False,
     ),
@@ -138,11 +180,58 @@ CASES: list[tuple[Kind, Key, dict[str, Any], str, str, str | None, bool]] = [
         Kind.LOOP_STOPPED,
         loop_key(WHEN),
         {},
-        "The loop stopped",
-        "The loop is not running. Runs wait until it is started again.",
+        "Relay has stopped",
+        "Nothing runs until you start relay again.",
         "/",
         True,
     ),
+]
+
+PARKED_CASES = [
+    (
+        "parked",
+        "Relay is stuck on a run",
+        "Run 0194f5a0 is damaged. Cancel it, or leave it and relay tries again within a day.",
+    ),
+    (
+        "kept",
+        "Relay is stuck on a run",
+        "Run 0194f5a0 is damaged and stays on hold until its records are repaired.",
+    ),
+    (
+        "control",
+        "Relay can't read your request for a run",
+        "Run 0194f5a0 is on hold until the request can be read. Relay tries again within a day.",
+    ),
+    (
+        "newerkept",
+        "Relay is too old for a run",
+        "Run 0194f5a0 may need a newer relay than this machine has. Update relay to go on.",
+    ),
+    (
+        "unread",
+        "Relay can't read a run",
+        "Run 0194f5a0 can't be read. Update relay if a newer version wrote it, or repair its record. "
+        "Relay tries again within a day.",
+    ),
+    (
+        "newer",
+        "Relay is too old for a run",
+        "Run 0194f5a0 may need a newer relay than this machine has. Update relay, or cancel the run.",
+    ),
+]
+CASES += [
+    (
+        Kind.LOOP_TROUBLE,
+        parked_key(prefix, RUN, None if prefix == "unread" else 4),
+        {"run_id": RUN} | given,
+        title + where,
+        body,
+        f"/runs/{RUN}",
+        False,
+    )
+    for prefix, title, body in PARKED_CASES
+    for given, where in (({"project": PROJECT}, " in finite-model"), ({}, ""))
 ]
 
 
@@ -164,6 +253,55 @@ def test_each_kind_has_its_fixed_sentences_link_and_urgency(
         urgent,
     )
     assert (message.kind, message.key, message.at) == (kind, key, WHEN)
+
+
+def test_every_form_is_among_the_cases() -> None:
+    names = {"run_id": "run", "task_id": "task", "default_at": "when"}
+    covered = {
+        (
+            key.partition("/")[0],
+            frozenset(names.get(name, name) for name in values if name != "question_id"),
+        )
+        for _, key, values, *_ in CASES
+    }
+    assert covered == {(form.prefix, frozenset(messages._fields(form))) for form in FORMS}
+
+
+STATE_BODIES = {
+    RunState.DRAFT: "still a draft",
+    RunState.PREFLIGHT: "being checked before it starts",
+    RunState.READY: "ready to start",
+    RunState.NEEDS_INPUT: "waiting for your answer",
+    RunState.QUEUED: "waiting for a worker",
+    RunState.RUNNING: "working",
+    RunState.VERIFYING: "running its checks",
+    RunState.PUBLISHING: "ready to publish",
+    RunState.PAUSED: "paused",
+    RunState.MERGED: "finished, pull request merged",
+    RunState.COMPLETED_WITH_PR: "finished, pull request opened",
+    RunState.INCOMPLETE: "stopped with work left undone",
+    RunState.FAILED: "failed",
+    RunState.CANCELLED: "cancelled",
+}
+
+
+def test_every_run_state_has_a_phrase() -> None:
+    assert set(STATE_PHRASES) == set(RunState)
+
+
+@pytest.mark.parametrize("state", list(RunState))
+def test_a_finished_notice_says_the_state_in_words(state: RunState) -> None:
+    message = compose(
+        Kind.RUN_FINISHED,
+        run_key(RUN, state),
+        project=PROJECT,
+        run_id=RUN,
+        state=state,
+        at=WHEN,
+    )
+    assert message.title == "finite-model: run finished"
+    assert message.body == f"Run 0194f5a0 in finite-model: {STATE_BODIES[state]}."
+    assert message.key == f"run/{RUN}/{state.value.replace('_', '-')}"
 
 
 def test_every_kind_has_a_form_and_the_urgent_table_names_the_five() -> None:
@@ -194,6 +332,10 @@ def test_the_keys_are_the_documented_shapes() -> None:
     assert step_key(RUN, 5) == f"step/{RUN}/5"
     assert damaged_key(RUN) == f"damaged/{RUN}"
     assert loop_key(WHEN) == f"loop/{int(WHEN.timestamp())}"
+    assert defaulted_key(RUN, QUESTION) == f"defaulted/{RUN}/rust-port-2-1"
+    assert late_key(RUN, WHEN) == f"late/{RUN}/{int(WHEN.timestamp())}"
+    assert parked_key("newer", RUN, 4) == f"newer/{RUN}/4"
+    assert parked_key("unread", RUN, None) == f"unread/{RUN}/unread"
 
 
 def test_a_key_is_the_same_for_the_same_values_in_any_zone() -> None:
@@ -311,9 +453,9 @@ def test_the_longest_ids_leave_the_title_and_body_inside_their_limits() -> None:
             values["task_id"] = task
             key = task_key(RUN, task, 3)
         message = compose(kind, key, at=WHEN, **values)
-        assert len(message.title) <= 60
+        assert len(message.title) <= 90
         assert len(message.body) <= 240
-        assert "p" * 41 not in message.body
+        assert "p" * 41 not in message.title + message.body
         assert message.body.endswith(".")
 
 
@@ -525,21 +667,3 @@ def test_a_key_that_names_other_values_than_the_message_carries_is_refused(
 def test_a_base_with_a_control_or_space_character_is_refused(base: str) -> None:
     with pytest.raises(ValueError, match="https"):
         join_link(base, "/a")
-
-
-def test_the_late_pull_request_message_is_a_fixed_sentence_with_the_runs_link() -> None:
-    message = compose(
-        Kind.PUBLISH_LATE,
-        late_key(RUN, WHEN),
-        project=PROJECT,
-        run_id=RUN,
-        at=WHEN,
-    )
-    assert message.key == f"late/{RUN}/{int(WHEN.timestamp())}"
-    assert message.title == "A run ended with a pull request to check"
-    assert message.body == (
-        "Run 0194f5a0 in finite-model ended, and GitHub may hold a pull request for it. "
-        "Open the run to see it."
-    )
-    assert message.link == f"/runs/{RUN}"
-    assert not message.urgent

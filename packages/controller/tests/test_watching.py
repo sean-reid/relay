@@ -239,8 +239,8 @@ def test_the_message_is_the_fixed_sentence_and_nothing_from_the_file_reaches_it(
     post.clocks.advance(601)
     post.watcher().check()
     (message,) = post.channel.sent
-    assert message.title == "The loop stopped"
-    assert message.body == "The loop is not running. Runs wait until it is started again."
+    assert message.title == "Relay has stopped"
+    assert message.body == "Nothing runs until you start relay again."
     assert message.link == "/"
     assert message.urgent
     assert secret not in repr(message)

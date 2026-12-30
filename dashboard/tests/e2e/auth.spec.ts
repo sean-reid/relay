@@ -62,6 +62,14 @@ test("a deep link survives the sign-in round trip", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "iso-durations", level: 1 })).toBeVisible();
 });
 
+test("a link to one question survives the sign-in round trip", async ({ page }) => {
+  const ids = await seedDefault();
+  const anchor = `question-${ids.question}-api-1-1`;
+  await signIn(page, `/questions#${anchor}`);
+  await expect(page).toHaveURL(new RegExp(`/questions#${anchor}$`));
+  await expect(page.locator(`[id='${anchor}']`)).toBeFocused();
+});
+
 test("the session survives a restart through the refresh token", async ({ page }) => {
   await signIn(page);
   await page.evaluate(() => {

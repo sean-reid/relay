@@ -49,9 +49,9 @@ describe("taskLine", () => {
 
 describe("spendLine", () => {
   it("shows settled spend to four places against the run budget", () => {
-    expect(spendLine(summary({}, "0.0792"), "1.00")).toBe("$0.0792 of $1.00");
-    expect(spendLine(summary({}, "0"), "20.00")).toBe("$0.0000 of $20.00");
-    expect(spendLine(summary({}, "0.00001"), "1.50")).toBe("<$0.0001 of $1.50");
+    expect(spendLine(summary({}, "0.0792"), "1.00")).toBe("$0.08 of $1.00");
+    expect(spendLine(summary({}, "0"), "20.00")).toBe("$0.00 of $20.00");
+    expect(spendLine(summary({}, "0.00001"), "1.50")).toBe("<$0.01 of $1.50");
   });
 });
 
