@@ -30,9 +30,10 @@ class Notifier:
     record, and kept for the life of this object. A refusal Pushover will always give is logged and
     dropped, and the next record reads the parameters again. Anything that may pass raises after
     every record has been tried, so the topic retries the delivery. A link that does not start
-    with `link_prefix` is left off the notice; with no prefix every link is. An install with no
-    Pushover parameters forwards nothing, and that is not an error: the owner's email subscription
-    still gets every message. One parameter without the other is a misconfiguration and raises.
+    with `link_prefix` is left off the notice, and the option links are all left off if any one
+    does not; with no prefix every link is. An install with no Pushover parameters forwards
+    nothing, and that is not an error: the owner's email subscription still gets every message.
+    One parameter without the other is a misconfiguration and raises.
 
     With a `cap`, a message over it is dropped, and the first drop in each window forwards one
     notice saying until when. A count that cannot be used lets the message through.
@@ -90,8 +91,10 @@ class Notifier:
         found = notice.read(
             topic.get("Subject"), topic["Message"], topic.get("MessageAttributes") or {}
         )
-        if found.link is not None and not (self._prefix and found.link.startswith(self._prefix)):
+        if found.link is not None and not self._allowed(found.link):
             found = replace(found, link=None)
+        if not all(self._allowed(item.url) for item in found.options):
+            found = replace(found, options=())
         try:
             token, user = self._credentials()
         except NotSetUpError:
@@ -112,6 +115,9 @@ class Notifier:
                 log.warning("a slot in the notice count could not be given back")
             raise
         log.info("a notice was delivered")
+
+    def _allowed(self, link: str) -> bool:
+        return bool(self._prefix) and link.startswith(self._prefix)
 
     def _take(self, found: Notice) -> Admitted | Dropped | None:
         """The cap's verdict on `found`; None when there is no cap or its count cannot be used."""

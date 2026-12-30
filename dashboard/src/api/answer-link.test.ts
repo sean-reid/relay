@@ -86,6 +86,27 @@ describe("AnswerLinkApi", () => {
     await expect(bad.api.show("t")).rejects.toMatchObject({ kind: "malformed" });
   });
 
+  it("reads the option an option link names and what an answered question was given", async () => {
+    const option = spying({ ...page, option: { index: 1 } });
+    expect((await option.api.show("t")).option).toEqual({ index: 1 });
+    const done = spying({
+      question: { ...page.question, answered: { answer: "Use A", by: "default" } },
+    });
+    expect((await done.api.show("t")).question.answered).toEqual({
+      answer: "Use A",
+      by: "default",
+    });
+    for (const body of [
+      { ...page, option: { index: 2 } },
+      { ...page, option: { index: -1 } },
+      { ...page, option: { index: "1" } },
+      { question: { ...page.question, answered: { answer: 1 } } },
+      { question: { ...page.question, answered: { answer: "Use A", by: "someone" } } },
+    ]) {
+      await expect(spying(body).api.show("t")).rejects.toMatchObject({ kind: "malformed" });
+    }
+  });
+
   it("reports a body in another shape as malformed", async () => {
     const { api } = spying({ question: { text: 1 } });
     await expect(api.show("t")).rejects.toMatchObject({ kind: "malformed" });

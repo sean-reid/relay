@@ -908,6 +908,12 @@ a.slot .m {
   color: var(--ink2);
 }
 
+.btn.choice.primary {
+  justify-content: center;
+  text-align: center;
+  font-weight: 600;
+}
+
 .btn.choice.danger {
   margin-top: 8px;
   border-width: 2px;
