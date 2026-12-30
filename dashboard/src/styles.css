@@ -600,6 +600,24 @@ a.slot .m {
   font-variant-numeric: tabular-nums;
 }
 
+.check-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.log {
+  max-height: 60vh;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  overflow-wrap: normal;
+  white-space: pre;
+  background: var(--chip);
+  border-radius: 8px;
+}
+
 .checks {
   display: flex;
   justify-content: space-between;
