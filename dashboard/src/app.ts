@@ -5,7 +5,7 @@ import type { Ctx } from "./ctx.ts";
 import { h, icon, replace, type Screen } from "./dom.ts";
 import { forgetAll, forgetSaved } from "./memo.ts";
 import type { Visibility } from "./poll.ts";
-import { matchRoute, tabFor, type Route } from "./router.ts";
+import { here, matchRoute, tabFor, type Route } from "./router.ts";
 import { budgetScreen } from "./views/budget.ts";
 import { loginScreen } from "./views/login.ts";
 import { runDetailScreen } from "./views/run-detail.ts";
@@ -125,7 +125,7 @@ export class App {
     replace(
       this.deps.root,
       loginScreen(state, {
-        signIn: () => void this.deps.session.signIn(location.pathname + location.search),
+        signIn: () => void this.deps.session.signIn(here()),
         retry: () => void this.deps.session.refresh(),
       }),
     );

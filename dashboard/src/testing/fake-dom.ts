@@ -25,8 +25,8 @@ export class FakeNode {
     return this.children;
   }
 
-  get classList(): { toggle: (name: string, on: boolean) => void } {
-    return { toggle: () => {} };
+  get classList(): { add: (name: string) => void; toggle: (name: string, on: boolean) => void } {
+    return { add: () => {}, toggle: () => {} };
   }
 
   get textContent(): string {

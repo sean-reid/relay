@@ -1,6 +1,6 @@
 import type { RunItem } from "../api/types.ts";
 import { formatMoney, relativeTime, shortId } from "../format.ts";
-import { groupOf } from "./group.ts";
+import { failureLine, groupOf } from "./group.ts";
 import { overspent, spendLine, spentShare, taskLine } from "./summary.ts";
 
 export interface CardText {
@@ -9,7 +9,7 @@ export interface CardText {
   counts: string | null;
   money: string;
   when: string;
-  /** Null when there is no summary or nothing holds the run up. */
+  /** Null when nothing holds the run up and it did not lately fail. */
   blocker: string | null;
   /** Percent of the budget settled and whether it is past it; null without a summary. */
   bar: { percent: number; over: boolean } | null;
@@ -29,7 +29,7 @@ export function cardText(item: RunItem, now: number): CardText {
     when: finished
       ? `updated ${relativeTime(run.updated_at, now)}`
       : `deadline ${relativeTime(run.deadline_at, now)}`,
-    blocker: summary?.blocker ? summary.blocker : null,
+    blocker: failureLine(run, now) ?? (summary?.blocker ? summary.blocker : null),
     bar:
       summary === null
         ? null
