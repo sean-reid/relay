@@ -281,6 +281,31 @@ def test_a_new_token_that_is_refused_on_the_same_server_leaves_no_topic(
     assert ntfy_params.TOPIC not in stored()
 
 
+OTHER = "octo-example-topic-4567"
+
+
+@pytest.mark.parametrize(
+    ("options", "flag"), [({"new": True}, "--new"), ({"topic": OTHER}, "your --topic")]
+)
+def test_a_stopped_move_to_another_topic_names_the_old_one_as_the_way_to_keep_the_address(
+    monkeypatch: pytest.MonkeyPatch, options: dict[str, Any], flag: str
+) -> None:
+    function()
+    private_server()
+    real = Connection.client
+    connection_that_refuses(monkeypatch, "put_parameter", ntfy_params.TOKEN)
+    with pytest.raises(CloudError) as raised:
+        run(token_env="T", environ={"T": "tk_new"}, **options)
+    said = str(raised.value)
+    assert f"pass --topic {TOPIC} in place of {flag}." in said
+    (intended,) = re.findall(rf"For the new address, pass --topic (\S+) in place of {flag}", said)
+    assert intended != TOPIC
+    assert intended == options.get("topic", intended)
+    monkeypatch.setattr(Connection, "client", real)
+    assert run(topic=TOPIC, token_env="T", environ={"T": "tk_new"}) == 0
+    assert stored()[ntfy_params.TOPIC] == TOPIC
+
+
 def test_remove_deletes_the_settings_after_yes(capsys: pytest.CaptureFixture[str]) -> None:
     function()
     run(topic=TOPIC, url="https://ntfy.example.com")

@@ -133,7 +133,25 @@ def _delete(ssm: Any, names: list[str]) -> None:
         raise _refused("delete", ", ".join(names), "ssm:DeleteParameters", error) from None
 
 
-def _store(ssm: Any, changes: Mapping[str, str], drop: list[str]) -> None:
+def _way_back(stored: str, topic: str, new: bool) -> str:
+    """What to run after a write that stopped with no topic stored."""
+    if topic == stored:
+        return f"To keep the same address, pass --topic {stored} along with the flags you gave."
+    flag = "--new" if new else "your --topic"
+    return (
+        f"To keep the address your phone has, pass --topic {stored} in place of {flag}. For the "
+        f"new address, pass --topic {topic} in place of {flag}, and subscribe to it."
+    )
+
+
+def _store(
+    ssm: Any,
+    changes: Mapping[str, str],
+    drop: list[str],
+    *,
+    stored: str | None,
+    new: bool,
+) -> None:
     """Deletes `drop`, then writes `changes` with the topic last: the function sends only while
     there is a topic, so a failure here never pairs a topic or token with the wrong server."""
     if drop:
@@ -145,12 +163,11 @@ def _store(ssm: Any, changes: Mapping[str, str], drop: list[str]) -> None:
             ssm.put_parameter(Name=name, Value=changes[name], Type="SecureString", Overwrite=True)
         except (ClientError, BotoCoreError) as error:
             refused = _refused("write", name, "ssm:PutParameter", error)
-            if ntfy_params.TOPIC not in drop:
+            if stored is None or ntfy_params.TOPIC not in drop:
                 raise refused from None
             raise CloudError(
-                f"{refused} No topic is stored now, so relay sends nothing to ntfy. To keep the "
-                f"same address, pass --topic {changes[ntfy_params.TOPIC]} along with the flags "
-                "you gave."
+                f"{refused} No topic is stored now, so relay sends nothing to ntfy. "
+                f"{_way_back(stored, changes[ntfy_params.TOPIC], new)}"
             ) from None
 
 
@@ -275,7 +292,7 @@ def notify_ntfy(
         if not prompts.confirm(read):
             say("I changed nothing.")
             return 1
-        _store(ssm, changes, drop)
+        _store(ssm, changes, drop, stored=stored, new=options.new)
         say("Stored.")
     else:
         say("A topic is already stored. Pass --new to make another.")

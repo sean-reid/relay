@@ -126,7 +126,7 @@ resource "aws_lambda_function" "notify" {
   handler       = "relay_notify.handler.handle"
   architectures = ["arm64"]
   memory_size   = 128
-  timeout       = 90
+  timeout       = 100
   publish       = true
 
   filename          = var.api_artifact.filename

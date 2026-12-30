@@ -766,12 +766,12 @@ def test_the_notify_function_holds_parameter_names_not_values_and_only_the_dashb
     function = block("resource", "aws_lambda_function", "notify")
     assert 'handler       = "relay_notify.handler.handle"' in function
     assert "reserved_concurrent_executions" not in function
-    # Five parameter reads, four calls to count, and two posts: a function that runs out of time
+    # Six parameter reads, four calls to count, and two posts: a function that runs out of time
     # after one service took a notice would be retried and send it there again.
     read = handler.ATTEMPTS * (handler.CONNECT_SECONDS + handler.READ_SECONDS)
     post = delivery.TIMEOUT_SECONDS + 1
     (allowed,) = re.findall(r"timeout += ([0-9]+)", function)
-    assert 9 * read + 2 * post < int(allowed)
+    assert 10 * read + 2 * post < int(allowed)
     assert 'RELAY_LINK_PREFIX              = "${local.dashboard_origin}/"' in function
     assert "RELAY_PUSHOVER_TOKEN_PARAMETER = local.pushover_token_parameter" in function
     assert "RELAY_PUSHOVER_USER_PARAMETER  = local.pushover_user_parameter" in function

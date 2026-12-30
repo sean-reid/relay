@@ -188,8 +188,13 @@ class Notifier:
         topic = self._read(self._ntfy_names.topic)
         if not topic:
             return None
-        url = self._read(self._ntfy_names.url) or ntfy.NTFY
+        stored_url = self._read(self._ntfy_names.url)
+        url = stored_url or ntfy.NTFY
         token = self._read(self._ntfy_names.token)
+        # A move writes the new server before its token, so an unchanged server means the token
+        # is this server's.
+        if token and self._read(self._ntfy_names.url) != stored_url:
+            raise UndeliveredError("the ntfy settings changed while they were read")
         try:
             ntfy.checked_topic(topic)
             url = ntfy.checked_url(url)

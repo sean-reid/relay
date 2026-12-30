@@ -2,6 +2,7 @@
 
 SSM is moto's and both services are local HTTP servers."""
 
+import contextlib
 import itertools
 import json
 import logging
@@ -16,8 +17,9 @@ from moto import mock_aws
 from pushover_server import Reply, Server, serving
 
 from notify_support import LINK_PREFIX, TOKEN, TOKEN_PARAMETER, USER, USER_PARAMETER, record
+from relay_domain import ntfy as ntfy_rules
 from relay_domain.phone import UndeliveredError
-from relay_notify.cap import Cap
+from relay_notify.cap import ORDINARY_PER_HOUR, Cap
 from relay_notify.service import Notifier, NtfyParameters
 
 TOPIC = "octo-example-topic-0123"
@@ -371,3 +373,73 @@ def test_pushovers_failure_is_logged_when_the_ntfy_topic_cannot_be_read(
     assert any(
         said in r.getMessage() and str(OUTCOMES[status]) in r.getMessage() for r in caplog.records
     )
+
+
+def cap_in(region: str) -> Cap:
+    dynamodb = boto3.client("dynamodb", region_name=region)
+    dynamodb.create_table(
+        TableName="relay",
+        KeySchema=[
+            {"AttributeName": "pk", "KeyType": "HASH"},
+            {"AttributeName": "sk", "KeyType": "RANGE"},
+        ],
+        AttributeDefinitions=[
+            {"AttributeName": "pk", "AttributeType": "S"},
+            {"AttributeName": "sk", "AttributeType": "S"},
+        ],
+        BillingMode="PAY_PER_REQUEST",
+    )
+    return Cap(dynamodb, "relay")
+
+
+def test_the_notice_that_notices_are_being_dropped_reaches_ntfy_whole(world: World) -> None:
+    world.ntfy_set_up()
+    sender = world.notifier(cap=cap_in("eu-west-2"), clock=lambda: 1_800_000_000.0)
+    for _ in range(ORDINARY_PER_HOUR + 1):
+        sender.process(event())
+    assert len(world.ntfy.seen) == ORDINARY_PER_HOUR + 1
+    announced = world.published()[-1]
+    assert (announced["title"], announced["message"]) == (
+        "relay",
+        "ordinary notices are being dropped until 09:00 UTC",
+    )
+
+
+@pytest.mark.parametrize("stored_url", [True, False])
+@pytest.mark.parametrize("moment", [1, 2, 3, 4])
+def test_a_move_made_while_the_settings_are_read_never_sends_the_new_token_to_the_old_server(
+    world: World, monkeypatch: pytest.MonkeyPatch, stored_url: bool, moment: int
+) -> None:
+    world.ntfy_set_up()
+    world.store(NAMES.token, NTFY_TOKEN)
+    if not stored_url:
+        # No stored server means the public one, stood in for by the old server.
+        monkeypatch.setattr(ntfy_rules, "NTFY", world.ntfy.base_url)
+        world.ssm.delete_parameter(Name=NAMES.url)
+    with serving() as other:
+        other.reply = NTFY_OK
+        read = world.ssm.get_parameter
+        # The two Pushover parameters are read first, so ntfy's topic is read number 1.
+        reads = itertools.count(-1)
+
+        def move() -> None:
+            """As `notify ntfy --url --token-env` does it."""
+            world.ssm.delete_parameters(Names=[NAMES.topic, NAMES.token])
+            world.store(NAMES.url, other.base_url)
+            world.store(NAMES.token, "tk_of_the_new_server")
+            world.store(NAMES.topic, TOPIC)
+
+        def get_parameter(**options: Any) -> Any:
+            if next(reads) == moment:
+                move()
+            return read(**options)
+
+        world.ssm.get_parameter = get_parameter
+        sender = world.notifier()
+        with contextlib.suppress(UndeliveredError):
+            sender.process(event())
+        for seen in world.ntfy.seen:
+            assert "tk_of_the_new_server" not in str(seen.headers)
+        world.ssm.get_parameter = read
+        sender.process(event())
+        assert other.seen[-1].headers["authorization"] == "Bearer tk_of_the_new_server"
