@@ -68,6 +68,7 @@ from relay_cli.prepare import Prepared, check_bundle, list_files, load_manifest
 from relay_cli.repository import origin_url, repository_name
 from relay_cli.source import Capture, looks_secret
 from relay_domain.acceptance import CheckAdapter, certainly_covers
+from relay_domain.authoring import AUTHORING_FILE
 from relay_domain.bundle import BRIEF_FILE, DECISIONS_FILE, RUN_FILE
 from relay_domain.environments import GO, LEAN_ENVIRONMENTS, NODE_ENVIRONMENTS, OPS, RUST, TOFU
 from relay_domain.held_out import held_out_prefixes
@@ -899,6 +900,8 @@ def initialize(spec_path: Path, out: Path, repo: Path, force: bool = False) -> I
             record_init(out, spec, authored_held, repo, commit)
         except (OSError, ValueError, GitError) as error:
             result.warnings.append(f"the authoring record was not written: {error}")
+            with contextlib.suppress(OSError):
+                (out / AUTHORING_FILE).unlink(missing_ok=True)
         result.ceiling = _ceiling_line(files[RUN_FILE])
     finally:
         shutil.rmtree(staging, ignore_errors=True)

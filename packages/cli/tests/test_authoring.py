@@ -399,11 +399,11 @@ def test_a_bug_in_the_count_is_said_and_leaves_init_working(
     def broken(*_: object) -> list[str]:
         raise UnicodeEncodeError("utf-8", "x", 0, 1, "broken")
 
+    out = initialize(repo, tmp_path)
     monkeypatch.setattr(authoring, "_blobs", broken)
-    initialize(repo, tmp_path, "first")
-    out = tmp_path / "handoff"
     spec = tmp_path / "spec" / "spec.yaml"
-    code, output = agentctl("init", str(spec), "--out", str(out), "--repo", str(repo.root))
+    flags = ("--out", str(out), "--repo", str(repo.root), "--force")
+    code, output = agentctl("init", str(spec), *flags)
     assert code == 0, output
     assert "the authoring record was not written" in output
     assert not (out / AUTHORING_FILE).exists()
