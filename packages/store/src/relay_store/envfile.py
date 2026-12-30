@@ -122,7 +122,9 @@ def _replace(directory: int, path: Path, data: bytes, read_as: os.stat_result | 
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(temporary, dir_fd=directory)
-    os.fsync(directory)
+    # The new file is in place, so a failure here must not read as nothing written.
+    with contextlib.suppress(OSError):
+        os.fsync(directory)
 
 
 def _changed(directory: int, name: str, read_as: os.stat_result | None) -> bool:

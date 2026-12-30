@@ -119,10 +119,23 @@ def _checked(options: NotifyOptions, environ: Mapping[str, str]) -> Secret | Non
         ) from None
 
 
-def _store(ssm: Any, changes: Mapping[str, str]) -> None:
-    for name, value in changes.items():
+def _delete(ssm: Any, names: list[str]) -> None:
+    try:
+        ssm.delete_parameters(Names=names)
+    except (ClientError, BotoCoreError) as error:
+        raise _refused("delete", ", ".join(names), "ssm:DeleteParameters", error) from None
+
+
+def _store(ssm: Any, changes: Mapping[str, str], drop: list[str]) -> None:
+    """Deletes `drop`, then writes `changes` with the topic last: the function sends only while
+    there is a topic, so a failure here never pairs a topic or token with the wrong server."""
+    if drop:
+        _delete(ssm, drop)
+    for name in (ntfy_params.URL, ntfy_params.TOKEN, ntfy_params.TOPIC):
+        if name not in changes:
+            continue
         try:
-            ssm.put_parameter(Name=name, Value=value, Type="SecureString", Overwrite=True)
+            ssm.put_parameter(Name=name, Value=changes[name], Type="SecureString", Overwrite=True)
         except (ClientError, BotoCoreError) as error:
             raise _refused("write", name, "ssm:PutParameter", error) from None
 
@@ -139,10 +152,7 @@ def _remove(ssm: Any, account: str, region: str, read: Callable[[str], str]) -> 
     if not prompts.confirm(read):
         say("I changed nothing.")
         return 1
-    try:
-        ssm.delete_parameters(Names=present)
-    except (ClientError, BotoCoreError) as error:
-        raise _refused("delete", ", ".join(present), "ssm:DeleteParameters", error) from None
+    _delete(ssm, present)
     say("Removed.")
     return 0
 
@@ -199,7 +209,8 @@ def notify_ntfy(
 
     stored = _read(ssm, ntfy_params.TOPIC)
     topic = options.topic or (None if options.new else stored) or ntfy.new_topic()
-    url = options.url or _read(ssm, ntfy_params.URL) or ntfy.NTFY
+    stored_url = _read(ssm, ntfy_params.URL)
+    url = options.url or stored_url or ntfy.NTFY
     try:
         url = ntfy.checked_url(url)
     except ValueError:
@@ -214,11 +225,25 @@ def notify_ntfy(
     if token is not None:
         changes[ntfy_params.TOKEN] = token.reveal()
 
+    moved = url != (stored_url or ntfy.NTFY).rstrip("/")
+    drop: list[str] = []
+    # A token is for one server, and a change of server or token passes through no topic at all.
+    if moved and token is None and _read(ssm, ntfy_params.TOKEN) is not None:
+        drop.append(ntfy_params.TOKEN)
+    if stored is not None and (moved or token is not None):
+        drop.insert(0, ntfy_params.TOPIC)
+        changes[ntfy_params.TOPIC] = topic
+
     if changes:
         say(f"Store in Parameter Store in AWS account {who.account} ({region}), encrypted:")
         for name in changes:
             replaced = " (replaces the topic there)" if name == ntfy_params.TOPIC and stored else ""
-            say(f"  {name}{replaced}")
+            say(f"  {name}{replaced if topic != stored else ''}")
+        if ntfy_params.TOKEN in drop:
+            say(
+                f"Delete {ntfy_params.TOKEN}: the stored token is for the old server. Pass "
+                "--token-env if the new one needs a token."
+            )
         say(
             f"The function {prefix}-notify then sends each notice to {url}: its title, its text, "
             "its urgency and a link to the dashboard. Anyone who has the topic's name can read "
@@ -227,7 +252,7 @@ def notify_ntfy(
         if not prompts.confirm(read):
             say("I changed nothing.")
             return 1
-        _store(ssm, changes)
+        _store(ssm, changes, drop)
         say("Stored.")
     else:
         say("A topic is already stored. Pass --new to make another.")

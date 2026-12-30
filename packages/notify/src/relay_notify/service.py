@@ -276,9 +276,16 @@ class Notifier:
 
 def _raise(failed: list[Exception]) -> None:
     """Raises for a record no service took: what may pass wins, so that it is tried again."""
-    for error in failed:
-        if not isinstance(error, UndeliveredError):
-            raise error
+    for unread in failed:
+        if isinstance(unread, UndeliveredError):
+            continue
+        for error in failed:
+            if isinstance(error, UndeliveredError):
+                prefix = DROPPED if error.permanent else "a notice was not delivered"
+                log.log(
+                    logging.ERROR if error.permanent else logging.WARNING, "%s: %s", prefix, error
+                )
+        raise unread
     text = "; ".join(str(error) for error in failed)
     errors = [error for error in failed if isinstance(error, UndeliveredError)]
     raise UndeliveredError(text, permanent=all(error.permanent for error in errors))

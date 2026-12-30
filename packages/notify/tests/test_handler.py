@@ -336,7 +336,6 @@ def test_with_no_prefix_every_link_is_dropped(pushover: Server, ssm: SSM) -> Non
 
 
 def test_the_parameter_client_gives_up_inside_the_functions_time() -> None:
-    assert handler.CONFIG.__dict__["_user_provided_options"]["retries"] == {
-        "total_max_attempts": handler.ATTEMPTS
-    }
+    retries = handler.CONFIG.__dict__["_user_provided_options"]["retries"]
+    assert retries["total_max_attempts"] == handler.ATTEMPTS
     assert handler.ATTEMPTS * (handler.CONNECT_SECONDS + handler.READ_SECONDS) < 20

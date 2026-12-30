@@ -10,13 +10,16 @@ from typing import Any
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from moto import mock_aws
 from pushover_server import Reply, serving
 from typer.testing import CliRunner
 
 from relay_cloud import main, ntfy_params, prompts
+from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.notify_command import NotifyOptions, notify_ntfy
+from relay_domain import ntfy
 from relay_notify import handler
 
 REGION = "eu-west-2"
@@ -169,6 +172,84 @@ def test_an_install_whose_function_cannot_send_yet_is_told_to_update(sends: bool
     with pytest.raises(CloudError, match="relay-cloud up" if sends is None else "update"):
         run()
     assert stored() == {}
+
+
+def connection_that_refuses(monkeypatch: pytest.MonkeyPatch, operation: str, name: str) -> None:
+    """Every SSM client refuses `operation` on the parameter `name`."""
+    real = Connection.client
+
+    def client(self: Connection, service: str, **options: Any) -> Any:
+        made = real(self, service, **options)
+        if service != "ssm":
+            return made
+        allowed = getattr(made, operation)
+
+        def refuse(**call: Any) -> Any:
+            if name in (call.get("Name"), *call.get("Names", [])):
+                raise ClientError({"Error": {"Code": "AccessDeniedException"}}, operation)
+            return allowed(**call)
+
+        setattr(made, operation, refuse)
+        return made
+
+    monkeypatch.setattr(Connection, "client", client)
+
+
+@pytest.mark.parametrize(
+    ("operation", "action", "options"),
+    [
+        ("get_parameter", "ssm:GetParameter", {}),
+        ("put_parameter", "ssm:PutParameter", {"new": True}),
+        ("delete_parameters", "ssm:DeleteParameters", {"remove": True}),
+    ],
+)
+def test_credentials_that_may_not_touch_a_parameter_are_told_which_and_what_to_allow(
+    monkeypatch: pytest.MonkeyPatch, operation: str, action: str, options: dict[str, Any]
+) -> None:
+    function()
+    run(topic=TOPIC)
+    connection_that_refuses(monkeypatch, operation, ntfy_params.TOPIC)
+    with pytest.raises(CloudError) as raised:
+        run(**options)
+    assert ntfy_params.TOPIC in str(raised.value)
+    assert action in str(raised.value)
+    assert TOPIC not in str(raised.value)
+
+
+def private_server() -> None:
+    run(
+        topic=TOPIC,
+        url="https://ntfy.example.com",
+        token_env="T",
+        environ={"T": TOKEN},
+    )
+
+
+def test_a_change_of_server_deletes_the_token_of_the_old_one(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    function()
+    private_server()
+    capsys.readouterr()
+    run(url="https://other.example.com")
+    assert stored() == {
+        ntfy_params.TOPIC: TOPIC,
+        ntfy_params.URL: "https://other.example.com",
+    }
+    assert f"Delete {ntfy_params.TOKEN}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("failing", [ntfy_params.URL, ntfy_params.TOPIC])
+def test_a_move_that_stops_halfway_leaves_no_topic_for_the_function_to_use(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    function()
+    private_server()
+    connection_that_refuses(monkeypatch, "put_parameter", failing)
+    with pytest.raises(CloudError):
+        run(url=ntfy.NTFY, new=True)
+    assert ntfy_params.TOPIC not in stored()
+    assert ntfy_params.TOKEN not in stored()
 
 
 def test_remove_deletes_the_settings_after_yes(capsys: pytest.CaptureFixture[str]) -> None:

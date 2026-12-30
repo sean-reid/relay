@@ -249,12 +249,21 @@ def test_a_server_that_drips_its_reply_is_given_up_on_and_pushover_is_not_sent_a
 
 @pytest.mark.parametrize(("ntfy", "kept"), [("ok", 1), ("retry", 0)])
 def test_a_place_in_the_cap_is_kept_when_either_service_takes_the_notice(
-    world: World, table: str, dynamodb: Any, ntfy: str, kept: int
+    world: World, ntfy: str, kept: int
 ) -> None:
     world.pushover_set_up()
     world.ntfy_set_up()
     world.answer("retry", ntfy)
-    cap = Cap(dynamodb, table)
+    dynamodb = boto3.client("dynamodb", region_name="eu-west-2")
+    dynamodb.create_table(
+        TableName="relay",
+        KeySchema=[
+            {"AttributeName": n, "KeyType": k} for n, k in (("pk", "HASH"), ("sk", "RANGE"))
+        ],
+        AttributeDefinitions=[{"AttributeName": n, "AttributeType": "S"} for n in ("pk", "sk")],
+        BillingMode="PAY_PER_REQUEST",
+    )
+    cap = Cap(dynamodb, "relay")
     released: list[bool] = []
     give_back = cap.release
     cap.release = lambda urgent, at: released.append(urgent) or give_back(urgent, at)  # type: ignore[method-assign,func-returns-value]
@@ -264,3 +273,17 @@ def test_a_place_in_the_cap_is_kept_when_either_service_takes_the_notice(
         with pytest.raises(UndeliveredError):
             world.notifier(cap=cap).process(event())
     assert len(released) == 1 - kept
+
+
+@pytest.mark.parametrize(("status", "said"), [("retry", "not delivered"), ("refused", "dropped")])
+def test_pushovers_failure_is_logged_when_the_ntfy_topic_cannot_be_read(
+    world: World, caplog: pytest.LogCaptureFixture, status: str, said: str
+) -> None:
+    world.pushover_set_up()
+    world.answer(status, "ok")
+    denied_ntfy(world)
+    with pytest.raises(ClientError):
+        world.notifier().process(event())
+    assert any(
+        said in r.getMessage() and str(OUTCOMES[status]) in r.getMessage() for r in caplog.records
+    )

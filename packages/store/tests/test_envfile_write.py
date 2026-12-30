@@ -136,3 +136,21 @@ def test_an_edit_made_while_writing_is_not_overwritten(
         set_value(path, KEY, TOPIC)
     assert path.read_bytes() == b"RELAY_API_URL=edited\n"
     assert os.listdir(path.parent) == ["env"]
+
+
+def test_a_directory_that_will_not_sync_does_not_undo_or_deny_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = stored(tmp_path, b"")
+    real, calls = os.fsync, []
+
+    def second_fails(descriptor: int) -> None:
+        calls.append(descriptor)
+        if len(calls) > 1:
+            raise OSError(5, "Input/output error")
+        real(descriptor)
+
+    monkeypatch.setattr(os, "fsync", second_fails)
+    set_value(path, KEY, TOPIC)
+    assert len(calls) == 2
+    assert envfile.read(path)[KEY] == TOPIC
