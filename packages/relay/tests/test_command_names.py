@@ -60,6 +60,7 @@ def helper_words() -> Iterator[tuple[str, str]]:
             if isinstance(node, ast.Call) and getattr(node.func, "id", None) in HELPERS:
                 (arg,) = node.args
                 assert isinstance(arg, ast.Constant), f"{path}:{node.lineno}"
+                assert isinstance(arg.value, str), f"{path}:{node.lineno}"
                 yield str(path.relative_to(ROOT)), arg.value
     for name, text in page_texts():
         if name != "dashboard/src/commands.ts":
