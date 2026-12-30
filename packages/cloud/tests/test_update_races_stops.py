@@ -65,13 +65,14 @@ def test_an_alias_moved_by_something_else_stops_the_update_with_a_clear_sentence
     lam.update_function_configuration(
         FunctionName=LIFECYCLE, Environment={"Variables": kept["Environment"]["Variables"]}
     )
-    with moto.hold_only("lambda:PublishVersion", NOTIFY):
+    # The apply publishes versions too; only the move changes code, after it has read the alias.
+    with moto.hold_only("lambda:UpdateFunctionCode", NOTIFY):
         terminal = Terminal(installed.sandbox, ARGS, command="update")
         terminal.wait_for("Type yes to go ahead")
         terminal.send("yes")
-        moto.wait_held("lambda:PublishVersion", reading=terminal)
+        moto.wait_held("lambda:UpdateFunctionCode", reading=terminal)
         lam.update_alias(FunctionName=NOTIFY, Name="live", FunctionVersion=installed.old[NOTIFY])
-        moto.release("lambda:PublishVersion")
+        moto.release("lambda:UpdateFunctionCode")
     done = terminal.finish()
     assert done.code == 1, done.output[-3000:]
     assert "was changed by something else while I was moving it" in done.output

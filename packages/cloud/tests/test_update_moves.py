@@ -4,7 +4,7 @@ back. The install is made once per process and put back before each test."""
 import json
 
 import pytest
-from old_install import NEW_RESOURCES, created_rows, infrastructure_rows
+from old_install import NEW_RESOURCES, created_rows, infrastructure_rows, updated_rows
 from update_support import (
     API,
     BASE,
@@ -32,11 +32,13 @@ UPDATES = {
     "aws_apigatewayv2_stage.default": "route_settings",
     "aws_iam_role_policy.api_nudge[0]": "policy",
     "aws_iam_role_policy.controller": "policy",
+    "aws_iam_role_policy.notify[0]": "policy",
     "aws_iam_role_policy.worker[0]": "policy",
     "aws_lambda_function.api": "environment",
     "aws_lambda_function.broker[0]": "environment",
     "aws_lambda_function.lifecycle[0]": "environment",
     "aws_s3_bucket_lifecycle_configuration.evidence": "rule",
+    "aws_lambda_function.notify[0]": "environment, timeout",
 }
 
 
@@ -60,7 +62,7 @@ def test_the_screen_lists_every_change_and_a_no_changes_nothing(installed: Insta
         f"Infrastructure      {len(UPDATES)} to update, {len(NEW_RESOURCES)} to create, 0 to delete"
         in screen
     )
-    assert infrastructure_rows(screen) == {**created_rows(NEW_RESOURCES), **UPDATES}
+    assert infrastructure_rows(screen) == {**created_rows(NEW_RESOURCES), **updated_rows(UPDATES)}
     for label in ("Token function", "Lifecycle function", "Notify function", "API"):
         assert f"  {label}" in screen
     assert (

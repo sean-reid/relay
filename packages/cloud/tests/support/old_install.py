@@ -109,6 +109,15 @@ def created_rows(created: set[str]) -> dict[str, str]:
     return rows
 
 
+def updated_rows(updates: dict[str, str]) -> dict[str, str]:
+    """The same for the changes, each with its attributes."""
+    ordered = sorted(updates)
+    rows = {address: updates[address] for address in ordered[:ROWS_SHOWN]}
+    if len(ordered) > ROWS_SHOWN:
+        rows[f"and {len(ordered) - ROWS_SHOWN} more"] = ""
+    return rows
+
+
 def routes(moto: Moto) -> dict[str, list[str]]:
     gateway = moto.client("apigatewayv2")
     return {

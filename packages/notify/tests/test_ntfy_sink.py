@@ -88,7 +88,7 @@ def quiet(caplog: pytest.LogCaptureFixture, *more: object) -> None:
         assert secret not in text
 
 
-@pytest.mark.parametrize(("pushover", "ntfy"), itertools.product(OUTCOMES, OUTCOMES))
+@pytest.mark.parametrize(("pushover", "ntfy"), list(itertools.product(OUTCOMES, OUTCOMES)))
 def test_a_record_is_retried_only_when_neither_took_it_and_one_may_yet(
     world: World, caplog: pytest.LogCaptureFixture, pushover: str, ntfy: str
 ) -> None:
