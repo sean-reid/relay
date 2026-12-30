@@ -4,7 +4,13 @@ import re
 from dataclasses import dataclass
 from enum import StrEnum
 
-from relay_controller.check_result import MEMORY_KILLED, SIGNALS, Executed, Fault
+from relay_controller.check_result import (
+    MEMORY_KILLED,
+    SCRATCH_OVER,
+    SIGNALS,
+    Executed,
+    Fault,
+)
 from relay_controller.evidence_lean import arguments as lean_arguments
 from relay_controller.held_out import try_matches
 from relay_controller.runners import Runner, invocation, is_cargo, is_js_test_run, is_pytest
@@ -181,7 +187,7 @@ def classify(
             "the run could not be completed",
             environment=True,
         )
-    if executed.detail.startswith(MEMORY_KILLED):
+    if executed.detail.startswith((MEMORY_KILLED, SCRATCH_OVER)):
         return _verdict(Kind.WRONG_REASON, definition, status, executed.detail, environment=True)
     if (problem := _wrong_status(status)) is not None:
         return _verdict(

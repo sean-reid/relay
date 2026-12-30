@@ -4,11 +4,10 @@ import contextlib
 import re
 import subprocess
 import threading
-import time
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, Protocol
+from typing import BinaryIO
 
 from relay_controller.dockerio import SandboxError, docker
 from relay_controller.sandbox_memory import MEMORY_KILLED, MemoryLimit
@@ -17,18 +16,23 @@ from relay_controller.sandbox_memory import MEMORY_KILLED, MemoryLimit
 @dataclass(frozen=True)
 class Finished:
     """How a container ended: `status` is None when the timeout killed it; `image` is the
-    content id of the image it was created from, when docker reported one, and `stopped` the
-    reason a watch ended it, if one did."""
+    content id of the image it was created from, when docker reported one. `overfilled` says why
+    it was over its scratch limit, and `crowded` that the disk ran short under it."""
 
     status: int | None
     oom_killed: bool = False
     image: str | None = None
-    stopped: str = ""
+    overfilled: str = ""
+    crowded: str = ""
     limit: MemoryLimit | None = None
 
     def killed(self) -> str:
         """What to say when the memory limit killed the container."""
         return self.limit.killed() if self.limit is not None else MEMORY_KILLED
+
+    def over_scratch(self) -> str:
+        """What to say of a container that wrote more than it may."""
+        return f"{SCRATCH_OVER}: {self.overfilled}"
 
     @property
     def memory_killed(self) -> bool:
@@ -44,15 +48,7 @@ class Finished:
         return self.memory_killed and self.limit is not None and self.limit.lowered
 
 
-class Watch(Protocol):
-    """Something asked every `interval` seconds while a container runs: it returns a reason to
-    end the container, or an empty string."""
-
-    interval: float
-
-    def check(self) -> str: ...
-
-
+SCRATCH_OVER = "over the scratch limit"
 KILLED_SECONDS = 10.0
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 
@@ -132,37 +128,12 @@ def _kill(client: subprocess.Popen[bytes], name: str) -> None:
         client.wait(timeout=60)
 
 
-def _wait(
-    client: subprocess.Popen[bytes], name: str, timeout_seconds: float, watch: Watch | None
-) -> tuple[bool, str]:
-    """Wait for the client to end: whether the time ran out, and the reason a watch gave."""
-    if watch is None:
-        try:
-            client.wait(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            _kill(client, name)
-            return True, ""
-        return False, ""
-    deadline = time.monotonic() + timeout_seconds
-    while (left := deadline - time.monotonic()) > 0:
-        try:
-            client.wait(timeout=min(left, watch.interval))
-            return False, ""
-        except subprocess.TimeoutExpired:
-            if reason := watch.check():
-                _kill(client, name)
-                return False, reason
-    _kill(client, name)
-    return True, ""
-
-
 def start(
     name: str,
     timeout_seconds: float,
     log: Path,
     max_log_bytes: int,
     preface: bytes = b"",
-    watch: Watch | None = None,
 ) -> Finished:
     failed = LogFailed()
     with _open_log(log, failed) as sink:
@@ -186,9 +157,15 @@ def start(
             target=_drain, args=(client.stdout, sink, max_log_bytes, cut, failed), daemon=True
         )
         reader.start()
-        timed_out, stopped = False, ""
+        timed_out = False
         try:
-            timed_out, stopped = _wait(client, name, timeout_seconds, watch)
+            try:
+                client.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                docker("kill", name, check=False)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    client.wait(timeout=60)
         finally:
             if client.poll() is None:
                 docker("kill", name, check=False)
@@ -208,4 +185,4 @@ def start(
         raise SandboxError(f"could not write the log {log}: {failed.cause}") from failed.cause
     if timed_out:
         return Finished(None)
-    return replace(_finished(name), stopped=stopped)
+    return _finished(name)

@@ -29,7 +29,8 @@ came from the cache or a compile; the files mounted for the cache are not themse
 so an honest hit and a fresh compile give one digest and a wrong entry gives another. Format 10
 fails a check when a verify driver that finished leaves output that is not accepted, which was
 an environment error before. A driver that did not finish, or output that could not be read,
-stays a sandbox failure.
+stays a sandbox failure. Format 11 fails a step whose container wrote more to its scratch space
+than it may, which ended as the image's fault or not at all before.
 """
 
 import hashlib
@@ -42,7 +43,7 @@ from typing import Any
 from relay_controller.lean_steps import Plan
 from relay_domain.acceptance import CheckDefinition
 
-FORMAT = 10
+FORMAT = 11
 DOMAIN = "relay.lean-inputs"
 PROOF = "Proof.lean"
 TRUSTED = "Trusted.lean"

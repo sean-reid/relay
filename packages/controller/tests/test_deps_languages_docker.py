@@ -26,8 +26,8 @@ from relay_controller.deps_types import (
     Resolved,
     Step,
 )
-from relay_controller.deps_watch import FolderWatch, measure
 from relay_controller.environments import Sandboxes
+from relay_controller.scratch_watch import ScratchWatch, measure
 
 pytestmark = pytest.mark.docker
 
@@ -81,17 +81,17 @@ def timed(monkeypatch: pytest.MonkeyPatch) -> dict[str, float]:
     """Marks of the watched container's life: when its step began, when the watch first saw
     bytes, when it ended the container, and when the step returned."""
     marks: dict[str, float] = {}
-    check = FolderWatch.check
+    check = ScratchWatch.check
     step = DockerSandbox.run_step
 
-    def watched(self: FolderWatch) -> str:
+    def watched(self: ScratchWatch) -> bool:
         now = time.monotonic()
-        if measure(self.target, 1 << 62, 1 << 62)[0] and "first" not in marks:
+        if any(measure(each.source).size for each in self._mounts) and "first" not in marks:
             marks["first"] = now
-        reason = check(self)
-        if reason:
+        stop = check(self)
+        if stop:
             marks.setdefault("stopped", time.monotonic())
-        return reason
+        return stop
 
     def stepped(self: DockerSandbox, *args: Any, **kwargs: Any) -> Any:
         marks["step"] = time.monotonic()
@@ -100,7 +100,7 @@ def timed(monkeypatch: pytest.MonkeyPatch) -> dict[str, float]:
         finally:
             marks["returned"] = time.monotonic()
 
-    monkeypatch.setattr(FolderWatch, "check", watched)
+    monkeypatch.setattr(ScratchWatch, "check", watched)
     monkeypatch.setattr(DockerSandbox, "run_step", stepped)
     return marks
 

@@ -136,6 +136,8 @@ class ContainerRunner:
             log=log,
         )
         status = finished.status
+        if finished.overfilled:
+            return Executed(CheckOutcome.FAILED, status, finished.over_scratch())
         if status is None:
             return Executed(
                 CheckOutcome.INCONCLUSIVE,

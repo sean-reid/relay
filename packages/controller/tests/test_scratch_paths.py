@@ -1,0 +1,229 @@
+"""A container past its scratch limit fails its own task on every path that starts one."""
+
+from pathlib import Path
+
+import pytest
+from disk_support import Disk
+from disk_support import install as install_disk
+from lean_support import lean
+from scratch_support import MIB, Engine, write
+from scratch_support import engine as engine
+
+from relay_controller import deps_build, prove_lean, scratch_watch
+from relay_controller.check_result import SCRATCH_OVER, Executed, Fault, is_sandbox_failure
+from relay_controller.container import (
+    DockerSandbox,
+    Mount,
+    OverfilledError,
+    RefusedError,
+    SetupError,
+    SetupOutageError,
+)
+from relay_controller.container_checks import ContainerRunner
+from relay_controller.crashes import DiskFullError, is_outage
+from relay_controller.environments import Sandboxes
+from relay_controller.lean_container import LeanContainers
+from relay_controller.lean_steps import Plan, shared_steps
+from relay_controller.prove_classify import Kind, classify
+from relay_domain.acceptance import CheckDefinition, CheckOutcome
+
+GOOD = "export=ok\nkind=ok\nstatement=ok\ndeclarations=ok\naxioms=ok\nkernel=ok\n"
+REACHED = "it wrote over 2 MiB to {} (3 MiB reached)"
+
+
+def sandbox(**options: object) -> DockerSandbox:
+    return DockerSandbox("image", max_bytes=MIB, max_entries=10, **options)  # type: ignore[arg-type]
+
+
+def command() -> CheckDefinition:
+    return CheckDefinition(
+        id="fill",
+        adapter="command",
+        version=1,
+        environment="shell@project",
+        argv=("sh", "-c", "fill"),
+        timeout_seconds=60,
+    )
+
+
+def filling(target: str) -> object:
+    def behaviour(mounts: dict[str, Path], argv: list[str]) -> None:
+        if "command -v" not in str(argv) and "resolve" not in str(argv):
+            write(mounts[target], 3 * MIB)
+
+    return behaviour
+
+
+def tree_at(root: Path) -> Path:
+    found = root / "tree"
+    found.mkdir()
+    (found / "kept").write_text("kept")
+    return found
+
+
+def session(tmp_path: Path, box: DockerSandbox, tree: Path) -> None:
+    out = tmp_path / "out"
+    out.mkdir(exist_ok=True)
+    box.run(
+        ["agent"],
+        tree,
+        env={},
+        files={},
+        out=out,
+        gateway_port=None,
+        timeout_seconds=60,
+        log=tmp_path / "log",
+    )
+
+
+@pytest.mark.parametrize("target", ["/work", "/relay/out"])
+def test_an_agent_session_past_the_limit_is_refused_and_leaves_the_tree(
+    engine: Engine, tmp_path: Path, target: str
+) -> None:
+    engine.behaviour = lambda mounts, argv: write(mounts[target], 3 * MIB)
+    tree = tree_at(tmp_path)
+    with pytest.raises(OverfilledError) as caught:
+        session(tmp_path, sandbox(), tree)
+    assert str(caught.value) == f"{SCRATCH_OVER}: {REACHED.format(target)}"
+    assert isinstance(caught.value, RefusedError)
+    assert not is_outage(caught.value)
+    assert [path.name for path in tree.iterdir()] == ["kept"]
+
+
+def test_a_container_still_writing_is_killed_while_it_runs(engine: Engine, tmp_path: Path) -> None:
+    engine.behaviour = lambda mounts, argv: write(mounts["/work"], 3 * MIB)
+    engine.stays = True
+    finished = sandbox().run_in_place(
+        ["fill"], tree_at(tmp_path), env={}, timeout_seconds=60, log=tmp_path / "log"
+    )
+    assert finished.status == 137
+    assert finished.overfilled == REACHED.format("/work")
+
+
+def test_a_container_under_the_limit_is_left_alone(engine: Engine, tmp_path: Path) -> None:
+    engine.behaviour = lambda mounts, argv: write(mounts["/work"], MIB)
+    finished = sandbox().run_in_place(
+        ["fill"], tree_at(tmp_path), env={}, timeout_seconds=60, log=tmp_path / "log"
+    )
+    assert (finished.status, finished.overfilled, finished.crowded) == (0, "", "")
+
+
+def test_a_command_check_past_the_limit_fails_the_candidate_with_the_size(
+    engine: Engine, tmp_path: Path
+) -> None:
+    engine.behaviour = lambda mounts, argv: (
+        write(mounts["/work"], 3 * MIB) if "fill" in argv else None
+    )
+    runner = ContainerRunner(Sandboxes(sandbox()))
+    executed = runner.execute(command(), tree_at(tmp_path), tmp_path / "log")
+    assert executed == Executed(
+        CheckOutcome.FAILED, 0, f"{SCRATCH_OVER}: {REACHED.format('/work')}"
+    )
+    verdict = classify(command(), executed, "", b"")
+    assert verdict.kind is Kind.WRONG_REASON
+    assert verdict.reason == executed.detail
+
+
+def test_a_setup_past_the_limit_is_the_trees_own_failure(engine: Engine, tmp_path: Path) -> None:
+    engine.behaviour = lambda mounts, argv: write(mounts["/work"], 3 * MIB)
+    with pytest.raises(SetupError, match="setup was over the scratch limit") as caught:
+        sandbox(setup=("fill",)).set_up(tree_at(tmp_path))
+    assert not isinstance(caught.value, SetupOutageError)
+
+
+def test_a_short_disk_is_the_machines_failure_and_not_the_tasks(
+    engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_disk(monkeypatch, tmp_path / "data", Disk(0.001, everywhere=True))
+    monkeypatch.setattr(scratch_watch, "DISK_RESERVE", 2 << 30)
+    monkeypatch.setattr(scratch_watch, "_spared_until", 0.0)
+    engine.stays = True
+    runner = ContainerRunner(Sandboxes(sandbox()))
+    with pytest.raises(DiskFullError, match="no space left on device"):
+        runner.execute(command(), tree_at(tmp_path), tmp_path / "log")
+
+
+def test_a_dependency_step_keeps_its_own_limits(engine: Engine, tmp_path: Path) -> None:
+    engine.behaviour = lambda mounts, argv: write(mounts["/relay/out"], 3 * MIB)
+    out = tmp_path / "out"
+    out.mkdir()
+    finished = sandbox().run_step(
+        ["fetch"],
+        [Mount(out, "/relay/out", True)],
+        {},
+        "none",
+        60,
+        tmp_path / "log",
+        scratch_watch.Watched({out.resolve(): deps_build.Limits(8 * MIB, 10)}, 0),
+    )
+    assert finished.overfilled == ""
+
+
+def proof(tmp_path: Path) -> tuple[Plan, list[CheckDefinition], Path, Path, dict[str, Path]]:
+    tree = tmp_path / "tree"
+    (tree / "Proofs").mkdir(parents=True)
+    (tree / "Proofs/A.lean").write_text("theorem t : True := trivial\n")
+    trusted = tmp_path / "Trusted.lean"
+    trusted.write_text("theorem t : True := by\n  sorry\n")
+    checks = [
+        lean("lean_build", 600),
+        lean("lean_challenge", 700),
+        lean("lean_axioms", 800, allowed_axioms=["propext"]),
+        lean("lean_recheck", 900),
+    ]
+    plan = shared_steps(checks)
+    assert plan is not None
+    return plan, checks, tree, trusted, {item.id: tmp_path / f"{item.id}.log" for item in checks}
+
+
+@pytest.mark.parametrize("step", ["trust", "build", "verify"])
+def test_a_lean_step_past_the_limit_is_a_failure_that_says_so(
+    engine: Engine, tmp_path: Path, step: str
+) -> None:
+    def behaviour(mounts: dict[str, Path], argv: list[str]) -> None:
+        out = mounts["/relay/out"]
+        if "trust" in argv:
+            (out / "targets.json").write_text('[["t"]]')
+            (out / "oleans").mkdir()
+        elif "build" in argv:
+            (out / "proof.export").write_bytes(b"{}\n")
+        else:
+            (out / "verdict.txt").write_text(GOOD)
+        if step in argv:
+            write(mounts["/work"], 3 * MIB)
+
+    engine.behaviour = behaviour
+    plan, checks, tree, trusted, logs = proof(tmp_path)
+    found = LeanContainers(sandbox()).run(plan, checks, tree, trusted, logs)
+    said = REACHED.format("/work")
+    assert not any(is_sandbox_failure(item.detail) for item in found.values())
+    assert all(item.fault is not Fault.SANDBOX for item in found.values())
+    if step == "trust":
+        build = found["lean-build"]
+        assert build.outcome is CheckOutcome.ENVIRONMENT_ERROR
+        assert build.detail == f"the trusted build was {SCRATCH_OVER}: {said}"
+    elif step == "build":
+        build = found["lean-build"]
+        assert build.outcome is CheckOutcome.FAILED
+        assert build.detail.startswith(f"the build was {SCRATCH_OVER}: {said}")
+        record = _record(checks[0], build)
+        verdict = prove_lean._verdict(checks[0], record, False, False)
+        assert verdict.kind is Kind.WRONG_REASON
+        assert said in verdict.reason
+    else:
+        for check_id in ("lean-challenge", "lean-axioms", "lean-recheck"):
+            assert found[check_id].outcome is CheckOutcome.FAILED
+            assert found[check_id].detail == f"the verification was {SCRATCH_OVER}: {said}"
+
+
+def _record(item: CheckDefinition, done: Executed) -> prove_lean.CheckRecord:
+    return prove_lean.CheckRecord(
+        check_id=item.id,
+        version=item.version,
+        adapter=item.adapter,
+        outcome=done.outcome,
+        commit="a" * 40,
+        argv=item.argv,
+        exit_status=done.status,
+        detail=done.detail,
+    )

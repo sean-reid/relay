@@ -31,6 +31,7 @@ from relay_controller import (
     lean_steps,
     sandbox_memory,
     sandbox_tree,
+    scratch_watch,
 )
 from relay_controller.check_result import Executed
 from relay_controller.container import DockerSandbox, SandboxError
@@ -794,6 +795,7 @@ PINNED_MODULES = (
     container_start,
     container_variables,
     sandbox_tree,
+    scratch_watch,
 )
 PINNED_FUNCTIONS = (docker, module_path, held_landing)
 SOURCES_PINNED = {

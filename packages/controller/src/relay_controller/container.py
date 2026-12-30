@@ -3,6 +3,8 @@
 import contextlib
 import copy
 import dataclasses
+import errno
+import functools
 import os
 import re
 import tempfile
@@ -13,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from relay_controller import sandbox_tree
-from relay_controller.container_start import IMAGE_ID, Finished, Watch, start
+from relay_controller.container_start import IMAGE_ID, Finished, start
 from relay_controller.container_variables import (
     check_names,
     check_variables,
@@ -33,6 +35,7 @@ from relay_controller.sandbox_memory import MEMORY_KILLED, MemoryLimit, limit_no
 from relay_controller.sandbox_net import Gateway, bind_address, gateway
 from relay_controller.sandbox_tree import Limits, RefusedError
 from relay_controller.sandbox_usage import note, sampling
+from relay_controller.scratch_watch import ScratchWatch, Watched, watching
 from relay_domain.acceptance import UNMOUNTABLE
 
 __all__ = [
@@ -40,6 +43,7 @@ __all__ = [
     "Finished",
     "MemoryKilledError",
     "Mount",
+    "OverfilledError",
     "RefusedError",
     "SandboxError",
     "SetupError",
@@ -71,6 +75,10 @@ SETUP_TAIL_LINES = 6
 # Docker does not always flag a container whose process the kernel killed for memory.
 KILLED = 128 + 9
 NO_SPACE = re.compile(r"No space left on device|ENOSPC|nospc")
+
+
+class OverfilledError(RefusedError):
+    """A container wrote more to its scratch space than it may: what ran in it is at fault."""
 
 
 class SetupError(SandboxError):
@@ -122,6 +130,14 @@ class Mount:
             raise SandboxError(f"cannot mount {source!r}: the path holds a comma, quote or newline")
         mode = "" if self.writable else ",readonly"
         return f"type=bind,source={source},target={self.target}{mode}"
+
+
+def _held(finished: Finished) -> Finished:
+    """`finished`, unless the disk ran short under it: that is this machine's full disk, raised
+    as the write that would have failed."""
+    if finished.crowded:
+        raise OSError(errno.ENOSPC, f"no space left on device: {finished.crowded}")
+    return finished
 
 
 def _host_ids() -> tuple[int, int]:
@@ -268,9 +284,10 @@ class DockerSandbox:
         """Run `argv` on a copy of `tree`, then apply what it changed back to `tree`.
 
         Returns the exit status, or None when the timeout killed the container. Raises
-        SandboxError when docker fails and RefusedError, with `tree` as it was, when the
-        container left something a tree may not hold, and MemoryKilledError when the memory
-        limit killed the container. The tree is discardable after any exception.
+        SandboxError when docker fails, RefusedError, with `tree` as it was, when the
+        container left something a tree may not hold or wrote more than it may, MemoryKilledError
+        when the memory limit killed it, and OSError when the disk ran short under it. The tree
+        is discardable after any exception.
         """
         finished = self.run_finished(
             argv,
@@ -316,14 +333,18 @@ class DockerSandbox:
                 with self.network(gateway_port) as net:
                     if net is not None:
                         environment["RELAY_GATEWAY_URL"] = net.url
-                    finished = self._launch(
-                        argv,
-                        mounts,
-                        environment,
-                        net.network if net else "none",
-                        timeout_seconds,
-                        log,
+                    finished = _held(
+                        self._launch(
+                            argv,
+                            mounts,
+                            environment,
+                            net.network if net else "none",
+                            timeout_seconds,
+                            log,
+                        )
                     )
+                if finished.overfilled:
+                    raise OverfilledError(finished.over_scratch())
                 sandbox_tree.check_output(out, self._limits)
                 sandbox_tree.merge(tree, copy, self._limits, self._discard)
             except RefusedError as error:
@@ -346,20 +367,25 @@ class DockerSandbox:
         with tempfile.TemporaryDirectory(prefix="relay-setup-") as scratch:
             log = Path(scratch, "log")
             try:
-                finished = self._launch(
-                    self._setup,
-                    [Mount(tree, "/work", True)],
-                    self._env({}, {}),
-                    "none",
-                    self._setup_seconds,
-                    log,
+                finished = _held(
+                    self._launch(
+                        self._setup,
+                        [Mount(tree, "/work", True)],
+                        self._env({}, {}),
+                        "none",
+                        self._setup_seconds,
+                        log,
+                    )
                 )
             finally:
                 with contextlib.suppress(OSError):
                     sandbox_tree.open_up(tree)
-            if finished.status == 0:
+            if finished.status == 0 and not finished.overfilled:
                 return
             tail = _tail(log)
+            said = f": {tail}" if tail else ""
+            if finished.overfilled:
+                raise SetupError(f"setup was {finished.over_scratch()}{said}")
             outage = True
             if finished.status is None:
                 why = f"timed out after {self._setup_seconds:g} seconds"
@@ -374,7 +400,7 @@ class DockerSandbox:
             else:
                 why = f"exited with status {finished.status}"
                 outage = False
-            message = f"setup {why}" + (f": {tail}" if tail else "")
+            message = f"setup {why}{said}"
             raise (SetupOutageError if outage else SetupError)(message)
 
     def run_in_place(
@@ -393,13 +419,15 @@ class DockerSandbox:
         """
         _user()
         try:
-            return self._launch(
-                argv,
-                [Mount(tree, "/work", True)],
-                self._env(env, {}),
-                "none",
-                timeout_seconds,
-                log,
+            return _held(
+                self._launch(
+                    argv,
+                    [Mount(tree, "/work", True)],
+                    self._env(env, {}),
+                    "none",
+                    timeout_seconds,
+                    log,
+                )
             )
         finally:
             with contextlib.suppress(OSError):
@@ -413,11 +441,11 @@ class DockerSandbox:
         network: str,
         timeout_seconds: float,
         log: Path,
-        watch: Watch | None = None,
+        watched: Watched | None = None,
     ) -> Finished:
         """One container of this image on `network` with exactly `mounts` and `env`, hardened
-        like every sandbox: relay's own steps, which are not given the dependencies. A `watch`
-        is asked while it runs and may end it."""
+        like every sandbox: relay's own steps, which are not given the dependencies. `watched`
+        sets what its writable mounts may hold; a disk that ran short is left to the caller."""
         if self._installed is not None:
             raise ValueError("relay's own steps run on a sandbox that has no install mounted")
         _user()
@@ -428,20 +456,22 @@ class DockerSandbox:
             network,
             timeout_seconds,
             log,
-            watch,
+            watched,
             plain=True,
         )
 
     def runnable(self, program: str, tree: Path) -> bool:
         """Whether `program` resolves to an executable file inside the container."""
         with tempfile.TemporaryDirectory(prefix="relay-resolve-") as scratch:
-            finished = self._launch(
-                ["sh", "-c", RESOLVE, "sh", program],
-                [Mount(tree, "/work", True)],
-                self._env({}, {}),
-                "none",
-                60,
-                Path(scratch, "log"),
+            finished = _held(
+                self._launch(
+                    ["sh", "-c", RESOLVE, "sh", program],
+                    [Mount(tree, "/work", True)],
+                    self._env({}, {}),
+                    "none",
+                    60,
+                    Path(scratch, "log"),
+                )
             )
         if finished.status not in (0, 1):
             raise SandboxError(f"could not look for {program}: status {finished.status}")
@@ -470,7 +500,7 @@ class DockerSandbox:
         network: str,
         timeout_seconds: float,
         log: Path,
-        watch: Watch | None = None,
+        watched: Watched | None = None,
         plain: bool = False,
     ) -> Finished:
         assert not (plain and self._installed is not None), "a plain step was given an install"
@@ -504,15 +534,18 @@ class DockerSandbox:
             self._create(name, argv, mounts, env, network, scrub, asked, limit)
             creating = False
             kept: dict[str, Any] = {"preface": preface} if preface else {}
-            if watch is not None:
-                kept["watch"] = watch
-            with self._sampled(name):
+            writable = [(m.source.resolve(), m.target) for m in mounts if m.writable]
+            watch = ScratchWatch(writable, self._limits, watched) if writable else None
+            kill = functools.partial(docker, "kill", name, check=False)
+            with self._sampled(name), watching(watch, kill):
                 finished = start(name, timeout_seconds, log, self._max_log, **kept)
-            return (
-                dataclasses.replace(finished, limit=limit)
-                if isinstance(finished, Finished)
-                else finished
-            )
+            if not isinstance(finished, Finished):
+                return finished
+            if watch is not None:
+                finished = dataclasses.replace(
+                    finished, overfilled=watch.overfilled, crowded=watch.crowded
+                )
+            return dataclasses.replace(finished, limit=limit)
         except BaseException as error:
             failure = error
             raise

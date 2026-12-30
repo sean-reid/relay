@@ -3,6 +3,7 @@
 from enum import StrEnum
 from typing import NamedTuple
 
+from relay_controller.container_start import SCRATCH_OVER as SCRATCH_OVER
 from relay_controller.sandbox_memory import MEMORY_KILLED as MEMORY_KILLED
 from relay_domain.acceptance import CheckOutcome
 
