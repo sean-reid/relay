@@ -921,6 +921,7 @@ def test_a_provider_key_in_the_env_file_leaves_it_current_and_down_keeps_it(tmp_
     mine = base / "env"
     text = "RELAY_API_URL=https://api.example.com\n"
     mine.write_text(f"{text}RELAY_PROVIDER_API_KEY=placeholder\n")
+    mine.chmod(0o600)
     assert envfile.save(text, base, "relay") == (mine, envfile.CURRENT)
     assert envfile.remove(text, base, "relay") == ([], [mine])
     assert mine.exists()

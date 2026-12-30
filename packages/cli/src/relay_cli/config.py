@@ -92,8 +92,15 @@ def load(path: Path, environ: Mapping[str, str] | None = None) -> CliConfig:
 
 
 def read(path: Path) -> dict[str, str]:
-    text = _read_text(path)
-    return {} if text is None else parse(text, path)
+    found = _read_text(path)
+    if found is None:
+        return {}
+    text, mode = found
+    values = parse(text, path)
+    for key in WORKER_KEYS:
+        if key in values and mode & 0o077:
+            raise EnvFileError(f"{path} holds {key} and others can read it; run: chmod 600 {path}")
+    return values
 
 
 def parse(text: str, path: Path) -> dict[str, str]:
@@ -126,7 +133,8 @@ def _unquoted(value: str, path: Path, number: int) -> str:
     return value
 
 
-def _read_text(path: Path) -> str | None:
+def _read_text(path: Path) -> tuple[str, int] | None:
+    """The file's text and its mode bits, or None when there is no file."""
     parent = path.parent
     try:
         directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -163,6 +171,6 @@ def _read_text(path: Path) -> str | None:
     if len(data) > MAX_BYTES:
         raise EnvFileError(f"{path} is larger than {MAX_BYTES} bytes")
     try:
-        return data.decode("utf-8")
+        return data.decode("utf-8"), info.st_mode
     except UnicodeDecodeError:
         raise EnvFileError(f"{path} is not UTF-8 text") from None

@@ -307,3 +307,17 @@ def test_the_workers_key_is_not_a_bad_line(tmp_path: Path) -> None:
         "RELAY_API_URL=https://a.test\nRELAY_PROVIDER_API_KEY=placeholder\n",
     )
     assert load(path, {}) == CliConfig(api_url="https://a.test")
+
+
+def test_a_file_that_holds_the_key_must_be_private(tmp_path: Path) -> None:
+    path = write(tmp_path / "env", "RELAY_PROVIDER_API_KEY=placeholder\n", 0o644)
+    with pytest.raises(EnvFileError) as caught:
+        load(path, {})
+    assert str(caught.value) == (
+        f"{path} holds RELAY_PROVIDER_API_KEY and others can read it; run: chmod 600 {path}"
+    )
+
+
+def test_a_file_without_the_key_may_be_read_by_others(tmp_path: Path) -> None:
+    path = write(tmp_path / "env", "RELAY_API_URL=https://a.test\n", 0o644)
+    assert load(path, {}).api_url == "https://a.test"
