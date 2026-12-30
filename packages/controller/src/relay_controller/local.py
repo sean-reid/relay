@@ -32,6 +32,8 @@ from relay_controller.hints import claim_hints, unclaimed
 from relay_controller.holds import owes_stop
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.kept import awaiting_checks, unchecked
+from relay_controller.lean_cache import one_audit, used_by
+from relay_controller.lean_checks import warm_lean
 from relay_controller.lean_reuse import stamped
 from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.orphans import remove_attempt
@@ -237,9 +239,17 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
             return False
         return self._stopped_for_deadline() or self._past_deadline()
 
+    @one_audit()
     def _carry_tasks(self) -> RunRecord:
         self._warn_if_identity_changed()
         self._prepare()
+        warm_lean(
+            self._run_definitions(),
+            self.runner,
+            self.held_out,
+            self._owners(),
+            lambda: self.wishes.blocked(self.record) or self._cut() or self._past_deadline(),
+        )
         if (ended := self._take_over()) is not None:
             return ended
         self._reconcile()
@@ -618,21 +628,22 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
         definitions = self._checks(task.acceptance_checks)
         self._hold_lemmas()
         try:
-            verdict = verify(
-                self.workspace,
-                task,
-                attempt.base_commit,
-                result.candidate_commit,
-                definitions,
-                f"verify-{attempt.attempt_id}",
-                self.directory,
-                f"tasks/{task.id}/attempts/{attempt.number}/checks",
-                self._run_definitions(),
-                self.runner,
-                self.candidate_scan,
-                self.held_out,
-                self.proved.get(task.id, frozenset()),
-            )
+            with used_by(self.run_id, task.id, self.notifier):
+                verdict = verify(
+                    self.workspace,
+                    task,
+                    attempt.base_commit,
+                    result.candidate_commit,
+                    definitions,
+                    f"verify-{attempt.attempt_id}",
+                    self.directory,
+                    f"tasks/{task.id}/attempts/{attempt.number}/checks",
+                    self._run_definitions(),
+                    self.runner,
+                    self.candidate_scan,
+                    self.held_out,
+                    self.proved.get(task.id, frozenset()),
+                )
         except GitError as error:
             self._turn_down(record, attempt, error)
             return

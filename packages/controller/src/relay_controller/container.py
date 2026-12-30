@@ -206,6 +206,15 @@ class DockerSandbox:
                 found.update(each.ecosystem.variables)
         return found
 
+    def compile_inputs(self, env: Mapping[str, str]) -> dict[str, str]:
+        """The variables a container given `env` starts with, and the digest of each install
+        mounted in it."""
+        found = self._env(env, {})
+        if self._installed is not None:
+            for each in (self._installed, *self._installed.also):
+                found[f"mount:{each.ecosystem.mount}"] = each.dependency_digest
+        return found
+
     def image_id(self) -> str | None:
         """The content id the image has now, which is what a container created now is made
         from; None when docker does not say."""

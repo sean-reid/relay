@@ -18,6 +18,7 @@ from relay_cli.prepare import prepare
 from relay_cli.submit import submit
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.environments import Sandboxes
+from relay_controller.lean_cache import LeanCache
 from relay_controller.local import carry
 from relay_controller.scripted import Script as Work
 from relay_controller.scripted import ScriptedWorker, Step
@@ -97,6 +98,20 @@ class Lean(FakeSandbox):
         )
         self.image: str | None = image
         self.unreadable = False
+        self.warms = 0
+
+    def run_finished(self, argv: Any, tree: Path, **kwargs: Any) -> Any:
+        if argv[3] != "warm":
+            return super().run_finished(argv, tree, **kwargs)
+        from relay_controller.container_start import Finished
+
+        self.warms += 1
+        files, out = kwargs["files"], kwargs["out"]
+        for index, module in enumerate(json.loads(files["Upstream.json"].read_text())):
+            found = out / "oleans" / (module.replace(".", "/") + ".olean")
+            found.parent.mkdir(parents=True, exist_ok=True)
+            found.write_bytes(b"olean:" + files[f"trusted-{index}.lean"].read_bytes())
+        return Finished(0, False, IMAGE_A)
 
     def image_id(self) -> str | None:
         if self.unreadable:
@@ -161,7 +176,7 @@ def carried(
         run_id,
         make,
         clock,
-        runner=ContainerRunner(boxes),
+        runner=ContainerRunner(boxes, LeanCache(store.root.parent / "lean-cache")),
         scripted=True,
         enduring=enduring,
     )

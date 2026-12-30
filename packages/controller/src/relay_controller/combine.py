@@ -1,6 +1,7 @@
 """The step that checks the run's combined candidate once every task is accepted."""
 
 from relay_controller.breaking import Breaking
+from relay_controller.lean_cache import used_by
 from relay_controller.lean_reuse import Reuse, earlier_passes, stamped
 from relay_controller.session import ControllerError
 from relay_controller.verify import (
@@ -86,27 +87,28 @@ class Combining(Breaking):
                 RunState.FAILED,
                 f"the combined candidate changed protected paths: {'; '.join(violations)}",
             )
-        checks = stamped(
-            self.fingerprints,
-            checked(
-                self.workspace,
-                definitions,
-                candidate.head,
-                "combined",
-                self.directory,
-                "combined",
-                self.runner,
-                self.held_out,
-                owners=self._owners(),
-                reuse=self._reuse(candidate),
-                base=self.record.source_commit,
-                touched=tuple(
-                    path
-                    for path in changed
-                    if any(may_write(task.writable_paths, path) for task in self.manifest.tasks)
+        with used_by(self.run_id, "", self.notifier):
+            checks = stamped(
+                self.fingerprints,
+                checked(
+                    self.workspace,
+                    definitions,
+                    candidate.head,
+                    "combined",
+                    self.directory,
+                    "combined",
+                    self.runner,
+                    self.held_out,
+                    owners=self._owners(),
+                    reuse=self._reuse(candidate),
+                    base=self.record.source_commit,
+                    touched=tuple(
+                        path
+                        for path in changed
+                        if any(may_write(task.writable_paths, path) for task in self.manifest.tasks)
+                    ),
                 ),
-            ),
-        )
+            )
         self.records.save_candidate(candidate.model_copy(update={"checks": checks}))
         if all_passed(checks):
             self._break(candidate, definitions)
