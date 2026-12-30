@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 
 from api_server import call
 from bundle_fixture import Bundle
-from records_fixture import damage_run
+from records_fixture import damage_run, damage_task, make_task
 from relay_cli.main import app
 
 
@@ -19,6 +19,7 @@ from relay_cli.main import app
     [
         ("record", "its record cannot be read"),
         ("manifest", "its manifest cannot be read; its stored state is queued"),
+        ("records", "some of its records cannot be read; its stored state is queued"),
     ],
 )
 def test_status_says_a_run_is_damaged_instead_of_failing_on_its_answer(
@@ -38,6 +39,8 @@ def test_status_says_a_run_is_damaged_instead_of_failing_on_its_answer(
         run = made.json()["run"]["run_id"]
         if part == "record":
             damage_run(backend.records, run)
+        elif part == "records":
+            damage_task(backend.records, make_task(backend.records, run))
         else:
             manifest = store._inputs(content) / "manifest.json"
             manifest.chmod(0o644)

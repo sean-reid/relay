@@ -1,5 +1,6 @@
 """The routes of one run whose record, manifest or task record does not load."""
 
+import logging
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -155,3 +156,27 @@ def test_no_cancel_is_offered_where_the_route_would_refuse_it(
     body = detail(queued, idp)
     assert body["unreadable"]["cancel"] is False
     assert body["control_damaged"] is (why == "unreadable_request")
+
+
+@pytest.mark.parametrize(
+    ("part", "error"),
+    [
+        ("record", "DamagedRecordError"),
+        ("manifest", "DamagedManifestError"),
+        ("records", "DamagedRecordError"),
+    ],
+)
+def test_a_damaged_detail_logs_the_class_of_the_failure_and_nothing_else(
+    queued: Queued, idp: FakeIdp, caplog: pytest.LogCaptureFixture, part: str, error: str
+) -> None:
+    records = queued.backend.records
+    if part == "record":
+        damage_run(records, queued.run_id, BROKEN)
+    elif part == "manifest":
+        queued.damage_manifest()
+    else:
+        damage_task(records, make_task(records, queued.run_id), BROKEN)
+    caplog.set_level(logging.ERROR, logger="relay_api")
+    assert detail(queued, idp)["unreadable"]["part"] == part
+    logged = [r.getMessage() for r in caplog.records if r.name == "relay_api"]
+    assert logged == [f"store failure: {error}"]
