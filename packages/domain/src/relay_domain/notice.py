@@ -14,16 +14,8 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
-from relay_domain.pushover import (
-    MAX_BODY,
-    MAX_OPTIONS,
-    MAX_TITLE,
-    Notice,
-    OptionLink,
-    UndeliveredError,
-    check_limits,
-    with_options,
-)
+from relay_domain.phone import Notice, OptionLink, UndeliveredError
+from relay_domain.pushover import MAX_BODY, MAX_OPTIONS, MAX_TITLE, check_limits, with_options
 
 KIND = "relay.kind"
 URGENT = "relay.urgent"

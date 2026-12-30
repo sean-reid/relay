@@ -21,7 +21,7 @@ from relay_controller.channels import (
 )
 from relay_controller.messages import Message, join_link
 from relay_domain import notice as contract
-from relay_domain.pushover import Notice, retry_after_seconds
+from relay_domain.phone import Notice, retry_after_seconds
 
 TOPIC_VARIABLE = "RELAY_NOTICE_TOPIC_ARN"
 _ARN = re.compile(r"arn:aws[a-z-]*:sns:([a-z0-9-]+):[0-9]{12}:[A-Za-z0-9_-]{1,256}")

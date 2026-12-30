@@ -11,7 +11,7 @@ from pushover_server import Reply, Server
 from pushover_server import pushover as pushover
 
 from notify_support import notifier, read_secrets, record
-from relay_domain.pushover import UndeliveredError
+from relay_domain.phone import UndeliveredError
 from relay_notify.cap import (
     DAY,
     DAY_MARKER,

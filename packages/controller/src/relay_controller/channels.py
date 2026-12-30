@@ -11,8 +11,9 @@ import httpx2
 from relay_controller.messages import Message, join_link
 from relay_domain import pushover
 from relay_domain.answer_link import LIFETIME, MIN_KEY_BYTES, Claims, link_path, option_of
-from relay_domain.pushover import MAX_REPLY, Notice, OptionLink, UndeliveredError, with_options
+from relay_domain.phone import MAX_REPLY, Notice, OptionLink, UndeliveredError
 from relay_domain.pushover import PUSHOVER as PUSHOVER
+from relay_domain.pushover import with_options
 from relay_domain.questions import is_stop
 
 TOKEN_VARIABLE = "PUSHOVER_API_TOKEN"

@@ -1,17 +1,14 @@
 import pytest
 
+from relay_domain.phone import MAX_REPLY, Notice, UndeliveredError, retry_after_seconds
 from relay_domain.pushover import (
     MAX_BODY,
-    MAX_REPLY,
     MAX_TITLE,
     MAX_URL,
     PUSHOVER,
-    Notice,
-    UndeliveredError,
     form,
     judge,
     messages_url,
-    retry_after_seconds,
 )
 
 OK = b'{"status":1,"request":"abc"}'

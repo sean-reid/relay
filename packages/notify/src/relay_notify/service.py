@@ -10,7 +10,8 @@ from typing import Any
 from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_domain import notice, pushover
-from relay_domain.pushover import PUSHOVER, Notice, UndeliveredError
+from relay_domain.phone import Notice, UndeliveredError
+from relay_domain.pushover import PUSHOVER
 from relay_notify.cap import Admitted, Announce, Cap, CapBusyError, CapError, Dropped
 from relay_notify.pushover import TIMEOUT_SECONDS, deliver
 
