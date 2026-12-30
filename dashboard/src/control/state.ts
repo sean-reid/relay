@@ -1,5 +1,5 @@
 import { ApiError } from "../api/client.ts";
-import type { RunDetail, StoreControl } from "../api/types.ts";
+import type { Controlled, StoreControl } from "../api/types.ts";
 import { relativeTime } from "../format.ts";
 
 export type ControlView =
@@ -14,7 +14,7 @@ export type ControlView =
 const ENDED = new Set(["merged", "completed_with_pr", "incomplete", "failed", "cancelled"]);
 
 /** What the State card offers for a run: its buttons, or the request that has not been applied yet. */
-export function controlView(detail: RunDetail): ControlView {
+export function controlView(detail: Controlled): ControlView {
   const { state } = detail.run;
   if (ENDED.has(state)) return { kind: "none" };
   if (detail.control_damaged) return { kind: "damaged" };

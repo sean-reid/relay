@@ -3,9 +3,13 @@ import { relativeTime } from "../format.ts";
 import type { ControlView } from "../control/state.ts";
 import { actionButton } from "./action-button.ts";
 
+/** Which buttons a page has for its run: all of them, only Cancel run, or none. */
+export type Offer = "all" | "cancel" | "none";
+
 export interface ControlPanel {
   view: ControlView;
   now: number;
+  offer: Offer;
   confirming: boolean;
   sending: boolean;
   pause: () => void;
@@ -45,9 +49,10 @@ function buttons(panel: ControlPanel, first: "pause" | "resume", primary: boolea
   return h(
     "div",
     { class: "actions" },
-    first === "pause"
-      ? actionButton("Pause", "pause", panel.pause, sending)
-      : actionButton("Resume", "resume", panel.resume, sending, { primary }),
+    panel.offer === "all" &&
+      (first === "pause"
+        ? actionButton("Pause", "pause", panel.pause, sending)
+        : actionButton("Resume", "resume", panel.resume, sending, { primary })),
     actionButton("Cancel run", "cancel-run", panel.ask, sending),
   );
 }
@@ -55,8 +60,10 @@ function buttons(panel: ControlPanel, first: "pause" | "resume", primary: boolea
 /** Pause, resume and cancel for a run, in its State card. */
 export function controlPanel(panel: ControlPanel): Child[] {
   const { view, now } = panel;
-  const body = (first: "pause" | "resume", primary = false): Child =>
-    panel.confirming ? confirmGroup(panel) : buttons(panel, first, primary);
+  const body = (first: "pause" | "resume", primary = false): Child => {
+    if (panel.offer === "none") return false;
+    return panel.confirming ? confirmGroup(panel) : buttons(panel, first, primary);
+  };
   switch (view.kind) {
     case "none":
       return [];
@@ -65,9 +72,9 @@ export function controlPanel(panel: ControlPanel): Child[] {
         h("p", { class: "blocker", "data-key": "control-damaged", tabindex: "-1" }, DAMAGED_LINE),
       ];
     case "live":
-      return [body("pause")];
+      return panel.offer === "none" ? [] : [body("pause")];
     case "paused":
-      return [body("resume", true)];
+      return panel.offer === "none" ? [] : [body("resume", true)];
     case "pause-asked":
       return [
         status(`Pause requested ${relativeTime(view.requestedAt, now)}.`),

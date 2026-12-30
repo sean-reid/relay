@@ -7,8 +7,8 @@ import type {
   Page,
   PublishAnswer,
   QuestionPage,
+  RunAnswer,
   RunControl,
-  RunDetail,
   RunEvent,
   RunPage,
   StoreControl,
@@ -20,7 +20,7 @@ import {
   MalformedError,
   publishAnswer,
   runControl,
-  runDetail,
+  runAnswer,
   runPage,
   storeControl,
 } from "./validate.ts";
@@ -180,8 +180,8 @@ export class Api {
     return this.call(`/runs?${query.toString()}`, runPage, signal);
   }
 
-  run(id: string, signal?: AbortSignal): Promise<RunDetail> {
-    return this.call(`/runs/${encodeURIComponent(id)}`, runDetail, signal);
+  run(id: string, signal?: AbortSignal): Promise<RunAnswer> {
+    return this.call(`/runs/${encodeURIComponent(id)}`, runAnswer, signal);
   }
 
   /** Asks for the run to be published, as seen at `version`. Throws a conflict if it moved. */

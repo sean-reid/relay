@@ -63,6 +63,7 @@ from relay_store import held_view
 from relay_store.answering import find, record
 from relay_store.backend import Backend
 from relay_store.dynamo import create_table
+from relay_store.s3 import S3Inputs
 from relay_store.summary import refresh
 from repo_fixture import isolated_git
 
@@ -376,6 +377,22 @@ class Seeder:
     def damage_record(self, run_id: str) -> None:
         """Overwrite a stored run record with text that does not load."""
         damage_run(self.backend.records, run_id)
+
+    def damaged_manifest(self) -> str:
+        """A running run whose stored manifest does not load. Its project name is its own, so the
+        API cannot hold a sound copy of the same inputs."""
+        now = datetime.now(UTC)
+        run = self.move(
+            self.submit("manifest-damaged", now - 6 * MINUTE), RunState.RUNNING, at=now - 5 * MINUTE
+        )
+        inputs = self.backend.inputs
+        assert isinstance(inputs, S3Inputs)
+        inputs.client.put_object(
+            Bucket=inputs.bucket,
+            Key=f"inputs/{run.input_revision}/manifest.json",
+            Body=b"{broken",
+        )
+        return run.run_id
 
     def work(self, run_id: str) -> str:
         """Carry the run again with the script it was seeded with, as the controller does."""

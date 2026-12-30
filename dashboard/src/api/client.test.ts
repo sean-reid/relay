@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { Api, ApiError } from "./client.ts";
+import type { RunDetail } from "./types.ts";
 
 const session = {
   token: () => Promise.resolve("t"),
@@ -112,7 +113,9 @@ describe("Api response checks", () => {
   });
 
   it("accepts a detail with no tasks and no candidate", async () => {
-    const detail = await api({ run, tasks: [], candidate: null, pull_request: null }).run("r");
+    const detail = (await api({ run, tasks: [], candidate: null, pull_request: null }).run(
+      "r",
+    )) as RunDetail;
     expect(detail.tasks).toEqual([]);
   });
 
@@ -181,10 +184,11 @@ describe("run detail with a publish request", () => {
   const base = { run, tasks: [], candidate: null, pull_request: null };
 
   it("reads a request, and treats a missing one as none", async () => {
-    const asked = await api({ ...base, publish_request: request }).run("r");
+    const asked = (await api({ ...base, publish_request: request }).run("r")) as RunDetail;
     expect(asked.publish_request?.requested_at).toBe(request.requested_at);
-    expect((await api({ ...base, publish_request: null }).run("r")).publish_request).toBeNull();
-    expect((await api(base).run("r")).publish_request).toBeNull();
+    const unasked = (await api({ ...base, publish_request: null }).run("r")) as RunDetail;
+    expect(unasked.publish_request).toBeNull();
+    expect(((await api(base).run("r")) as RunDetail).publish_request).toBeNull();
   });
 
   it("drops a request with the wrong shape, warns once, and keeps the rest", async () => {
@@ -200,7 +204,7 @@ describe("run detail with a publish request", () => {
       [],
     ]) {
       warn.mockClear();
-      const detail = await api({ ...base, publish_request: bad }).run("r");
+      const detail = (await api({ ...base, publish_request: bad }).run("r")) as RunDetail;
       expect(detail.publish_request, JSON.stringify(bad)).toBeNull();
       expect(detail.run.run_id).toBe(run.run_id);
       expect(warn).toHaveBeenCalledTimes(1);
@@ -233,5 +237,23 @@ describe("Api.checkLog", () => {
     const body = { error: { code: "no_log", message: "No log of that check is kept." } };
     const failure = api(body, 404).checkLog("r-1", "api", 1, "c");
     await expect(failure).rejects.toMatchObject({ kind: "not_found", code: "no_log" });
+  });
+});
+
+describe("a damaged run's answer", () => {
+  const answer = {
+    run: { run_id: "r", state: "damaged" },
+    unreadable: { part: "record", state: null, cancel: false },
+    control: null,
+    control_damaged: false,
+  };
+
+  it("is read with only the run id", async () => {
+    expect(await api(answer).run("r")).toEqual(answer);
+  });
+
+  it("is malformed when it does not say what could not be read", async () => {
+    const without = { ...answer, unreadable: undefined };
+    expect(await kindOf(api(without).run("r"))).toBe("malformed");
   });
 });

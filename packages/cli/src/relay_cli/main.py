@@ -825,7 +825,13 @@ def _report(
     try:
         if client is not None:
             with refused():
-                return remote_detail(client, run) if detail else remote_report(client, run)
+                if not detail:
+                    return remote_report(client, run)
+                found = remote_detail(client, run)
+            if found["run"]["state"] == "damaged":
+                typer.echo(_damaged_line(found), err=True)
+                raise typer.Exit(2)
+            return found
         backend = _open(store)
         return reports.build(
             backend.records, backend.inputs, backend.evidence, resolve(backend.records, run)
@@ -837,6 +843,18 @@ def _report(
     except (StoreError, OSError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None
+
+
+def _damaged_line(found: dict[str, Any]) -> str:
+    """What `status` says of a run the API answers for as damaged."""
+    part, state = found["unreadable"]["part"], found["unreadable"]["state"]
+    unread = {
+        "record": "its record cannot be read",
+        "manifest": "its manifest cannot be read",
+        "records": "some of its records cannot be read",
+    }.get(part, "part of it cannot be read")
+    stored = "" if state is None else f"; its stored state is {state}"
+    return f"run {found['run']['run_id']} is damaged: {unread}{stored}"
 
 
 @app.command()
