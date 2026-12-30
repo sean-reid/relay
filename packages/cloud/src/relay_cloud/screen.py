@@ -303,7 +303,11 @@ def render(facts: Facts) -> str:
         lines += [
             "",
             *worker_screen.limits(
-                facts.email, facts.month_limit, facts.plan, kept=facts.worker.kept
+                facts.email,
+                facts.month_limit,
+                facts.plan,
+                kept=facts.worker.kept,
+                prefix=facts.prefix,
             ),
         ]
     else:

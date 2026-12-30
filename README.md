@@ -81,6 +81,7 @@ Already using Terraform or OpenTofu? Run `uv run relay cloud module` instead. Pa
 | `relay cloud up` | Set relay up in your AWS account, or check the install that's there. |
 | `relay cloud status` | Show what relay is doing and whether anything needs you. |
 | `relay cloud update` | Bring relay in AWS to the commit you have checked out. |
+| `relay cloud limit` | Show or change the monthly limit on model spend. |
 | `relay cloud down` | Remove relay from your AWS account, with its run history. |
 | `relay cloud module` | Get a module block for a Terraform or OpenTofu stack you already have. |
 | `relay cloud finish` | Finish the setup after your stack has applied that block. |

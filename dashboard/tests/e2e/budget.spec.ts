@@ -1,4 +1,12 @@
-import { monthLimit, seedDefault, seedEmpty, seedSpend, seedUnusable, urls } from "./backend.ts";
+import {
+  holdMonth,
+  monthLimit,
+  seedDefault,
+  seedEmpty,
+  seedSpend,
+  seedUnusable,
+  urls,
+} from "./backend.ts";
 import {
   advanceUntil,
   expect,
@@ -119,6 +127,33 @@ test("a limit that is spent shows how far over", async ({ page }) => {
   await expect(hero).toContainText("142.3% of $0.50 limit");
   await expect(hero).toContainText("$0.21 over");
   await expect(hero.getByRole("meter")).toHaveAttribute("aria-valuenow", "100");
+});
+
+test("a month that is spent or held names the command that raises the limit", async ({
+  page,
+}, info) => {
+  await seedSpend();
+  await monthLimit("5.00");
+  await signIn(page, "/budget");
+  const raise = page.locator("[data-raise]");
+  await expect(page.locator('[data-tile="settled"]')).toContainText("$0.21");
+  await expect(raise).toHaveCount(0);
+  await monthLimit("0.50");
+  await page.reload();
+  await expect(raise).toHaveText(
+    "To raise the limit, run uv run relay-cloud limit --month-usd AMOUNT",
+  );
+  await expect(page.getByRole("region", { name: "Spent or held this month" })).toContainText(
+    "over",
+  );
+  await inBothSchemes(page, info, "budget-raise");
+  await page.getByRole("button", { name: "Previous month" }).click();
+  await expect(raise).toHaveCount(0);
+  await monthLimit("5.00");
+  await holdMonth();
+  await page.reload();
+  await expect(raise).toBeVisible();
+  await expect(raise).toContainText("relay-cloud limit --month-usd");
 });
 
 test("evidence that could not be read is said in a line above the figures", async ({

@@ -57,7 +57,7 @@ PAIRS = {
     **{name: f"relay-worker {name}" for name in ("run", "loop")},
     **{
         f"cloud {name}": f"relay-cloud {name}"
-        for name in ("up", "status", "update", "down", "module", "finish")
+        for name in ("up", "status", "update", "limit", "down", "module", "finish")
     },
     "dev simulate": "relay-controller run",
     "dev simulate-loop": "relay-controller loop",
@@ -107,7 +107,8 @@ SPEC = {
 MOVED = {
     "agentctl": {},
     "relay-cloud": {
-        name: f"cloud {name}" for name in ("up", "status", "update", "down", "module", "finish")
+        name: f"cloud {name}"
+        for name in ("up", "status", "update", "limit", "down", "module", "finish")
     },
     "relay-controller": {
         "run": "dev simulate",

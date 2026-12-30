@@ -151,8 +151,8 @@ CASES: list[tuple[Kind, Key, dict[str, Any], str, str, str | None, bool]] = [
         month_key(MONTH),
         {"month": MONTH},
         "The monthly budget is used up",
-        "2026-11 is spent. Runs wait for next month unless you raise it. AWS, in its region: "
-        "aws ssm put-parameter --overwrite --name /relay/config/month_limit_usd --value USD. "
+        "2026-11 is spent. Runs wait for next month unless you raise it. AWS, from your relay "
+        "checkout: uv run relay-cloud limit --month-usd USD. "
         "Local: restart relay-worker loop with --month-limit-usd USD.",
         "/budget",
         True,

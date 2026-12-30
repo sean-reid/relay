@@ -1,4 +1,5 @@
-import type { Budget, ModelSpend, RunSpend, Spend } from "../api/types.ts";
+import type { Budget, ModelSpend, RunSpend, Spend, StoreControl } from "../api/types.ts";
+import { monthName, storeView } from "../control/state.ts";
 
 const NANOS_PER_USD = 1_000_000_000n;
 const MONTHS = [
@@ -107,6 +108,17 @@ export function limitUse(budget: Budget): Limit | null {
     remaining: fromNanos(over ? used - limit : limit - used),
     over,
   };
+}
+
+/** Whether the shown month is this one and needs a larger limit: the loop's month hold is on, or
+ * the spend has reached the limit. */
+export function needsRaise(budget: Budget, control: StoreControl | null, now: number): boolean {
+  if (budget.month !== currentMonth(now)) return false;
+  const view = storeView(control);
+  if (view.kind === "month" && monthName(view.since) === monthName(new Date(now).toISOString())) {
+    return true;
+  }
+  return budget.limit_usd !== null && spent(budget) >= toNanos(budget.limit_usd);
 }
 
 export function currentMonth(now: number): string {
