@@ -46,7 +46,7 @@ def estimate_tasks(
     """Each task beside the spend of past tasks of its tier and kind, when there are enough, and
     the chance of an accepted result on the policy it will run under, when one was asked."""
     asked = (
-        {(item.task_id, item.policy): item.probability for item in chances.estimates}
+        {(item.task_id, tier_of(item.policy)): item.probability for item in chances.estimates}
         if chances
         else {}
     )
@@ -69,7 +69,7 @@ def estimate_tasks(
                 history=len(spent),
                 low_usd=low,
                 high_usd=high,
-                pass_chance=asked.get((task.id, task.route_policy)),
+                pass_chance=asked.get((task.id, tier)),
             )
         )
     return tuple(found)

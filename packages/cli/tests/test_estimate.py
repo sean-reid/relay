@@ -12,8 +12,11 @@ from spend_history_fixture import finish
 from test_review import make, prepare, slice_repo
 from typer.testing import CliRunner
 
+from relay_cli.estimate import estimate_tasks
 from relay_cli.main import app
-from relay_domain.estimate import ESTIMATE_FILE
+from relay_cli.prepare import Prepared, load_manifest
+from relay_domain.advice import PassChanceReply, TierEstimate
+from relay_domain.estimate import ESTIMATE_FILE, SpentHistory
 from relay_domain.states import TaskState
 from relay_store.backend import file_backend
 from repo_fixture import Repo
@@ -205,3 +208,21 @@ def test_failed_tasks_count_and_cancelled_ones_and_unreadable_costs_do_not(
     found = estimates(prepared, repo, store)
     assert found["api"]["history"] == 5
     assert (found["api"]["low_usd"], found["api"]["high_usd"]) == ("0.10", "0.90")
+
+
+def test_a_chance_asked_about_a_tier_is_found_for_a_task_on_an_earlier_version_of_it(
+    prepared: Path,
+) -> None:
+    manifest = load_manifest(prepared / "run.yaml", Prepared(prepared))
+    assert manifest is not None
+    assert manifest.tasks[0].route_policy == "standard-code@1"
+    chances = PassChanceReply(
+        wording_version="1",
+        asked_at=datetime(2026, 12, 1, tzinfo=UTC),
+        model="jev",
+        estimates=(
+            TierEstimate(task_id=manifest.tasks[0].id, policy="standard-code@2", probability=0.8),
+        ),
+    )
+    found = estimate_tasks(manifest, SpentHistory(runs_read=0, items=()), chances)
+    assert found[0].pass_chance == 0.8

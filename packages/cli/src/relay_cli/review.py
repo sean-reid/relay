@@ -139,7 +139,7 @@ def _not_current(directory: Path, reasons: list[str]) -> dict[str, Any]:
 
 def _tier(task: Task) -> dict[str, Any] | None:
     for tier in CODE_TIERS:
-        if tier.policy == task.route_policy:
+        if TIERS[tier.policy] == TIERS.get(task.route_policy):
             return {"name": TIERS[tier.policy], "max_turns": tier.max_turns}
     return None
 
