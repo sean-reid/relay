@@ -15,6 +15,7 @@ from relay_controller.fan_out import FanOut
 from relay_controller.messages import Ident, Kind, Message, compose, run_key
 from relay_controller.ntfy_channel import NtfyChannel
 from relay_domain.states import RunState
+from relay_store import envfile
 
 TOPIC = "octo-example-topic-0123"
 TOKEN = "tk_" + "a" * 29
@@ -60,6 +61,12 @@ def test_the_factory_channel_publishes_one_json_document_to_the_server_root(
         "priority": 4 if message.urgent else 3,
         "click": f"https://dash.example{message.link}",
     }
+
+
+@pytest.fixture(autouse=True)
+def no_default_env_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Settings given as a mapping name no env file, so the default one must not be read."""
+    monkeypatch.setattr(envfile, "default_path", lambda: tmp_path / "no-env")
 
 
 def test_without_a_token_no_authorization_is_sent(pushover: Server) -> None:

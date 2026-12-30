@@ -25,7 +25,7 @@ from telling_support import (
 from relay_controller.channels import notice_of
 from relay_controller.messages import Kind, Message
 from relay_controller.notices import FileNotifier
-from relay_controller.ntfy_channel import NtfyChannel
+from relay_controller.ntfy_channel import ntfy_from_environment
 from relay_controller.publisher import Stuck
 from relay_controller.scripted import OutageError, ScriptedWorker, Step, WorkerCrashError
 from relay_controller.session import ControllerError
@@ -83,16 +83,19 @@ def found_in(text: str) -> list[str]:
 
 
 def check_ntfy(sent: list[Message]) -> None:
-    """Every request ntfy would be sent holds no secret, no option link and no signing key."""
+    """Every request ntfy would be sent holds no secret, no signed link and no signing key."""
     topic, token, key = "t" * 22, "tk_" + "a" * 29, "k" * 32
     with serving() as server:
-        channel = NtfyChannel(
-            topic,
-            url=server.base_url,
-            token=token,
-            dashboard="https://dash.example.net",
-            answer_key=key,
+        channel = ntfy_from_environment(
+            {
+                "RELAY_NTFY_TOPIC": topic,
+                "RELAY_NTFY_URL": server.base_url,
+                "RELAY_NTFY_TOKEN": token,
+                "RELAY_DASHBOARD_URL": "https://dash.example.net",
+                "RELAY_ANSWER_LINK_KEY": key,
+            }
         )
+        assert channel is not None
         server.reply = Reply(body='{"id":"abc"}')
         for message in sent:
             channel.send(message)
@@ -105,10 +108,8 @@ def check_ntfy(sent: list[Message]) -> None:
             assert token not in body + headers + seen.path
             published = json.loads(body)
             assert set(published) <= {"topic", "title", "message", "priority", "click"}
-            notice = notice_of(message, "https://dash.example.net", key.encode())
-            assert published.get("click") == notice.link
-            for option in notice.options:
-                assert option.url not in body
+            assert published.get("click") == notice_of(message, "https://dash.example.net").link
+            assert "/a/" not in body
 
 
 def check_messages(sent: list[Message], asking: str) -> None:

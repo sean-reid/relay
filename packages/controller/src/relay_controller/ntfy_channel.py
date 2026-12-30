@@ -6,11 +6,9 @@ from collections.abc import Mapping
 import httpx2
 
 from relay_controller.channels import (
-    ANSWER_KEY_VARIABLE,
     DASHBOARD_VARIABLE,
     TIMEOUT_SECONDS,
     ChannelError,
-    checked_key,
     exchange,
     notice_of,
     read_reply,
@@ -34,8 +32,8 @@ def _post(
 class NtfyChannel:
     """Publishes a message to an ntfy topic, once per `send`.
 
-    The notice carries its title, body and one link, never the option links. `dashboard` and
-    `answer_key` are `PushoverChannel`'s.
+    The notice carries its title, body and one link into `dashboard`, which asks for a login. It
+    takes no answer key: a signed link shows the choices and answers for whoever opens it.
     """
 
     refusal_cause = "the ntfy topic, token and server address"
@@ -47,7 +45,6 @@ class NtfyChannel:
         url: str = ntfy.NTFY,
         token: str | None = None,
         dashboard: str | None = None,
-        answer_key: str | None = None,
         timeout: float = TIMEOUT_SECONDS,
     ) -> None:
         self._topic = ntfy.checked_topic(topic)
@@ -58,14 +55,13 @@ class NtfyChannel:
         if dashboard is not None:
             join_link(dashboard, "/")
         self._dashboard = dashboard
-        self._answer_key = checked_key(answer_key)
         self._timeout = timeout
 
     def __repr__(self) -> str:
         return "NtfyChannel()"
 
     def send(self, message: Message) -> None:
-        self.publish(notice_of(message, self._dashboard, self._answer_key))
+        self.publish(notice_of(message, self._dashboard))
 
     def publish(self, notice: Notice) -> None:
         """Send `notice` once, or raise `ChannelError`."""
@@ -108,5 +104,4 @@ def ntfy_from_environment(env: Mapping[str, str]) -> NtfyChannel | None:
         url=env.get(ntfy.URL_VARIABLE, "").strip() or ntfy.NTFY,
         token=env.get(ntfy.TOKEN_VARIABLE, "").strip() or None,
         dashboard=env.get(DASHBOARD_VARIABLE) or None,
-        answer_key=env.get(ANSWER_KEY_VARIABLE, "").strip() or None,
     )
