@@ -7,7 +7,7 @@ from fastapi import APIRouter, Header, Query, Response
 
 from relay_api.breaker_view import breaker_view
 from relay_api.deps import Services, Stores
-from relay_api.errors import ApiError
+from relay_api.errors import LOG, ApiError
 from relay_api.estimate_view import estimate_of
 from relay_api.reports import (
     build_report,
@@ -105,14 +105,21 @@ def lookup(stores: Stores, key: IdempotencyKey, content_sha256: Sha256) -> dict[
 def get_run(run_id: str, stores: Stores) -> dict[str, Any]:
     try:
         run = known_record(stores, run_id)
-    except DamagedRecordError:
-        return unreadable_detail(stores, run_id, "record")
+    except DamagedRecordError as error:
+        return _unreadable(stores, error, run_id, "record")
     try:
         return _detail(stores, run)
-    except (DamagedManifestError, UnknownInputsError):
-        return unreadable_detail(stores, run.run_id, "manifest", run)
-    except DamagedRecordError:
-        return unreadable_detail(stores, run.run_id, "records", run)
+    except (DamagedManifestError, UnknownInputsError) as error:
+        return _unreadable(stores, error, run.run_id, "manifest", run)
+    except DamagedRecordError as error:
+        return _unreadable(stores, error, run.run_id, "records", run)
+
+
+def _unreadable(
+    stores: Services, error: Exception, run_id: str, part: str, run: RunRecord | None = None
+) -> dict[str, Any]:
+    LOG.error("store failure: %s", type(error).__name__)
+    return unreadable_detail(stores, run_id, part, run)
 
 
 def _detail(stores: Services, run: RunRecord) -> dict[str, Any]:

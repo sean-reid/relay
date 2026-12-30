@@ -50,7 +50,11 @@ async function flush(): Promise<void> {
 }
 
 /** A run page over a fake API whose polls answer with a fresh copy of the run each time. */
-async function open(state: "running" | "publishing", extra: Partial<RunDetail> | DamagedRun = {}) {
+async function open(
+  state: "running" | "publishing",
+  extra: Partial<RunDetail> | DamagedRun = {},
+  events: () => Promise<unknown> = () => Promise.resolve({ items: [], next: null }),
+) {
   let polls = 0;
   const timers: (() => void)[] = [];
   const api = {
@@ -61,7 +65,7 @@ async function open(state: "running" | "publishing", extra: Partial<RunDetail> |
           : { ...detail(state, `2026-11-27T09:${String(10 + polls++)}:00Z`), ...extra },
       ),
     storeControl: () => Promise.reject(new Error("none")),
-    events: () => Promise.resolve({ items: [], next: null }),
+    events,
     pauseRun: offline,
     cancelRun: offline,
     publish: offline,
@@ -89,6 +93,7 @@ async function open(state: "running" | "publishing", extra: Partial<RunDetail> |
       await flush();
     },
     notice: () => body.find((node) => node.className === "notice"),
+    banner: () => body.find((node) => node.className === "banner"),
     node: (key: string) => body.querySelector(key),
     has: (key: string) => body.querySelector(key) !== null,
     focused: () => page.active?.attributes["data-key"],
@@ -234,6 +239,38 @@ describe("the run page of a damaged run", () => {
     const run = await open("running", damaged({ part: "manifest", state: "cancelled" }));
     expect(run.has(key("cancel-run"))).toBe(false);
     expect(run.has(key("advice"))).toBe(false);
+    run.dispose();
+  });
+});
+
+describe("a history the API refuses", () => {
+  const refused = (): Promise<never> =>
+    Promise.reject(new ApiError("conflict", 409, "cannot be read", "damaged_record"));
+
+  it("is still an error on a run that reads", async () => {
+    const run = await open("running", {}, refused);
+    expect(run.has(key("state"))).toBe(false);
+    expect(run.notice()).not.toBeNull();
+    run.dispose();
+  });
+
+  it("is no error on a damaged run", async () => {
+    const run = await open("running", damaged(), refused);
+    expect(run.has(key("unreadable"))).toBe(true);
+    expect(run.notice()).toBeNull();
+    expect(run.banner()).toBeNull();
+    run.dispose();
+  });
+});
+
+describe("a damaged run whose records can't be read", () => {
+  it("says why it can't be cancelled", async () => {
+    const run = await open("running", damaged({ part: "records", state: "running" }));
+    expect(run.node(key("unreadable"))?.textContent).toBe(
+      "Relay can't read some of this run's records.",
+    );
+    expect(run.node(key("advice"))?.textContent).toContain("task and attempt records");
+    expect(run.has(key("cancel-run"))).toBe(false);
     run.dispose();
   });
 });

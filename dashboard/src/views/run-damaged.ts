@@ -36,7 +36,7 @@ function withoutCancel(found: DamagedRun): string | null {
   if (target === null) return `Relay can't cancel a run without reading its record. ${REPAIR}`;
   const view = controlView(target).kind;
   if (view === "none" || view === "damaged" || view === "cancel-asked") return null;
-  return `Relay can't cancel it, because cancelling reads those records. ${REPAIR}`;
+  return `Relay can't cancel it, because cancelling needs this run's task and attempt records and they can't be read. ${REPAIR}`;
 }
 
 /** The top card of a damaged run's page: what is wrong, what is known, and what can be done. */
