@@ -73,7 +73,7 @@ def test_it_shows_one_screen_then_does_what_up_does_after_its_apply(applied: App
         .rstrip()
         .endswith(
             "First, sign in at the dashboard and set your password.\n"
-            "Then run `uv run agentctl login` in this folder so this computer can submit work. "
+            "Then run `uv run relay login` in this folder so this computer can submit work. "
             "It opens your browser.\n"
             "Then run /handoff in a project."
         )
@@ -98,7 +98,7 @@ def test_a_second_run_with_nothing_to_do_says_so_asks_nothing_and_asks_the_api_s
     assert "Nothing to change: relay is already finished at" in done.output
     assert "Type yes" not in done.output
     assert done.output.rstrip().endswith(
-        "Run `uv run agentctl login` in this folder so this computer can submit work. "
+        "Run `uv run relay login` in this folder so this computer can submit work. "
         "It opens your browser."
     )
 
@@ -243,7 +243,7 @@ def test_a_stop_in_the_middle_of_the_app_step_is_finished_by_the_next_run(
         os.write(first.master, b"\x03")
         stopped = first.finish()
         assert stopped.code == 130, stopped.output[-3000:]
-        assert "GitHub App: stopped before it finished. Run `uv run relay-cloud finish` again." in (
+        assert "GitHub App: stopped before it finished. Run `uv run relay cloud finish` again." in (
             " ".join(stopped.output.split())
         )
         assert "Dashboard: https://" in stopped.output
@@ -276,7 +276,7 @@ def test_update_for_a_stack_s_install_says_how_to_get_the_outputs_and_stops(
     text = " ".join(done.output.split())
     assert done.code == 1, done.output[-2000:]
     assert "looked after by your own stack" in text
-    assert "output -json relay | uv run relay-cloud update --outputs -" in text, text
+    assert "output -json relay | uv run relay cloud update --outputs -" in text, text
 
 
 def test_update_for_a_stack_s_install_is_content_when_the_digest_and_the_code_match(

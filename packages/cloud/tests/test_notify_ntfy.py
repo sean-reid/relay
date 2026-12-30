@@ -170,7 +170,7 @@ def test_a_flag_that_is_wrong_is_refused_and_nothing_is_stored(options: dict[str
 def test_an_install_whose_function_cannot_send_yet_is_told_to_update(sends: bool | None) -> None:
     if sends is not None:
         function(sends)
-    with pytest.raises(CloudError, match="relay-cloud up" if sends is None else "update"):
+    with pytest.raises(CloudError, match="relay cloud up" if sends is None else "update"):
         run()
     assert stored() == {}
 

@@ -103,7 +103,7 @@ def test_the_command_writes_the_handoff_and_prints_the_next_step(
     arguments = ["init", str(spec), "--out", str(out), "--repo", str(origin.root)]
     done = CliRunner().invoke(app, arguments)
     assert done.exit_code == 0, done.output
-    assert f"agentctl prepare {out}" in done.output
+    assert f"relay prepare {out}" in done.output
     refused = CliRunner().invoke(app, arguments)
     assert refused.exit_code == 1
     assert "problem: " in refused.output

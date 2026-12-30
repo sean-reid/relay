@@ -154,7 +154,7 @@ def test_a_break_that_fails_again_is_reproduced_and_comes_first_in_the_body(
     assert first == (
         "A model tried to break the combined result with 2 probes. 1 failed again when run a "
         "second time. 1 finding is the model's claim, which nothing has confirmed. "
-        f"Each probe is in `agentctl report {done.run_id}`."
+        f"Each probe is in `relay report {done.run_id}`."
     )
     assert listed == [
         f'- broke (failed again when run a second time, exit 1): `{FAILS}`: "reach is missing."',
@@ -200,7 +200,7 @@ def test_a_budget_that_ran_out_ends_the_step_and_the_run_still_publishes(
     pull = publish(tmp_path, github, done)
     assert paragraph(pull["body"]) == [
         "A model tried to break the combined result, but its budget ran out first. "
-        f"Each probe is in `agentctl report {done.run_id}`."
+        f"Each probe is in `relay report {done.run_id}`."
     ]
 
 

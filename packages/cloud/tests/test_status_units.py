@@ -151,9 +151,7 @@ def test_without_a_sign_in_the_worker_and_the_spend_say_they_could_not_be_read()
     assert "Couldn't ask the worker what it is doing: not logged in." in text
     assert "The machine is stopped. Last heard from 18:40 UTC today." in text
     assert "Couldn't read this month's spend: not logged in. The limit is set to $5." in text
-    assert (
-        "Sign in to see the worker's state and the month's spend: `uv run agentctl login`" in text
-    )
+    assert "Sign in to see the worker's state and the month's spend: `uv run relay login`" in text
     assert needs
     assert "relay login" not in text
 
@@ -371,7 +369,7 @@ def test_the_app_line_says_what_relay_cannot_do_and_the_command_that_fixes_it() 
     text, _ = screen(app=(False, False))
     assert (
         "No GitHub App is stored. Until one is, relay can't open pull requests by itself. "
-        "Run `uv run relay-cloud up` to set one up."
+        "Run `uv run relay cloud up` to set one up."
     ) in text
 
 
@@ -400,19 +398,19 @@ def test_parts_at_different_commits_are_listed_and_need_the_owner() -> None:
     assert (
         "Parts run different commits: API 0639bc59afee, token function 1a2b3c4d5e6f, "
         "lifecycle function 1a2b3c4d5e6f, notify function 1a2b3c4d5e6f, worker "
-        "1a2b3c4d5e6f. Run `uv run relay-cloud update`."
+        "1a2b3c4d5e6f. Run `uv run relay cloud update`."
     ) in text
     assert needs
 
 
 def test_a_function_with_no_record_says_so_and_needs_the_owner() -> None:
     text, needs = screen(recorded={"api": None, "broker": SHA, "lifecycle": SHA, "notify": SHA})
-    assert "The API's commit isn't recorded. Run `uv run relay-cloud update`." in text
+    assert "The API's commit isn't recorded. Run `uv run relay cloud update`." in text
     assert needs
     text, needs = screen(recorded={"api": None, "broker": None, "lifecycle": SHA, "notify": SHA})
     assert (
         "The commits of the API and the token function aren't recorded. "
-        "Run `uv run relay-cloud update`."
+        "Run `uv run relay cloud update`."
     ) in text
     assert needs
 

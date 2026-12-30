@@ -66,7 +66,7 @@ def test_up_refuses_to_add_a_worker_beside_an_api_at_another_commit(bare: Bare) 
     done = run_with_yes(bare.sandbox, UP_ARGS)
     assert done.code == 1, done.output[-3000:]
     assert "`up` would add the worker" in done.output
-    assert "Run `uv run relay-cloud update` first, then run `uv run relay-cloud up` again." in (
+    assert "Run `uv run relay cloud update` first, then run `uv run relay cloud up` again." in (
         done.output
     )
     assert "Type yes" not in done.output
@@ -92,7 +92,7 @@ def test_update_moves_an_install_with_no_worker(bare: Bare) -> None:
     assert done.code == 0, done.output[-4000:]
     out = done.output.replace("\r", "")
     assert "This install has no worker machine." in out
-    assert "Worker              none; `uv run relay-cloud up` adds one" in out
+    assert "Worker              none; `uv run relay cloud up` adds one" in out
     assert live_api(bare.moto) == current
     assert instances(bare.moto) == []
     body = bare.moto.client("s3").get_object(Bucket=STATE_BUCKET, Key="settings/commits.json")

@@ -210,7 +210,7 @@ def test_a_leftover_found_by_name_is_told_again_on_a_rerun_until_it_is_gone(
     assert "Removed. I checked " in finished.output
     assert "The GitHub App 'relay-bot' is still on GitHub. To delete it" in finished.output
     assert f"open {github.url}/{APP_URL}" in finished.output
-    assert "Its key is still in Parameter Store, so the next relay-cloud up reuses it." in (
+    assert "Its key is still in Parameter Store, so the next relay cloud up reuses it." in (
         finished.output
     )
     assert secrets(installed) == set(down_params.APP)

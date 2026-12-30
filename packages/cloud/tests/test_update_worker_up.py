@@ -95,7 +95,7 @@ def test_a_worker_that_does_not_stop_in_time_leaves_its_release_set_and_says_how
     assert done.code == 1, done.output[-3000:]
     assert "is still up" in done.output
     assert "It is draining and I changed nothing else" in done.output
-    assert "uv run relay-cloud update" in done.output
+    assert "uv run relay cloud update" in done.output
     assert actions(installed, mark) == ["ssm:PutParameter"]
     assert release_parameter(installed.moto) == installed.head
 

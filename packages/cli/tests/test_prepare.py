@@ -284,7 +284,7 @@ def test_a_check_program_missing_from_path_is_a_warning(repo: Repo, handoff: Pat
     assert result.ready
     assert (
         "check rust-tests runs relay-no-such-program, which is not on this PATH; "
-        "relay-controller prove --runner local will not be able to start it"
+        "relay prove --runner local will not be able to start it"
     ) in result.warnings
 
 

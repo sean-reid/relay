@@ -87,7 +87,7 @@ def test_a_release_change_starts_an_arm_build_of_that_release(
     assert environment["privileged_mode"] is True
     (source,) = made["aws_codebuild_project.images[0]"]["source"]
     assert source["type"] == "NO_SOURCE"
-    assert "relay-worker images publish" in source["buildspec"]
+    assert "relay images publish" in source["buildspec"]
     calls = re.findall(r"(\S*)\buv (?:sync|run)", source["buildspec"])
     assert "/opt/uv/bin/pip install" in source["buildspec"]
     assert set(calls) == {"/opt/uv/bin/"}

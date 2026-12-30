@@ -71,7 +71,7 @@ def history(prepared: Path, tmp_path: Path) -> Path:
 def estimate(prepared: Path, store: Path) -> None:
     code, output = agentctl("estimate", str(prepared), "--store", str(store))
     assert code == 0, output
-    assert "agentctl prepare" in output
+    assert "relay prepare" in output
 
 
 def test_review_prints_the_range_beside_the_ceiling_and_no_history_where_there_is_none(

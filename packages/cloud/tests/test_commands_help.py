@@ -38,7 +38,7 @@ def test_a_command_that_changes_aws_says_it_waits_for_a_yes(name: str) -> None:
 def test_the_command_that_runs_finish_is_the_same_wherever_it_is_named() -> None:
     base = finish_command.command()
     assert base == (
-        "terraform -chdir=PATH_TO_YOUR_STACK output -json relay | uv run relay-cloud finish "
+        "terraform -chdir=PATH_TO_YOUR_STACK output -json relay | uv run relay cloud finish "
         "--outputs -"
     )
     module_help = help_of("module")

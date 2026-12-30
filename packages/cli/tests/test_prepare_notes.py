@@ -59,7 +59,7 @@ def test_active_notes_are_recorded_and_review_shows_them(
     protected = [line for line in shown.splitlines() if line.strip().startswith("protected")]
     assert protected
     assert all("src/billing/**" in line for line in protected)
-    assert f"1 proposed note not used; agentctl notes {REPO.casefold()} lists them" in shown
+    assert f"1 proposed note not used; relay notes {REPO.casefold()} lists them" in shown
 
 
 def test_a_repository_with_no_notes_leaves_no_attachment_and_no_block(

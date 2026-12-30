@@ -390,5 +390,5 @@ def test_a_failed_write_says_the_key_is_lost(
     app = next(iter(github.apps.values()))
     assert "exists on GitHub, but relay has no key for it" in err
     assert f"{github.url}/settings/apps/{app.slug}" in err
-    assert "relay-cloud up" in err
+    assert "relay cloud up" in err
     assert "Use an App I already have" in err

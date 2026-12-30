@@ -10,8 +10,8 @@ def closing() -> str:
 
 
 def test_the_messages_name_up_unless_another_command_is_running() -> None:
-    assert "`uv run relay-cloud up` again" in closing()
-    with telling("uv run relay-cloud finish"):
-        assert "`uv run relay-cloud finish` again" in closing()
-        assert "relay-cloud up" not in closing()
-    assert "`uv run relay-cloud up` again" in closing()
+    assert "`uv run relay cloud up` again" in closing()
+    with telling("uv run relay cloud finish"):
+        assert "`uv run relay cloud finish` again" in closing()
+        assert "relay cloud up" not in closing()
+    assert "`uv run relay cloud up` again" in closing()
