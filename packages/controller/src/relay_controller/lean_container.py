@@ -12,7 +12,7 @@ import math
 import shutil
 import tempfile
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -29,6 +29,7 @@ from relay_controller.lean_cache import (
     olean_path,
     project_imports,
     sha256_of,
+    take_audit,
 )
 from relay_controller.lean_digest import (
     CACHED,
@@ -237,6 +238,16 @@ def _candidate_inputs(
             observed.stage(staged.name, staged, data, item.module, str(item.path))
         files[staged.name] = staged
     return files, None
+
+
+def _compile_failed(finished: Finished, full: bool) -> bool:
+    """Whether a warm container ended by the module's own doing: it did not compile, or it ran
+    out of its whole time limit. A memory kill or a machine fault is neither."""
+    if _memory_ended(finished):
+        return False
+    if finished.status == EXIT_TRUSTED_UNUSABLE:
+        return True
+    return full and finished.status in (None, EXIT_BUDGET_SPENT)
 
 
 def _memory_ended(finished: Finished) -> bool:
@@ -884,25 +895,31 @@ class LeanContainers:
                     needs = _closure(chain.imports, index)
                     if any(other not in hits for other in needs):
                         continue
+                    hits |= cache.hits(held, chain.keys, [*needs, index], root / "cached")
+                    if index in hits:
+                        continue
                     seconds = int(min(plan.verify_seconds, left()))
                     if seconds < MIN_COMPILE_SECONDS:
                         break
                     compiled = {other: hits[other].path for other in needs}
-                    finished, made = self._compile_one(
-                        chain, index, copies, compiled, root, seconds
-                    )
+                    try:
+                        finished, made = self._compile_one(
+                            chain, index, copies, compiled, root, seconds
+                        )
+                    except RefusedError:
+                        LOG.warning("%s left output that is not accepted", chain.modules[index])
+                        cache.failed.add(key)
+                        continue
+                    except SandboxError:
+                        LOG.warning("%s was not warmed", chain.modules[index], exc_info=True)
+                        continue
                     if finished.image != image:
                         break
                     if made is None:
-                        ran_out = finished.status in (None, EXIT_BUDGET_SPENT)
-                        if not ran_out or seconds >= plan.verify_seconds:
+                        if _compile_failed(finished, seconds >= plan.verify_seconds):
                             cache.failed.add(key)
                         continue
-                    below = [k for other in needs if (k := chain.keys[other]) is not None]
-                    if any(
-                        cache.sha256(k) != hits[i].sha256 for i, k in zip(needs, below, strict=True)
-                    ):
-                        continue
+                    below = {k: hits[i].sha256 for i in needs if (k := chain.keys[i]) is not None}
                     if cache.store(key, chain.modules[index], image, made, below):
                         kept += 1
                         hits |= cache.hits(held, chain.keys, [index], root / "cached")
@@ -920,10 +937,13 @@ class LeanContainers:
         It runs on the step's own thread, so its containers are inside the step's slot, one at a
         time. Nothing that goes wrong here changes what a check found."""
         cache, image = self._cache, prepared.image
-        used = {**prepared.trust_hits, **prepared.build_hits}
+        used = [*prepared.trust_hits.items(), *prepared.build_hits.items()]
         if cache is None or image is None or not used or not cache.sampled():
             return
         if not cache.auditing.acquire(blocking=False):
+            return
+        if not take_audit():
+            cache.auditing.release()
             return
         try:
             with tempfile.TemporaryDirectory(prefix="relay-audit-") as directory:
@@ -933,7 +953,10 @@ class LeanContainers:
                     prepared.imports,
                     prepared.keys,
                 )
-                given = {k: hit.sha256 for i, hit in used.items() if (k := chain.keys[i])}
+                given: dict[str, set[str]] = {}
+                for index, hit in used:
+                    if key := chain.keys[index]:
+                        given.setdefault(key, set()).add(hit.sha256)
                 self.audit(prepared, chain, Path(directory), given)
         except (SandboxError, RefusedError, OSError, ValueError, KeyError):
             LOG.warning("an audit of the compiled-module cache could not finish", exc_info=True)
@@ -941,7 +964,7 @@ class LeanContainers:
             cache.auditing.release()
 
     def audit(
-        self, prepared: Prepared, chain: Chain, root: Path, used: Mapping[str, str]
+        self, prepared: Prepared, chain: Chain, root: Path, used: Mapping[str, Collection[str]]
     ) -> list[str]:
         """Compile every keyed module of `chain` afresh, each against the fresh files of its
         imports, and compare each with its entry and with what the run was given. Returns the
@@ -962,7 +985,11 @@ class LeanContainers:
             seconds = int(min(plan.verify_seconds, until - time.monotonic()))
             if seconds < MIN_COMPILE_SECONDS:
                 break
-            _, made = self._compile_one(chain, index, copies, compiled, root, seconds)
+            try:
+                _, made = self._compile_one(chain, index, copies, compiled, root, seconds)
+            except (SandboxError, RefusedError):
+                LOG.warning("%s was not audited", chain.modules[index], exc_info=True)
+                continue
             if made is not None:
                 compiled[index] = made
         fresh = {key: path for i, path in compiled.items() if (key := chain.keys[i])}

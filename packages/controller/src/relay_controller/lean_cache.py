@@ -22,7 +22,7 @@ import shutil
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -56,6 +56,32 @@ class Using(NamedTuple):
 
 
 _USING: contextvars.ContextVar[Using | None] = contextvars.ContextVar("lean_using", default=None)
+
+
+_AUDITS: contextvars.ContextVar[list[None] | None] = contextvars.ContextVar(
+    "lean_audits", default=None
+)
+
+
+@contextlib.contextmanager
+def one_audit() -> Iterator[None]:
+    """Let the block, one carry, run one audit: its limit counts one."""
+    token = _AUDITS.set([None])
+    try:
+        yield
+    finally:
+        _AUDITS.reset(token)
+
+
+def take_audit() -> bool:
+    """Whether an audit may run now; inside `one_audit` only the first that asks may."""
+    left = _AUDITS.get()
+    if left is None:
+        return True
+    if not left:
+        return False
+    left.pop()
+    return True
 
 
 @contextlib.contextmanager
@@ -185,8 +211,11 @@ class LeanCache:
         """The compiled file of each module of `wanted` that has a whole entry, copied into
         `scratch` while the entry is held in use, and checked against the hash its manifest
         recorded. Containers mount the copy, so the entry can be evicted or pruned at any time.
-        An entry whose file is not what its manifest says is evicted and is a miss."""
+        An entry whose file is not what its manifest says is evicted and is a miss. So is one
+        compiled against another file than its import's entry now holds, and one whose import
+        has no entry is a miss that stays."""
         found: dict[int, Hit] = {}
+        taken: dict[str, str] = {}
         scratch.mkdir(parents=True, exist_ok=True)
         for index in wanted:
             key = keys[index]
@@ -194,6 +223,16 @@ class LeanCache:
                 continue
             manifest = stack.enter_context(self._cache.using(key))
             if manifest is None:
+                continue
+            imports = manifest.get("imports")
+            if not isinstance(imports, dict):
+                self._cache.discard(key)
+                continue
+            now = {parent: self.sha256(parent) for parent in imports}
+            if any(now[parent] not in (None, sha256) for parent, sha256 in imports.items()):
+                self._cache.discard(key)
+                continue
+            if any(taken.get(parent, now[parent]) != sha256 for parent, sha256 in imports.items()):
                 continue
             target = scratch / f"{key}.olean"
             target.unlink(missing_ok=True)
@@ -208,14 +247,20 @@ class LeanCache:
                 continue
             target.chmod(0o444)
             found[index] = Hit(target, kept)
+            taken[key] = kept
         return found
 
     def store(
-        self, key: str, module: str, image: str, olean: Path, imports: Sequence[str] = ()
+        self,
+        key: str,
+        module: str,
+        image: str,
+        olean: Path,
+        imports: Mapping[str, str] | None = None,
     ) -> bool:
-        """Keep `olean`, a file a warm container left, as the entry for `key`; `imports` are the
-        keys of every module it was compiled against, direct or not. Refused when it is not a
-        regular file that is not a link, or is over the size cap."""
+        """Keep `olean`, a file a warm container left, as the entry for `key`; `imports` holds
+        the key and file hash of every module it was compiled against, direct or not. Refused when
+        it is not a regular file that is not a link, or is over the size cap."""
         info = olean.lstat()
         if not olean.is_file() or olean.is_symlink() or info.st_size > MAX_OLEAN_BYTES:
             return False
@@ -231,7 +276,7 @@ class LeanCache:
                 "bytes": info.st_size,
                 "files": found,
                 "image": image,
-                "imports": sorted(imports),
+                "imports": dict(imports or {}),
                 "module": module,
                 "sha256": digest,
             }
@@ -272,16 +317,16 @@ class LeanCache:
         """Whether this hit is one to audit."""
         return self._chance() < self._audit_rate
 
-    def audit(self, fresh: Mapping[str, Path], used: Mapping[str, str]) -> list[str]:
+    def audit(self, fresh: Mapping[str, Path], used: Mapping[str, Collection[str]]) -> list[str]:
         """Compare each file of `fresh`, keyed by entry key and compiled now from the same source,
-        with its entry and with the hash in `used` of the file a run was given under that key.
-        Where either differs the entry and all compiled against it are evicted, the run is told,
+        with its entry and with each hash in `used` of a file a run was given under that key.
+        Where any differs the entry and all compiled against it are evicted, the run is told,
         and the keys that differed are returned."""
         wrong: list[str] = []
         for key, path in fresh.items():
             digest = sha256_of(path)
             kept = None if self._cache.read(key) is None else self.sha256(key)
-            if {kept, used.get(key)} - {None, digest}:
+            if {kept, *used.get(key, ())} - {None, digest}:
                 wrong.append(key)
         if wrong:
             self.evict(wrong)

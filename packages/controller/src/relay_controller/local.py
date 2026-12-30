@@ -32,7 +32,7 @@ from relay_controller.hints import claim_hints, unclaimed
 from relay_controller.holds import owes_stop
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.kept import awaiting_checks, unchecked
-from relay_controller.lean_cache import used_by
+from relay_controller.lean_cache import one_audit, used_by
 from relay_controller.lean_checks import warm_lean
 from relay_controller.lean_reuse import stamped
 from relay_controller.notices import FileNotifier, Notifier
@@ -239,6 +239,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
             return False
         return self._stopped_for_deadline() or self._past_deadline()
 
+    @one_audit()
     def _carry_tasks(self) -> RunRecord:
         self._warn_if_identity_changed()
         self._prepare()

@@ -217,7 +217,7 @@ def test_a_damaged_entry_is_refused_and_the_module_compiled_again(
     defs.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))
     ran = run(box, tmp_path / "second", cache)
     assert ran.outcomes == [(o, d) for o, d in HONEST]
-    assert ran.sandbox.cached("trust") == [1]
+    assert ran.sandbox.cached("trust") == []
     assert ran.digests == first.digests
     assert not cache.has(keys_of(box, first)[0])
     assert fill(box, tmp_path / "refill", cache) == 1

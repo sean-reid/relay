@@ -25,8 +25,15 @@ from lean_cache_support import (
 
 from relay_controller import lean_cache, lean_container
 from relay_controller.check_result import Executed
+from relay_controller.container import RefusedError, SandboxError
 from relay_controller.container_start import Finished
-from relay_controller.lean_cache import LeanCache, module_keys, olean_path, project_imports
+from relay_controller.lean_cache import (
+    LeanCache,
+    module_keys,
+    olean_path,
+    project_imports,
+    sha256_of,
+)
 from relay_controller.lean_container import ENVIRONMENT, LeanContainers
 from relay_controller.lean_digest import Observed
 from relay_controller.notices import Notice
@@ -403,9 +410,9 @@ def test_a_cached_file_mounted_in_the_verify_step_is_unaccounted() -> None:
 
 
 def replace_entry(cache: LeanCache, tmp_path: Path, index: int, data: bytes) -> None:
-    below = [key_of(other) for other in range(index)]
+    below = {k: cache.sha256(k) for k in map(key_of, range(index)) if cache.has(k)}
     cache.discard(key_of(index))
-    assert cache.store(key_of(index), NAMES[index], IMAGE, olean(tmp_path, data), below)
+    assert cache.store(key_of(index), NAMES[index], IMAGE, olean(tmp_path, data), below)  # type: ignore[arg-type]
 
 
 def test_a_hit_is_audited_by_a_fresh_compile_and_a_wrong_entry_is_evicted_with_all_built_on_it(
@@ -436,9 +443,6 @@ def test_the_audit_compares_a_module_the_run_did_not_take_from_the_cache(
     cache = audited
     fill(Compiling(), cache, held(tmp_path / "one"))
     replace_entry(cache, tmp_path, 1, b"built on a wrong import")
-    cache.discard(key_of(0))
-    with contextlib.ExitStack() as stack:
-        assert list(cache.hits(stack, keys(), [0, 1, 2], tmp_path / "s")) == [1, 2]
     task = held(tmp_path / "two")
     containers = LeanContainers(Compiling(), cache)  # type: ignore[arg-type]
     chain = lean_container.chain_of(task.plan, IMAGE, task.plan.trusted_upstream, ENV)
@@ -472,9 +476,10 @@ def test_the_audit_compares_what_the_run_was_given_even_after_the_entry_was_repl
     fill(Compiling(), cache, held(tmp_path))
     fresh = tmp_path / "fresh"
     fresh.write_bytes(olean_of(BASE.encode()))
-    assert cache.audit({key_of(0): fresh}, {key_of(0): sha(BASE)}) == [key_of(0)]
+    compiled = sha256_of(fresh)
+    assert cache.audit({key_of(0): fresh}, {key_of(0): {compiled, sha("other")}}) == [key_of(0)]
     assert not cache.has(key_of(0))
-    assert cache.audit({key_of(0): fresh}, {key_of(0): sha("other")}) == [key_of(0)]
+    assert cache.audit({key_of(0): fresh}, {key_of(0): {sha("other")}}) == [key_of(0)]
 
 
 def test_a_sampled_hit_that_matches_leaves_every_entry_in_place(
@@ -808,3 +813,54 @@ def test_a_compile_cut_short_by_the_time_left_is_tried_again(
     assert cache.failed == set()
     assert containers.warm(task.plan) == 0
     assert cache.failed == {key_of(0)}
+
+
+def test_a_module_built_on_an_entry_that_now_holds_another_file_is_a_miss(
+    tmp_path: Path, cache: LeanCache
+) -> None:
+    fill(Compiling(), cache, held(tmp_path / "one"))
+    cache.discard(key_of(0))
+    with contextlib.ExitStack() as stack:
+        assert cache.hits(stack, keys(), [0, 1, 2], tmp_path / "gone") == {}
+    assert cache.has(key_of(1))
+    assert cache.store(key_of(0), "Lib.Base", IMAGE, olean(tmp_path, b"another compile"))
+    with contextlib.ExitStack() as stack:
+        assert list(cache.hits(stack, keys(), [0, 1, 2], tmp_path / "other")) == [0]
+    assert not cache.has(key_of(1))
+    assert not cache.has(key_of(2))
+
+
+def test_a_compile_killed_for_memory_is_tried_again(tmp_path: Path, cache: LeanCache) -> None:
+    class Killed(Compiling):
+        def run_finished(self, argv, tree, *, files, out, **kwargs):  # type: ignore[no-untyped-def]
+            super().run_finished(argv, tree, files=files, out=out, **kwargs)
+            return Finished(8, True, IMAGE)
+
+    assert fill(Killed(), cache, held(tmp_path)) == 0
+    assert cache.failed == set()
+
+
+@pytest.mark.parametrize(("error", "remembered"), [(RefusedError, True), (SandboxError, False)])
+def test_a_container_that_raises_leaves_the_other_modules_to_be_warmed(
+    tmp_path: Path, cache: LeanCache, error: type[Exception], remembered: bool
+) -> None:
+    class Linking(Compiling):
+        def run_finished(self, argv, tree, *, files, out, **kwargs):  # type: ignore[no-untyped-def]
+            if files["trusted-0.lean"].read_text() == BASE and len(self.all_calls) == 0:
+                self.all_calls.append({"step": "warm"})
+                raise error("Lib/Base.olean is a symlink")
+            return super().run_finished(argv, tree, files=files, out=out, **kwargs)
+
+    other = "def c : Nat := 3\n"
+    task = held(tmp_path, {"Lib.Middle": other})
+    assert fill(Linking(), cache, task) == 2
+    assert cache.failed == ({key_of(0)} if remembered else set())
+
+
+def test_one_carry_runs_one_audit(tmp_path: Path, audited: LeanCache) -> None:
+    fill(Compiling(), audited, held(tmp_path / "fill"))
+    sandbox = Compiling()
+    with lean_cache.one_audit():
+        run(held(tmp_path / "one"), sandbox, audited)
+        run(held(tmp_path / "two"), sandbox, audited)
+    assert [step for step, _ in sandbox.compiled] == ["trust", "warm", "warm", "warm", "trust"]
