@@ -344,7 +344,10 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
         elif verdict.passed:
             self._block(record, attempt.detail)
         elif verdict.transient:
-            self._retry_infrastructure(record, attempt.detail)
+            if verdict.base_cut:
+                record = record.model_copy(update={"base_cuts": record.base_cuts + 1})
+            if not self._cut_too_often(record, attempt.detail, kept=False):
+                self._retry_infrastructure(record, attempt.detail)
         elif attempt.failure_category is FailureCategory.INFRASTRUCTURE:
             self._unfit(record, attempt.detail)
         else:

@@ -7,7 +7,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from relay_controller.check_result import Executed, Fault, handoff_error_line
+from relay_controller.check_result import (
+    MEMORY_KILLED,
+    Executed,
+    Fault,
+    handoff_error_line,
+)
 from relay_controller.checks import CheckRunner, is_regular
 from relay_controller.held_out import copied, laid_over
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
@@ -131,8 +136,8 @@ class SnapshotRunner:
     then on `base`, and a pass only when the candidate's outputs are the base's changed as the
     expected diff says. A fault of the handoff, such as a diff that does not apply or a base run
     that cannot start or set up, is a handoff error and blocks the task. A base run that times
-    out or is killed is inconclusive and never the candidate's failure, so the checks rerun as an
-    infrastructure retry. A sandbox fault of the base run passes through unchanged."""
+    out or is killed is inconclusive and never the candidate's failure, so the task retries as
+    infrastructure. A sandbox fault of the base run passes through unchanged."""
 
     def __init__(self, runner: CheckRunner, base: Path, files: Mapping[str, Path] | None) -> None:
         self._runner = runner
@@ -154,14 +159,15 @@ class SnapshotRunner:
         except OutputTooLargeError as error:
             return _handoff(f"an output of the base tree is too large to compare: {error}")
         if base.executed.outcome is not CheckOutcome.PASSED:
+            memory_killed = base.executed.detail.startswith(MEMORY_KILLED)
+            if base.executed.fault in BASE_LOAD_FAULTS or memory_killed:
+                return _unfinished(base.executed)
             if base.executed.outcome is CheckOutcome.FAILED and base.executed.fault is None:
                 return _handoff(
                     f"the command did not pass on the base tree: {base.executed.detail}"
                 )
             if base.executed.fault in BASE_HANDOFF_FAULTS:
                 return _handoff(f"the command failed on the base tree: {base.executed.detail}")
-            if base.executed.fault in BASE_LOAD_FAULTS:
-                return _unfinished(base.executed)
             return base.executed
         if diff is None:
             return _handoff(f"the expected diff {definition.expected_diff} is missing")
@@ -187,8 +193,9 @@ BASE_LOAD_FAULTS = frozenset({Fault.TIMED_OUT, Fault.SIGNALLED})
 
 
 def _unfinished(executed: Executed) -> Executed:
-    """A base run cut short by its limit or a signal, which the candidate's identical run did not
-    suffer: no fault, so nothing blames the worker, and inconclusive, so the checks rerun."""
+    """A base run cut short by its time limit, its memory limit or a signal, which the candidate's
+    identical run did not suffer: no fault, so nothing blames the worker, and inconclusive, so the
+    task retries as infrastructure."""
     said = BASE_TIMED_OUT if executed.fault is Fault.TIMED_OUT else BASE_KILLED
     return Executed(CheckOutcome.INCONCLUSIVE, executed.status, said + executed.detail)
 

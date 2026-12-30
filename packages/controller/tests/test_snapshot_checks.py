@@ -3,13 +3,23 @@ trees, nothing between the check and its verdict."""
 
 import sys
 from pathlib import Path
+from typing import cast
 
 import pytest
 from check_support import definition
 from snapshot_support import CHANGE_BETA, COMMIT, ROWS, run, snapshot, tree
 
-from relay_controller.check_result import Executed, Fault, blamed, is_sandbox_failure
+from relay_controller.check_result import (
+    MEMORY_KILLED,
+    Executed,
+    Fault,
+    blamed,
+    is_sandbox_failure,
+)
 from relay_controller.checks import run_check
+from relay_controller.container import DockerSandbox
+from relay_controller.container_checks import ContainerRunner
+from relay_controller.container_start import Finished
 from relay_controller.snapshot_checks import SnapshotRunner
 from relay_controller.verify import Verdict
 from relay_domain.acceptance import CheckOutcome
@@ -158,6 +168,24 @@ class _BaseFaults:
         return self._base
 
 
+class _BaseOutOfMemory:
+    """A sandbox whose first run, the candidate's, ends well and whose second is out of memory."""
+
+    def __init__(self) -> None:
+        self.runs = 0
+
+    def set_up(self, tree: Path) -> None:
+        return None
+
+    def runnable(self, program: str, tree: Path) -> bool:
+        return True
+
+    def run_in_place(self, argv: object, tree: Path, *, log: Path, **options: object) -> Finished:
+        self.runs += 1
+        log.touch()
+        return Finished(0) if self.runs == 1 else Finished(137, oom_killed=True)
+
+
 LOAD_RUNS = [
     (
         Executed(CheckOutcome.INCONCLUSIVE, None, "timed out after 120 seconds", Fault.TIMED_OUT),
@@ -166,6 +194,10 @@ LOAD_RUNS = [
     (
         Executed(CheckOutcome.INCONCLUSIVE, -9, "killed by signal 9", Fault.SIGNALLED, 9),
         "the command was killed on the base tree: killed by signal 9",
+    ),
+    (
+        Executed(CheckOutcome.FAILED, 137, MEMORY_KILLED),
+        "the command was killed on the base tree: killed by the memory limit",
     ),
 ]
 HANDOFF_RUNS = [
@@ -255,6 +287,25 @@ def test_a_base_timeout_through_run_check_is_not_blamed_and_is_transient(tmp_pat
     assert record.outcome is CheckOutcome.INCONCLUSIVE
     assert record.detail == "the command timed out on the base tree: timed out after 1 second"
     assert Verdict(checks=(record,)).transient
+
+
+def test_a_base_run_the_container_runner_reports_as_memory_killed_is_unfinished(
+    tmp_path: Path,
+) -> None:
+    sandbox = _BaseOutOfMemory()
+    runner = ContainerRunner(cast(DockerSandbox, sandbox))
+    base_tree = tree(tmp_path, "base", ROWS)
+    work = tree(tmp_path, "candidate", ROWS)
+    (tmp_path / "run").mkdir()
+    record = run_check(
+        snapshot(), work, COMMIT, tmp_path / "run", "evidence", runner, base_tree=base_tree
+    )
+    assert sandbox.runs == 2
+    assert (record.outcome, record.detail) == (
+        CheckOutcome.INCONCLUSIVE,
+        "the command was killed on the base tree: killed by the memory limit",
+    )
+    assert Verdict(checks=(record,)).base_cut
 
 
 def test_a_sandbox_fault_on_the_base_run_passes_through(tmp_path: Path) -> None:

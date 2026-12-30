@@ -54,7 +54,7 @@ class Verdict:
     @property
     def base_cut(self) -> bool:
         """A snapshot check gave no verdict because its run on the base tree timed out or was
-        killed, or the candidate's own run was killed by a signal that is not its fault, and a
+        killed, by a signal or its memory limit, or the candidate's own run was killed by a signal that is not its fault, and a
         rerun may: the cause lies in the machine and not in the candidate."""
         return self.transient and any(
             check.adapter is CheckAdapter.SNAPSHOT and check.outcome is CheckOutcome.INCONCLUSIVE
