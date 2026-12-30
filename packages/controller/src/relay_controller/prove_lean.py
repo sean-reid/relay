@@ -3,11 +3,12 @@ each one fails."""
 
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from relay_controller.check_result import is_sandbox_failure
 from relay_controller.checks import CheckRunner
+from relay_controller.crashes import DiskFullError
 from relay_controller.held_out import HeldOutFiles
 from relay_controller.lean_checks import LeanRunner
 from relay_controller.lean_steps import AXIOM_NAMES
@@ -22,10 +23,10 @@ NO_RUNNER = "the Lean image needs the container runner and Docker"
 UNFAILED = "it did not fail as a check"
 KERNEL_REJECTED = "kernel: rejected"
 DISK_FULL = re.compile(
-    r"enospc|no space left on device|disk quota exceeded|file too large", re.IGNORECASE
+    r"enospc|no space left on device|dis[kc] quota exceeded|file too large", re.IGNORECASE
 )
 NO_CONTAINER = re.compile(
-    r"docker (?:build|pull|image|images|inspect)\b|the Lean image was not built", re.IGNORECASE
+    r"docker (?:build|pull|image|images)\b|the Lean image was not built", re.IGNORECASE
 )
 FILLED = "the disk filled during the check; free space and rerun prove: "
 
@@ -58,18 +59,36 @@ def _filled(record: CheckRecord) -> bool:
     )
 
 
-def _verdict(item: CheckDefinition, record: CheckRecord, verified: bool) -> Verdict:
+def _full_disk(status: int | None, detail: str) -> Verdict:
+    return Verdict(Kind.WRONG_REASON, status, fit(FILLED, " ".join(detail.split()), ""))
+
+
+def _sorry_proofs(
+    definitions: Sequence[CheckDefinition], records: Mapping[str, CheckRecord]
+) -> set[str | None]:
+    """The proof files whose axioms check failed on `sorryAx`."""
+    return {
+        item.proof_file
+        for item in definitions
+        if item.adapter is CheckAdapter.LEAN_AXIOMS
+        and records[item.id].outcome is CheckOutcome.FAILED
+        and _sorry_axioms(records[item.id].detail)
+    }
+
+
+def _verdict(item: CheckDefinition, record: CheckRecord, verified: bool, sorried: bool) -> Verdict:
     """`verified` says every check of the proof has a result of its own, so a failure line came
-    from the verify step and not from a build log the candidate wrote."""
+    from the verify step and not from a build log the candidate wrote. A rejected kernel is the
+    sorry's only when `sorried`, since a checker that crashed says the same."""
     status, detail = record.exit_status, record.detail
     if record.outcome is CheckOutcome.PASSED:
         return Verdict(Kind.PASSES, status, "passed on the pinned commit")
     if _filled(record):
-        return Verdict(Kind.WRONG_REASON, status, fit(FILLED, " ".join(detail.split()), ""))
+        return _full_disk(status, detail)
     if record.outcome is not CheckOutcome.FAILED:
         return Verdict(Kind.WRONG_REASON, status, clipped(_unfinished(record)))
     right = (item.adapter is CheckAdapter.LEAN_AXIOMS and _sorry_axioms(detail)) or (
-        item.adapter is CheckAdapter.LEAN_RECHECK and detail == KERNEL_REJECTED
+        item.adapter is CheckAdapter.LEAN_RECHECK and detail == KERNEL_REJECTED and sorried
     )
     if right and verified:
         return Verdict(Kind.FAILS, status, clipped(detail))
@@ -119,15 +138,23 @@ def run_proof(
     """The verdict of each Lean check and the seconds the shared run took, charged to the first
     check; and the sandbox line when the host's sandbox failed a check, so nothing counts."""
     started = time.monotonic()
-    records = checked(workspace, definitions, commit, name, logs, task, runner, held_out)
+    try:
+        records = checked(workspace, definitions, commit, name, logs, task, runner, held_out)
+    except DiskFullError as error:
+        full = _full_disk(None, str(error))
+        return {item.id: (full, 0.0) for item in definitions}, None
     seconds = time.monotonic() - started
     why = unrunnable(records)
     if why is not None:
         return {}, why
     verified = verified_run(definitions, records)
     by_id = {record.check_id: record for record in records}
+    sorried = _sorry_proofs(definitions, by_id)
     found = {
-        item.id: (_verdict(item, by_id[item.id], verified), seconds if at == 0 else 0.0)
+        item.id: (
+            _verdict(item, by_id[item.id], verified, item.proof_file in sorried),
+            seconds if at == 0 else 0.0,
+        )
         for at, item in enumerate(definitions)
     }
     return found, None

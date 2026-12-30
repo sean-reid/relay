@@ -13,6 +13,7 @@ from types import FrameType
 
 from relay_controller.blind_feedback import blind_checks, blind_warning
 from relay_controller.container import available
+from relay_controller.crashes import DiskFullError
 from relay_controller.deps_types import DependencyError, DependencyOutageError, refused
 from relay_controller.dockerio import SandboxError
 from relay_controller.environments import UnknownEnvironmentError, container_sandboxes
@@ -50,6 +51,7 @@ NOT_READY = 2
 BROKE = 3
 NO_DOCKER = 4
 BAD_LOCK = 5
+DISK_FULL = "free space and rerun prove"
 MAX_RUNS = 50
 STOPPERS = (signal.SIGTERM, signal.SIGHUP)
 
@@ -166,6 +168,9 @@ def _reference_command(args: argparse.Namespace, handoff: Handoff) -> int:
     except DockerUnavailableError as error:
         print(error, file=sys.stderr)
         return NO_DOCKER
+    except DiskFullError as error:
+        print(f"{DISK_FULL}: {error}", file=sys.stderr)
+        return BROKE
     except (WorkspaceError, GitError, SandboxError, UnknownEnvironmentError, OSError) as error:
         print(f"prove failed on a ready handoff: {error}", file=sys.stderr)
         return BROKE
@@ -212,6 +217,9 @@ def prove_command(args: argparse.Namespace) -> int:
         except DockerUnavailableError as error:
             print(error, file=sys.stderr)
             return NO_DOCKER
+        except DiskFullError as error:
+            print(f"{DISK_FULL}: {error}", file=sys.stderr)
+            return BROKE
         except (WorkspaceError, GitError, SandboxError, UnknownEnvironmentError, OSError) as error:
             print(f"prove failed on a ready handoff: {error}", file=sys.stderr)
             return BROKE

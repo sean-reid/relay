@@ -1,18 +1,27 @@
 """How `prove` reads the Lean checks' results: which failures are the sorry's, which are not, what
 is filed as an environment problem, and what happens when no check could run."""
 
+import errno
+import io
 import json
+import os
+import subprocess
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
+from lean_fake import FakeSandbox, Script, runner_for
 from lean_support import PROOF_FILE, TRUSTED
 from prove_support import command, prepared
 from typer.testing import CliRunner
 
 from relay_cli.main import app
+from relay_controller import prove_main
 from relay_controller.check_result import Executed, Fault, sandbox_failed_line
+from relay_controller.container_start import Finished, start
+from relay_controller.crashes import DiskFullError
 from relay_controller.main import main
 from relay_controller.prove import prove
 from relay_controller.prove_classify import Kind
@@ -92,6 +101,98 @@ def test_a_sorry_fails_the_axioms_and_the_kernel_and_files_no_environment_note(
         KERNEL: Kind.FAILS,
     }
     assert problems == []
+    handoff = load_handoff(repo.root / ".relay" / "handoffs" / "h")
+    report = prove(handoff, tmp_path / "again", Lean(SORRY_FAILS))
+    assert {line.check: (line.guard, line.strength) for line in report.lines} == {
+        BUILD: (True, "guard"),
+        STATEMENT: (True, "guard"),
+        AXIOMS: (False, "strong"),
+        KERNEL: (False, "strong"),
+    }
+
+
+@pytest.mark.parametrize(
+    "axioms",
+    [PASSED, Executed(CheckOutcome.FAILED, 1, "axioms: Lean.ofReduceBool")],
+    ids=["passed", "another axiom"],
+)
+def test_a_rejected_kernel_without_sorry_ax_is_a_wrong_reason(
+    repo: Repo, tmp_path: Path, axioms: Executed
+) -> None:
+    kinds, _, _ = proved(repo, tmp_path, SORRY_FAILS | {AXIOMS: axioms})
+    assert kinds[KERNEL] is Kind.WRONG_REASON
+
+
+@pytest.mark.parametrize("call", ["open", "write"])
+def test_a_log_write_that_finds_the_disk_full_under_a_lean_container_is_a_wrong_reason(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    full = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    class FullSink(io.BytesIO):
+        def write(self, data: object) -> int:
+            if data:
+                raise full
+            return 0
+
+    class Filling(FakeSandbox):
+        def run_finished(self, argv: list[str], *args: Any, **kwargs: Any) -> Finished:
+            if argv[3] != "build":
+                return super().run_finished(argv, *args, **kwargs)
+            log, opened, popen = kwargs["log"], Path.open, subprocess.Popen
+
+            def full_log(path: Path, mode: str = "r", *rest: Any, **named: Any) -> Any:
+                if path != log or mode != "wb":
+                    return opened(path, mode, *rest, **named)
+                if call == "open":
+                    raise full
+                return FullSink()
+
+            with monkeypatch.context() as patched:
+                patched.setattr(Path, "open", full_log)
+                patched.setattr(
+                    subprocess, "Popen", lambda _, **named: popen(["echo", "built"], **named)
+                )
+                return start("relay-lean-full", 30, log, 1 << 20)
+
+    report = prove(
+        load_handoff(prepared(repo, "lean-proof", files=SORRY)),
+        tmp_path / "scratch",
+        runner_for(Filling(Script())),
+    )
+    assert {line.classification for line in report.lines} == {Kind.WRONG_REASON}
+    assert report.lines[0].reason.startswith("the disk filled during the check")
+    assert report.lines[0].reason.endswith(os.strerror(errno.ENOSPC))
+
+
+class Full(Lean):
+    """A runner that finds this machine's disk full while it runs the Lean checks."""
+
+    def lean(self, *args: object, **named: object) -> dict[str, Executed]:
+        raise DiskFullError("no space left on device")
+
+
+def test_a_full_disk_the_runner_raises_in_the_lean_run_is_a_wrong_reason(
+    repo: Repo, tmp_path: Path
+) -> None:
+    handoff = load_handoff(prepared(repo, "lean-proof", files=SORRY))
+    report = prove(handoff, tmp_path / "scratch", Full({}))
+    assert {line.classification for line in report.lines} == {Kind.WRONG_REASON}
+    assert report.lines[0].reason.startswith("the disk filled during the check")
+
+
+def test_a_full_disk_outside_the_lean_run_asks_for_space(
+    repo: Repo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def full(*args: object) -> None:
+        raise DiskFullError("no space left on device")
+
+    monkeypatch.setattr(prove_main, "runner_for", full)
+    assert main(["prove", str(prepared(repo, "lean-proof", files=SORRY))]) == 3
+    assert "free space and rerun prove" in capsys.readouterr().err
 
 
 def test_a_build_error_is_a_wrong_reason_and_files_no_environment_note(
@@ -265,7 +366,7 @@ def test_a_full_disk_under_a_running_container_is_a_wrong_reason(
     "line",
     [
         "docker build failed: no space left on device",
-        "could not write the log /x/build.log",
+        "could not write the log /x/build.log: [Errno 13] Permission denied",
         "docker image failed: Disk quota exceeded",
     ],
 )
