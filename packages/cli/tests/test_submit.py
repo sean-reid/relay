@@ -196,7 +196,13 @@ def test_status_and_report_read_the_submitted_run(prepared: Path, store: LocalSt
 
     data = json.loads(runner.invoke(app, ["report", run_id, "--json", *where]).output)
     assert data["run"]["run_id"] == run_id
-    assert data["inputs"] == json.loads((prepared / "bundle.json").read_text())
+    index = json.loads((prepared / "bundle.json").read_text())
+    shown = [entry for entry in index["files"] if not entry["path"].startswith("heldout/")]
+    assert data["inputs"] == index | {
+        "files": shown,
+        "held_out_files": len(index["files"]) - len(shown),
+    }
+    assert len(shown) < len(index["files"])
     assert [event["new_state"] for event in data["events"]] == ["queued"]
 
 

@@ -1,0 +1,97 @@
+"""What a report leaves out about held-out checks: the command, log and digests in each check's
+record, and the held-out entries of the input index."""
+
+from collections.abc import Sequence
+from typing import Any, NamedTuple
+
+from relay_domain.bundle import BundleIndex
+from relay_domain.held_out import held_out_prefixes, within
+from relay_domain.manifest import RunManifest
+from relay_domain.opening import hides, unlogged, unseen
+from relay_domain.tasks import AttemptRecord, CandidateRecord, CheckRecord, TaskRecord
+from relay_store.errors import StoreError, StoreUnavailableError
+from relay_store.inputs import Inputs, read_acceptance
+
+
+class Withheld(NamedTuple):
+    """The checks whose records are cut down and the directories whose files are not listed.
+    Both are None when the run's acceptance manifest cannot be read, which withholds them all."""
+
+    checks: frozenset[str] | None
+    prefixes: tuple[str, ...] | None
+
+    def attempt(self, attempt: AttemptRecord) -> dict[str, Any]:
+        return {**attempt.model_dump(mode="json"), "checks": self._checks(attempt.checks)}
+
+    def candidate(self, candidate: CandidateRecord | None) -> dict[str, Any] | None:
+        if candidate is None:
+            return None
+        return {**candidate.model_dump(mode="json"), "checks": self._checks(candidate.checks)}
+
+    def task(self, record: TaskRecord | None) -> dict[str, Any] | None:
+        if record is None:
+            return None
+        data = record.model_dump(mode="json")
+        carried = record.carried
+        if carried is not None:
+            hidden = {item.check_id for item in carried.checks if hides(item, self.checks)}
+            data["carried"]["checks"] = self._checks(carried.checks)
+            data["carried"]["check_fingerprints"] = {
+                check_id: digest
+                for check_id, digest in carried.check_fingerprints.items()
+                if self.checks is not None and check_id not in self.checks | hidden
+            }
+        return data
+
+    def inputs(self, index: BundleIndex) -> dict[str, Any]:
+        """The input index without the held-out files. `held_out_files`, there only when some
+        are left out, counts them, and is null when they cannot be told apart from the rest."""
+        data = index.model_dump(mode="json")
+        if self.prefixes is None:
+            return {**data, "files": [], "held_out_files": None}
+        shown = [
+            entry
+            for entry in data["files"]
+            if not any(within(entry["path"], prefix) for prefix in self.prefixes)
+        ]
+        left_out = len(data["files"]) - len(shown)
+        return {**data, "files": shown, **({"held_out_files": left_out} if left_out else {})}
+
+    def _checks(self, records: Sequence[CheckRecord]) -> list[dict[str, Any]]:
+        return [
+            {
+                **unseen(item, self.checks).model_dump(mode="json"),
+                **({"output_withheld": True} if hides(item, self.checks) else {}),
+            }
+            for item in records
+        ]
+
+
+def read(inputs: Inputs, revision: str, manifest: RunManifest) -> Withheld:
+    """What to leave out of the report of a run of `revision`. A store that cannot answer raises."""
+    try:
+        acceptance = read_acceptance(inputs, revision, manifest)
+    except StoreUnavailableError:
+        raise
+    except (StoreError, ValueError, OSError):
+        return Withheld(None, None)
+    return Withheld(unlogged(acceptance.checks), held_out_prefixes(acceptance))
+
+
+def input_lines(index: dict[str, Any]) -> list[str]:
+    """The report's section on the inputs, from an index as `Withheld.inputs` gives it."""
+    left_out = index.get("held_out_files", 0)
+    if left_out is None:
+        note = ["The files are not listed, because the acceptance manifest cannot be read.", ""]
+    elif left_out:
+        noun = "file is" if left_out == 1 else "files are"
+        note = [f"{left_out} held-out {noun} not listed.", ""]
+    else:
+        note = []
+    table = [
+        "| File | Bytes | sha256 |",
+        "| --- | --- | --- |",
+        *(f"| `{file['path']}` | {file['size']} | `{file['sha256']}` |" for file in index["files"]),
+        "",
+    ]
+    return ["## Inputs", "", *([] if left_out is None else table), *note]

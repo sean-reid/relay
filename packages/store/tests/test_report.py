@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from bundle_fixture import Bundle, built, submit_stored
+from bundle_fixture import HELD_OUT, Bundle, built, submit_stored
 from relay_domain.events import Actor, ActorKind
 from relay_domain.states import AttemptState, TaskState
 from relay_domain.tasks import AttemptRecord, CandidateRecord, Integration, TaskRecord
@@ -28,7 +28,10 @@ def test_the_report_is_the_same_every_time_it_is_built(store: LocalStore, bundle
         "lean-proof",
         "documentation",
     ]
-    assert [file["path"] for file in report["inputs"]["files"]] == sorted(bundle.files)
+    assert [file["path"] for file in report["inputs"]["files"]] == sorted(
+        set(bundle.files) - {HELD_OUT}
+    )
+    assert report["inputs"]["held_out_files"] == 1
     assert [event["new_state"] for event in report["events"]] == ["queued"]
 
 

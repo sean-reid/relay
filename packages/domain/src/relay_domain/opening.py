@@ -81,11 +81,17 @@ def withheld(definition: CheckDefinition) -> CheckDefinition:
     )
 
 
-def _unseen(record: CheckRecord, held_out: Container[str]) -> CheckRecord:
-    """A check's record without what shows a held-out file: the command, the log, and the digests
-    of what the check read. The acceptance manifest says which checks to treat so, since a Lean
-    record does not say it holds out files."""
-    if not record.held_out and record.check_id not in held_out:
+def hides(record: CheckRecord, held_out: Container[str] | None) -> bool:
+    """Whether a reader must not see what `record` says of a held-out file. The acceptance
+    manifest says which checks to treat so, since a Lean record does not say it holds out files.
+    With no manifest to ask, `held_out` is None and every record is treated so."""
+    return held_out is None or record.held_out or record.check_id in held_out
+
+
+def unseen(record: CheckRecord, held_out: Container[str] | None) -> CheckRecord:
+    """A check's record, without the command, the log and the digests of what the check read
+    when `hides` says so."""
+    if not hides(record, held_out):
         return record
     return record.model_copy(
         update={
@@ -114,7 +120,7 @@ def opened(
         source_commit=manifest.source.commit,
         task=task,
         attempt=attempt.model_copy(
-            update={"checks": tuple(_unseen(item, held) for item in attempt.checks)}
+            update={"checks": tuple(unseen(item, held) for item in attempt.checks)}
         ),
         checks=tuple(withheld(acceptance.check(name)) for name in task.acceptance_checks),
         bundle=bundle,

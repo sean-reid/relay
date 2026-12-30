@@ -7,7 +7,6 @@ from decimal import ROUND_CEILING, Decimal
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
-from relay_domain.base import Contract
 from relay_domain.conventional import prose
 from relay_domain.escalation import FINISHED, EscalatedTask, pool_standing
 from relay_domain.events import EntityKind, Event
@@ -17,7 +16,7 @@ from relay_domain.review import ReviewFinding, finding_text
 from relay_domain.splitting import SplitPlan
 from relay_domain.states import RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord, attempt_route_policy
-from relay_store import report_advice, report_breaker
+from relay_store import report_advice, report_breaker, report_held_out
 from relay_store.errors import StoreError, StoreUnavailableError
 from relay_store.evidence import (
     FAILED,
@@ -65,6 +64,7 @@ def build(
     """
     run = records.run(run_id)
     manifest = inputs.manifest(run.input_revision)
+    withheld = report_held_out.read(inputs, run.input_revision, manifest)
     held = {record.task_id: record for record in records.tasks(run.run_id)}
     candidate = records.candidate(run.run_id)
     readings = evidence_readings(evidence, run.run_id, digested)
@@ -93,12 +93,12 @@ def build(
                 "model_budget_usd": str(task.model_budget_usd),
                 "checks": list(task.acceptance_checks),
                 **({"change": True} if task.change else {}),
-                "record": _dump(held.get(task.id)),
+                "record": withheld.task(held.get(task.id)),
                 **_plan_of(task, plans),
                 **({} if pooled is None else {"escalation": pooled["tasks"][task.id]}),
                 "attempts": [
                     {
-                        **attempt.model_dump(mode="json"),
+                        **withheld.attempt(attempt),
                         "route_policy": attempt_route_policy(attempt, task.route_policy),
                         "evidence": metered.get((attempt.task_id, attempt.attempt_id)),
                     }
@@ -107,11 +107,11 @@ def build(
             }
             for task in every
         ],
-        "candidate": _dump(candidate),
+        "candidate": withheld.candidate(candidate),
         **({} if brief else {"advice": report_advice.view(records, run.run_id)}),
         **({} if brief or tried is None else {"breaker": tried}),
         "pull_request": pull_request(events),
-        **({} if brief else {"inputs": inputs.index(run.input_revision).model_dump(mode="json")}),
+        **({} if brief else {"inputs": withheld.inputs(inputs.index(run.input_revision))}),
         "events": [event.model_dump(mode="json") for event in events],
     }
 
@@ -284,10 +284,6 @@ def pull_request(events: tuple[Event, ...]) -> str | None:
     return None
 
 
-def _dump(record: Contract | None) -> dict[str, Any] | None:
-    return None if record is None else record.model_dump(mode="json")
-
-
 def _state(task: dict[str, Any]) -> str:
     return task["record"]["state"] if task["record"] else "not started"
 
@@ -448,15 +444,7 @@ def render(report: dict[str, Any]) -> str:
         *_candidate_lines(report["candidate"]),
         *report_breaker.lines(report.get("breaker")),
         *(report_advice.lines(report["advice"], _local) if "advice" in report else []),
-        "## Inputs",
-        "",
-        "| File | Bytes | sha256 |",
-        "| --- | --- | --- |",
-        *(
-            f"| `{file['path']}` | {file['size']} | `{file['sha256']}` |"
-            for file in inputs["files"]
-        ),
-        "",
+        *report_held_out.input_lines(inputs),
         "## History",
         "",
         "| When | Actor | From | To | Why |",
