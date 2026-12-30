@@ -2,9 +2,11 @@
 it writes is read back the way the lifecycle function, the worker's boot script and the API
 read it."""
 
+import io
 import json
 import subprocess
 import sys
+import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -139,12 +141,14 @@ def test_without_a_figure_it_shows_each_place_and_the_spend_and_writes_nothing(
 def test_a_new_figure_reaches_every_place_and_every_reader_and_update_keeps_it(
     installed: Installed, tmp_path: Path
 ) -> None:
+    before = environment(installed, API)
     done = limit(installed, FLAG, "60")
     out = clean(done.output)
     assert done.code == 0, out[-4000:]
+    assert environment(installed, API) == before | {"RELAY_MONTH_LIMIT_USD": "60"}
     screen, after = out.split("Type yes")
     assert "New limit: $60 a month" in screen
-    assert "keeps the old limit until it stops" in screen
+    assert "keeps the old limit until it boots again" in screen
     assert "The API and dashboard (relay-api): $60" in after.split("Read back")[1]
     assert held_at(installed) == ("60", "60", "60")
     assert as_the_lifecycle_reads_it(installed) == 60
@@ -199,13 +203,13 @@ def test_signed_out_it_raises_the_limit_and_will_not_lower_it_blind(installed: I
     assert held_at(installed) == ("60", "60", "60")
 
 
-@pytest.mark.parametrize("figure", ["-1", "1,000", "sixty", ""])
+@pytest.mark.parametrize("figure", ["-1", "1,000", "sixty", "", "0", "0.00"])
 def test_a_bad_figure_is_refused(installed: Installed, figure: str) -> None:
     done = run_without_terminal(
         installed.sandbox, [*READ_ARGS, f"{FLAG}={figure}"], command="limit"
     )
     assert done.code == 1
-    assert "is not valid" in done.output
+    assert "is not valid" in done.output or "is not above zero" in done.output
     assert installed.moto.writes() == []
 
 
@@ -295,6 +299,25 @@ def test_a_removal_that_began_while_it_waited_stops_it(installed: Installed) -> 
     assert done.code == 1, clean(done.output)[-4000:]
     assert "A removal of this install began while you answered." in clean(done.output)
     assert held_at(installed) == ("5", "5", "5")
+
+
+def test_a_code_deploy_while_it_waited_is_not_published_and_says_what_stands(
+    installed: Installed,
+) -> None:
+    package = io.BytesIO()
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("relay_api/handler.py", "def handle(event, context): ...")
+    lam = installed.moto.client("lambda")
+    done = answered_after(
+        installed,
+        lambda: lam.update_function_code(FunctionName=API, ZipFile=package.getvalue()),
+    )
+    out = clean(done.output).split("Type yes")[1]
+    assert done.code == 1, out[-4000:]
+    assert "The new setting is on the function and is not published." in out
+    assert "I changed nothing" not in out
+    assert "The API and dashboard (relay-api) is still $5." in out
+    assert held_at(installed) == ("60", "5", "60")
 
 
 def test_stored_answers_it_cannot_write_are_named(installed: Installed) -> None:

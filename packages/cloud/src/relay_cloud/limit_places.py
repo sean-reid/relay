@@ -30,6 +30,20 @@ class Unreadable:
 Value = str | None | Unreadable
 
 
+DENIED = ("AccessDenied", "AccessDeniedException")
+BUSY = ("ResourceConflictException", "PreconditionFailedException")
+
+
+def _variables(config: dict[str, Any]) -> dict[str, str] | str:
+    """A function's variables, or why Lambda did not give them. It leaves them out when it can't
+    decrypt them, and writing back from that would drop every one."""
+    environment = config.get("Environment", {})
+    if error := environment.get("Error"):
+        return str(error.get("ErrorCode") or "an environment error")
+    found = environment.get("Variables")
+    return "no variables in the answer" if found is None else dict(found)
+
+
 def _why(error: Exception) -> str:
     if isinstance(error, ClientError):
         return str(error.response.get("Error", {}).get("Code") or "an AWS error")
@@ -75,7 +89,10 @@ class Places:
             )
         except (ClientError, BotoCoreError) as error:
             return Unreadable(_why(error))
-        value = found.get("Environment", {}).get("Variables", {}).get(VARIABLE)
+        variables = _variables(found)
+        if isinstance(variables, str):
+            return Unreadable(variables)
+        value = variables.get(VARIABLE)
         return None if value is None else str(value)
 
     def stored(self) -> Value:
@@ -97,10 +114,8 @@ class Places:
                 Name=PARAMETER, Value=figure, Type="String", Overwrite=True
             )
         except (ClientError, BotoCoreError) as error:
-            raise CloudError(
-                f"I couldn't write {PARAMETER} ({_why(error)}). The profile needs "
-                "ssm:PutParameter on it."
-            ) from None
+            hint = " The profile needs ssm:PutParameter on it." if _why(error) in DENIED else ""
+            raise CloudError(f"I couldn't write {PARAMETER} ({_why(error)}).{hint}") from None
 
     def write_stored(self, figure: str) -> None:
         """Changes the one figure in the answers as they are now, not as they were read before
@@ -121,9 +136,15 @@ class Places:
     def write_api(self, figure: str) -> None:
         """The function's setting. It reaches the API when the live alias moves to it."""
         lam: Any = self.connection.client("lambda")
+        cannot = f"I couldn't change the settings of {self.function}"
         try:
             found = lam.get_function_configuration(FunctionName=self.function)
-            variables = dict(found.get("Environment", {}).get("Variables", {}))
+            variables = _variables(found)
+            if isinstance(variables, str):
+                raise CloudError(
+                    f"{cannot}: Lambda did not give the ones it has ({variables}), and writing "
+                    "without them would drop them."
+                )
             if variables.get(VARIABLE) == figure:
                 return
             lam.update_function_configuration(
@@ -132,7 +153,14 @@ class Places:
                 **({"RevisionId": found["RevisionId"]} if found.get("RevisionId") else {}),
             )
         except (ClientError, BotoCoreError) as error:
-            raise CloudError(
-                f"I couldn't change the settings of {self.function} ({_why(error)}). The profile "
-                "needs lambda:UpdateFunctionConfiguration on it."
-            ) from None
+            code = _why(error)
+            if code in BUSY:
+                raise CloudError(
+                    f"{cannot}: a deploy or another change of it is in progress ({code})."
+                ) from None
+            hint = (
+                " The profile needs lambda:UpdateFunctionConfiguration on it."
+                if code in DENIED
+                else ""
+            )
+            raise CloudError(f"{cannot} ({code}).{hint}") from None

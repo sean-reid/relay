@@ -647,6 +647,9 @@ def _denied(action: str, environ: dict[str, Any], respond: Any) -> list[bytes]:
     """The answer of a profile that may not make this call, in the form the service uses."""
     if action.startswith("s3:"):
         kind, body, code = "application/xml", DENIED_S3, "403 Forbidden"
+    elif action == "lambda:UpdateFunctionConfiguration":
+        kind, code = "application/json", "403 Forbidden"
+        body = json.dumps({"__type": "AccessDeniedException", "message": "denied"})
     elif environ.get("HTTP_X_AMZ_TARGET"):
         kind, code = "application/x-amz-json-1.0", "400 Bad Request"
         body = json.dumps({"__type": "AccessDeniedException", "message": "denied"})

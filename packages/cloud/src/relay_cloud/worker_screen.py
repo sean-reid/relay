@@ -136,7 +136,12 @@ def cost(facts: WorkerFacts, plan: Plan, region: str) -> list[str]:
     return [*out, note]
 
 
-def limits(email: str, month_limit: str, plan: Plan, *, kept: bool) -> list[str]:
+def limit_command(prefix: str) -> str:
+    named = "" if prefix == "relay" else f" --name-prefix {prefix}"
+    return f"uv run relay-cloud limit --month-usd USD{named}"
+
+
+def limits(email: str, month_limit: str, plan: Plan, *, kept: bool, prefix: str) -> list[str]:
     out = [
         f"Limit on model spend: ${month_limit} a month. The worker counts what the models cost "
         "through its own gateway, reserving the most a request can cost before it is sent, and "
@@ -146,7 +151,7 @@ def limits(email: str, month_limit: str, plan: Plan, *, kept: bool) -> list[str]
         out[0] = (
             f"Limit on model spend: The API reports ${month_limit}; the worker keeps the limit "
             "in its Parameter Store setting /relay/config/month_limit_usd, which `up` sets once "
-            "and `uv run relay-cloud limit --month-usd USD` changes. The worker counts what the models cost through "
+            f"and `{limit_command(prefix)}` changes. The worker counts what the models cost through "
             "its own gateway and holds every run when the month cannot fund the next one."
         )
     out += [

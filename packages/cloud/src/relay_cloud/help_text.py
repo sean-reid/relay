@@ -49,7 +49,8 @@ _DETAILS = {
         "Sign in with `agentctl login` first to see the spend.",
         "With --month-usd it shows the new figure and changes nothing until you type yes. Then it "
         "sets the worker's parameter, the API's setting and the stored answers, and reads each "
-        "back. A worker that is running takes the new limit at its next start.",
+        "back. A worker machine that is up takes the new limit when it next boots, not when its "
+        "loop restarts.",
         "For an install in your own Terraform stack, the API's figure is your block's "
         "month_limit_usd, which you edit and apply.",
     ),

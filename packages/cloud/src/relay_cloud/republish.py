@@ -43,7 +43,9 @@ def _sha(lam: Any, function: str, qualifier: str | None) -> str:
     return str(lam.get_function_configuration(FunctionName=function, **options)["CodeSha256"])
 
 
-def require_sound(connection: Connection, function: str) -> str | None:
+def require_sound(
+    connection: Connection, function: str, stands: str = "I changed nothing."
+) -> str | None:
     """The code's hash when the function's latest code is the code the live alias serves, None
     when there is no function yet. Publishing the latest code of a function whose last code
     deploy was rejected would put the rejected code live."""
@@ -60,16 +62,22 @@ def require_sound(connection: Connection, function: str) -> str | None:
         raise CloudError(
             f"The latest code of {function} is not the code its live alias serves, which is what "
             "a code deploy that failed its check leaves behind. Publishing the new settings now "
-            "would put that code live. I changed nothing. Deploy the API again first, with: "
+            f"would put that code live. {stands} Deploy the API again first, with: "
             "uv run python scripts/deploy_api.py --zip dist/relay-api.zip --function "
             f"{function} --check-url API_URL/health, and then run me again."
         )
     return latest
 
 
-def run(connection: Connection, root: Path, function: str, health_url: str | None) -> str:
+def run(
+    connection: Connection,
+    root: Path,
+    function: str,
+    health_url: str | None,
+    stands: str = "I changed nothing.",
+) -> str:
     """Publishes the function's current code and settings and moves the live alias to them."""
-    sha = require_sound(connection, function)
+    sha = require_sound(connection, function, stands)
     scripts = str(root / "scripts")
     sys.path.insert(0, scripts)
     try:

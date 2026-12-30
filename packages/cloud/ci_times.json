@@ -95,7 +95,8 @@
    "test_deployed_advice_figure.py": 312,
    "test_platform_moves_domain.py": 357,
    "test_up_install_runs.py": 532,
-   "test_update_edges_checks.py": 548
+   "test_update_edges_checks.py": 548,
+   "test_limit.py": 640
   }
  },
  "newer": {

@@ -227,7 +227,8 @@ def _refuse_below_spent(
     if isinstance(spend, Spend):
         if new < spend.settled:
             effect = (
-                " With it, the worker holds every run from its next start until next month."
+                " With it, the worker holds every run until next month, once its machine has "
+                "booted again."
                 if has_worker
                 else ""
             )
@@ -255,8 +256,9 @@ def _plan_screen(target: Target, figure: str, spend: Spend | str) -> str:
         out.append("Without this month's spend I can't say whether the new figure clears it.")
     if target.has_worker:
         out.append(
-            "A worker that is running keeps the old limit until it stops, and takes the new one "
-            "at its next start. If runs are held for this month and the new limit is larger, the "
+            "A worker machine that is up keeps the old limit until it boots again, even if the "
+            f"loop restarts. To apply it now, reboot {target.places.answers.name_prefix}-worker "
+            "in the EC2 console, which interrupts what it is running. If runs are held for this month and the new limit is larger, the "
             "machine is started within about five minutes of being down. Runs stay held when "
             "what is left can't cover the largest cost of the smallest request."
         )
@@ -284,7 +286,8 @@ def _apply(target: Target, root: Path, figure: str, health_url: str | None) -> N
     places.write_api(figure)
     if republish.pending(places.connection, places.function):
         say("Putting the API's new setting live.")
-        say(f"  {republish.run(places.connection, root, places.function, health_url)}")
+        stands = "The new setting is on the function and is not published."
+        say(f"  {republish.run(places.connection, root, places.function, health_url, stands)}")
 
 
 def _old(target: Target, values: Mapping[str, Value], figure: str) -> list[str]:
@@ -349,15 +352,27 @@ def _again(options: LimitOptions, figure: str) -> str:
     return " ".join(words)
 
 
+def refuse_figure(figure: str) -> None:
+    """A figure the worker's loop can't start with must never reach the parameter."""
+    if not prompts.MONEY.match(figure):
+        raise CloudError(
+            f"--month-usd {figure!r} is not valid: an amount in dollars such as 60 or 12.50."
+        )
+    if Decimal(figure) <= 0:
+        raise CloudError(
+            f"--month-usd {figure} is not above zero, and the worker's loop can't start with it. "
+            "To stop runs, use `uv run agentctl pause --all`, and `uv run agentctl resume --all` "
+            "to go on. I changed nothing."
+        )
+
+
 def _limit(
     options: LimitOptions, stand_in: StandIn | None, environ: Mapping[str, str], base: Path
 ) -> int:
     refuse_endpoint_variables(environ)
     figure = options.month_usd
-    if figure is not None and not prompts.MONEY.match(figure):
-        raise CloudError(
-            f"--month-usd {figure!r} is not valid: an amount in dollars such as 60 or 12.50."
-        )
+    if figure is not None:
+        refuse_figure(figure)
     prefix = prompts.ask(
         "Name prefix",
         "--name-prefix",
