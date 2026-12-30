@@ -12,7 +12,7 @@ from pushover_server import Server
 from pushover_server import pushover as pushover
 from watch_support import beat_fields, write_beat
 
-import relay_controller.watch_main as watch_main
+import relay_controller.channel_factory as channel_factory
 from relay_controller.channels import PushoverChannel, pushover_from_environment
 from relay_controller.loop_main import STOPS
 from relay_controller.main import main
@@ -117,7 +117,7 @@ def test_a_stopped_loop_reaches_pushover_once_however_often_the_command_runs(
     monkeypatch.setenv("PUSHOVER_API_TOKEN", "app-token")
     monkeypatch.setenv("PUSHOVER_USER_KEY", "user-key")
     monkeypatch.setenv("RELAY_DASHBOARD_URL", "https://relay.example/app")
-    monkeypatch.setattr(watch_main, "pushover_from_environment", aimed_at(pushover))
+    monkeypatch.setattr(channel_factory, "pushover_from_environment", aimed_at(pushover))
     write_beat(store, at=LONG_AGO.isoformat(), host="other-mac")
     assert [watch(store, "--once") for _ in range(3)] == [1, 1, 1]
     (seen,) = pushover.seen

@@ -3,7 +3,8 @@ import json
 import pytest
 
 from relay_domain import notice
-from relay_domain.pushover import MAX_BODY, MAX_TITLE, Notice, UndeliveredError
+from relay_domain.phone import Notice, UndeliveredError
+from relay_domain.pushover import MAX_BODY, MAX_TITLE
 
 
 def attrs(**values: str) -> dict[str, dict[str, str]]:

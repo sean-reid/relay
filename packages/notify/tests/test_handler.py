@@ -18,7 +18,7 @@ from notify_support import (
     read_secrets,
     record,
 )
-from relay_domain.pushover import UndeliveredError
+from relay_domain.phone import UndeliveredError
 from relay_notify import handler
 
 SSM = tuple[Any, Stubber]
