@@ -13,6 +13,8 @@ from typer.testing import CliRunner
 
 from relay_cli.main import app
 from relay_cli.prepare import prepare
+from relay_cli.review import build
+from relay_cli.review_text import render
 from repo_fixture import Repo
 
 BUDGET_AND_EXECUTION = """\
@@ -296,3 +298,26 @@ def test_review_of_a_spec_without_escalation_says_nothing_of_moving_up(
     assert "YOU ARE AGREEING TO" in output
     assert "may move" not in output
     assert "escalation" not in output
+
+
+@pytest.mark.parametrize(
+    ("carried", "said"),
+    [
+        (["a"], "starts: task b on the small tier may move to the standard tier."),
+        (["a", "b"], "no task left to run can move to the standard tier, but the $6.00"),
+    ],
+)
+def test_review_does_not_say_a_carried_task_may_move_up(
+    origin: Repo, tmp_path: Path, carried: list[str], said: str
+) -> None:
+    out, result = run_init(tmp_path, origin, tasks=[task("a"), task("b")], escalate_to="standard")
+    assert result.problems == []
+    assert prepare(out, origin.root).problems == []
+    data = build(out, origin.root)
+    taken = [
+        {"id": name, "from_task": name, "from_run": "r1", "attempt": "1", "spent_usd": None}
+        for name in carried
+    ]
+    data["carry"] = data["carry"] | {"state": "current", "from_run": "r1", "carried": taken}
+    flat = re.sub(r"\s+", " ", render(data))
+    assert flat.count(said) == 2, flat
