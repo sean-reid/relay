@@ -8,6 +8,7 @@ import pytest
 
 from relay_store.local import LocalStore
 from relay_worker.main import main
+from relay_worker.run import RefusedError
 
 KEY = "RELAY_PROVIDER_API_KEY"
 
@@ -17,11 +18,17 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
     """The key in the environment when the run is about to start, one entry for each start."""
     found: list[str | None] = []
 
-    def stop(*args: object, **kwargs: object) -> None:
+    def stop(*args: object, **kwargs: object) -> str:
         found.append(os.environ.get(KEY))
-        raise RuntimeError("stopped here")
+        return "stopped here"
 
-    monkeypatch.setattr("relay_worker.main.work_run", stop)
+    def refuse(*args: object, **kwargs: object) -> None:
+        stop()
+        raise RefusedError("stopped here")
+
+    monkeypatch.setattr("relay_worker.run.available", lambda: True)
+    monkeypatch.setattr("relay_worker.run.check_route", refuse)
+    monkeypatch.setattr("relay_worker.run.script_problem", stop)
     monkeypatch.setenv(KEY, "placeholder")
     monkeypatch.delenv(KEY)
     monkeypatch.delenv("RELAY_ENV_FILE")
@@ -88,3 +95,19 @@ def test_a_file_that_does_not_parse_is_named(
     assert start() == 2
     assert f"{env_path}:1: expected KEY=value" in capsys.readouterr().err
     assert seen == []
+
+
+def test_a_scripted_run_takes_no_key_from_the_file(
+    seen: list[str | None],
+    env_path: Path,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    tmp_path: Path,
+) -> None:
+    env_path.write_text(f"{KEY}=from-file\n")
+    env_path.chmod(0o600)
+    script = tmp_path / "script.json"
+    script.write_text('{"tasks": {}}')
+    argv = ["run", submit_one(), "--store", str(store.root), "--month-limit-usd", "5"]
+    assert main([*argv, "--script", str(script)]) == 2
+    assert seen == [None]

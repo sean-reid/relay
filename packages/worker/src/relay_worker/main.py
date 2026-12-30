@@ -9,7 +9,6 @@ import threading
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from relay_cli import config as env_file
 from relay_controller.candidate_scan import parse_command
 from relay_controller.evidence import HELP
 from relay_controller.evidence import mode as evidence_mode
@@ -266,16 +265,6 @@ def _script_of(args: argparse.Namespace) -> Script | None:
     return load_script(args.script)
 
 
-def _provider_key() -> None:
-    """Take the provider key from the env file agentctl reads, unless the environment sets it."""
-    if os.environ.get(PROVIDER_KEY_ENV):
-        return
-    path = os.environ.get("RELAY_ENV_FILE")
-    found = env_file.read(Path(path) if path else env_file.default_path())
-    if found.get(PROVIDER_KEY_ENV):
-        os.environ[PROVIDER_KEY_ENV] = found[PROVIDER_KEY_ENV]
-
-
 def _terminate(signum: int, frame: object) -> None:
     raise KeyboardInterrupt
 
@@ -301,8 +290,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         evidence_mode()
         script = _script_of(args)
-        if script is None:
-            _provider_key()
         channel = channel_from_environment() if args.command == "loop" else None
         backend = open_backend(args.store)
         if args.command == "loop":
