@@ -713,9 +713,8 @@ def test_the_review_screen_counts_the_escalation_pool_in_the_ceiling_and_shows_i
     prepare(repo, out)
     code, output = agentctl("review", str(out), "--repo", str(repo.root))
     assert code == (1 if over == "over" else 0), output
-    lines = output.splitlines()
-    shown = f"escalation pool ${pool} for top-code@1, $10.00 per task"
-    assert any(line.strip() == shown for line in lines)
+    added = f"adds at most ${pool} (the escalation pool), included in the {ceiling} ceiling"
+    assert added in " ".join(output.split())
     assert f"gross ceiling {ceiling}, {over} the $25 approval line" in output
     code, document = agentctl("review", str(out), "--repo", str(repo.root), "--json")
     assert code == (1 if over == "over" else 0), document
@@ -733,6 +732,7 @@ def test_the_review_screen_of_a_handoff_without_the_block_has_no_pool_line(
     code, output = agentctl("review", str(prepared), "--repo", str(repo.root))
     assert code == 0, output
     assert "escalation pool" not in output
+    assert "may move" not in output
     assert "then" not in output.split("attempts allowed")[1].splitlines()[0]
     code, document = agentctl("review", str(prepared), "--repo", str(repo.root), "--json")
     assert "escalation" not in json.loads(document)["money"]
