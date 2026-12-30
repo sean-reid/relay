@@ -1,5 +1,6 @@
 """A notice sent by the real SnsChannel reaches Pushover through the real handler."""
 
+import json
 import re
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -49,7 +50,7 @@ def delivered(request: dict[str, Any]) -> dict[str, Any]:
         "MessageId": "m-1",
         "TopicArn": request["TopicArn"],
         "Subject": request.get("Subject"),
-        "Message": request["Message"],
+        "Message": json.loads(request["Message"])["default"],
         "MessageAttributes": attributes,
     }
     return {"Records": [{"EventSource": "aws:sns", "EventVersion": "1.0", "Sns": sns}]}

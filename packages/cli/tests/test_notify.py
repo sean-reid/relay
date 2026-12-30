@@ -44,12 +44,28 @@ def topic_line(output: str) -> str:
     return found.group(1)
 
 
-def test_a_new_topic_is_128_bits_and_is_printed_to_add_not_written(tmp_path: Path) -> None:
+def written(path: Path) -> str:
+    found = re.search(r"^RELAY_NTFY_TOPIC=(\S+)$", path.read_text(), re.M)
+    assert found is not None
+    return found.group(1)
+
+
+def test_a_new_topic_is_128_bits_and_is_written_to_the_env_file(tmp_path: Path) -> None:
     path = tmp_path / "relay" / "env"
-    first, second = run(path), run(path)
+    first = run(path)
+    assert first.exit_code == 0, first.output
+    topic = written(path)
+    assert re.fullmatch(r"[A-Za-z0-9_-]{22}", topic)
+    assert f"I wrote RELAY_NTFY_TOPIC to {path}." in first.stdout
+    assert f"https://ntfy.sh/{topic}" in first.stdout
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_print_gives_the_line_and_changes_no_file(tmp_path: Path) -> None:
+    path = tmp_path / "relay" / "env"
+    first, second = run(path, "--print"), run(path, "--print")
     assert first.exit_code == 0
     topic = topic_line(first.stdout)
-    assert re.fullmatch(r"[A-Za-z0-9_-]{22}", topic)
     assert topic != topic_line(second.stdout)
     assert f"https://ntfy.sh/{topic}" in first.stdout
     assert f"chmod 600 {path}" in first.stdout
@@ -57,14 +73,28 @@ def test_a_new_topic_is_128_bits_and_is_printed_to_add_not_written(tmp_path: Pat
 
 
 def test_a_topic_in_the_env_file_is_kept_unless_new_is_passed(tmp_path: Path) -> None:
-    path = stored(tmp_path / "relay" / "env", f"RELAY_NTFY_TOPIC={TOPIC}\n")
+    before = f"# mine\nRELAY_API_URL=https://api.example.com\nRELAY_NTFY_TOPIC={TOPIC}\n"
+    path = stored(tmp_path / "relay" / "env", before)
     kept = run(path)
     assert kept.exit_code == 0
     assert f"https://ntfy.sh/{TOPIC}" in kept.stdout
-    assert "RELAY_NTFY_TOPIC=" not in kept.stdout
+    assert path.read_text() == before
     replaced = run(path, "--new")
-    assert topic_line(replaced.stdout) != TOPIC
-    assert path.read_text() == f"RELAY_NTFY_TOPIC={TOPIC}\n"
+    topic = written(path)
+    assert topic != TOPIC
+    assert f"https://ntfy.sh/{topic}" in replaced.stdout
+    assert path.read_text() == before.replace(TOPIC, topic)
+
+
+def test_a_file_others_can_read_is_not_written(tmp_path: Path) -> None:
+    path = stored(tmp_path / "relay" / "env", "RELAY_API_URL=https://api.example.com\n")
+    path.chmod(0o644)
+    result = run(path)
+    assert result.exit_code == 1
+    assert "chmod 600" in result.stderr
+    assert "--print" in result.stderr
+    assert "Subscribe" not in result.stdout
+    assert path.read_text() == "RELAY_API_URL=https://api.example.com\n"
 
 
 def test_the_test_notice_reaches_the_server_and_is_reported(tmp_path: Path, server: Server) -> None:

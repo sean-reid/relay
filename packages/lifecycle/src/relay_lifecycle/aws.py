@@ -9,6 +9,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from relay_domain import notice
 from relay_lifecycle.deadline import bound_attempt, refuse_late_call
 from relay_lifecycle.decide import Instance, State
 
@@ -97,7 +98,9 @@ class Aws:
         return Ping(str(found[0].get("PingStatus", "")), found[0].get("LastPingDateTime"))
 
     def notify(self, topic_arn: str, text: str) -> None:
-        self.sns.publish(TopicArn=topic_arn, Message=text)
+        self.sns.publish(
+            TopicArn=topic_arn, Message=text, MessageAttributes=notice.alert_attributes()
+        )
 
 
 def _code(text: str) -> str:

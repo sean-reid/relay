@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from relay_cloud import ntfy_params
 from relay_cloud.down_app import Choice
 from relay_cloud.down_read import Count, History
 
@@ -95,6 +96,7 @@ def _keys(facts: Facts) -> str:
             ("the model provider key", PROVIDER in stored),
             ("the routing key", ROUTING in stored),
             ("the Pushover keys", bool(stored & set(PUSHOVER))),
+            ("the ntfy settings", bool(stored & set(ntfy_params.ALL))),
             ("the GitHub App's key", facts.app.stored and not facts.app.keep),
         )
         if found

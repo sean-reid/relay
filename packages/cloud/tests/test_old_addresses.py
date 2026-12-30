@@ -29,9 +29,11 @@ pytestmark = pytest.mark.tofu
 
 UPDATES = {
     "aws_apigatewayv2_stage.default": "route_settings",
+    "aws_iam_role_policy.notify[0]": "policy",
     "aws_iam_role_policy.worker[0]": "policy",
     "aws_lambda_function.api": "environment",
     "aws_lambda_function.broker[0]": "environment",
+    "aws_lambda_function.notify[0]": "environment, timeout",
 }
 
 

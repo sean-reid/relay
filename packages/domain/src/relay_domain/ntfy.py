@@ -1,7 +1,8 @@
-"""ntfy's request, reply and settings rules, pure: what to publish, and what its answer means."""
+"""ntfy's request, reply and settings rules, with no I/O: what to publish, and what its answer means."""
 
 import json
 import re
+import secrets
 from urllib.parse import urlsplit
 
 from relay_domain.phone import MAX_REPLY, Notice, UndeliveredError, retry_after_seconds
@@ -15,8 +16,13 @@ DEFAULT_PRIORITY = 3
 TOPIC_VARIABLE = "RELAY_NTFY_TOPIC"
 URL_VARIABLE = "RELAY_NTFY_URL"
 TOKEN_VARIABLE = "RELAY_NTFY_TOKEN"
+TOPIC_BYTES = 16
 _TOPIC = re.compile(r"[A-Za-z0-9_-]{22,64}")
 _TOKEN = re.compile(r"[\x21-\x7e]{1,256}")
+
+
+def new_topic() -> str:
+    return secrets.token_urlsafe(TOPIC_BYTES)
 
 
 def checked_topic(topic: str) -> str:

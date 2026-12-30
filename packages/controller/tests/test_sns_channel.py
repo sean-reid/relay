@@ -1,3 +1,4 @@
+import json
 import threading
 from datetime import UTC, datetime
 from typing import Any
@@ -9,7 +10,7 @@ from botocore.validate import validate_parameters
 
 from relay_controller.channel_factory import channel_from_settings
 from relay_controller.channels import ChannelError, PushoverChannel, error_word, notice_of
-from relay_controller.messages import Ident, Kind, Message, compose, run_key
+from relay_controller.messages import Ident, Kind, Message, compose, question_key, run_key
 from relay_controller.sns_channel import SnsChannel, sns_from_environment
 from relay_domain import notice as contract
 from relay_domain.states import RunState
@@ -55,7 +56,10 @@ def test_a_message_is_one_publish_with_the_subject_the_text_and_the_three_attrib
         {
             "TopicArn": TOPIC,
             "Subject": message.title,
-            "Message": message.body,
+            "Message": json.dumps(
+                {"default": message.body, "email": f"{message.body}\n\n{DASHBOARD}/runs/{RUN}"}
+            ),
+            "MessageStructure": "json",
             "MessageAttributes": {
                 "relay.kind": {"DataType": "String", "StringValue": "notice"},
                 "relay.urgent": {"DataType": "String", "StringValue": "true"},
@@ -76,7 +80,8 @@ def test_a_message_with_no_link_or_no_dashboard_goes_without_the_link_attribute(
         {
             "TopicArn": TOPIC,
             "Subject": failed_run().title,
-            "Message": failed_run().body,
+            "Message": json.dumps({"default": failed_run().body, "email": failed_run().body}),
+            "MessageStructure": "json",
             "MessageAttributes": {
                 "relay.kind": {"DataType": "String", "StringValue": "notice"},
                 "relay.urgent": {"DataType": "String", "StringValue": "false"},
@@ -256,7 +261,8 @@ def publish_parameters(message: Message) -> dict[str, Any]:
     return {
         "TopicArn": TOPIC,
         "Subject": notice.title,
-        "Message": notice.body,
+        "Message": json.dumps({"default": notice.body, "email": f"{notice.body}\n\n{notice.link}"}),
+        "MessageStructure": "json",
         "MessageAttributes": contract.attributes(notice),
     }
 
@@ -288,3 +294,34 @@ def test_a_subject_over_the_limit_is_refused_here_because_the_model_has_no_lengt
         channel.send(over)
     assert raised.value.permanent
     stubber.assert_no_pending_responses()
+
+
+def test_a_signed_question_carries_its_plain_page_and_the_email_never_the_signed_link() -> None:
+    message = compose(
+        Kind.QUESTION,
+        question_key(RUN, Ident("api-1")),
+        project=Ident("finite-model"),
+        run_id=RUN,
+        question_id=Ident("api-1-1"),
+        count=1,
+        at=WHEN,
+        answer_version=0,
+    )
+    client = boto3.client("sns", region_name="eu-west-2")
+    seen: list[dict[str, Any]] = []
+    client.meta.events.register(
+        "before-parameter-build.sns.Publish", lambda params, **_: seen.append(dict(params))
+    )
+    stubber = Stubber(client)
+    stubber.add_response("publish", {"MessageId": "m-1"})
+    with stubber:
+        SnsChannel(TOPIC, dashboard=DASHBOARD, answer_key="k" * 32, client=client).send(message)
+    (request,) = seen
+    attributes = request["MessageAttributes"]
+    page = f"{DASHBOARD}{message.link}"
+    assert attributes["relay.link"]["StringValue"].startswith(f"{DASHBOARD}/a/")
+    assert attributes["relay.page"]["StringValue"] == page
+    assert json.loads(request["Message"]) == {
+        "default": message.body,
+        "email": f"{message.body}\n\n{page}",
+    }

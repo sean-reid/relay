@@ -198,7 +198,7 @@ def notice_of(message: Message, dashboard: str | None, answer_key: bytes | None 
     `LIFETIME` after the message was made. A question that names its choices also gets one link
     for each choice but `STOP`, when they fit the message; otherwise the page link stands alone.
     """
-    link = None
+    link = page = None
     options: tuple[OptionLink, ...] = ()
     if message.link is not None and dashboard is not None:
         path = message.link
@@ -211,6 +211,7 @@ def notice_of(message: Message, dashboard: str | None, answer_key: bytes | None 
                 message.at + LIFETIME,
             )
             path = link_path(answer_key, claims)
+            page = join_link(dashboard, message.link)
             options = tuple(
                 OptionLink(
                     choice,
@@ -223,7 +224,8 @@ def notice_of(message: Message, dashboard: str | None, answer_key: bytes | None 
                 if not is_stop(choice)
             )
         link = join_link(dashboard, path)
-    return with_options(Notice(message.title, message.body, message.urgent, link), options)
+    notice = Notice(message.title, message.body, message.urgent, link, page=page)
+    return with_options(notice, options)
 
 
 def refusal_of(check: Callable[[], object]) -> ChannelError | None:

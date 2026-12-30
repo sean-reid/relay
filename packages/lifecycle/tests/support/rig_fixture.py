@@ -139,14 +139,16 @@ class Rig:
 
     def message(self) -> None:
         self.stubs[2].add_response(
-            "publish", {"MessageId": "m-1"}, {"TopicArn": TOPIC_ARN, "Message": ANY}
+            "publish",
+            {"MessageId": "m-1"},
+            {"TopicArn": TOPIC_ARN, "Message": ANY, "MessageAttributes": ANY},
         )
 
     def message_failed(self) -> None:
         self.stubs[2].add_client_error(
             "publish",
             "AuthorizationError",
-            expected_params={"TopicArn": TOPIC_ARN, "Message": ANY},
+            expected_params={"TopicArn": TOPIC_ARN, "Message": ANY, "MessageAttributes": ANY},
         )
 
     def alert(self) -> Alert | None:

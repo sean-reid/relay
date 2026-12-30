@@ -6,6 +6,7 @@ import pytest
 import yaml
 
 from relay_controller.environments import ENVIRONMENTS
+from relay_notify import delivery, handler
 from tf_text import (
     ALL,
     FLAG,
@@ -699,12 +700,16 @@ def test_the_api_may_only_invoke_the_lifecycle_function() -> None:
 PUSHOVER_PARAMETERS = {"/relay/secrets/pushover-api-token", "/relay/secrets/pushover-user-key"}
 
 
+NTFY_PARAMETERS = {f"/relay/secrets/ntfy-{part}" for part in ("topic", "url", "token")}
+
+
 def test_the_worker_role_cannot_read_the_pushover_values_and_publishes_only_to_the_owner_topic() -> (
     None
 ):
     policy = block("data", POLICY, "worker")
     parts = statements(policy)
     assert "pushover" not in policy.lower()
+    assert "ntfy" not in policy.lower()
     assert "secrets/*" not in policy
     assert set(re.findall(r"/relay/secrets/pushover-[a-z-]+", TEXT)) == PUSHOVER_PARAMETERS
     assert resources(parts["PublishOwnerNotices"]) == "[aws_sns_topic.owner.arn]"
@@ -722,6 +727,7 @@ def test_the_notify_role_reads_two_parameters_and_counts_in_its_own_partition_on
     assert grants(policy) == {
         "WriteOwnLogs": {"logs:CreateLogStream", "logs:PutLogEvents"},
         "ReadTheTwoPushoverParameters": {"ssm:GetParameter"},
+        "ReadTheNtfyParameters": {"ssm:GetParameter"},
         "CountForwardedNotices": {"dynamodb:GetItem", "dynamodb:PutItem"},
         "DecryptParametersWithTheDefaultKey": {"kms:Decrypt"},
     }
@@ -734,6 +740,8 @@ def test_the_notify_role_reads_two_parameters_and_counts_in_its_own_partition_on
     assert 'values   = ["false"]' in count
     assert "BROKER" not in count
     assert "resources = local.pushover_parameter_arns" in parts["ReadTheTwoPushoverParameters"]
+    assert "resources = local.ntfy_parameter_arns" in parts["ReadTheNtfyParameters"]
+    assert set(re.findall(r"/relay/secrets/ntfy-[a-z]+", TEXT)) == NTFY_PARAMETERS
     assert (
         resources(parts["WriteOwnLogs"])
         == '["${aws_cloudwatch_log_group.notify[0].arn}:log-stream:*"]'
@@ -758,10 +766,20 @@ def test_the_notify_function_holds_parameter_names_not_values_and_only_the_dashb
     function = block("resource", "aws_lambda_function", "notify")
     assert 'handler       = "relay_notify.handler.handle"' in function
     assert "reserved_concurrent_executions" not in function
+    # Six parameter reads, four calls to count, and two posts: a function that runs out of time
+    # after one service took a notice would be retried and send it there again.
+    read = handler.ATTEMPTS * (handler.CONNECT_SECONDS + handler.READ_SECONDS)
+    post = delivery.TIMEOUT_SECONDS + 1
+    (allowed,) = re.findall(r"timeout += ([0-9]+)", function)
+    assert 10 * read + 2 * post < int(allowed)
     assert 'RELAY_LINK_PREFIX              = "${local.dashboard_origin}/"' in function
     assert "RELAY_PUSHOVER_TOKEN_PARAMETER = local.pushover_token_parameter" in function
     assert "RELAY_PUSHOVER_USER_PARAMETER  = local.pushover_user_parameter" in function
     assert function.count(" = local.pushover_") == 2
+    for part in ("topic", "url", "token"):
+        assert re.search(
+            rf"RELAY_NTFY_{part.upper()}_PARAMETER += local\.ntfy_{part}_parameter\n", function
+        )
     assert "RELAY_TABLE_NAME               = aws_dynamodb_table.main.name" in function
     assert "data.aws_ssm_parameter" not in function
     ignored = "ignore_changes = [filename, source_code_hash, s3_bucket, s3_key, s3_object_version]"
