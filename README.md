@@ -21,7 +21,7 @@ It splits the plan into tasks, writes the brief and the checks, and shows you wh
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/), Docker, git, a model provider API key and a coding agent that can use skills, such as Claude Code.
+You need [uv](https://docs.astral.sh/uv/), Docker, git, a GitHub remote, an SSH key, a [GitHub CLI](https://cli.github.com) login, an Anthropic API key and a coding agent that can use skills, such as Claude Code.
 
 ```sh
 git clone https://github.com/sean-reid/relay
@@ -66,7 +66,7 @@ A code check runs the agent's code inside the test process, so code written to c
 
 In the cloud, you submit from your laptop and can then turn it off. A worker machine starts when there's work and powers off when it's idle. You follow runs, answer questions and publish from a dashboard.
 
-You need an AWS profile with administrator rights, [OpenTofu](https://opentofu.org), Node and a model provider API key. Then, from the relay folder:
+You need an AWS profile with administrator rights, [OpenTofu](https://opentofu.org), Node and an Anthropic API key. Then, from the relay folder:
 
 ```sh
 uv run relay-cloud up
