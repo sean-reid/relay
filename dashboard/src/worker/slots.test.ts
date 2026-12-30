@@ -68,6 +68,33 @@ describe("slotRows", () => {
     ]);
   });
 
+  it("names the task of each step and wait that has one", () => {
+    const began = "2026-12-01T11:48:00Z";
+    const rows = slotRows(
+      {
+        ...working,
+        slots: [
+          { run_id: "run-a", step: "carry", started_at: began, limit_seconds: 3600 },
+          {
+            run_id: "run-a",
+            task_id: "parse",
+            step: "carry",
+            started_at: began,
+            limit_seconds: 3600,
+          },
+        ],
+        waiting: [{ run_id: "run-a", task_id: "lint", reason: "waiting for a slot", since: began }],
+      },
+      loaded,
+      NOW,
+    );
+    expect(rows.map((row) => row.title)).toEqual([
+      "api \u00b7 run-a",
+      "api \u00b7 run-a \u00b7 parse",
+      "api \u00b7 run-a \u00b7 lint",
+    ]);
+  });
+
   it("marks a step past its limit", () => {
     const [row] = slotRows(
       {
