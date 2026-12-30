@@ -13,6 +13,7 @@ from relay_cli.remote import ApiClient, RemoteError
 from relay_cli.remote import resolve as remote_resolve
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused
 from relay_cli.remote_questions import answered, of_run, pending, remote_held
+from relay_domain.commandline import relay_command
 from relay_domain.events import Actor, ActorKind, StaleVersionError
 from relay_domain.questions import Question, QuestionKind, drops, typed_answer
 from relay_domain.text import shown
@@ -232,7 +233,9 @@ def questions(
 def answer(
     context: typer.Context,
     run: RunArgument,
-    question: Annotated[str, typer.Argument(help="Question id, as agentctl questions prints it.")],
+    question: Annotated[
+        str, typer.Argument(help=f"Question id, as {relay_command('questions')} prints it.")
+    ],
     text: Annotated[str | None, typer.Argument(help="The answer, 1 to 2000 characters.")] = None,
     choice: Annotated[
         int | None, typer.Option("--choice", help="Number of a listed choice, in place of text.")

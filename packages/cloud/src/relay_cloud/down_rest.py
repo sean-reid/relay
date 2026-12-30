@@ -24,8 +24,9 @@ from relay_cloud.layout import Layout
 from relay_cloud.prompts import say
 from relay_cloud.removal import Held, Marker
 from relay_cloud.settings import KEY, REMOVING_KEY, STATE_KEY
+from relay_domain.commandline import from_checkout, relay_command
 
-LOGOUT = "uv run agentctl logout"
+LOGOUT = from_checkout("logout")
 
 
 @dataclass(frozen=True)
@@ -128,7 +129,9 @@ def _app(marker: Marker) -> None:
             f'already have", open {marker.app_url}'
         )
         if marker.keep_app_key:
-            say("Its key is still in Parameter Store, so the next relay-cloud up reuses it.")
+            say(
+                f"Its key is still in Parameter Store, so the next {relay_command('cloud up')} reuses it."
+            )
 
 
 def _closing(target: Target, kinds: int, marker: Marker) -> None:
@@ -154,7 +157,7 @@ def finish(target: Target, held: Held, stop: Callable[[str], None]) -> bool:
         raise CloudError(
             "The removal marker changed while I was finishing: another run of down, or an `up`, "
             "has gone on from here, so I stopped before deleting anything more. Run "
-            "`uv run relay-cloud down` again to see what is left."
+            f"`{from_checkout('cloud down')}` again to see what is left."
         ) from None
 
 
@@ -186,7 +189,7 @@ def _finish(target: Target, held: Held, stop: Callable[[str], None]) -> bool:
         say(f"Not clean. Still in account {target.account}: {'; '.join(found.left)}.")
         say(
             f"I kept the state bucket {target.bucket}. Delete what is listed, and run "
-            "`uv run relay-cloud down` again."
+            f"`{from_checkout('cloud down')}` again."
         )
         return False
     stop("checked")

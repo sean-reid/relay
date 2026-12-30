@@ -1,10 +1,12 @@
-"""Arguments and options several agentctl commands take."""
+"""Arguments and options several relay commands take."""
 
 import shlex
 from pathlib import Path
 from typing import Annotated
 
 import typer
+
+from relay_domain.commandline import relay_command
 
 StoreOption = Annotated[
     Path | None,
@@ -32,7 +34,7 @@ def absolute(path: Path) -> Path:
 def prepare_command(path: Path, repo: Path | None) -> str:
     """The prepare command for a hint; REPO stands in where the checkout is not known."""
     where = shlex.quote(str(repo)) if repo is not None else "REPO"
-    return f"agentctl prepare {shlex.quote(str(path))} --repo {where}"
+    return f"{relay_command('prepare')} {shlex.quote(str(path))} --repo {where}"
 
 
 def require_direct_store(context: typer.Context, store: Path | None, command: str) -> None:

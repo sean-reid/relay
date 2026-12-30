@@ -6,6 +6,7 @@ from datetime import datetime
 from relay_cloud import ntfy_params
 from relay_cloud.down_app import Choice
 from relay_cloud.down_read import Count, History
+from relay_domain.commandline import from_checkout, relay_command
 
 PROVIDER = "/relay/secrets/provider-api-key"
 ROUTING = "/relay/secrets/typesafe-api-key"
@@ -16,7 +17,7 @@ STACK_NOTE = (
     "install. Until the data is emptied `--cancel` stops this, and your next apply puts the "
     "settings back."
 )
-LOGOUT = "uv run agentctl logout"
+LOGOUT = from_checkout("logout")
 
 
 @dataclass(frozen=True)
@@ -124,7 +125,11 @@ def _dns(facts: Facts) -> list[str]:
 
 
 def render(facts: Facts) -> str:
-    made = f" Set up by relay-cloud on {facts.set_up:%Y-%m-%d}." if facts.set_up else ""
+    made = (
+        f" Set up by {relay_command('cloud up')} on {facts.set_up:%Y-%m-%d}."
+        if facts.set_up
+        else ""
+    )
     out = [
         f"Remove relay from AWS account {facts.account} ({facts.region})",
         f"{_who(facts)}Name prefix: {facts.prefix}.{made}",

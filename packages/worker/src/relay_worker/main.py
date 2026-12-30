@@ -1,4 +1,4 @@
-"""relay-worker: carry a queued run with agent sessions in containers."""
+"""relay: carry a queued run with agent sessions in containers."""
 
 import argparse
 import contextlib

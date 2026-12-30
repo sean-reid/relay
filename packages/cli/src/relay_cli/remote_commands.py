@@ -30,6 +30,7 @@ from relay_cli.config import (
 from relay_cli.login_commands import settings_for, token_store
 from relay_cli.options import absolute, flagged
 from relay_cli.remote import ApiClient, RemoteError
+from relay_domain.commandline import relay_command
 from relay_store.local import default_root
 
 ApiUrlOption = Annotated[
@@ -189,7 +190,7 @@ def refused(invalid_hint: str | None = None) -> Iterator[None]:
         raise typer.Exit(1) from None
     except RemoteError as error:
         if error.status == 401:
-            typer.echo("the API did not accept the login; run agentctl login", err=True)
+            typer.echo(f"the API did not accept the login; run {relay_command('login')}", err=True)
             raise typer.Exit(1) from None
         typer.echo(str(error), err=True)
         for problem in error.problems:

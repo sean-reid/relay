@@ -1,4 +1,4 @@
-"""agentctl attempt: look at one attempt of a run on this machine."""
+"""relay attempt: look at one attempt of a run on this machine."""
 
 import re
 from pathlib import Path

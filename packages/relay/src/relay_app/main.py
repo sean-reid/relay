@@ -35,7 +35,7 @@ class _Forward(TyperCommand):
 
 
 class _Cloud(TyperGroup):
-    """The relay-cloud commands, imported when one of them is asked for."""
+    """The `relay cloud` group, imported when one of its commands is asked for."""
 
     def list_commands(self, ctx: Any) -> list[str]:
         return list(self._commands())

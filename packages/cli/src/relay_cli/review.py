@@ -48,6 +48,7 @@ from relay_domain.bundle import (
     parse_decisions,
 )
 from relay_domain.carry import CARRY_FILE, CarryRecord
+from relay_domain.commandline import relay_command
 from relay_domain.estimate import ESTIMATE_FILE, EstimateRecord, estimate_data
 from relay_domain.handoff_notes import NOTES_FILE, AttachedNotes, protect
 from relay_domain.loading import explain, load_json
@@ -72,8 +73,8 @@ ADVICE = (
     "and does not change the tier"
 )
 PROVE_STEPS = (
-    "relay-controller prove {dir} --json > proof.json",
-    "agentctl scope {dir} --proof proof.json",
+    f"{relay_command('prove')} {{dir}} --json > proof.json",
+    f"{relay_command('scope')} {{dir}} --proof proof.json",
 )
 BRIEF_PREFIX = 12
 
@@ -433,7 +434,7 @@ def _notes(record: AttachedNotes | None) -> dict[str, Any]:
             for item in record.notes
         ],
         "proposed": record.proposed,
-        "accept": f"agentctl notes {shown(record.repository)}",
+        "accept": f"{relay_command('notes')} {shown(record.repository)}",
         "skipped": record.skipped,
     }
 

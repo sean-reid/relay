@@ -42,7 +42,7 @@ class LifecycleRecords(Protocol):
 
     `running` stores the release the loop runs, with its host and the time it began, in an item
     of its own like that one; `running_release` returns it, None when there is none or it does
-    not load. The loop writes it and `relay-cloud update` reads it.
+    not load. The loop writes it and `relay cloud update` reads it.
 
     `running_slots` stores the steps the loop has in slots, in an item of its own, replacing the
     last; `slots` returns it, None when there is none or it does not load. The loop writes it

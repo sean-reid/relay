@@ -1,4 +1,4 @@
-"""`relay-worker images publish` and `images pull`: sandbox images through the install's ECR
+"""`relay images publish` and `images pull`: sandbox images through the install's ECR
 repositories, one per image directory, with the pushed digest of each in SSM."""
 
 import json

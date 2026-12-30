@@ -15,6 +15,7 @@ import {
   toNanos,
   type Meter,
 } from "../budget/summary.ts";
+import { fromCheckout } from "../commands.ts";
 import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
 import { formatCount, formatMoney, relativeTime } from "../format.ts";
@@ -81,7 +82,7 @@ function hero(budget: Budget, raise: boolean): HTMLElement {
         "p",
         { class: "m raise", "data-raise": "" },
         "To raise the limit, run ",
-        h("code", {}, "uv run relay-cloud limit --month-usd AMOUNT"),
+        h("code", {}, `${fromCheckout("cloud limit")} --month-usd AMOUNT`),
       ),
   );
 }

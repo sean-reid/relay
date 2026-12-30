@@ -46,6 +46,7 @@ from relay_cloud.run import Run
 from relay_cloud.standin import StandIn
 from relay_cloud.target import region_for
 from relay_cloud.worker_screen import KEY_KEEP, KEY_REPLACE, KEY_STORE, WorkerFacts
+from relay_domain.commandline import from_checkout
 
 
 @dataclass(frozen=True)
@@ -367,7 +368,7 @@ def _clear_marker(s3: Any, name: str, account: str, held: removal.Held | None) -
     except removal.MarkerChanged:
         raise CloudError(
             "The platform is set up again, but a removal was started again while I was working, "
-            "so I left its marker. Run `uv run relay-cloud status`."
+            f"so I left its marker. Run `{from_checkout('cloud status')}`."
         ) from None
     say("The cancelled removal's marker is deleted.")
 
@@ -657,9 +658,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
             ):
                 say(commits.DAMAGED_LINE)
         except CloudError as error:
-            record_warning = (
-                f"{error} The install itself is done. Run `uv run relay-cloud update` to record it."
-            )
+            record_warning = f"{error} The install itself is done. Run `{from_checkout('cloud update')}` to record it."
     outputs = (
         extra.outputs
         if only_dashboard and extra

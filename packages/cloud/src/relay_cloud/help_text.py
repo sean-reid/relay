@@ -1,6 +1,7 @@
 """What `--help` says about each command. The README's list of commands is SUMMARIES."""
 
 from relay_cloud import finish_command
+from relay_domain.commandline import relay_command
 
 SUMMARIES = {
     "up": "Set relay up in your AWS account, or check the install that's there.",
@@ -34,7 +35,7 @@ _DETAILS = {
         "is there keeps its worker's size, which `update` changes.",
     ),
     "status": (
-        "It changes nothing. Sign in with `agentctl login` first to see the worker and this "
+        f"It changes nothing. Sign in with `{relay_command('login')}` first to see the worker and this "
         "month's spend too.",
         "Exit code 0: nothing needs you. 3: something needs you, or a line couldn't be read. "
         "1: no install was found, or AWS couldn't be read.",
@@ -53,7 +54,7 @@ _DETAILS = {
     ),
     "limit": (
         "Without --month-usd it shows the limit and this month's spend, and changes nothing. "
-        "Sign in with `agentctl login` first to see the spend.",
+        f"Sign in with `{relay_command('login')}` first to see the spend.",
         "With --month-usd it shows the new figure and changes nothing until you type yes. Then it "
         "sets the worker's parameter, the API's setting and the stored answers, and reads each "
         "back. A worker machine that is up takes the new limit when it next boots, not when its "

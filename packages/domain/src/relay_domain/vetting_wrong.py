@@ -1,4 +1,4 @@
-"""What `relay-controller vet --wrong-implementations` records: wrong implementations a cheap
+"""What `relay vet --wrong-implementations` records: wrong implementations a cheap
 model wrote for a task, and which checks of the task rejected each."""
 
 from collections.abc import Sequence

@@ -149,7 +149,7 @@ def parse(text: str, path: Path) -> dict[str, str]:
         if not separator or not key:
             raise EnvFileError(f"{path}:{number}: expected KEY=value")
         if key not in (*ENV_KEYS, *WORKER_KEYS, *NOTIFY_KEYS):
-            raise EnvFileError(f"{path}:{number}: {_shown(key)} is not a setting agentctl reads")
+            raise EnvFileError(f"{path}:{number}: {_shown(key)} is not a setting relay reads")
         if key in values:
             raise EnvFileError(f"{path}:{number}: {key} is set twice")
         values[key] = _unquoted(value.strip(), path, number)

@@ -55,8 +55,9 @@ from relay_cloud.standin import StandIn
 from relay_cloud.status import REMOVAL
 from relay_cloud.target import region_for
 from relay_cloud.update_screen import Facts
+from relay_domain.commandline import from_checkout
 
-AGAIN = "uv run relay-cloud update"
+AGAIN = from_checkout("cloud update")
 PACKAGERS = {API: build.package_api, BROKER: build.package_broker}
 NEEDED = ("api_url", "table_name", "dashboard_bucket", "dashboard_distribution_id")
 
@@ -168,7 +169,7 @@ def _of_stack(
     if record is None:
         raise CloudError(
             f"The prefix {seen.prefix} in account {seen.account} is claimed by `module`, which "
-            "has not recorded its answers. Run `uv run relay-cloud module` again. I changed nothing."
+            f"has not recorded its answers. Run `{from_checkout('cloud module')}` again. I changed nothing."
         )
     if options.outputs is None:
         raise CloudError(
@@ -270,8 +271,8 @@ def _refuse_unfinished(
     left = states.tainted_names(seen.state)
     if left:
         raise CloudError(
-            f"An earlier `uv run relay-cloud up` left {', '.join(left)} half made. I changed "
-            "nothing. Run `uv run relay-cloud up` to finish it, then run "
+            f"An earlier `{from_checkout('cloud up')}` left {', '.join(left)} half made. I changed "
+            f"nothing. Run `{from_checkout('cloud up')}` to finish it, then run "
             f"`{AGAIN}`."
         )
     names = commits.function_names(inventory)
@@ -281,14 +282,14 @@ def _refuse_unfinished(
     if missing:
         raise CloudError(
             f"The state does not hold the {', '.join(missing)}, so `up` did not finish this "
-            "install. I changed nothing. Run `uv run relay-cloud up` to finish it, then run "
+            f"install. I changed nothing. Run `{from_checkout('cloud up')}` to finish it, then run "
             f"`{AGAIN}`."
         )
     waiting = commits.unfinished(connection, names)
     if waiting:
         raise CloudError(
             f"{', '.join(waiting)} has no live alias yet, which an install that `up` did not "
-            "finish leaves. I changed nothing. Run `uv run relay-cloud up` to finish it, then "
+            f"finish leaves. I changed nothing. Run `{from_checkout('cloud up')}` to finish it, then "
             f"run `{AGAIN}`."
         )
     return names
@@ -360,7 +361,7 @@ def _installed(ssm: Any, seen: install.Install) -> str | None:
     if found is None:
         raise CloudError(
             f"{worker_release.PARAMETER} is not set, so I can't tell which commit this "
-            f"install runs. I changed nothing. Run `uv run relay-cloud up` and then `{AGAIN}`."
+            f"install runs. I changed nothing. Run `{from_checkout('cloud up')}` and then `{AGAIN}`."
         )
     return found
 
@@ -414,7 +415,7 @@ def _require_asleep(
             f"{awake[:-1]}. It takes a new release only when it next starts, and a run with a "
             "field it doesn't know fails on it and sits parked as damaged for up to 24 hours. "
             "I changed nothing. Try again once it has stopped: it powers itself off after about "
-            "10 minutes with nothing to do, and `uv run relay-cloud status` shows its state."
+            f"10 minutes with nothing to do, and `{from_checkout('cloud status')}` shows its state."
         )
 
 
@@ -424,7 +425,7 @@ DRAINING = (
     "Moving the API waits for that, because a run for the new API could reach a worker that "
     "doesn't know its fields. This can take up to {hours} hours, longer than usual if the new "
     "release needs its images built. A worker from before this change doesn't drain: it stops "
-    "only when it goes idle by itself, and `uv run relay-cloud status` shows its state. When it "
+    f"only when it goes idle by itself, and `{from_checkout('cloud status')}` shows its state. When it "
     "is down I read the install again and ask you again before I move the rest. Ctrl-C is "
     "safe: the worker still drains, and when you run me again I carry on from here."
 )
@@ -490,7 +491,7 @@ def _require_drainable(
             f"{which} would set the running worker's release to code the API may have moved "
             f"past, and a run the newer API accepted could then fail on it. {awake} I changed "
             "nothing. Try again once it has stopped: it powers itself off after about 10 "
-            "minutes with nothing to do, and `uv run relay-cloud status` shows its state."
+            f"minutes with nothing to do, and `{from_checkout('cloud status')}` shows its state."
         )
 
 
@@ -529,7 +530,7 @@ def _drain(
             f"The worker machine is still up {int((seconds or drain_wait.WAIT_SECONDS) // 60)} "
             f"minutes after I set its release to {head[:12]}. It is draining and I changed "
             f"nothing else. A worker from before this change doesn't drain, and stops only when it "
-            f"goes idle by itself. `uv run relay-cloud status` shows its state. Run `{AGAIN}` "
+            f"goes idle by itself. `{from_checkout('cloud status')}` shows its state. Run `{AGAIN}` "
             "again once it is down, and I read the install again and ask you again before I "
             "move the rest."
         )
@@ -553,7 +554,7 @@ def _worker(
         if given.any:
             raise CloudError(
                 "This install has no worker machine, so there is nothing to resize. I changed "
-                "nothing. `uv run relay-cloud up` adds one, and takes the same flags."
+                f"nothing. `{from_checkout('cloud up')}` adds one, and takes the same flags."
             )
         return None, None
     kind, size = worker_size.settle(given, seen.settings, held)
@@ -979,7 +980,7 @@ def _update(
     if not all(name in outputs for name in NEEDED):
         raise CloudError(
             "The platform state has no outputs for the API, the table or the dashboard, so `up` "
-            f"did not finish this install. I changed nothing. Run `uv run relay-cloud up`, then `{AGAIN}`."
+            f"did not finish this install. I changed nothing. Run `{from_checkout('cloud up')}`, then `{AGAIN}`."
         )
 
     def read(found: Mapping[str, Any], held: str, *, check: bool) -> survey.Survey:

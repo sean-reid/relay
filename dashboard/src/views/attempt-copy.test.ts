@@ -30,12 +30,12 @@ afterEach(() => {
 
 describe("openCommand", () => {
   it("names the run, the task and the attempt number", () => {
-    expect(openCommand(RUN, "api", attempt(2, BUNDLE))).toBe(`agentctl attempt open ${RUN} api 2`);
+    expect(openCommand(RUN, "api", attempt(2, BUNDLE))).toBe(`relay attempt open ${RUN} api 2`);
   });
 
   it("quotes a word the shell would split", () => {
     expect(openCommand(RUN, "it's here", attempt(1, BUNDLE))).toBe(
-      `agentctl attempt open ${RUN} 'it'\\''s here' 1`,
+      `relay attempt open ${RUN} 'it'\\''s here' 1`,
     );
   });
 });
@@ -62,7 +62,7 @@ describe("copyOpenButton", () => {
 
     button.click();
     await vi.advanceTimersByTimeAsync(0);
-    expect(written).toEqual([`agentctl attempt open ${RUN} api 1`]);
+    expect(written).toEqual([`relay attempt open ${RUN} api 1`]);
     expect(button.textContent).toBe("Copied");
     expect(item.children[1]?.textContent).toBe("Copied");
 

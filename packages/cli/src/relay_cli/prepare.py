@@ -44,6 +44,7 @@ from relay_domain.bundle import (
     parse_decisions,
 )
 from relay_domain.carry import UNTRIED
+from relay_domain.commandline import relay_command
 from relay_domain.environments import GENERIC
 from relay_domain.funding import funding_problems
 from relay_domain.handoff_notes import overlap_problems, protect
@@ -342,7 +343,7 @@ def _decisions(path: Path, result: Prepared) -> tuple[Decision, ...]:
 def _path_warnings(acceptance: AcceptanceManifest) -> list[str]:
     warnings = [
         f"check {check.id} runs {check.argv[0]}, which is not on this PATH; "
-        "relay-controller prove --runner local will not be able to start it"
+        f"{relay_command('prove')} --runner local will not be able to start it"
         for check in acceptance.checks
         if check.adapter in RUNS_ARGV
         and check.environment != GENERIC
@@ -352,7 +353,7 @@ def _path_warnings(acceptance: AcceptanceManifest) -> list[str]:
     ]
     if any(check.environment == GENERIC for check in acceptance.checks):
         warnings.append(
-            "relay-controller prove --runner local runs checks on this machine, so proving the "
+            f"{relay_command('prove')} --runner local runs checks on this machine, so proving the "
             "generic@1 checks that way needs relay-doc, with relay_doc_text.py beside it, and pandoc on this PATH"
         )
     return warnings

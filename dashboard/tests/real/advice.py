@@ -1,4 +1,4 @@
-"""A run submitted with an estimate that agentctl estimate wrote, chances of passing included."""
+"""A run submitted with an estimate that relay estimate wrote, chances of passing included."""
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta

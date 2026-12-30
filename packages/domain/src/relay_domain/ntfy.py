@@ -5,6 +5,7 @@ import re
 import secrets
 from urllib.parse import urlsplit
 
+from relay_domain.commandline import relay_command
 from relay_domain.phone import MAX_REPLY, Notice, UndeliveredError, retry_after_seconds
 
 NTFY = "https://ntfy.sh"
@@ -30,7 +31,7 @@ def checked_topic(topic: str) -> str:
     if _TOPIC.fullmatch(topic) is None:
         raise ValueError(
             f"{TOPIC_VARIABLE} is 22 to 64 characters of A-Z, a-z, 0-9, - and _; "
-            "generate one with `agentctl notify ntfy --new`"
+            f"generate one with `{relay_command('notify ntfy')} --new`"
         )
     return topic
 

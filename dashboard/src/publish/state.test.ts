@@ -133,7 +133,7 @@ describe("publishView", () => {
 });
 
 describe("publishBranch", () => {
-  it("is the branch agentctl publish pushes", () => {
+  it("is the branch relay publish pushes", () => {
     expect(publishBranch("c6bbaccc-1111-4222-8333-444444444444")).toBe("relay/run-c6bbaccc");
   });
 });

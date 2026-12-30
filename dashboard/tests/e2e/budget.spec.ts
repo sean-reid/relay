@@ -141,7 +141,7 @@ test("a month that is spent or held names the command that raises the limit", as
   await monthLimit("0.50");
   await page.reload();
   await expect(raise).toHaveText(
-    "To raise the limit, run uv run relay-cloud limit --month-usd AMOUNT",
+    "To raise the limit, run uv run relay cloud limit --month-usd AMOUNT",
   );
   await expect(page.getByRole("region", { name: "Spent or held this month" })).toContainText(
     "over",
@@ -153,7 +153,7 @@ test("a month that is spent or held names the command that raises the limit", as
   await holdMonth();
   await page.reload();
   await expect(raise).toBeVisible();
-  await expect(raise).toContainText("relay-cloud limit --month-usd");
+  await expect(raise).toContainText("relay cloud limit --month-usd");
 });
 
 test("evidence that could not be read is said in a line above the figures", async ({
