@@ -11,7 +11,8 @@ from relay_controller.deps_cache import BUILD_WAIT_SECONDS
 from relay_controller.dockerio import BUILD_TIMEOUT_SECONDS
 from relay_controller.environments import ENVIRONMENTS, names_in
 from relay_controller.evidence import runs
-from relay_domain.acceptance import AcceptanceManifest
+from relay_controller.lean_cache import AUDIT_SECONDS, WARM_SECONDS
+from relay_domain.acceptance import LEAN_ADAPTERS, AcceptanceManifest
 from relay_domain.loading import load_json
 from relay_domain.manifest import RunManifest
 from relay_domain.runs import RunRecord
@@ -70,12 +71,19 @@ def install_seconds(manifest: RunManifest, acceptance: AcceptanceManifest) -> fl
     return float(ecosystems * (steps + BUILD_WAIT_SECONDS))
 
 
+def lean_cache_seconds(acceptance: AcceptanceManifest) -> float:
+    """The longest one carry may spend filling and auditing the compiled-module cache."""
+    proves = any(check.adapter in LEAN_ADAPTERS for check in acceptance.checks)
+    return float(WARM_SECONDS + AUDIT_SECONDS) if proves else 0.0
+
+
 def carry_seconds(manifest: RunManifest, acceptance: AcceptanceManifest) -> float:
     """The run's attempt hours plus its verification, which is at least an hour, plus the time
-    its dependencies can take to install."""
+    its dependencies can take to install and its proofs' module cache to fill."""
     attempt = manifest.execution.max_attempt_hours * HOUR
     checks = max(verification_seconds(manifest, acceptance), CARRY_FLOOR)
-    return min(attempt + checks + install_seconds(manifest, acceptance), MAX_LIMIT)
+    extra = install_seconds(manifest, acceptance) + lean_cache_seconds(acceptance)
+    return min(attempt + checks + extra, MAX_LIMIT)
 
 
 class CarryLimits:
