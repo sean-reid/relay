@@ -120,8 +120,8 @@ export interface WorkerSetting {
   silentMinutes?: number;
   stopped?: boolean;
   alert?: "no_heartbeat" | "start_failed" | "update_failed";
-  slots?: { run: string; minutesAgo: number; limitMinutes: number }[];
-  waiting?: { run: string; reason: string }[];
+  slots?: { run: string; task?: string; minutesAgo: number; limitMinutes: number }[];
+  waiting?: { run: string; task?: string; reason: string }[];
 }
 
 /** Writes the worker's lifecycle record through the store's API, replacing whatever was there. */
@@ -216,6 +216,9 @@ export async function runWorked(run: string): Promise<string> {
 
 /** One run whose project name and blocker are long and unbroken. */
 export const seedWide = async (): Promise<{ wide: string }> => seeded<{ wide: string }>("wide");
+
+/** One run that ended incomplete after its only attempt failed a check. */
+export const seedGaveUp = (): Promise<{ gaveUp: string }> => seeded<{ gaveUp: string }>("gave-up");
 
 export const seedEmpty = async (): Promise<void> => {
   await seeded<object>("empty");

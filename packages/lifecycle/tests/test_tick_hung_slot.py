@@ -16,8 +16,12 @@ SECOND = "0194f5a0-0000-7000-8000-000000000002"
 HOUR = timedelta(hours=1)
 
 
-def slot(started: datetime, limit: float = 3600.0, run: str = RUN) -> RunningSlot:
-    return RunningSlot(run_id=run, step="carry", started_at=started, limit_seconds=limit)
+def slot(
+    started: datetime, limit: float = 3600.0, run: str = RUN, task: str | None = None
+) -> RunningSlot:
+    return RunningSlot(
+        run_id=run, task_id=task, step="carry", started_at=started, limit_seconds=limit
+    )
 
 
 def test_a_slot_just_over_its_limit_tells_the_owner_once_and_stops_nothing(rig: Rig) -> None:
@@ -152,3 +156,26 @@ def test_a_silent_machine_with_a_slot_over_is_judged_by_its_silence_not_its_slot
     lost = running(rig, later, launched, ping=(LOST, now + MIN), stop=False, message=True)
     assert lost["recovery"] == "stop"
     assert stops(rig) == [False]
+
+
+def test_two_hung_steps_of_one_run_are_both_in_the_notice_and_a_later_one_is_told(
+    rig: Rig,
+) -> None:
+    now = rig.now
+    launched = now - 5 * HOUR
+    first, second = slot(now - 2 * HOUR, task="parse"), slot(now - 100 * MIN, task="lint")
+    boot(rig, launched, (now - MIN,))
+    listed(rig, now - MIN, first, second)
+    found = running(rig, now, launched, message=True)
+    assert (found["recovery"], found["notice"]) == (None, "raise no_heartbeat")
+    text = rig.messages()[0]
+    assert f"Run {RUN} task parse has been in step carry since" in text
+    assert f"Run {RUN} task lint has been in step carry since" in text
+    assert stops(rig) == []
+
+    third = slot(now - 80 * MIN, task="docs")
+    beat(rig, now + 4 * MIN, started_at=launched + 2 * MIN)
+    listed(rig, now + 4 * MIN, first, second, third)
+    again = running(rig, now + 5 * MIN, launched, message=True)
+    assert again["notice"] == "raise no_heartbeat"
+    assert f"Run {RUN} task docs has been in step carry since" in rig.messages()[0]

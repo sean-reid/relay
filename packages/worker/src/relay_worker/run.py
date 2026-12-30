@@ -10,8 +10,10 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from urllib.parse import urlsplit
 
+from relay_cli import config as env_file
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.container import available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
@@ -132,12 +134,29 @@ def _loopback(host: str) -> bool:
         return host == "localhost"
 
 
+def load_provider_key() -> None:
+    """Take the provider key from the env file agentctl reads, unless the environment sets it."""
+    if os.environ.get(PROVIDER_KEY_ENV):
+        return
+    try:
+        path = os.environ.get("RELAY_ENV_FILE")
+        found = env_file.read(Path(path) if path else env_file.default_path())
+    except (env_file.EnvFileError, OSError, RuntimeError) as error:
+        raise RefusedError(str(error)) from None
+    if found.get(PROVIDER_KEY_ENV):
+        os.environ[PROVIDER_KEY_ENV] = found[PROVIDER_KEY_ENV]
+
+
 def refuse_unless_configured(
     routes: Mapping[str, Route] = DEFAULT_ROUTES, api_base: str | None = None
 ) -> None:
     """Refuse unless the provider key is set and the endpoint and every route are acceptable."""
+    load_provider_key()
     if not os.environ.get(PROVIDER_KEY_ENV):
-        raise RefusedError(f"{PROVIDER_KEY_ENV} is not set")
+        raise RefusedError(
+            f"{PROVIDER_KEY_ENV} is not set. Export it, or add a {PROVIDER_KEY_ENV}=... line "
+            "to ~/.relay/env, a file with mode 600."
+        )
     if api_base is not None:
         check_provider_base(api_base)
     catalog = load_catalog()
@@ -156,7 +175,10 @@ def refuse_unless_ready(
     are all in order; a scripted run needs no key, endpoint, or routes. Nothing has been built
     or changed by then."""
     if not available():
-        raise RefusedError("Docker is not available")
+        raise RefusedError(
+            "Docker is not available. Start Docker Desktop or the Docker daemon, then run this "
+            "command again."
+        )
     if not scripted:
         refuse_unless_configured(routes, api_base)
     record = records.run(run_id)

@@ -1,6 +1,7 @@
 """A run whose stored record or manifest cannot be read: when the loop parks it and what it says."""
 
 import json
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 
@@ -204,7 +205,11 @@ def test_a_manifest_with_a_field_this_release_lacks_takes_the_same_path(
     assert 30 * MINUTE <= elapsed(shop) < 36 * MINUTE
     assert told(shop, NEWER_REASON) == [run_id]
     (message,) = [each for each in channel.sent if each.key.startswith("newer/")]
-    assert "may be older than the handoff" in message.body
+    assert message.title == f"Relay is too old for a run in {shop.records.run(run_id).project_id}"
+    assert message.body == (
+        f"Run {run_id[:8]} may need a newer relay than this machine has. "
+        "Update relay, or cancel the run."
+    )
     assert not unparked_work(shop.backend, left.parked, left.cutover_at, shop.wall())
 
 
@@ -323,3 +328,35 @@ def test_damage_in_the_runs_own_records_does_not_promise_that_a_cancel_brings_it
     assert "cancel" not in message.body
     assert exit_.loop(release="v1.0.0") == IDLE
     assert shop.state(run_id) is RunState.QUEUED
+
+
+@pytest.mark.parametrize(
+    ("break_run", "prefix", "stem"),
+    [
+        (lambda shop, run_id: record_file(shop, run_id).write_text("{"), "unread", "can't read a"),
+        (newer, "newer", "is too old for a"),
+    ],
+    ids=["record", "manifest"],
+)
+def test_a_parked_notice_names_the_project_the_store_still_holds(
+    shop: Shop, exit_: Exit, break_run: Callable[[Shop, str], object], prefix: str, stem: str
+) -> None:
+    run_id = shop.submit("one")
+    project = shop.records.run(run_id).project_id
+    break_run(shop, run_id)
+    channel = RecordingChannel()
+    assert exit_.loop(channel=channel) == IDLE
+    (message,) = [sent for sent in channel.sent if sent.key.startswith(f"{prefix}/")]
+    assert message.title == f"Relay {stem} run in {project}"
+
+
+def test_a_parked_notice_goes_without_a_project_when_none_can_be_read(
+    shop: Shop, exit_: Exit
+) -> None:
+    run_id = shop.submit("one")
+    manifest_file(shop, run_id).write_text("{")
+    record_file(shop, run_id).write_text("{")
+    channel = RecordingChannel()
+    assert exit_.loop(channel=channel) == IDLE
+    (message,) = [sent for sent in channel.sent if sent.key.startswith("unread/")]
+    assert message.title == "Relay can't read a run"

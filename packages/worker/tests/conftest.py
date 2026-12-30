@@ -40,6 +40,12 @@ _ATTEMPTS = itertools.count(1)
 
 
 @pytest.fixture(autouse=True)
+def no_env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The developer's ~/.relay/env must not supply a key to a test."""
+    monkeypatch.setenv("RELAY_ENV_FILE", str(tmp_path / "no-env"))
+
+
+@pytest.fixture(autouse=True)
 def git_isolation(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     with isolated_git(tmp_path_factory.mktemp("home")):
         yield

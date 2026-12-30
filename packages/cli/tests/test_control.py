@@ -235,12 +235,13 @@ def test_status_is_unchanged_until_a_request_waits_then_shows_it(
     run_id = queued(backend, prepared)
     plain = cli(backend, "status", run_id)
     data = reports.build(backend.records, backend.inputs, backend.evidence, run_id)
-    assert plain.output == reports.status(data)
+    short = reports.status(data, local=True, store=str(root_of(backend)))
+    assert plain.output == short
 
     assert cli(backend, "pause", run_id).exit_code == 0
     waiting = cli(backend, "status", run_id).output
-    assert waiting.startswith(reports.status(data))
-    extra = waiting.removeprefix(reports.status(data)).splitlines()
+    assert waiting.startswith(short)
+    extra = waiting.removeprefix(short).splitlines()
     assert len(extra) == 1
     assert extra[0].startswith("control    pause asked 20")
     assert extra[0].endswith(", not applied yet")
@@ -275,9 +276,8 @@ def test_status_names_a_control_that_cannot_be_read_and_still_shows_the_run(
     data = reports.build(backend.records, backend.inputs, backend.evidence, run_id)
     result = cli(backend, "status", run_id)
     assert result.exit_code == 0
-    assert (
-        result.output == reports.status(data) + "control    stored in a form that cannot be read\n"
-    )
+    short = reports.status(data, local=True, store=str(root_of(backend)))
+    assert result.output == short + "control    stored in a form that cannot be read\n"
 
 
 def test_end_of_input_at_the_cancel_confirmation_records_nothing(

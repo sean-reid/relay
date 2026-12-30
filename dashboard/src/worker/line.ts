@@ -82,7 +82,7 @@ export function workerLine(
       text = `Worker is starting.${asked}`;
     }
   } else if (status.state === "working") {
-    const running = status.slots?.length ?? 0;
+    const running = new Set(status.slots?.map((slot) => slot.run_id)).size;
     const step =
       running > 1
         ? `working on ${running} runs`

@@ -43,7 +43,7 @@ test("a run the breaker tried shows confirmed breaks first, then the claims, and
   await expect(heading(page)).toBeVisible();
   const opening = page.locator('[data-key="breaker"]');
   await expect(opening).toContainText("A model tried to break the combined result with 7 probes.");
-  await expect(opening).toContainText("It finished. It cost up to $0.4125.");
+  await expect(opening).toContainText("It finished. It cost up to $0.41.");
   await expect(opening).toContainText("never block a publish");
 
   await expect(probes(page)).toHaveCount(5);

@@ -913,3 +913,15 @@ def test_a_name_that_already_exists_is_not_shown_as_a_raw_error(tmp_path: Path) 
     assert "already exists" in message
     assert "I don't adopt or delete anything" in message
     assert "can also be something else that uses the name" in message
+
+
+def test_a_provider_key_in_the_env_file_leaves_it_current_and_down_keeps_it(tmp_path: Path) -> None:
+    base = tmp_path / ".relay"
+    base.mkdir()
+    mine = base / "env"
+    text = "RELAY_API_URL=https://api.example.com\n"
+    mine.write_text(f"{text}RELAY_PROVIDER_API_KEY=placeholder\n")
+    mine.chmod(0o600)
+    assert envfile.save(text, base, "relay") == (mine, envfile.CURRENT)
+    assert envfile.remove(text, base, "relay") == ([], [mine])
+    assert mine.exists()

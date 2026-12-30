@@ -1,4 +1,4 @@
-"""relay-worker images build frees the build cache first on a worker host, and only there."""
+"""relay-worker images build: the names it takes, and room made first on a worker host only."""
 
 import json
 import os
@@ -8,7 +8,7 @@ import pytest
 
 from relay_controller import dockerio, environments
 from relay_controller.dockerio import SandboxError, image_tag
-from relay_controller.environments import Environment
+from relay_controller.environments import ENVIRONMENTS, Environment
 from relay_worker import images_hygiene, images_main, images_space
 from relay_worker.main import main
 
@@ -309,3 +309,54 @@ def test_a_live_release_without_the_args_directory_keeps_every_image_of_that_nam
     assert main(["images", "build"]) == 0
     assert [call[2] for call in docker.removed()] == [tag_in(older)]
     assert kept in docker.tags
+
+
+@pytest.fixture
+def named(monkeypatch: pytest.MonkeyPatch) -> Docker:
+    found = Docker(Disk(ENOUGH))
+    monkeypatch.setattr(dockerio, "docker", found)
+    monkeypatch.setattr(images_main, "available", lambda: True)
+    return found
+
+
+def repositories(docker: Docker) -> list[str]:
+    return sorted({tag.split(":")[0] for tag in docker.tags})
+
+
+def built(capsys: pytest.CaptureFixture[str]) -> list[str]:
+    lines = capsys.readouterr().out.splitlines()
+    return [line.split(":")[0] for line in lines if " built in " in line]
+
+
+@pytest.mark.parametrize("given", ["python", "shell@project"])
+def test_a_name_builds_only_that_image(
+    named: Docker, capsys: pytest.CaptureFixture[str], given: str
+) -> None:
+    assert main(["images", "build", given]) == 0
+    assert repositories(named) == ["relay-python"]
+    assert built(capsys) == ["relay-python"]
+
+
+def test_two_names_build_both_and_no_name_builds_all(
+    named: Docker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["images", "build", "go", "python"]) == 0
+    assert built(capsys) == ["relay-go", "relay-python"]
+    assert main(["images", "build"]) == 0
+    assert len(repositories(named)) == len(ENVIRONMENTS)
+
+
+def test_an_image_on_top_of_another_builds_its_base_too(named: Docker) -> None:
+    assert main(["images", "build", "node-browser"]) == 0
+    assert repositories(named) == ["relay-node", "relay-node-browser"]
+
+
+def test_an_unknown_name_lists_the_names_and_builds_nothing(
+    named: Docker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["images", "build", "python", "cobol"]) == 2
+    assert capsys.readouterr().err == (
+        "there is no environment named cobol; the names are generic, go, lean, lean-core, "
+        "node, node-browser, ops, python, rust, tofu\n"
+    )
+    assert named.calls == []

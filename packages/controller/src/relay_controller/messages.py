@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 from relay_domain.outbox import KEY_PATTERN
 from relay_domain.states import RunState
 
-MAX_TITLE = 60
+MAX_TITLE = 90
 MAX_BODY = 240
 SHORT_RUN = 8
 SHORT_ID = 40
@@ -163,67 +163,118 @@ class Form:
     urgent: bool
 
 
+STATE_PHRASES = {
+    RunState.DRAFT: "still a draft",
+    RunState.PREFLIGHT: "being checked before it starts",
+    RunState.READY: "ready to start",
+    RunState.NEEDS_INPUT: "waiting for your answer",
+    RunState.QUEUED: "waiting for a worker",
+    RunState.RUNNING: "working",
+    RunState.VERIFYING: "running its checks",
+    RunState.PUBLISHING: "ready to publish",
+    RunState.PAUSED: "paused",
+    RunState.MERGED: "finished, pull request merged",
+    RunState.COMPLETED_WITH_PR: "finished, pull request opened",
+    RunState.INCOMPLETE: "stopped with work left undone",
+    RunState.FAILED: "failed",
+    RunState.CANCELLED: "cancelled",
+}
+
+
+PARKED = (
+    (
+        "parked",
+        "Relay is stuck on a run",
+        "Run {run} is damaged. Cancel it, or leave it and relay tries again within a day.",
+    ),
+    (
+        "kept",
+        "Relay is stuck on a run",
+        "Run {run} is damaged and stays on hold until its records are repaired.",
+    ),
+    (
+        "control",
+        "Relay can't read your request for a run",
+        "Run {run} is on hold until the request can be read. Relay tries again within a day.",
+    ),
+    (
+        "newerkept",
+        "Relay is too old for a run",
+        "Run {run} may need a newer relay than this machine has. Update relay to go on.",
+    ),
+    (
+        "unread",
+        "Relay can't read a run",
+        "Run {run} can't be read. Update relay if a newer version wrote it, or repair its record. "
+        "Relay tries again within a day.",
+    ),
+    (
+        "newer",
+        "Relay is too old for a run",
+        "Run {run} may need a newer relay than this machine has. Update relay, or cancel the run.",
+    ),
+)
 FORMS = (
     Form(
         Kind.QUESTION,
         "question",
-        "A run needs an answer",
+        "{project}: a question is waiting",
         "{waiting} on run {run} in {project}.",
         True,
     ),
     Form(
         Kind.QUESTION,
         "question",
-        "A run needs an answer",
+        "{project}: a question is waiting",
         "{waiting} on run {run} in {project}. With no answer, choice {choice} is taken {when}.",
         True,
     ),
     Form(
         Kind.QUESTION_DEFAULTED,
         "defaulted",
-        "A question took its default",
+        "{project}: a question took its default",
         "No answer came on run {run} in {project}, so choice {choice} was taken and the run goes on.",
         False,
     ),
     Form(
         Kind.READY_TO_PUBLISH,
         "publishing",
-        "A run is ready to publish",
+        "{project}: run ready to publish",
         "Run {run} in {project} passed its checks and is ready to publish.",
         False,
     ),
     Form(
         Kind.RUN_FINISHED,
         "run",
-        "A run finished",
-        "Run {run} in {project} finished as {state}.",
+        "{project}: run finished",
+        "Run {run} in {project}: {state}.",
         False,
     ),
     Form(
         Kind.RUN_FAILED,
         "run",
-        "A run failed",
-        "Run {run} in {project} ended as {state}.",
+        "{project}: run failed",
+        "Run {run} in {project}: {state}.",
         True,
     ),
     Form(
         Kind.PUBLISH_STUCK,
         "publish",
-        "Publishing a run is stuck",
+        "{project}: publishing is stuck",
         "Publishing run {run} in {project} did not go through. Open the run to try again.",
         True,
     ),
     Form(
         Kind.PUBLISH_LATE,
         "late",
-        "A run ended with a pull request to check",
+        "{project}: check for a pull request",
         "Run {run} in {project} ended, and GitHub may hold a pull request for it. Open the run to see it.",
         False,
     ),
     Form(
         Kind.TASK_INFRASTRUCTURE,
         "task",
-        "A task keeps failing",
+        "{project}: a task keeps failing",
         "Task {task} of run {run} in {project} failed {count} times for reasons outside the task.",
         False,
     ),
@@ -231,79 +282,36 @@ FORMS = (
         Kind.MONTH_LIMIT,
         "month",
         "The monthly budget is used up",
-        "The budget for {month} is used up. Runs wait until it resets or you raise it.",
+        "{month} is spent. Runs wait for next month unless you raise it. AWS, in its region: aws ssm "
+        "put-parameter --overwrite --name /relay/config/month_limit_usd --value USD. "
+        "Local: restart relay-worker loop with --month-limit-usd USD.",
         True,
     ),
     Form(
         Kind.LOOP_TROUBLE,
         "step",
-        "The loop is in trouble",
-        "Run {run} in {project} failed {count} steps in a row. Waiting will not fix it.",
+        "Relay is stuck on a run in {project}",
+        "Run {run} failed {count} steps in a row and waiting won't fix it. The worker's log says why.",
         False,
     ),
     Form(
         Kind.LOOP_TROUBLE,
         "damaged",
-        "The loop is in trouble",
-        "A record of run {run} in {project} is damaged, so the loop skips it.",
+        "Relay can't read part of a run in {project}",
+        "Run {run} can't be read, so relay skips it. Update relay if a newer version wrote it, "
+        "or repair its record.",
         False,
     ),
-    Form(
-        Kind.LOOP_TROUBLE,
-        "parked",
-        "The loop stopped retrying a run",
-        "Run {run} is damaged, so the machine stopped retrying it. It returns when the stored "
-        "run changes, you cancel it, the machine is released to a newer version, or after a day.",
-        False,
-    ),
-    Form(
-        Kind.LOOP_TROUBLE,
-        "kept",
-        "The loop stopped retrying a run",
-        "Run {run} is damaged, so the machine stopped retrying it. It returns when the stored "
-        "run changes, the machine is released to a newer version, or after a day.",
-        False,
-    ),
-    Form(
-        Kind.LOOP_TROUBLE,
-        "control",
-        "The loop stopped retrying a run",
-        "The request you made for run {run} cannot be read, so the machine holds the run and "
-        "stopped retrying it. It returns when the loop next runs after the request reads "
-        "again, the machine is released to a newer version, or after a day.",
-        False,
-    ),
-    Form(
-        Kind.LOOP_TROUBLE,
-        "newerkept",
-        "The loop stopped retrying a run",
-        "Run {run} names something this machine's release does not know; the release may be "
-        "older than the handoff. It returns when the stored run changes, the machine is "
-        "released to a newer version, or after a day.",
-        False,
-    ),
-    Form(
-        Kind.LOOP_TROUBLE,
-        "unread",
-        "The loop stopped retrying a run",
-        "Run {run} cannot be read, so the machine stopped retrying it. It returns when the record "
-        "is repaired, the machine is released to a newer version, or after a day.",
-        False,
-    ),
-    Form(
-        Kind.LOOP_TROUBLE,
-        "newer",
-        "The loop stopped retrying a run",
-        "Run {run} names something this machine's release does not know; the release may be "
-        "older than the handoff. It returns when the stored run changes, you cancel it, the "
-        "machine is released to a newer version, or after a day.",
-        False,
+    *(
+        Form(Kind.LOOP_TROUBLE, prefix, title + where, body, False)
+        for prefix, title, body in PARKED
+        for where in (" in {project}", "")
     ),
     Form(
         Kind.LOOP_STOPPED,
         "loop",
-        "The loop stopped",
-        "The loop is not running. Runs wait until it is started again.",
+        "Relay has stopped",
+        "Nothing runs until you start relay again.",
         True,
     ),
 )
@@ -388,7 +396,7 @@ def compose(
         "run": _short(run_id, SHORT_RUN),
         "task": _short(task_id, SHORT_ID),
         "count": "" if count is None else str(_count(count)),
-        "state": "" if state is None else state.value.replace("_", " "),
+        "state": "" if state is None else STATE_PHRASES[state],
         "month": "" if month is None else f"{month:%Y-%m}",
         "waiting": "" if count is None else _waiting(count),
         "choice": "" if choice is None else str(_count(choice)),
@@ -396,7 +404,7 @@ def compose(
     }
     title, body = form.title.format_map(shown), form.body.format_map(shown)
     if len(title) > MAX_TITLE or len(body) > MAX_BODY:
-        raise ValueError("a message is at most 60 characters of title and 240 of body")
+        raise ValueError("a message is at most 90 characters of title and 240 of body")
     return Message(
         kind=kind,
         key=key,

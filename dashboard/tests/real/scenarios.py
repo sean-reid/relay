@@ -52,6 +52,8 @@ def build(seeder: Seeder, name: str) -> dict[str, Any]:
         ids = sample.seed(seeder)
     if name == "wide":
         ids = {"wide": seeder.wide()}
+    if name == "gave-up":
+        ids = {"gaveUp": seeder.gave_up()}
     if name == "long":
         ids = {"long": seeder.long(30)}
     if name == "long-large":

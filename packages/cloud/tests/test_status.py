@@ -675,7 +675,7 @@ def test_a_state_emptied_by_a_finished_removal_is_said_so_and_exits_1(
     s3.put_object(
         Bucket=name, Key=settings.KEY, Body=json.dumps({**stored, "name_prefix": "gone"}).encode()
     )
-    emptied = installed.state() | {"resources": [], "outputs": {}}
+    emptied: dict[str, object] = installed.state() | {"resources": [], "outputs": {}}
     s3.put_object(Bucket=name, Key=settings.STATE_KEY, Body=json.dumps(emptied).encode())
     try:
         done = status(installed, api, [*READ_ARGS, "--name-prefix", "gone"])

@@ -295,6 +295,63 @@ test.describe("with slots running", () => {
     await expect(page).toHaveURL(new RegExp(`/runs/${ids.running}$`));
   });
 
+  test("two steps of one run and a waiting task are listed by task @layout", async ({
+    page,
+  }, info) => {
+    const ids = await seedDefault();
+    await workerIs({
+      state: "working",
+      step: "carry",
+      slots: [
+        { run: ids.running, minutesAgo: 12, limitMinutes: 60 },
+        { run: ids.running, task: "parse", minutesAgo: 5, limitMinutes: 60 },
+      ],
+      waiting: [
+        { run: ids.running, task: "lint", reason: "waiting for a slot: 2 running, none ahead" },
+      ],
+    });
+    await signIn(page);
+    const rows = page.locator("a.slot");
+    await expect(rows).toHaveCount(3);
+    await expect(page.getByText("Worker is running: working on a run")).toBeVisible();
+    await expect(rows.nth(0)).not.toContainText("parse");
+    await expect(rows.nth(1)).toContainText(` \u00b7 ${ids.running.slice(0, 8)} \u00b7 parse`);
+    await expect(rows.nth(2)).toContainText(` \u00b7 ${ids.running.slice(0, 8)} \u00b7 lint`);
+    for (let index = 0; index < 3; index += 1) {
+      expect((await box(rows.nth(index))).height).toBeGreaterThanOrEqual(44);
+    }
+    await expectNoSideScroll(page);
+    await expectAccessible(page);
+    await shot(page, info, "worker-slots-tasks");
+  });
+
+  test("long task ids that share a start are shown whole @layout", async ({ page }, info) => {
+    const ids = await seedDefault();
+    const prefix = "parse-every-nested-duration-grammar-rule-";
+    const tasks = [`${prefix}for-weeks`, `${prefix}for-months`];
+    await workerIs({
+      state: "working",
+      step: "carry",
+      slots: tasks.map((task) => ({
+        run: ids.running,
+        task,
+        minutesAgo: 5,
+        limitMinutes: 60,
+      })),
+    });
+    await signIn(page);
+    const titles = page.locator("a.slot .slot-title");
+    await expect(titles).toHaveCount(2);
+    for (const [index, task] of tasks.entries()) {
+      const title = titles.nth(index);
+      await expect(title).toContainText(task);
+      expect(await title.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    }
+    await expectNoSideScroll(page);
+    await expectAccessible(page);
+    await shot(page, info, "worker-slots-long-tasks");
+  });
+
   test("a worker with no slots lists nothing", async ({ page }) => {
     await seedDefault();
     await workerIs({ state: "working", step: "carry" });

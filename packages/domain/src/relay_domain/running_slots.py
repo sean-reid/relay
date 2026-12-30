@@ -11,7 +11,7 @@ from pydantic import ConfigDict, Field, model_validator
 
 from relay_domain.base import Contract
 from relay_domain.events import UtcDatetime
-from relay_domain.identifiers import RunId
+from relay_domain.identifiers import RunId, Slug
 from relay_domain.lifecycle import HOST_PATTERN, RUN_ID_LENGTH, STEP_PATTERN, LifecycleRecord
 
 BEAT_SILENT = timedelta(minutes=20)
@@ -24,11 +24,13 @@ READS_NEWER = ConfigDict(extra="ignore", frozen=True)
 
 
 class RunningSlot(Contract):
-    """A step running in a slot: its run, its step, when it began, and how long it may take."""
+    """A step running in a slot: its run, its task when the run has several steps at once, its
+    step, when it began, and how long it may take."""
 
     model_config = READS_NEWER
 
     run_id: RunId = Field(max_length=RUN_ID_LENGTH)
+    task_id: Slug | None = Field(default=None, exclude_if=lambda task: task is None)
     step: str = Field(pattern=STEP_PATTERN)
     started_at: UtcDatetime
     limit_seconds: float = Field(gt=0, le=SLOT_SECONDS_LIMIT, allow_inf_nan=False)
@@ -39,11 +41,12 @@ class RunningSlot(Contract):
 
 
 class SlotWait(Contract):
-    """A run whose step waits for a slot since `since`, and why."""
+    """A run, or one task of it, whose step waits for a slot since `since`, and why."""
 
     model_config = READS_NEWER
 
     run_id: RunId = Field(max_length=RUN_ID_LENGTH)
+    task_id: Slug | None = Field(default=None, exclude_if=lambda task: task is None)
     reason: str = Field(min_length=1, max_length=REASON_LENGTH)
     since: UtcDatetime
 
@@ -62,8 +65,8 @@ class RunningSlots(Contract):
 
     @model_validator(mode="after")
     def _one_each(self) -> Self:
-        if len({slot.run_id for slot in self.slots}) != len(self.slots):
-            raise ValueError("a run has one step in a slot")
+        if len({(slot.run_id, slot.task_id) for slot in self.slots}) != len(self.slots):
+            raise ValueError("a task has one step in a slot, and a run one step without a task")
         return self
 
 
