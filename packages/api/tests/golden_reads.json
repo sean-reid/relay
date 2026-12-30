@@ -13,6 +13,6 @@
   "main GET /control": "f55d5935baedd750dd83c16f70b315e8c240251b420069f364c2c49e26578fb0",
   "main GET /runs/{id}/report markdown": "3f60213346ea05054ae1d32ff3b3a85c19a86c948e5ee4db00bc163c9ce6af24",
   "missing_run GET /budget": "f68a1ff974c77c8f63c7158544a92fdb290e08a62e85f2958efd303da71cd36d",
-  "damaged_run GET /budget": "4aee9c35047d94c8eb8c28d60edd224a05b50a996f1e5b0afcb7ac305c74d38e",
+  "damaged_run GET /budget": "fe803f2a910a17f7d7e05697fef023014cae50823a4227c6505f13e2abd84f01",
   "unreadable_object GET /budget": "4aee9c35047d94c8eb8c28d60edd224a05b50a996f1e5b0afcb7ac305c74d38e"
 }

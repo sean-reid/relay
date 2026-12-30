@@ -6,7 +6,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Header, Query, Response
 
 from relay_api.breaker_view import breaker_view
-from relay_api.deps import Stores
+from relay_api.deps import Services, Stores
 from relay_api.errors import ApiError
 from relay_api.estimate_view import estimate_of
 from relay_api.reports import (
@@ -17,12 +17,18 @@ from relay_api.reports import (
     render_report,
     run_hints,
     run_questions,
+    unreadable_detail,
 )
 from relay_domain.events import Event
 from relay_domain.identifiers import RUN_ID_PATTERN, Sha256
 from relay_domain.runs import IdempotencyKey, RunRecord
 from relay_domain.states import RunState
-from relay_store.errors import UnknownRunError
+from relay_store.errors import (
+    DamagedManifestError,
+    DamagedRecordError,
+    UnknownInputsError,
+    UnknownRunError,
+)
 from relay_store.records import LIST_LIMIT_MAX
 
 DEFAULT_LIMIT = 50
@@ -97,7 +103,19 @@ def lookup(stores: Stores, key: IdempotencyKey, content_sha256: Sha256) -> dict[
 
 @router.get("/runs/{run_id}")
 def get_run(run_id: str, stores: Stores) -> dict[str, Any]:
-    run = known_record(stores, run_id)
+    try:
+        run = known_record(stores, run_id)
+    except DamagedRecordError:
+        return unreadable_detail(stores, run_id, "record")
+    try:
+        return _detail(stores, run)
+    except (DamagedManifestError, UnknownInputsError):
+        return unreadable_detail(stores, run.run_id, "manifest", run)
+    except DamagedRecordError:
+        return unreadable_detail(stores, run.run_id, "records", run)
+
+
+def _detail(stores: Services, run: RunRecord) -> dict[str, Any]:
     known = run.run_id
     data = build_report(stores, known, brief=True)
     return detail(

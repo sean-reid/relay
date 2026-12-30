@@ -9,10 +9,20 @@ from relay_domain.control import RunControl, pending
 from relay_domain.loading import load_json
 from relay_domain.money import format_usd
 from relay_domain.publishing import PublishRequest
-from relay_domain.states import RunState
+from relay_domain.runs import RunRecord
+from relay_domain.states import RunState, is_terminal
 from relay_domain.text import shown
 from relay_store import report
-from relay_store.errors import DamagedControlError, StoreError, StoreUnavailableError
+from relay_store.control_rules import ensure_cancellable
+from relay_store.errors import (
+    DamagedControlError,
+    StoreError,
+    StoreUnavailableError,
+    UncancellableError,
+)
+
+
+DAMAGED = "damaged"
 
 
 def build_report(stores: Services, run_id: str, *, brief: bool = False) -> dict[str, Any]:
@@ -51,6 +61,48 @@ def held_control(stores: Services, run_id: str) -> tuple[RunControl | None, bool
         return stores.control.control(run_id), False
     except DamagedControlError:
         return None, True
+
+
+def unreadable_detail(
+    stores: Services, run_id: str, part: str, run: RunRecord | None = None
+) -> dict[str, Any]:
+    """Run detail when a stored part of the run does not load: `part` is "record", "manifest" or
+    "records", the run's task, attempt and other records.
+
+    `run` is the run's record when that loads. Its state reads "damaged" and `unreadable.state`
+    keeps the stored one. Without the record only the run id is known, and nothing else is read.
+    """
+    control, control_damaged = (None, False) if run is None else held_control(stores, run_id)
+    return {
+        "run": {
+            **({"run_id": run_id} if run is None else run.model_dump(mode="json")),
+            "state": DAMAGED,
+        },
+        "unreadable": {
+            "part": part,
+            "state": None if run is None else run.state.value,
+            "cancel": run is not None and not control_damaged and _cancellable(stores, run),
+        },
+        "tasks": [],
+        "candidate": None,
+        "pull_request": None,
+        "publish_request": None,
+        "control": None if control is None or run is None else control_view(control, run.state),
+        "control_damaged": control_damaged,
+        "questions": [],
+        "damaged": [],
+        "hints": [],
+    }
+
+
+def _cancellable(stores: Services, run: RunRecord) -> bool:
+    if is_terminal(run.state):
+        return False
+    try:
+        ensure_cancellable(stores.records, run.run_id)
+    except UncancellableError:
+        return False
+    return True
 
 
 def control_view(control: RunControl, state: RunState) -> dict[str, Any]:
