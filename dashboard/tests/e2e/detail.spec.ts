@@ -148,7 +148,9 @@ test("a rejected attempt shows what its failed checks wrote @layout", async ({ p
   expect(sizes.inside).toBeGreaterThan(0);
   expect(sizes.page).toBe(0);
   expect(sizes.end).toBeLessThan(2);
-  await output.scrollIntoViewIfNeeded();
+  await output.evaluate((block) => {
+    block.scrollIntoView({ block: "center" });
+  });
   await shot(page, info, "run-detail-output");
   await expectAccessible(page);
 
