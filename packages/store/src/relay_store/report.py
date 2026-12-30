@@ -339,23 +339,26 @@ def _next_step(report: dict[str, Any], local: bool, store: str | None) -> str:
     run = report["run"]
     state, run_id = RunState(run["state"]), run["run_id"]
     where = "" if store is None else f" --store {shlex.quote(store)}"
+    carry = f"uv run relay-worker run {run_id} --month-limit-usd AMOUNT{where}"
     if state is RunState.QUEUED and local:
-        return f"relay-worker run {run_id} --month-limit-usd AMOUNT{where}"
+        return carry
+    if state in (RunState.RUNNING, RunState.VERIFYING) and local:
+        return f"wait, or if no worker is running: {carry}"
     if state is RunState.PUBLISHING:
         asked = report.get("publish_request")
         if asked and asked["problem"] is None and asked["run_version"] == run["version"]:
             return "wait"
-        return f"agentctl publish {run_id}{' --as owner' if local else ''}{where}"
+        return f"uv run agentctl publish {run_id}{' --as owner' if local else ''}{where}"
     if state is RunState.PAUSED:
-        return f"agentctl resume {run_id}{where}"
+        return f"uv run agentctl resume {run_id}{where}"
     if state is RunState.NEEDS_INPUT:
-        return f"agentctl questions {run_id}{where}"
+        return f"uv run agentctl questions {run_id}{where}"
     if state is RunState.COMPLETED_WITH_PR:
         return "review the pull request"
     if state is RunState.MERGED:
         return "nothing, it is merged"
     if state in (RunState.INCOMPLETE, RunState.FAILED, RunState.CANCELLED):
-        return f"agentctl report {run_id}{where}"
+        return f"uv run agentctl report {run_id}{where}"
     return "wait"
 
 

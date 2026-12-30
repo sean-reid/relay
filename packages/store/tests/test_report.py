@@ -12,6 +12,7 @@ from relay_store.local import LocalStore
 from relay_store.report import render, status
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+CARRY = "uv run relay-worker run ID --month-limit-usd AMOUNT"
 OWNER = Actor(kind=ActorKind.OWNER, id="owner")
 
 
@@ -379,6 +380,9 @@ def test_the_first_line_of_status_counts_tasks_and_spend(store: LocalStore, bund
     report = built(store, run.run_id)
     head = "0 of 3 tasks done, $1.10 of $20.00, next: "
     assert status(report).splitlines()[0] == head + "wait"
+    report["breaker"] = {"spent_usd": "0.25"}
+    assert status(report).startswith("0 of 3 tasks done, $1.35 of $20.00, ")
+    del report["breaker"]
     report["tasks"][0]["record"]["state"] = "accepted"
     assert status(report).startswith("1 of 3 tasks done, ")
 
@@ -386,14 +390,15 @@ def test_the_first_line_of_status_counts_tasks_and_spend(store: LocalStore, bund
 @pytest.mark.parametrize(
     ("state", "remote", "local"),
     [
-        ("queued", "wait", "relay-worker run ID --month-limit-usd AMOUNT"),
-        ("running", "wait", "wait"),
-        ("publishing", "agentctl publish ID", "agentctl publish ID --as owner"),
-        ("paused", "agentctl resume ID", "agentctl resume ID"),
-        ("needs_input", "agentctl questions ID", "agentctl questions ID"),
+        ("queued", "wait", CARRY),
+        ("running", "wait", f"wait, or if no worker is running: {CARRY}"),
+        ("verifying", "wait", f"wait, or if no worker is running: {CARRY}"),
+        ("publishing", "uv run agentctl publish ID", "uv run agentctl publish ID --as owner"),
+        ("paused", "uv run agentctl resume ID", "uv run agentctl resume ID"),
+        ("needs_input", "uv run agentctl questions ID", "uv run agentctl questions ID"),
         ("completed_with_pr", "review the pull request", "review the pull request"),
         ("merged", "nothing, it is merged", "nothing, it is merged"),
-        ("failed", "agentctl report ID", "agentctl report ID"),
+        ("failed", "uv run agentctl report ID", "uv run agentctl report ID"),
     ],
 )
 def test_the_first_line_of_status_says_what_comes_next(

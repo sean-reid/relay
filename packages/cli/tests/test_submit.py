@@ -181,7 +181,7 @@ def test_status_and_report_read_the_submitted_run(prepared: Path, store: LocalSt
     status = runner.invoke(app, ["status", run_id[:8], *where])
     assert status.exit_code == 0, status.output
     assert status.output.startswith(
-        "0 of 3 tasks done, $0.00 of $20.00, next: relay-worker run "
+        "0 of 3 tasks done, $0.00 of $20.00, next: uv run relay-worker run "
         f"{run_id} --month-limit-usd AMOUNT --store {store.root}\n"
         f"run        {run_id}\nstate      queued (version 1)\n"
     )
