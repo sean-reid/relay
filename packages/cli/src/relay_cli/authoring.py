@@ -17,6 +17,7 @@ from relay_domain.authoring import (
     AuthoringState,
     read_state,
 )
+from relay_domain.bundle import ATTACHMENTS_DIR
 from relay_domain.identifiers import glob_matches
 from relay_store.attachment import write_attachment
 from relay_store.gitio import GitError, git
@@ -120,6 +121,8 @@ def _within_budget(repo: Path, commit: str, paths: list[str]) -> list[str]:
     kept: list[str] = []
     used = 0
     for path, row in zip(paths, out.split(b"\n"), strict=False):
+        if row.endswith(b" missing"):
+            raise GitError(f"git cannot read {path} at {commit}")
         head = row.split(b" ")
         if len(head) != 3 or head[1] != b"blob" or not head[2].isdigit():
             continue
@@ -132,7 +135,7 @@ def _within_budget(repo: Path, commit: str, paths: list[str]) -> list[str]:
 
 def _blob_lines(repo: Path, commit: str, paths: list[str]) -> int:
     """The lines of `paths` at `commit`: files over `FILE_BYTES` are skipped, the rest are read in
-    one `git cat-file --batch` until `TOTAL_BYTES`, and a path git cannot read is skipped."""
+    one `git cat-file --batch` until `TOTAL_BYTES`. An object git does not have is a `GitError`."""
     paths = [path for path in paths if "\n" not in path]
     paths = _within_budget(repo, commit, paths) if paths else []
     if not paths:
@@ -184,6 +187,9 @@ def record_init(
     """Write the counts for the handoff init just wrote, and the state. A re-init into the same
     directory keeps the first init time and the proofs already scoped, and counts one more init.
     `held` is the files init found for the held-out checks, by bundle path."""
+    # A record left by an earlier init must not outlive a failure to write this one.
+    if not (directory / ATTACHMENTS_DIR).is_symlink():
+        (directory / AUTHORING_FILE).unlink(missing_ok=True)
     guards = sum(1 for check in spec.checks if check.regression_guard)
     held_checks = [check for check in spec.checks if check.held_out is not None]
     prefixes = tuple(f"heldout/{check.id}/" for check in held_checks)

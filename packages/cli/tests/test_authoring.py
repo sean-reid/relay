@@ -261,15 +261,13 @@ def test_a_handoff_with_the_record_submits_and_the_run_keeps_it(repo: Repo, tmp_
     assert stored == (out / AUTHORING_FILE).read_bytes()
 
 
-def test_a_submodule_and_a_missing_path_are_skipped_and_the_sum_kept(
-    repo: Repo, tmp_path: Path
-) -> None:
+def test_a_submodule_is_skipped_and_the_sum_kept(repo: Repo, tmp_path: Path) -> None:
     initialize(repo, tmp_path)
     repo.git("update-index", "--add", "--cacheinfo", f"160000,{repo.git('rev-parse', 'HEAD')},sub")
     repo.git("commit", "--quiet", "--message", "add a submodule")
     commit = repo.git("rev-parse", "HEAD")
     assert "sub" not in _blobs(repo.root, commit)
-    paths = ["tests/check.sh", "nope.sh", "sub", "tests/second.sh"]
+    paths = ["tests/check.sh", "sub", "tests/second.sh"]
     assert _blob_lines(repo.root, commit, paths) == 5
 
 
@@ -387,6 +385,14 @@ def test_a_tree_that_cannot_be_read_is_not_counted_as_no_lines(
     assert json.loads(agentctl("review", str(out), "--json")[1])["authoring"]["lines"] is None
 
 
+def test_a_lost_object_is_not_counted_as_no_lines(repo: Repo) -> None:
+    repo.write("tests/run.sh", "c\n")
+    commit = repo.commit("add a script")
+    blob = repo.git("rev-parse", f"{commit}:tests/run.sh")
+    (repo.root / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    assert _visible_lines(spec_of(["tests/run.sh"]), repo.root, commit) is None
+
+
 def test_checks_that_run_no_file_count_no_lines(repo: Repo) -> None:
     repo.write("tests/run.sh", "c\n")
     commit = repo.commit("add a script")
@@ -407,6 +413,30 @@ def test_a_bug_in_the_count_is_said_and_leaves_init_working(
     assert code == 0, output
     assert "the authoring record was not written" in output
     assert not (out / AUTHORING_FILE).exists()
+
+
+def test_a_state_that_cannot_be_written_keeps_the_new_record(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write = write_attachment
+
+    def failing(directory: Path, relative: str, data: bytes) -> Path:
+        if relative == AUTHORING_STATE_FILE:
+            raise OSError("disk full")
+        return write(directory, relative, data)
+
+    monkeypatch.setattr(authoring, "write_attachment", failing)
+    assert record(initialize(repo, tmp_path)).checks == 4
+
+
+def test_a_symlinked_attachments_directory_is_not_cleared(repo: Repo, tmp_path: Path) -> None:
+    out = initialize(repo, tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    (out / "attachments").rename(elsewhere)
+    (out / "attachments").symlink_to(elsewhere)
+    before = (elsewhere / "authoring.json").read_bytes()
+    initialize(repo, tmp_path, "handoff", "--force")
+    assert (elsewhere / "authoring.json").read_bytes() == before
 
 
 def test_big_files_and_a_spent_budget_are_skipped(
