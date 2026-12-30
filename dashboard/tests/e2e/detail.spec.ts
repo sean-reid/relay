@@ -1,5 +1,6 @@
 import {
   extendLong,
+  seedCheckOutput,
   seedDefault,
   seedEmpty,
   seedGaveUp,
@@ -12,6 +13,7 @@ import {
   advanceUntilRequest,
   expect,
   expectAccessible,
+  pollRun,
   quiesce,
   shot,
   signIn,
@@ -109,6 +111,61 @@ test("a run that gave up says what happened in its state card @layout", async ({
   await expect(state.getByRole("link", { name: /^Answer/ })).toHaveCount(0);
   await shot(page, info, "run-detail-failed");
   await expectAccessible(page);
+});
+
+test("a rejected attempt shows what its failed checks wrote @layout", async ({ page }, info) => {
+  const { checked } = await seedCheckOutput();
+  const asked: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (request.method() === "GET" && pathname.endsWith("/log")) asked.push(pathname);
+  });
+  await page.clock.install();
+  await signIn(page, `/runs/${checked}`);
+  const api = page.locator("article", { has: page.getByRole("heading", { name: "api" }) });
+  const show = (check: string) =>
+    api.getByRole("button", { name: `Show output of ${check}, attempt 1 of api` });
+  await expect(show("api-report")).toBeVisible();
+  await expect(api.getByRole("button", { name: /^Show output/ })).toHaveCount(2);
+  await expect(api.getByRole("button", { name: /^Copy the command/ })).toBeVisible();
+  expect((await show("api-report").boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(asked).toEqual([]);
+
+  await show("api-has-reach").click();
+  await expect(api).toContainText("This check wrote no output.");
+
+  await show("api-report").click();
+  const output = api.getByLabel("Output of api-report", { exact: true });
+  await expect(output).toContainText("expected <b>reach</b> in src/api.txt");
+  await expect(output).not.toContainText("line 61:");
+  await expect(output).toContainText("line 62:");
+  await expect(api).toContainText("Last 200 of 261 lines");
+  const sizes = await output.evaluate((block) => ({
+    inside: block.scrollWidth - block.clientWidth,
+    page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    end: block.scrollHeight - block.clientHeight - block.scrollTop,
+  }));
+  expect(sizes.inside).toBeGreaterThan(0);
+  expect(sizes.page).toBe(0);
+  expect(sizes.end).toBeLessThan(2);
+  await output.scrollIntoViewIfNeeded();
+  await shot(page, info, "run-detail-output");
+  await expectAccessible(page);
+
+  await output.evaluate((block) => {
+    block.scrollTo(40, 100);
+  });
+  await pollRun(page, checked);
+  await expect(output).toContainText("line 62:");
+  expect(await output.evaluate((block) => [block.scrollLeft, block.scrollTop])).toEqual([40, 100]);
+  expect(asked.map((path) => path.split("/").at(-2))).toEqual(["api-has-reach", "api-report"]);
+
+  const all = api.getByRole("button", { name: "Show all" });
+  expect((await all.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await all.click();
+  await expect(output).toContainText("line 1:");
+  await expect(api).toContainText("All 261 lines");
+  expect(asked).toHaveLength(2);
 });
 
 test("a run nothing has started on says so", async ({ page }, info) => {
