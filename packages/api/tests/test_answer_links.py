@@ -497,3 +497,26 @@ def test_an_option_link_for_a_question_a_link_may_not_answer_needs_the_dashboard
     assert get(api, link).status_code == 403
     assert choose(api, link, 0).status_code == 403
     assert stored(cloud, question).pending
+
+
+def test_an_option_link_to_a_question_relay_closed_does_not_credit_the_owner(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    question = ask(cloud, make_run(api, idp, bundle))
+    link = option_token(question, 0)
+    closer = Actor(kind=ActorKind.CONTROLLER, id="cancel")
+    cloud.records.answer_question(question, "Closed", closer, T0 + timedelta(hours=1))
+    assert get(api, link).json()["question"]["answered"] == {"answer": "Closed", "by": "relay"}
+    assert choose(api, link, 0).status_code == 409
+
+
+def test_an_option_token_for_another_version_of_a_pending_question_is_refused(
+    api: str, idp: FakeIdp, bundle: Bundle, cloud: Backend
+) -> None:
+    question = ask(cloud, make_run(api, idp, bundle))
+    later = question.model_copy(update={"version": question.version + 1})
+    link = option_token(later, 0)
+    for refused in (get(api, link), choose(api, link, 0)):
+        assert refused.status_code == 409
+        assert refused.json()["error"]["code"] == "question_changed"
+    assert stored(cloud, question).pending

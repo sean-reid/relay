@@ -101,6 +101,7 @@ describe("AnswerLinkApi", () => {
       { ...page, option: { index: -1 } },
       { ...page, option: { index: "1" } },
       { question: { ...page.question, answered: { answer: 1 } } },
+      { question: { ...page.question, answered: { answer: "Use A", by: "someone" } } },
     ]) {
       await expect(spying(body).api.show("t")).rejects.toMatchObject({ kind: "malformed" });
     }

@@ -1,6 +1,7 @@
 import {
   failureOf,
   type AnswerLinkApi,
+  type Answerer,
   type LinkFailure,
   type LinkPage,
   type LinkQuestion,
@@ -113,18 +114,23 @@ function sent(question: LinkQuestion, answer: string, drops: boolean): HTMLEleme
   );
 }
 
-function settled(question: LinkQuestion, answer: string, by: string): HTMLElement {
+const CLOSED: Record<Answerer, { title: string; lead: string; note: string }> = {
+  owner: { title: "Already answered", lead: "The answer to", note: "" },
+  default: {
+    title: "Already answered",
+    lead: "The answer to",
+    note: "Nobody answered in time, so the default was taken. ",
+  },
+  relay: { title: "Question closed", lead: "Relay closed the question to", note: "" },
+};
+
+function settled(question: LinkQuestion, answer: string, by: Answerer): HTMLElement {
+  const words = CLOSED[by];
   return card(
-    h("h1", { "data-key": "title" }, "Already answered"),
-    h("p", { class: "muted", role: "status" }, `The answer to ${question.task_id}:`),
+    h("h1", { "data-key": "title" }, words.title),
+    h("p", { class: "muted", role: "status" }, `${words.lead} ${question.task_id}:`),
     h("p", { class: "q-text", "data-key": "given" }, answer),
-    h(
-      "p",
-      { class: "muted", "data-key": "by" },
-      by === "default"
-        ? "Nobody answered in time, so the default was taken. This link changed nothing."
-        : "This link changed nothing.",
-    ),
+    h("p", { class: "muted", "data-key": "by" }, `${words.note}This link changed nothing.`),
     h("div", { class: "actions" }, dashboardLink(false)),
   );
 }
@@ -250,8 +256,13 @@ export function mountAnswerLink(root: HTMLElement, api: AnswerLinkApi, token: st
           show(sent(question, given.answer, given.drops));
         },
         (error: unknown) => {
+          const failure = failureOf(error);
+          if (failure === "answered" && only !== null) {
+            load();
+            return;
+          }
           show(
-            failed(failureOf(error), () => {
+            failed(failure, () => {
               open(question, null, only);
             }),
           );

@@ -1,13 +1,16 @@
 import { ApiError, errorFrom, REQUEST_TIMEOUT_MS } from "./client.ts";
 import { list, MalformedError, obj, strings } from "./shape.ts";
 
+const ANSWERERS = ["owner", "default", "relay"] as const;
+export type Answerer = (typeof ANSWERERS)[number];
+
 export interface LinkQuestion {
   task_id: string;
   kind: string;
   text: string;
   choices: string[];
   default?: { choice: string; at: string };
-  answered?: { answer: string; by: string };
+  answered?: { answer: string; by: Answerer };
 }
 
 export interface LinkPage {
@@ -66,7 +69,11 @@ export function linkPage(value: unknown): LinkPage {
     strings(obj(found["default"], "an answer link"), ["choice", "at"], "an answer link");
   }
   if (found["answered"] !== undefined) {
-    strings(obj(found["answered"], "an answer link"), ["answer", "by"], "an answer link");
+    const answered = obj(found["answered"], "an answer link");
+    strings(answered, ["answer", "by"], "an answer link");
+    if (!(ANSWERERS as readonly unknown[]).includes(answered["by"])) {
+      throw new MalformedError("an answer link");
+    }
   }
   const picked = body["option"];
   if (picked !== undefined) {

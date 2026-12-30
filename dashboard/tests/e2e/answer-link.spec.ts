@@ -1,4 +1,4 @@
-import { noticeLink, seedQuestions, type Asked } from "./backend.ts";
+import { answeredElsewhere, noticeLink, seedQuestions, type Asked } from "./backend.ts";
 import { expect, expectAccessible, shot, signIn, test } from "./helpers.ts";
 
 let ids: Asked;
@@ -99,6 +99,16 @@ test("an option link opens one confirm button, answers with that option, and sho
 
   await page.goto(`/runs/${ids.choices}`);
   await expect(page.getByText(/Answered by notification link/)).toBeVisible();
+});
+
+test("an option confirmed after the question was answered shows that answer", async ({ page }) => {
+  await page.goto(await noticeLink(ids.choices, "api-1-1", 1));
+  const confirm = page.getByRole("button", { name: 'Send "Follow the brief"' });
+  await expect(confirm).toBeVisible();
+  await answeredElsewhere(ids.choices, "api-1-1", "Keep the tests");
+  await confirm.click();
+  await expect(page.getByRole("heading", { name: "Already answered", level: 1 })).toBeVisible();
+  await expect(page.getByText("Keep the tests", { exact: true })).toBeVisible();
 });
 
 test("a link with a changed character opens nothing", async ({ page }, info) => {

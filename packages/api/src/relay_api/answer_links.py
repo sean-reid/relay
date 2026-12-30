@@ -94,6 +94,14 @@ def _shown(question: Question) -> dict[str, Any]:
     return shown
 
 
+def _answerer(question: Question) -> str:
+    """Who closed an answered question: "owner", "default", or "relay" for anything else."""
+    kind = None if question.answered_by is None else question.answered_by.kind
+    if kind in (ActorKind.OWNER, ActorKind.LINK):
+        return "owner"
+    return "default" if kind is ActorKind.DEFAULT else "relay"
+
+
 def _show_option(stores: Stores, claims: Claims) -> dict[str, Any]:
     question = _looked_up(stores, claims)
     if question.pending and question.version != claims.version:
@@ -103,11 +111,7 @@ def _show_option(stores: Stores, claims: Claims) -> dict[str, Any]:
     index = _option_index(claims, question)
     shown = _shown(question)
     if not question.pending:
-        by = question.answered_by
-        shown["answered"] = {
-            "answer": question.answer,
-            "by": "default" if by is not None and by.kind is ActorKind.DEFAULT else "owner",
-        }
+        shown["answered"] = {"answer": question.answer, "by": _answerer(question)}
         return {"question": shown}
     return {"question": shown, "option": {"index": index}}
 
