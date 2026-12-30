@@ -136,7 +136,10 @@ def refuse_unless_configured(
 ) -> None:
     """Refuse unless the provider key is set and the endpoint and every route are acceptable."""
     if not os.environ.get(PROVIDER_KEY_ENV):
-        raise RefusedError(f"{PROVIDER_KEY_ENV} is not set")
+        raise RefusedError(
+            f"{PROVIDER_KEY_ENV} is not set. Export it, or add a {PROVIDER_KEY_ENV}=... line "
+            "to ~/.relay/env."
+        )
     if api_base is not None:
         check_provider_base(api_base)
     catalog = load_catalog()
@@ -155,7 +158,10 @@ def refuse_unless_ready(
     are all in order; a scripted run needs no key, endpoint, or routes. Nothing has been built
     or changed by then."""
     if not available():
-        raise RefusedError("Docker is not available")
+        raise RefusedError(
+            "Docker is not available. Start Docker Desktop or the Docker daemon, then run this "
+            "command again."
+        )
     if not scripted:
         refuse_unless_configured(routes, api_base)
     record = records.run(run_id)
