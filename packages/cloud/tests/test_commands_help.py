@@ -30,7 +30,7 @@ def test_the_readme_lists_the_same_commands_with_the_same_words() -> None:
     assert rows == list(help_text.SUMMARIES.items())
 
 
-@pytest.mark.parametrize("name", ["up", "update", "module", "finish"])
+@pytest.mark.parametrize("name", ["up", "update", "limit", "module", "finish"])
 def test_a_command_that_changes_aws_says_it_waits_for_a_yes(name: str) -> None:
     assert "nothing until you type yes" in help_text.of(name)
 

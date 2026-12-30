@@ -105,7 +105,7 @@ EDIT_IN_THE_BLOCK = {
     ),
     "--month-limit-usd": (
         "To change the limit, edit month_limit_usd in your block and apply it. The worker keeps "
-        "its own limit in the parameter /relay/config/month_limit_usd, which you edit by hand."
+        "its own limit, which `uv run relay-cloud limit --month-usd USD` changes."
     ),
 }
 

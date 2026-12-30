@@ -525,6 +525,13 @@ REST_ACTIONS = (
     ("lambda", "POST", re.compile(r"^/2015-03-31/functions/[^/]+/versions$"), "", "PublishVersion"),
     ("lambda", "GET", re.compile(r"^/2015-03-31/functions/[^/]+$"), "", "GetFunction"),
     ("lambda", "PUT", re.compile(r"^/2015-03-31/functions/[^/]+/code$"), "", "UpdateFunctionCode"),
+    (
+        "lambda",
+        "PUT",
+        re.compile(r"^/2015-03-31/functions/[^/]+/configuration$"),
+        "",
+        "UpdateFunctionConfiguration",
+    ),
     ("lambda", "POST", re.compile(r"^/2015-03-31/functions/[^/]+/aliases$"), "", "CreateAlias"),
     ("lambda", "GET", re.compile(r"^/2015-03-31/functions/[^/]+/aliases/[^/]+$"), "", "GetAlias"),
     (

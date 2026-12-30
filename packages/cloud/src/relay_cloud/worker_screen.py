@@ -146,7 +146,7 @@ def limits(email: str, month_limit: str, plan: Plan, *, kept: bool) -> list[str]
         out[0] = (
             f"Limit on model spend: The API reports ${month_limit}; the worker keeps the limit "
             "in its Parameter Store setting /relay/config/month_limit_usd, which `up` sets once "
-            "and then leaves for you to edit. The worker counts what the models cost through "
+            "and `uv run relay-cloud limit --month-usd USD` changes. The worker counts what the models cost through "
             "its own gateway and holds every run when the month cannot fund the next one."
         )
     out += [

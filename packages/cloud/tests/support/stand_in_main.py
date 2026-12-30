@@ -1,6 +1,6 @@
 """The relay-cloud command with a stand-in endpoint, for the tests. Nothing ships this file.
 
-    python stand_in_main.py ENDPOINT STOP_AFTER|- up|module|finish|status|down|update [--email ...] [--region ...]
+    python stand_in_main.py ENDPOINT STOP_AFTER|- up|module|finish|status|limit|down|update [--email ...] [--region ...]
 
 It runs the same `run_command` as the installed script, with a StandIn that only accepts a
 loopback address, and it works on the checkout it sits in, uncommitted changes allowed.
@@ -19,10 +19,12 @@ import typer
 from relay_cloud.down import DownOptions
 from relay_cloud.finish_step import FinishOptions
 from relay_cloud.github_step import AppOptions
+from relay_cloud.limit import LimitOptions
 from relay_cloud.main import (
     run_command,
     run_down,
     run_finish,
+    run_limit,
     run_module,
     run_status,
     run_update,
@@ -187,6 +189,17 @@ def main(argv: list[str]) -> int:
     ) -> None:
         options = StatusOptions(profile, region, name_prefix)
         stopped(lambda: run_status(options, stand_in()))
+
+    @app.command()
+    def limit(
+        profile: str | None = None,
+        region: str | None = None,
+        name_prefix: str = "relay",
+        month_usd: str | None = None,
+        allow_below_spent: bool = False,
+    ) -> None:
+        options = LimitOptions(profile, region, name_prefix, month_usd, allow_below_spent)
+        stopped(lambda: run_limit(options, stand_in()))
 
     @app.command()
     def down(

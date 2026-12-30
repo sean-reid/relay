@@ -6,6 +6,7 @@ SUMMARIES = {
     "up": "Set relay up in your AWS account, or check the install that's there.",
     "status": "Show what relay is doing and whether anything needs you.",
     "update": "Bring relay in AWS to the commit you have checked out.",
+    "limit": "Show or change the monthly limit on model spend.",
     "down": "Remove relay from your AWS account, with its run history.",
     "module": "Get a module block for a Terraform or OpenTofu stack you already have.",
     "finish": "Finish the setup after your stack has applied that block.",
@@ -42,6 +43,15 @@ _DETAILS = {
         "--worker-instance-type and --worker-volume-gb resize the worker. The machine's type "
         "changes in place while it is stopped, and the data volume grows in place and keeps its "
         "contents. A volume can't be made smaller.",
+    ),
+    "limit": (
+        "Without --month-usd it shows the limit and this month's spend, and changes nothing. "
+        "Sign in with `agentctl login` first to see the spend.",
+        "With --month-usd it shows the new figure and changes nothing until you type yes. Then it "
+        "sets the worker's parameter, the API's setting and the stored answers, and reads each "
+        "back. A worker that is running takes the new limit at its next start.",
+        "For an install in your own Terraform stack, the API's figure is your block's "
+        "month_limit_usd, which you edit and apply.",
     ),
     "down": (
         "It lists what goes and what stays, and asks for the account number. The run history, "

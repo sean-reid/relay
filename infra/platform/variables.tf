@@ -143,7 +143,7 @@ variable "worker_availability_zone" {
 }
 
 variable "worker_month_limit_usd" {
-  description = "First value of /relay/config/month_limit_usd, the spend the worker's loop stops at. The owner changes the parameter by hand afterwards and this variable is ignored."
+  description = "First value of /relay/config/month_limit_usd, the spend the worker's loop stops at. `relay-cloud limit` changes the parameter afterwards and this variable is ignored."
   type        = string
   default     = "5"
 }

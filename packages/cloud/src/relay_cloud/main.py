@@ -11,6 +11,7 @@ from relay_cloud.down import DownOptions, down
 from relay_cloud.errors import CloudError, Terminated
 from relay_cloud.finish_step import FinishOptions, finish
 from relay_cloud.github_step import AppOptions
+from relay_cloud.limit import LimitOptions, limit
 from relay_cloud.module_step import ModuleOptions, module
 from relay_cloud.prompts import warn
 from relay_cloud.standin import StandIn
@@ -71,6 +72,13 @@ def run_update(options: UpdateOptions, stand_in: StandIn | None = None) -> int:
 
 def run_status(options: StatusOptions, stand_in: StandIn | None = None) -> int:
     return _guarded(lambda: status(options, stand_in=stand_in), "I changed nothing.")
+
+
+def run_limit(options: LimitOptions, stand_in: StandIn | None = None) -> int:
+    return _guarded(
+        lambda: limit(options, stand_in=stand_in),
+        "Run me again with no figure to see what each place holds.",
+    )
 
 
 @app.command("up", help=help_text.of("up"))
@@ -285,6 +293,31 @@ def update_command(
                 github_hourly_limit,
             )
         )
+    )
+
+
+@app.command("limit", help=help_text.of("limit"))
+def limit_command(
+    profile: Annotated[str | None, typer.Option(help="AWS profile to use.")] = None,
+    region: Annotated[str | None, typer.Option(help="AWS region, such as us-west-2.")] = None,
+    name_prefix: Annotated[str, typer.Option(help="Prefix of the install's names.")] = "relay",
+    month_usd: Annotated[
+        str | None,
+        typer.Option(
+            help="The new monthly limit on model spend, in USD. Without it I only show the "
+            "current figures."
+        ),
+    ] = None,
+    allow_below_spent: Annotated[
+        bool,
+        typer.Option(
+            help="Set a figure below what this month has spent, which holds every run until next "
+            "month."
+        ),
+    ] = False,
+) -> None:
+    raise typer.Exit(
+        run_limit(LimitOptions(profile, region, name_prefix, month_usd, allow_below_spent))
     )
 
 
