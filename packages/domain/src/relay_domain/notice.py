@@ -2,6 +2,8 @@
 
 A message with `relay.kind` = `notice` is a relay notice: the subject is the title, the body is
 the text, `relay.urgent` is `true` or `false`, and `relay.link` is an optional https or http URL.
+`relay.options` is optional: a JSON list of at most 4 `{label, url}` entries, each label a choice a
+worker wrote, shown on the phone as a link.
 Any other message (a plain alert, a CloudWatch alarm) is forwarded with its subject as the title
 and normal priority.
 """
