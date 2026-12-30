@@ -26,7 +26,10 @@ project module from the cache of the controller instead of compiling it, so the 
 verify container reads and the build's export can come from one earlier compile. The digest
 holds the sha256 of each project module's olean as the verify container reads it, whether it
 came from the cache or a compile; the files mounted for the cache are not themselves hashed,
-so an honest hit and a fresh compile give one digest and a wrong entry gives another.
+so an honest hit and a fresh compile give one digest and a wrong entry gives another. Format 10
+fails a check when the verify container leaves output that is not accepted, which was an
+environment error before, and reads a build or verify output that this machine could not read as
+a sandbox failure.
 """
 
 import hashlib
@@ -39,7 +42,7 @@ from typing import Any
 from relay_controller.lean_steps import Plan
 from relay_domain.acceptance import CheckDefinition
 
-FORMAT = 9
+FORMAT = 10
 DOMAIN = "relay.lean-inputs"
 PROOF = "Proof.lean"
 TRUSTED = "Trusted.lean"

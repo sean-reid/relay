@@ -1,13 +1,18 @@
 """A scripted stand-in for the Lean sandbox, and the checks that run through it."""
 
 import hashlib
+import errno
 import json
+import os
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from lean_support import lean
+from pytest import MonkeyPatch
 
+from relay_controller import sandbox_tree
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.container_start import Finished
 from relay_controller.environments import Sandboxes
@@ -86,6 +91,41 @@ class FakeSandbox:
         marker = "relay-phase candidate\n" if script.phase else ""
         log.write_bytes(f"{marker}relay-time {step} 1.0s\nsome {step} output\n".encode())
         return Finished(script.status, script.oom, script.image, limit=script.limit)
+
+
+class DumpingVerify(FakeSandbox):
+    """The verify container leaves a core dump over the tree's size limit in its work directory,
+    which the sandbox's own merge then refuses."""
+
+    def run_finished(self, argv: list[str], tree: Path, **kwargs: Any) -> Finished:
+        finished = super().run_finished(argv, tree, **kwargs)
+        if argv[3] != "verify":
+            return finished
+        with tempfile.TemporaryDirectory() as copy:
+            Path(copy, "core").write_bytes(b"x" * 2048)
+            sandbox_tree.merge(tree, Path(copy), sandbox_tree.Limits(1024, 100))
+        return finished
+
+
+class UnreadableVerify(FakeSandbox):
+    """This machine fails to read what the verify container left."""
+
+    def __init__(self, *scripts: Script, error: int = errno.EIO) -> None:
+        super().__init__(*scripts)
+        self.error = error
+
+    def run_finished(self, argv: list[str], tree: Path, **kwargs: Any) -> Finished:
+        finished = super().run_finished(argv, tree, **kwargs)
+        if argv[3] != "verify":
+            return finished
+
+        def fail(path: Path) -> None:
+            raise OSError(self.error, os.strerror(self.error), str(path))
+
+        with MonkeyPatch.context() as patched:
+            patched.setattr(os, "scandir", fail)
+            sandbox_tree.check_output(kwargs["out"], sandbox_tree.Limits(1024, 100))
+        return finished
 
 
 EXPORT = {"proof.export": b'{"meta":{}}\n'}

@@ -12,7 +12,14 @@ from typing import Any
 
 import pytest
 import yaml
-from lean_fake import FakeSandbox, Script, runner_for
+from lean_fake import (
+    DumpingVerify,
+    FakeSandbox,
+    Script,
+    UnreadableVerify,
+    built,
+    runner_for,
+)
 from lean_support import PROOF_FILE, TRUSTED
 from prove_support import command, prepared
 from typer.testing import CliRunner
@@ -376,6 +383,31 @@ def test_a_failure_with_no_container_or_no_disk_text_stays_a_fallback(
     fault = Executed(CheckOutcome.ENVIRONMENT_ERROR, None, sandbox_failed_line(line))
     kinds, _, _ = proved(repo, tmp_path, dict.fromkeys(SORRY_FAILS, fault))
     assert set(kinds.values()) == {Kind.NOT_EXECUTED}
+
+
+def test_a_tree_verify_left_that_is_refused_is_a_wrong_reason_scope_refuses(
+    repo: Repo, tmp_path: Path
+) -> None:
+    directory = prepared(repo, "lean-proof", files=SORRY)
+    runner = runner_for(DumpingVerify(built()))
+    report = prove(load_handoff(directory), tmp_path / "scratch", runner)
+    lines = {line.check: line for line in report.lines}
+    assert lines[BUILD].classification is Kind.PASSES
+    for check in (STATEMENT, AXIOMS, KERNEL):
+        assert lines[check].classification is Kind.WRONG_REASON
+        assert "the verification left output that is not accepted" in lines[check].reason
+    code, output = scoped(directory, report, tmp_path)
+    assert code != 0
+    assert "the proof does not prove the handoff" in output
+
+
+def test_verify_output_this_machine_cannot_read_leaves_the_structure_reading(
+    repo: Repo, tmp_path: Path
+) -> None:
+    handoff = load_handoff(prepared(repo, "lean-proof", files=SORRY))
+    report = prove(handoff, tmp_path / "scratch", runner_for(UnreadableVerify(built())))
+    assert {line.classification for line in report.lines} == {Kind.NOT_EXECUTED}
+    assert all("environment failure" in line.reason for line in report.lines)
 
 
 def test_a_changed_statement_is_a_wrong_reason(repo: Repo, tmp_path: Path) -> None:
