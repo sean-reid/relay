@@ -7,6 +7,7 @@ import subprocess
 import sys
 from importlib.metadata import entry_points
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -110,7 +111,7 @@ def tree() -> list[str]:
     root = get_command(app)
     context = root.context_class(root, info_name="relay")
 
-    def walk(command: object, path: list[str]) -> None:
+    def walk(command: Any, path: list[str]) -> None:
         text = help_of(path)
         if path:
             found.append(" ".join(path))
@@ -183,11 +184,11 @@ def test_run_commands_answer_as_they_do_under_their_old_names(
 ) -> None:
     (tmp_path / "script.json").write_text(json.dumps({"tasks": {}}))
     once = ("--script", "script.json", "--month-limit-usd", "1", "--store", "store", "--once")
-    code, out, err = done(env, tmp_path, "relay", "loop", *once)
+    code, _, err = done(env, tmp_path, "relay", "loop", *once)
     old = done(env, tmp_path, "relay-worker", "loop", *once)
     assert (code, old[0]) == (0, 0), err + old[2]
     missing = ("nosuch", "--script", "script.json", "--month-limit-usd", "1", "--store", "store")
-    code, out, err = same(env, tmp_path, "run", "relay-worker run", *missing)
+    code, _, err = same(env, tmp_path, "run", "relay-worker run", *missing)
     assert code == 2
     assert "nosuch" in err
 
@@ -228,7 +229,7 @@ def test_cloud_commands_answer_as_they_do_under_their_old_names(
 def test_dev_commands_answer_as_they_do_under_their_old_names(
     env: dict[str, str], tmp_path: Path
 ) -> None:
-    code, out, err = same(env, tmp_path, "dev schema export", "relay-schema export", "schemas")
+    code, _, err = same(env, tmp_path, "dev schema export", "relay-schema export", "schemas")
     assert code == 0, err
     assert list((tmp_path / "schemas").glob("*.schema.json"))
 

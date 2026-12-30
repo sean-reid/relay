@@ -9,6 +9,7 @@ from typer.core import TyperCommand, TyperGroup
 from typer.main import get_command, get_command_name
 
 from relay_cli import main as agentctl
+from relay_cli.attempt_command import attempts
 
 HAND_OFF = "Hand off"
 RUN = "Run"
@@ -25,8 +26,9 @@ class _Forward(TyperCommand):
     """A command whose arguments, --help included, belong to an argparse main."""
 
     def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
-        ctx.args = list(args)
-        return ctx.args
+        rest = list(args)
+        ctx.args = rest
+        return rest
 
 
 class _Cloud(TyperGroup):
@@ -109,7 +111,7 @@ _forward(app, "run", WORKER, "run", "Work a queued run with agent sessions in co
 _forward(app, "loop", WORKER, "loop", "Work every live run until stopped.", RUN)
 _take(app, FOLLOW, "status", "runs", "report", "publish", "questions", "answer", "hint")
 _take(app, FOLLOW, "pause", "resume", "cancel", "notes")
-app.add_typer(agentctl.attempts, name="attempt", rich_help_panel=FOLLOW)
+app.add_typer(attempts, name="attempt", rich_help_panel=FOLLOW)
 _take(app, ACCOUNT, "login", "logout", "whoami")
 
 app.add_typer(
