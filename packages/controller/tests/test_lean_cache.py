@@ -28,6 +28,7 @@ from relay_controller.check_result import Executed
 from relay_controller.container_start import Finished
 from relay_controller.lean_cache import LeanCache, module_keys, olean_path, project_imports
 from relay_controller.lean_container import ENVIRONMENT, LeanContainers
+from relay_controller.lean_digest import Observed
 from relay_controller.notices import Notice
 from relay_domain.acceptance import CheckOutcome
 
@@ -396,8 +397,6 @@ def test_a_cache_that_cannot_be_read_leaves_the_containers_to_compile(
 
 
 def test_a_cached_file_mounted_in_the_verify_step_is_unaccounted() -> None:
-    from relay_controller.lean_digest import Observed
-
     observed = Observed()
     observed.mounted("verify", ["verify"], {}, 1, {"cached-0.olean": Path("x")})
     assert observed.unaccounted
@@ -444,7 +443,7 @@ def test_the_audit_compares_a_module_the_run_did_not_take_from_the_cache(
     containers = LeanContainers(Compiling(), cache)  # type: ignore[arg-type]
     chain = lean_container.chain_of(task.plan, IMAGE, task.plan.trusted_upstream, ENV)
     assert chain is not None
-    prepared = lean_container.Prepared(task.plan, task.trusted, tmp_path, lean_container.Observed())
+    prepared = lean_container.Prepared(task.plan, task.trusted, tmp_path, Observed())
     for index, path in enumerate(task.plan.trusted_upstream):
         prepared.observed.stage(f"trusted-{index}.lean", path, path.read_bytes())
     directory = tmp_path / "audit"
