@@ -36,7 +36,7 @@ def test_a_question_reaches_pushover_at_priority_one_with_its_link(
     link = f"https://relay.example/app/questions#question-{run}-{question.question_id}"
     assert seen.form["priority"] == "1"
     assert seen.form["url"] == link
-    assert seen.form["title"] == "A run needs an answer"
+    assert seen.form["title"] == "slice-asks: a question is waiting"
     delivery = shop.backend.outbox.get(f"question/{run}/{question.attempt_id}")
     assert delivery is not None
     assert delivery.kind == "question"
