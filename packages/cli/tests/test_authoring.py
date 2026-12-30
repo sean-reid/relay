@@ -21,6 +21,7 @@ from relay_domain.authoring import (
 from relay_domain.bundle import INDEX_FILE
 from relay_store.attachment import write_attachment
 from relay_store.backend import file_backend
+from relay_store.gitio import GitError
 from repo_fixture import Repo
 
 HIDDEN = {
@@ -308,6 +309,18 @@ TRACKED = [
             {"tests/more/a.py", "tests/conf/b.toml"},
         ),
         (["sh", "-c", "echo 'unclosed tests/run.sh"], {"tests/run.sh"}),
+        (["bash", "-lc", "tests/run.sh && true"], {"tests/run.sh"}),
+        (["sh", "-ec", "tests/run.sh && true"], {"tests/run.sh"}),
+        (["dash", "-ce", "tests/run.sh && true"], {"tests/run.sh"}),
+        (["zsh", "-xec", "tests/run.sh && true"], {"tests/run.sh"}),
+        (["sh", "-c", "tests/run.sh&&x"], {"tests/run.sh"}),
+        (
+            ["sh", "-c", "x||tests/run.sh;scripts/check.sh|cat"],
+            {"tests/run.sh", "scripts/check.sh"},
+        ),
+        (["sh", "-c", "tests/run.sh>out 2>&1"], {"tests/run.sh"}),
+        (["sh", "-c", "cat<tests/run.sh"], {"tests/run.sh"}),
+        (["sh", "-c", "echo 'a;tests/run.sh'"], set()),
         (
             ["pytest", "--rootdir=tests/conf", "tests/more/a.py::test_x"],
             {"tests/conf/b.toml", "tests/more/a.py"},
@@ -320,6 +333,11 @@ def test_the_files_a_check_runs_come_from_every_word_of_its_command(
     argv: list[str], found: set[str]
 ) -> None:
     assert _run_by(spec_of(argv), TRACKED) == found
+
+
+@pytest.mark.parametrize("name", ["..foo", "..dir/a.sh"])
+def test_a_name_that_starts_with_two_dots_is_a_file(name: str) -> None:
+    assert _run_by(spec_of(["sh", name, "../..foo"]), ["..foo", "..dir/a.sh"]) == {name}
 
 
 def test_a_script_named_by_argv_zero_counts(repo: Repo) -> None:
@@ -347,16 +365,48 @@ def test_a_file_name_that_is_not_utf8_does_not_stop_the_count_or_init(
     assert record(again).check_lines == 13
 
 
-def test_a_failure_to_count_leaves_init_working(
+def authoring_line(out: Path) -> str:
+    code, screen = agentctl("review", str(out))
+    assert code == 0, screen
+    return " ".join(screen.split("authoring:")[1].split("REQUIREMENTS")[0].split())
+
+
+@pytest.mark.parametrize("error", [GitError("git ls-tree failed"), PermissionError("denied")])
+def test_a_tree_that_cannot_be_read_is_not_counted_as_no_lines(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def broken(*_: object) -> list[str]:
+        raise error
+
+    monkeypatch.setattr(authoring, "_blobs", broken)
+    out = initialize(repo, tmp_path)
+    assert record(out).check_lines is None
+    assert record(out).checks == 4
+    prepare(repo, out)
+    assert "1 guard, lines couldn't be counted" in authoring_line(out)
+    assert json.loads(agentctl("review", str(out), "--json")[1])["authoring"]["lines"] is None
+
+
+def test_checks_that_run_no_file_count_no_lines(repo: Repo) -> None:
+    repo.write("tests/run.sh", "c\n")
+    commit = repo.commit("add a script")
+    assert _visible_lines(spec_of(["true"]), repo.root, commit) == 0
+
+
+def test_a_bug_in_the_count_is_said_and_leaves_init_working(
     repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def broken(*_: object) -> list[str]:
         raise UnicodeEncodeError("utf-8", "x", 0, 1, "broken")
 
     monkeypatch.setattr(authoring, "_blobs", broken)
-    out = initialize(repo, tmp_path)
-    assert record(out).check_lines == 0
-    assert record(out).checks == 4
+    initialize(repo, tmp_path, "first")
+    out = tmp_path / "handoff"
+    spec = tmp_path / "spec" / "spec.yaml"
+    code, output = agentctl("init", str(spec), "--out", str(out), "--repo", str(repo.root))
+    assert code == 0, output
+    assert "the authoring record was not written" in output
+    assert not (out / AUTHORING_FILE).exists()
 
 
 def test_big_files_and_a_spent_budget_are_skipped(

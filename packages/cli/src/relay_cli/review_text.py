@@ -175,7 +175,9 @@ def _authoring(found: dict[str, Any] | None) -> list[str]:
         return []
     held = f" ({found['held_out_checks']} held out)" if found["held_out_checks"] else ""
     guards = f", {_count(found['guards'], 'guard')}" if found["guards"] else ""
-    parts = [f"{_count(found['checks'], 'check')}{held}{guards}", _count(found["lines"], "line")]
+    lines = found["lines"]
+    counted = "lines couldn't be counted" if lines is None else _count(lines, "line")
+    parts = [f"{_count(found['checks'], 'check')}{held}{guards}", counted]
     if found["scoped_proofs"] is not None:
         parts.append(_count(found["scoped_proofs"], "scoped proof"))
         parts.append(f"at most {found['minutes_since_first_init']} min since the first init")
