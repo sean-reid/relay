@@ -7,21 +7,38 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import logging
+import math
 import shutil
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+import time
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from relay_controller.check_result import SIGNALS, Executed, limit_line, sandbox_failed_line
 from relay_controller.container import DockerSandbox, RefusedError, SandboxError
 from relay_controller.container_start import Finished
+from relay_controller.crashes import host_disk_full
+from relay_controller.lean_cache import (
+    AUDIT_SECONDS,
+    MAX_OLEAN_BYTES,
+    Hit,
+    LeanCache,
+    module_keys,
+    olean_path,
+    project_imports,
+    sha256_of,
+    take_audit,
+)
 from relay_controller.lean_digest import (
+    CACHED,
     LISTING,
     PROOF,
     THEOREM,
     TRUSTED,
     Observed,
+    cached_name,
     candidate_name,
     input_digest,
     trusted_name,
@@ -49,6 +66,7 @@ from relay_controller.sandbox_memory import MEMORY_KILLED
 from relay_domain.acceptance import CheckAdapter, CheckDefinition
 from relay_domain.lean_imports import MAX_UPSTREAM_FILE_BYTES, MAX_UPSTREAM_TOTAL_BYTES
 
+LOG = logging.getLogger("relay.lean-container")
 DRIVER = ["python3", "-I", "/opt/relay-lean/driver.py"]
 ENVIRONMENT = {"LANG": "C.UTF-8"}
 EXPORT = "proof.export"
@@ -66,6 +84,7 @@ EXPORT_LOG = "export.log"
 MESSAGE_PREFIX = "  | "
 MAX_EXPORT_LOG_BYTES = 4096
 MAX_VERDICT_BYTES = 4096
+MIN_COMPILE_SECONDS = 30
 LIMITS = {
     "proof_bytes": MAX_PROOF_BYTES,
     "upstream_file_bytes": MAX_UPSTREAM_FILE_BYTES,
@@ -107,6 +126,45 @@ def _stage_trusted(plan: Plan, trusted: Path, root: Path, observed: Observed) ->
     )
     target = plan.challenge.target or ""
     return copy(trusted, TRUSTED, target), dataclasses.replace(plan, trusted_upstream=staged)
+
+
+@dataclass(frozen=True)
+class Chain:
+    """The project modules of a plan and the key of each, read from the trusted copies."""
+
+    image: str
+    modules: list[str]
+    imports: list[tuple[int, ...] | None]
+    keys: list[str | None]
+
+
+def chain_of(
+    plan: Plan, image: str, sources: Sequence[Path], environment: Mapping[str, str]
+) -> Chain | None:
+    """The key of each project module of `plan`, from the bytes of `sources`, the trusted copy
+    of each in order. None when a copy is not the file its pin names."""
+    upstream = plan.challenge.upstream
+    if len(sources) != len(upstream):
+        return None
+    data = [source.read_bytes() for source in sources]
+    hashes = [hashlib.sha256(item).hexdigest() for item in data]
+    if hashes != [item.sha256 for item in upstream]:
+        return None
+    modules = [item.module for item in upstream]
+    imports = project_imports(modules, [item.decode("utf-8", "replace") for item in data])
+    return Chain(image, modules, imports, module_keys(image, environment, modules, hashes, imports))
+
+
+def _closure(imports: Sequence[tuple[int, ...] | None], index: int) -> list[int]:
+    """The indices of every module the one at `index` imports, directly or not, in order."""
+    found: set[int] = set()
+    todo = [index]
+    while todo:
+        for other in imports[todo.pop()] or ():
+            if other not in found:
+                found.add(other)
+                todo.append(other)
+    return sorted(found)
 
 
 def _listing_input(plan: Plan, root: Path, observed: Observed | None = None) -> dict[str, Path]:
@@ -180,6 +238,17 @@ def _candidate_inputs(
             observed.stage(staged.name, staged, data, item.module, str(item.path))
         files[staged.name] = staged
     return files, None
+
+
+def _compile_failed(finished: Finished, full: bool) -> bool:
+    """Whether a warm container that left no file to keep did so by the module's own doing: it
+    did not compile, it exited cleanly without an acceptable file, or it ran out of its whole
+    time limit. A memory kill or a machine fault is none of these."""
+    if _memory_ended(finished):
+        return False
+    if finished.status in (0, EXIT_TRUSTED_UNUSABLE):
+        return True
+    return full and finished.status in (None, EXIT_BUDGET_SPENT)
 
 
 def _memory_ended(finished: Finished) -> bool:
@@ -267,6 +336,12 @@ class Prepared:
     candidate: dict[str, Path] = field(default_factory=dict)
     blame: Step | None = None
     compiled: bool = False
+    stack: contextlib.ExitStack | None = None
+    image: str | None = None
+    keys: list[str | None] = field(default_factory=list)
+    imports: list[tuple[int, ...] | None] = field(default_factory=list)
+    trust_hits: dict[int, Hit] = field(default_factory=dict)
+    build_hits: dict[int, Hit] = field(default_factory=dict)
 
 
 def _stage_candidate(plan: Plan, tree: Path, root: Path, observed: Observed) -> Prepared:
@@ -307,10 +382,21 @@ def _verify_argv(plan: Plan) -> list[str]:
     return [*DRIVER, "verify", str(plan.verify_seconds), *plan.allowed_axioms]
 
 
+def cached_inputs(root: Path, step: str, hits: Mapping[int, Hit]) -> dict[str, Path]:
+    """The compiled files a container is given instead of compiling their modules, and the list
+    that says which modules they are. Nothing without a hit."""
+    if not hits:
+        return {}
+    listing = root / f"{step}-{CACHED}"
+    listing.write_text(json.dumps(sorted(hits)), encoding="utf-8")
+    return {CACHED: listing, **{cached_name(index): hit.path for index, hit in hits.items()}}
+
+
 def _trust_files(prepared: Prepared, observed: Observed | None) -> dict[str, Path]:
     return {
         TRUSTED: prepared.trusted,
         **trusted_inputs(prepared.plan, prepared.root, observed),
+        **cached_inputs(prepared.root, "trust", prepared.trust_hits),
     }
 
 
@@ -321,6 +407,7 @@ def _build_files(prepared: Prepared, observed: Observed | None) -> dict[str, Pat
         TARGETS: prepared.root / TARGETS,
         **_listing_input(prepared.plan, prepared.root, observed),
         **prepared.candidate,
+        **cached_inputs(prepared.root, "build", prepared.build_hits),
     }
 
 
@@ -337,8 +424,9 @@ Decide = Callable[[str | None], dict[str, Executed] | None]
 
 
 class LeanContainers:
-    def __init__(self, sandbox: DockerSandbox) -> None:
+    def __init__(self, sandbox: DockerSandbox, cache: LeanCache | None = None) -> None:
         self._sandbox = sandbox
+        self._cache = cache
 
     def run(
         self,
@@ -354,12 +442,17 @@ class LeanContainers:
         `reuse` is asked, before any container starts, whether the results of an earlier run
         stand for the digest these inputs would have; what it returns is the answer. Any error
         while it is asked means the containers run."""
-        with tempfile.TemporaryDirectory(prefix="relay-lean-") as scratch:
+        with (
+            tempfile.TemporaryDirectory(prefix="relay-lean-") as scratch,
+            contextlib.ExitStack() as held,
+        ):
             root = Path(scratch)
             observed = Observed()
             trusted, plan = _stage_trusted(plan, trusted, root, observed)
             prepared = _stage_candidate(plan, tree, root, observed)
             prepared.trusted = trusted
+            prepared.stack = held
+            self._look_up(prepared)
             if reuse is not None:
                 standing = self._standing(prepared, definitions, reuse)
                 if standing is not None:
@@ -386,6 +479,7 @@ class LeanContainers:
                 building = item.adapter is CheckAdapter.LEAN_BUILD
                 shutil.copyfile(build_log if building else verify_log, logs[item.id])
             digest = self._digest(observed, plan, definitions)
+            self._audit_sampled(prepared)
             return {check_id: done._replace(digest=digest) for check_id, done in found.items()}
 
     def _standing(
@@ -406,6 +500,11 @@ class LeanContainers:
             return None
         plan = prepared.plan
         ahead = prepared.observed.copy()
+        modules = [item.module for item in plan.challenge.upstream]
+        if modules and all(index in prepared.trust_hits for index in range(len(modules))):
+            ahead.oleans = {
+                module: prepared.trust_hits[index].sha256 for index, module in enumerate(modules)
+            }
         ahead.mounted(
             "trust",
             _trust_argv(plan),
@@ -483,7 +582,23 @@ class LeanContainers:
     ) -> Step | None:
         """Compile the trusted side in a container that holds no file of the candidate's, and
         leave its target list and compiled modules where the build and verify containers mount
-        them. None when it passed; otherwise how it ended, with its log copied to `log`."""
+        them. None when it passed; otherwise how it ended, with its log copied to `log`. A
+        trusted side that is unusable with cached modules in it is tried once more without them,
+        and the entries it was given are evicted if that passes."""
+        stopped = self._trust_once(prepared, log, observed)
+        unusable = stopped is not None and stopped.status == EXIT_TRUSTED_UNUSABLE
+        if unusable and prepared.trust_hits and self._cache is not None:
+            LOG.warning("the trusted side was unusable with cached modules; compiling it afresh")
+            suspect = [key for i in prepared.trust_hits if (key := prepared.keys[i]) is not None]
+            prepared.trust_hits = {}
+            stopped = self._trust_once(prepared, log, observed)
+            if stopped is None:
+                self._cache.evict(suspect)
+        return stopped
+
+    def _trust_once(
+        self, prepared: Prepared, log: Path, observed: Observed | None = None
+    ) -> Step | None:
         plan, root = prepared.plan, prepared.root
         observed = observed or prepared.observed
         trust_log = root / "trust.log"
@@ -514,8 +629,10 @@ class LeanContainers:
             step = Step(Ended.TIMED_OUT, step.status, detail, seconds=seconds)
         if step.ended is Ended.PASSED:
             try:
-                step = self._keep(prepared, out, step)
-            except OSError:
+                step = self._keep(prepared, out, step, observed)
+            except OSError as error:
+                if host_disk_full(error):
+                    raise
                 step = Step(Ended.BROKEN, step.status, "the trusted build's result was not kept")
         if step.ended is not Ended.PASSED:
             shutil.copyfile(trust_log, log)
@@ -523,9 +640,10 @@ class LeanContainers:
         prepared.compiled = True
         return None
 
-    def _keep(self, prepared: Prepared, out: Path, step: Step) -> Step:
+    def _keep(self, prepared: Prepared, out: Path, step: Step, observed: Observed) -> Step:
         """Move what the trust container left to where the other containers mount it, or say it
-        left no usable result."""
+        left no usable result. The hash of each project module's file, as the verify container
+        will read it, goes into `observed`."""
         root = prepared.root
         targets, oleans = _regular(out, TRUSTED_TARGETS), out / TRUSTED_OLEANS
         if (
@@ -538,6 +656,14 @@ class LeanContainers:
         shutil.copyfile(targets, root / TARGETS)
         shutil.rmtree(root / OLEANS, ignore_errors=True)
         oleans.replace(root / OLEANS)
+        found = {
+            item.module: _regular(root / OLEANS, olean_path(item.module))
+            for item in prepared.plan.challenge.upstream
+        }
+        if all(path is not None for path in found.values()):
+            observed.oleans = {
+                module: sha256_of(path) for module, path in found.items() if path is not None
+            }
         return step
 
     def build(
@@ -562,6 +688,7 @@ class LeanContainers:
         observed = observed or prepared.observed
         if not prepared.compiled and (stopped := self._trust(prepared, log, observed)) is not None:
             return None, stopped
+        self._look_up_build(prepared)
         try:
             finished, out = self._step(
                 _build_argv(),
@@ -644,3 +771,233 @@ class LeanContainers:
                 ), None
             return step, found
         return step, None
+
+    def _look_up(self, prepared: Prepared) -> None:
+        """Work out the key of each trusted project module and take the entries that exist for
+        the trust container. Any trouble leaves the containers to compile every module."""
+        cache, stack, plan = self._cache, prepared.stack, prepared.plan
+        if cache is None or stack is None or prepared.blame is not None:
+            return
+        if not plan.challenge.upstream:
+            return
+        try:
+            image = self._sandbox.image_id()
+            if image is None:
+                return
+            cache.use_image(plan.environment, image)
+            staged = [
+                prepared.observed.files[trusted_name(index)].path
+                for index in range(len(plan.challenge.upstream))
+            ]
+            found = chain_of(plan, image, staged, self._compile_inputs())
+            if found is None:
+                return
+            prepared.image, prepared.imports, prepared.keys = image, found.imports, found.keys
+            prepared.trust_hits = cache.hits(
+                stack, found.keys, range(len(found.modules)), prepared.root / "cached"
+            )
+        except Exception:
+            LOG.warning("the compiled-module cache could not be read", exc_info=True)
+            prepared.trust_hits = {}
+
+    def _look_up_build(self, prepared: Prepared) -> None:
+        """The entries the build container may take: a module whose candidate copy has the hash
+        of the trusted copy, and whose imports all do, while the image is the one the keys name."""
+        cache, stack = self._cache, prepared.stack
+        if cache is None or stack is None or not prepared.keys:
+            return
+        try:
+            if self._sandbox.image_id() != prepared.image:
+                return
+            files = prepared.observed.files
+            same: list[bool] = []
+            for index, wanted in enumerate(prepared.imports):
+                equal = files[candidate_name(index)].sha256 == files[trusted_name(index)].sha256
+                same.append(equal and wanted is not None and all(same[other] for other in wanted))
+            chosen = [index for index, ok in enumerate(same) if ok]
+            prepared.build_hits = cache.hits(stack, prepared.keys, chosen, prepared.root / "cached")
+        except Exception:
+            LOG.warning("the compiled-module cache could not be read", exc_info=True)
+            prepared.build_hits = {}
+
+    def _compile_inputs(self) -> dict[str, str]:
+        return self._sandbox.compile_inputs(ENVIRONMENT)
+
+    def _compile_one(
+        self,
+        chain: Chain,
+        index: int,
+        sources: Sequence[Path],
+        compiled: Mapping[int, Path],
+        root: Path,
+        seconds: int,
+    ) -> tuple[Finished, Path | None]:
+        """Compile the module at `index` in a container of its own, which holds the trusted copy
+        and the compiled file in `compiled` of each module it imports, and nothing of any
+        candidate's. The one file read back is the module's, and there is none when the container
+        did not pass or did not run the image of the chain."""
+        needs = _closure(chain.imports, index)
+        order = [*needs, index]
+        names = root / f"one-{index}-{LISTING}"
+        names.write_text(json.dumps([chain.modules[i] for i in order]), encoding="utf-8")
+        files = {LISTING: names, **{trusted_name(n): sources[i] for n, i in enumerate(order)}}
+        if needs:
+            given = root / f"one-{index}-{CACHED}"
+            given.write_text(json.dumps(list(range(len(needs)))), encoding="utf-8")
+            files[CACHED] = given
+            files |= {cached_name(n): compiled[i] for n, i in enumerate(needs)}
+        log = root / f"one-{index}.log"
+        log.touch()
+        argv = [*DRIVER, "warm", str(seconds)]
+        finished, out = self._step(argv, root, "warm", files, seconds, log)
+        if (
+            finished.image != chain.image
+            or ended(finished, seconds, "warm").ended is not Ended.PASSED
+        ):
+            return finished, None
+        made = _regular(out / TRUSTED_OLEANS, olean_path(chain.modules[index]))
+        if made is None or made.stat().st_size > MAX_OLEAN_BYTES:
+            return finished, None
+        kept = root / f"one-{index}.olean"
+        shutil.copyfile(made, kept)
+        return finished, kept
+
+    def warm(self, plan: Plan, left: Callable[[], float] = lambda: math.inf) -> int:
+        """Compile and keep each project module of `plan` the cache does not have, one container
+        each, so the tasks that import them find them. `left` says how many seconds may still be
+        spent. A module that fails is not tried again by this process. Returns how many were
+        kept. Each trusted copy is read once, and the containers are given that copy."""
+        cache, upstream = self._cache, plan.challenge.upstream
+        if cache is None or not upstream or len(plan.trusted_upstream) != len(upstream):
+            return 0
+        kept = 0
+        try:
+            image = self._sandbox.image_id()
+            if image is None:
+                return 0
+            cache.use_image(plan.environment, image)
+            with (
+                tempfile.TemporaryDirectory(prefix="relay-warm-") as scratch,
+                contextlib.ExitStack() as held,
+            ):
+                root = Path(scratch)
+                copies = []
+                for index, source in enumerate(plan.trusted_upstream):
+                    target = root / trusted_name(index)
+                    target.write_bytes(source.read_bytes())
+                    copies.append(target)
+                chain = chain_of(plan, image, copies, self._compile_inputs())
+                if chain is None:
+                    return 0
+                hits = cache.hits(held, chain.keys, range(len(chain.modules)), root / "cached")
+                for index, key in enumerate(chain.keys):
+                    if key is None or index in hits or key in cache.failed:
+                        continue
+                    needs = _closure(chain.imports, index)
+                    if any(other not in hits for other in needs):
+                        continue
+                    wanted = [*needs, index]
+                    current = cache.hits(held, chain.keys, wanted, root / "cached")
+                    for other in wanted:
+                        hits.pop(other, None)
+                    hits |= current
+                    if index in current or any(other not in current for other in needs):
+                        continue
+                    seconds = int(min(plan.verify_seconds, left()))
+                    if seconds < MIN_COMPILE_SECONDS:
+                        break
+                    compiled = {other: current[other].path for other in needs}
+                    try:
+                        finished, made = self._compile_one(
+                            chain, index, copies, compiled, root, seconds
+                        )
+                    except RefusedError:
+                        LOG.warning("%s left output that is not accepted", chain.modules[index])
+                        cache.failed.add(key)
+                        continue
+                    except SandboxError:
+                        LOG.warning("%s was not warmed", chain.modules[index], exc_info=True)
+                        continue
+                    if finished.image != image:
+                        break
+                    if made is None:
+                        if _compile_failed(finished, seconds >= plan.verify_seconds):
+                            cache.failed.add(key)
+                        continue
+                    below = {
+                        k: current[i].sha256 for i in needs if (k := chain.keys[i]) is not None
+                    }
+                    if cache.store(key, chain.modules[index], image, made, below):
+                        kept += 1
+                        hits |= cache.hits(held, chain.keys, [index], root / "cached")
+                cache.prune(frozenset(key for key in chain.keys if key is not None))
+        except (SandboxError, RefusedError, ValueError):
+            LOG.warning("the compiled-module cache was not warmed", exc_info=True)
+        except OSError as error:
+            if host_disk_full(error):
+                raise
+            LOG.warning("the compiled-module cache was not warmed", exc_info=True)
+        return kept
+
+    def _audit_sampled(self, prepared: Prepared) -> None:
+        """For one run in a sample, recompile the chain whose cached modules it used and compare.
+        It runs on the step's own thread, so its containers are inside the step's slot, one at a
+        time. Nothing that goes wrong here changes what a check found."""
+        cache, image = self._cache, prepared.image
+        used = [*prepared.trust_hits.items(), *prepared.build_hits.items()]
+        if cache is None or image is None or not used or not cache.sampled():
+            return
+        if not cache.auditing.acquire(blocking=False):
+            return
+        if not take_audit():
+            cache.auditing.release()
+            return
+        try:
+            with tempfile.TemporaryDirectory(prefix="relay-audit-") as directory:
+                chain = Chain(
+                    image,
+                    [item.module for item in prepared.plan.challenge.upstream],
+                    prepared.imports,
+                    prepared.keys,
+                )
+                given: dict[str, set[str]] = {}
+                for index, hit in used:
+                    if key := chain.keys[index]:
+                        given.setdefault(key, set()).add(hit.sha256)
+                self.audit(prepared, chain, Path(directory), given)
+        except (SandboxError, RefusedError, OSError, ValueError, KeyError):
+            LOG.warning("an audit of the compiled-module cache could not finish", exc_info=True)
+        finally:
+            cache.auditing.release()
+
+    def audit(
+        self, prepared: Prepared, chain: Chain, root: Path, used: Mapping[str, Collection[str]]
+    ) -> list[str]:
+        """Compile every keyed module of `chain` afresh, each against the fresh files of its
+        imports, and compare each with its entry and with what the run was given. Returns the
+        keys that differed. An entry that is gone is not a difference."""
+        cache, plan = self._cache, prepared.plan
+        if cache is None:
+            return []
+        copies = []
+        for index in range(len(chain.modules)):
+            target = root / trusted_name(index)
+            shutil.copyfile(prepared.observed.files[trusted_name(index)].path, target)
+            copies.append(target)
+        until = time.monotonic() + AUDIT_SECONDS
+        compiled: dict[int, Path] = {}
+        for index, key in enumerate(chain.keys):
+            if key is None or any(i not in compiled for i in _closure(chain.imports, index)):
+                continue
+            seconds = int(min(plan.verify_seconds, until - time.monotonic()))
+            if seconds < MIN_COMPILE_SECONDS:
+                break
+            try:
+                _, made = self._compile_one(chain, index, copies, compiled, root, seconds)
+            except (SandboxError, RefusedError):
+                LOG.warning("%s was not audited", chain.modules[index], exc_info=True)
+                continue
+            if made is not None:
+                compiled[index] = made
+        fresh = {key: path for i, path in compiled.items() if (key := chain.keys[i])}
+        return cache.audit(fresh, used)

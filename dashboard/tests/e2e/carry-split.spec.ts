@@ -104,7 +104,11 @@ test("a task reopened when the run started gives its reason, and a failed attemp
 
   const copy = api.getByRole("button", { name: "Copy the command that opens attempt 1 of api" });
   await expect(copy).toHaveText("Copy command");
-  await expect(api.getByRole("button")).toHaveCount(1);
+  const output = api.getByRole("button", {
+    name: "Show output of api-has-reach, attempt 1 of api",
+  });
+  await expect(output).toHaveText("Show output");
+  await expect(api.getByRole("button")).toHaveText(["Show output", "Copy command"]);
   await expect(task(page, "cli").getByRole("button")).toHaveCount(0);
   const box = await copy.boundingBox();
   expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);

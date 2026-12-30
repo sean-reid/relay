@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 import yaml
+from lean_support import lean
 from loop_support import START, Shop
 from slice_support import OWNER, SLICE
 
@@ -30,8 +31,10 @@ from relay_controller.heartbeat_limits import (
     CarryLimits,
     carry_seconds,
     install_seconds,
+    lean_cache_seconds,
 )
 from relay_controller.holds import Hold
+from relay_controller.lean_cache import AUDIT_SECONDS, WARM_SECONDS
 from relay_controller.loop_state import write_atomically
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.control import Wanted
@@ -386,3 +389,10 @@ def test_each_language_a_run_installs_adds_its_own_time_to_the_carry_limit() -> 
         update={"checks": tuple(c.model_copy(update={"environment": names[0]}) for c in checks)}
     )
     assert install_seconds(one, plain) == INSTALL
+
+
+def test_a_run_with_proofs_is_given_the_time_its_module_cache_may_take() -> None:
+    plain = slice_acceptance()
+    proving = plain.model_copy(update={"checks": (*plain.checks, lean("lean_build", 600))})
+    assert lean_cache_seconds(proving) == WARM_SECONDS + AUDIT_SECONDS
+    assert lean_cache_seconds(plain) == 0

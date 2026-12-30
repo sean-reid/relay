@@ -11,6 +11,8 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
+from relay_store import envfile
+
 MAX_BYTES = 65536
 LOCK_ATTEMPTS = 50
 LOCK_WAIT_SECONDS = 90.0
@@ -185,16 +187,10 @@ class FileStore:
 
 
 def require_safe_parent(parent: Path, info: os.stat_result) -> None:
-    sticky = bool(info.st_mode & stat.S_ISVTX)
-    if info.st_uid != os.getuid() and not (info.st_uid == 0 and sticky):
-        raise TokenStoreError(
-            f"the parent {parent} is owned by uid {info.st_uid}; use a directory you own"
-        )
-    if info.st_mode & 0o022 and not sticky:
-        mode = stat.S_IMODE(info.st_mode)
-        raise TokenStoreError(
-            f"the parent {parent} is mode {mode:04o}, writable by others; run: chmod go-w {parent}"
-        )
+    try:
+        envfile.require_safe_parent(parent, info)
+    except envfile.UnsafeParentError as error:
+        raise TokenStoreError(str(error)) from None
 
 
 def _make_levels(directory: Path) -> None:

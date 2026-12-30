@@ -18,6 +18,7 @@ import { sourceText } from "../runs/estimate.ts";
 import { whatHappened } from "../runs/failure.ts";
 import { groupOf, pillFor } from "../runs/group.ts";
 import { here } from "../router.ts";
+import { checkLogs, type CheckLogs } from "./check-log.ts";
 import { pageHeader, pill } from "./chrome.ts";
 import { publishPanel } from "./publish-panel.ts";
 import { runControls } from "./run-controls.ts";
@@ -71,6 +72,7 @@ function taskRow(
   { task, subs }: TaskRow,
   now: number,
   hints: { draftOf: (taskId: string) => HintDraft; hooks: HintHooks },
+  logs: CheckLogs,
 ): HTMLElement {
   const { carry, estimate, escalation: pool, questions } = detail;
   const card = (each: RunTask, extra: TaskContext = {}): HTMLElement =>
@@ -93,6 +95,7 @@ function taskRow(
           now,
           hints.hooks,
         ),
+        output: (attempt) => logs.lines(each.id, attempt),
         ...extra,
       },
     );
@@ -268,6 +271,20 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     signIn,
   });
 
+  const logs = checkLogs({
+    api: ctx.api,
+    runId: id,
+    signal: abort.signal,
+    render: () => {
+      safeRender();
+    },
+    focus: (key) => {
+      focusKey = key;
+    },
+    say,
+    signIn,
+  });
+
   const lostFocus = (): void => {
     for (const key of ["publish", "retry", "publish-status", "state"]) {
       const next = body.querySelector<HTMLElement>(`[data-key="${key}"]`);
@@ -385,7 +402,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       h("h2", { class: "sec" }, "Tasks"),
       ...(detail.tasks.length > 0
         ? taskRows(detail.tasks).map((row) =>
-            taskRow(detail as RunDetail, row, now, { draftOf, hooks: hintHooks }),
+            taskRow(detail as RunDetail, row, now, { draftOf, hooks: hintHooks }, logs),
           )
         : [h("p", { class: "muted pad" }, "No tasks are recorded for this run.")]),
       ...otherQuestions(detail, now),
@@ -396,6 +413,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       h("h2", { class: "sec" }, "History"),
       events.length > 0 ? history(events, now) : h("p", { class: "muted pad" }, "No events yet."),
     );
+    logs.restore();
     const said = [
       announcement(lastView, view, pr !== null),
       control.said,

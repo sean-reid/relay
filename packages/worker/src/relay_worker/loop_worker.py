@@ -23,7 +23,7 @@ from relay_store.records import Records
 from relay_store.scratch import Scratch
 from relay_worker.disk_hold import DISK_DETAIL
 from relay_worker.models import Route
-from relay_worker.sdk_worker import MonthClosedError, SdkWorker
+from relay_worker.sdk_worker import FundsHeldError, MonthClosedError, SdkWorker
 from relay_worker.spend import Seeding
 
 SHARED_NOTE = (
@@ -37,9 +37,9 @@ class LoopWorker:
 
     The gateway and its seeding are the loop's, shared by every attempt and created once.
     `serve` returns them, starting them if they are not up. `month_soft` is told the run of an attempt
-    the month refused only for funds that attempts beside it held. `month_closed` is told the month
-    when the month's limit refused a request of an attempt, whether the attempt then ends or
-    returns the candidate it had handed in, and `provider_failed` when an
+    refused, by the month or the run's funds, only for funds that attempts beside it held.
+    `month_closed` is told the month when the month's limit refused a request of an attempt,
+    whether the attempt then ends or returns the candidate it had handed in, and `provider_failed` when an
     attempt that produced no candidate met a provider that was away or refused the key, or the
     network was. `provider_limited` is told the kind of spend limit an attempt reached. `key_denied` says whether the provider now denies the key itself, which turns a model denial into an outage. `docker_failed` is told when an attempt ends in a Docker error. `host_stopped` says the host cut the attempt off to stop, which ends it as held whatever it returned or raised, and `disk_full` is shown the error of an attempt and says whether the machine's disk is full, which sets the attempt aside.
     """
@@ -159,6 +159,9 @@ class LoopWorker:
                 self._month_soft(assignment.run_id)
                 note = SHARED_NOTE
             raise AttemptHeldError(f"{closed}{note}") from closed
+        except FundsHeldError:
+            self._month_soft(assignment.run_id)
+            raise
         except Exception as error:
             if self._host_cut():
                 raise AttemptHeldError(HOST_STOPPED) from error

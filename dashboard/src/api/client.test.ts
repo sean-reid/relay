@@ -208,3 +208,30 @@ describe("run detail with a publish request", () => {
     warn.mockRestore();
   });
 });
+
+describe("Api.checkLog", () => {
+  it("asks for the check's log with the token and returns the text as it is", async () => {
+    const asked: { url: string; auth: string | null }[] = [];
+    const fetcher: typeof fetch = (url, init) => {
+      asked.push({
+        url: url as string,
+        auth: new Headers(init?.headers).get("Authorization"),
+      });
+      return Promise.resolve(new Response("<b>not json</b>\n"));
+    };
+    const client = new Api("https://api.example", session, fetcher);
+    expect(await client.checkLog("r-1", "api", 2, "api-report")).toBe("<b>not json</b>\n");
+    expect(asked).toEqual([
+      {
+        url: "https://api.example/runs/r-1/tasks/api/attempts/2/checks/api-report/log",
+        auth: "Bearer t",
+      },
+    ]);
+  });
+
+  it("raises the API's error for a log that is not kept", async () => {
+    const body = { error: { code: "no_log", message: "No log of that check is kept." } };
+    const failure = api(body, 404).checkLog("r-1", "api", 1, "c");
+    await expect(failure).rejects.toMatchObject({ kind: "not_found", code: "no_log" });
+  });
+});

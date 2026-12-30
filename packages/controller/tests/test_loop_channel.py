@@ -9,7 +9,7 @@ from pushover_server import pushover as pushover
 from slice_support import SLICE
 from telling_support import asking, start, waiting
 
-import relay_controller.loop_main as loop_main
+import relay_controller.channel_factory as channel_factory
 from relay_controller.channels import PushoverChannel, pushover_from_environment
 from relay_controller.main import main
 
@@ -77,7 +77,7 @@ def test_the_command_builds_its_channel_from_the_environment_and_stores_a_cutove
         built.append(channel)
         return local
 
-    monkeypatch.setattr(loop_main, "pushover_from_environment", aimed_at_the_test_server)
+    monkeypatch.setattr(channel_factory, "pushover_from_environment", aimed_at_the_test_server)
     assert main(command(shop, "--once")) == 0
     assert len(built) == 1
     assert shop.backend.outbox.cutover() is not None

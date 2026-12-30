@@ -1,6 +1,7 @@
 """A scripted stand-in for the Lean sandbox, and the checks that run through it."""
 
 import hashlib
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,9 @@ class FakeSandbox:
         self.calls: list[dict[str, Any]] = []
         self.memory = "10g"
 
+    def compile_inputs(self, env: dict[str, str]) -> dict[str, str]:
+        return dict(env)
+
     def settings(self) -> dict[str, object]:
         return {"memory": self.memory}
 
@@ -70,6 +74,11 @@ class FakeSandbox:
             raise script.raises
         if step == "trust" and script.status == 0:
             (out / "oleans").mkdir()
+            if "Upstream.json" in files:
+                for index, module in enumerate(json.loads(files["Upstream.json"].read_text())):
+                    found = out / "oleans" / (module.replace(".", "/") + ".olean")
+                    found.parent.mkdir(parents=True, exist_ok=True)
+                    found.write_bytes(b"olean:" + files[f"trusted-{index}.lean"].read_bytes())
         for name, data in script.writes.items():
             asked = step == "verify" and THEOREM in files and data == GOOD.encode()
             said = b"theorem=" + files[THEOREM].read_bytes() + b"\n" if asked else b""

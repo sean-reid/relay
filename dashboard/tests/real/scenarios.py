@@ -5,6 +5,7 @@ from typing import Any
 import advice
 import breaking
 import carrying
+import checked
 import escalation
 import hinted
 import question_controls
@@ -48,6 +49,7 @@ def build(seeder: Seeder, name: str) -> dict[str, Any]:
         seeder.damaged()
     ids |= question_controls.seed(seeder, name)
     ids |= hinted.seed(seeder, name)
+    ids |= checked.seed(seeder, name)
     if name == "sample":
         ids = sample.seed(seeder)
     if name == "wide":

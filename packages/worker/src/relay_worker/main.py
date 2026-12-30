@@ -10,10 +10,11 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from relay_controller.candidate_scan import parse_command
+from relay_controller.channel_factory import channel_from_settings
 from relay_controller.evidence import HELP
 from relay_controller.evidence import mode as evidence_mode
 from relay_controller.identity import add_commit_as
-from relay_controller.loop_main import add_loop_options, channel_from_environment, positive, seconds
+from relay_controller.loop_main import add_loop_options, positive, seconds
 from relay_controller.main import ASKED_FOR
 from relay_controller.questions import waiting_lines, workability
 from relay_controller.scripted import Script, load_script
@@ -292,7 +293,7 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
     try:
         evidence_mode()
         script = _script_of(args)
-        channel = channel_from_environment() if args.command == "loop" else None
+        channel = channel_from_settings() if args.command == "loop" else None
         backend = open_backend(args.store)
         if args.command == "loop":
             return work_loop(

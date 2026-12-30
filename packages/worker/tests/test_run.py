@@ -25,6 +25,7 @@ from relay_controller.environments import Sandboxes
 from relay_controller.identity import CommitIdentity
 from relay_controller.local import carry
 from relay_controller.session import ControllerError, sealed
+from relay_controller.worker import Assignment
 from relay_controller.workspace import Workspace
 from relay_domain.manifest import RunManifest
 from relay_domain.runs import RunRecord
@@ -41,6 +42,7 @@ from relay_worker import DEFAULT_ROUTES, RouteError, SdkWorker
 from relay_worker.main import main
 from relay_worker.models import Evidence
 from relay_worker.run import Overrides, RefusedError, check_provider_base, work_run
+from relay_worker.sdk_worker import FundsHeldError
 from relay_worker.summary import attempt_lines
 
 LIMIT = Decimal("50.00")
@@ -706,6 +708,46 @@ def test_work_run_builds_the_sdk_worker_and_the_container_runner_and_they_seal_t
     assert isinstance(seen["runner"], ContainerRunner)
     assert sealed(seen["runner"], seen["worker"])
     assert "scripted" not in seen
+
+
+def test_work_run_starts_nothing_more_once_funds_are_held_beside_an_attempt(
+    ready: None,
+    gateway: Serving,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    assignment: Assignment,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    capsys: Any,
+) -> None:
+    def held(self: SdkWorker, assignment: Assignment) -> None:
+        raise FundsHeldError("the model budget ran out")
+
+    paced: list[bool] = []
+
+    def carried(*args: Any, **kwargs: Any) -> RunRecord:
+        worker = args[4](Workspace(tmp_path / "workspace", T0))
+        record = store.run(args[3])
+        paced.append(kwargs["pace"](record))
+        with pytest.raises(FundsHeldError):
+            worker.work(assignment)
+        paced.append(kwargs["pace"](record))
+        return record
+
+    @contextlib.contextmanager
+    def serve(**kwargs: Any) -> Iterator[Serving]:
+        yield gateway
+
+    monkeypatch.setattr(SdkWorker, "work", held)
+    monkeypatch.setattr("relay_worker.run.build_image", lambda *a: "image")
+    monkeypatch.setattr("relay_worker.run.carry", carried)
+    monkeypatch.setattr("relay_worker.run.serving", serve)
+    monkeypatch.setattr(
+        "relay_worker.run.prior_spend", lambda *a, **k: types.SimpleNamespace(seed=lambda g: None)
+    )
+    work_run(*seam(store), submit_one(), evidence=file_evidence(store), month_limit_usd=LIMIT)
+    assert paced == [False, True]
+    assert "run it again once those attempts have ended" in capsys.readouterr().err
 
 
 def test_only_the_container_runner_with_the_sandboxed_sdk_worker_seal_a_run(

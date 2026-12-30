@@ -1,3 +1,4 @@
+import contextlib
 import gzip
 import threading
 import time
@@ -15,6 +16,7 @@ class Seen:
     path: str
     headers: dict[str, str]
     form: dict[str, str]
+    raw: str = ""
 
 
 @dataclass
@@ -37,13 +39,21 @@ class Server:
 @pytest.fixture
 def pushover() -> Iterator[Server]:
     """A local HTTP server standing in for Pushover. Set `reply` to choose what it answers."""
+    with serving() as server:
+        yield server
+
+
+@contextlib.contextmanager
+def serving() -> Iterator[Server]:
+    """A local HTTP server that keeps every request and answers each with `reply`."""
     server = Server("", [])
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             raw = self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode()
             form = {name: values[0] for name, values in parse_qs(raw).items()}
-            seen = Seen("POST", self.path, {k.lower(): v for k, v in self.headers.items()}, form)
+            headers = {k.lower(): v for k, v in self.headers.items()}
+            seen = Seen("POST", self.path, headers, form, raw)
             server.seen.append(seen)
             reply = server.reply
             time.sleep(reply.delay)

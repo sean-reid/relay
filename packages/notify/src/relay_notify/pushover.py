@@ -7,7 +7,8 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 
-from relay_domain.pushover import MAX_REPLY, UndeliveredError, judge
+from relay_domain.phone import MAX_REPLY, UndeliveredError
+from relay_domain.pushover import judge
 
 TIMEOUT_SECONDS = 5.0
 

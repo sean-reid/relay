@@ -21,7 +21,12 @@ not Docker flagged the container. Format 6 reads the same of a target read and o
 the build or verify container, which ended with status 3 or 5 before. Format 7 fails a check
 when relay-lean-test flags a sorry or axiom in a source the attempt changed and its task may write.
 Format 8 follows a CPU limit and a cgroup parent on every container, which can time out a build
-that finished before.
+that finished before. Format 9 lets the trust and build containers take the compiled file of a
+project module from the cache of the controller instead of compiling it, so the oleans the
+verify container reads and the build's export can come from one earlier compile. The digest
+holds the sha256 of each project module's olean as the verify container reads it, whether it
+came from the cache or a compile; the files mounted for the cache are not themselves hashed,
+so an honest hit and a fresh compile give one digest and a wrong entry gives another.
 """
 
 import hashlib
@@ -34,13 +39,24 @@ from typing import Any
 from relay_controller.lean_steps import Plan
 from relay_domain.acceptance import CheckDefinition
 
-FORMAT = 8
+FORMAT = 9
 DOMAIN = "relay.lean-inputs"
 PROOF = "Proof.lean"
 TRUSTED = "Trusted.lean"
 LISTING = "Upstream.json"
 THEOREM = "Theorem.txt"
 STEPS = ("trust", "build", "verify")
+CACHED = "Cached.json"
+CACHED_STEPS = ("trust", "build")
+
+
+def cached_name(index: int) -> str:
+    return f"cached-{index}.olean"
+
+
+def is_cached(name: str) -> bool:
+    """Whether `name` is a file the controller mounts from its cache of compiled modules."""
+    return name == CACHED or (name.startswith("cached-") and name.endswith(".olean"))
 
 
 def candidate_name(index: int) -> str:
@@ -66,6 +82,7 @@ class Observed:
     files: dict[str, Staged] = field(default_factory=dict)
     steps: dict[str, dict[str, Any]] = field(default_factory=dict)
     unaccounted: bool = False
+    oleans: dict[str, str] = field(default_factory=dict)
 
     def stage(self, name: str, path: Path, data: bytes, *labels: str) -> None:
         staged = Staged(path, labels, hashlib.sha256(data).hexdigest())
@@ -82,7 +99,13 @@ class Observed:
         derived: Sequence[str] = (),
     ) -> None:
         """Note the container about to start. A mounted file that was not staged under that name
-        and path, other than a `derived` one the previous container wrote, is unaccounted."""
+        and path, other than a `derived` one the previous container wrote, is unaccounted. A
+        compiled module taken from the cache is derived from the staged files and the image, so
+        it is left out of the record, and is unaccounted in any step but trust and build."""
+        cached = {name for name in files if is_cached(name)}
+        if cached and step not in CACHED_STEPS:
+            self.unaccounted = True
+        files = {name: path for name, path in files.items() if name not in cached}
         for name, path in files.items():
             staged = self.files.get(name)
             if name not in derived and (staged is None or staged.path != path):
@@ -100,6 +123,7 @@ class Observed:
             dict(self.files),
             {step: dict(found) for step, found in self.steps.items()},
             self.unaccounted,
+            dict(self.oleans),
         )
 
     def ran(self, step: str, image: str | None) -> None:
@@ -118,8 +142,10 @@ def _complete(observed: Observed, plan: Plan) -> bool:
     if plan.challenge.theorem is not None:
         wanted.add(THEOREM)
     steps = observed.steps
+    modules = {item.module for item in plan.challenge.upstream}
     return (
         not observed.unaccounted
+        and set(observed.oleans) == modules
         and set(observed.files) == wanted
         and tuple(steps) == STEPS
         and all(steps[step]["image"] for step in STEPS)
@@ -144,6 +170,7 @@ def input_digest(
         },
         "steps": observed.steps,
         "settings": settings,
+        "oleans": dict(sorted(observed.oleans.items())),
     }
     body = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(f"{DOMAIN}/{FORMAT}\n{body}".encode("ascii")).hexdigest()
