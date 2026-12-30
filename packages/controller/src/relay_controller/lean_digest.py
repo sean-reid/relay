@@ -27,8 +27,9 @@ verify container reads and the build's export can come from one earlier compile.
 holds the sha256 of each project module's olean as the verify container reads it, whether it
 came from the cache or a compile; the files mounted for the cache are not themselves hashed,
 so an honest hit and a fresh compile give one digest and a wrong entry gives another. Format 10
-fails a check when the verify container leaves output that is not accepted, which was an
-environment error before; one it could not read stays a sandbox failure.
+fails a check when a verify driver that finished leaves output that is not accepted, which was
+an environment error before. A driver that did not finish, or output that could not be read,
+stays a sandbox failure.
 """
 
 import hashlib

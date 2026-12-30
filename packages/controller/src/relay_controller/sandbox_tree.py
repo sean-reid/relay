@@ -9,13 +9,17 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from relay_controller.container_start import Finished
 from relay_domain.identifiers import glob_covers
 
 GIT = ".git"
 
 
 class RefusedError(Exception):
-    """What came out of a sandbox is not something a tree may hold: the candidate is at fault."""
+    """What came out of a sandbox is not something a tree may hold: the candidate is at fault.
+    `finished` says how the container ended, when one ran."""
+
+    finished: Finished | None = None
 
 
 def stage(tree: Path, copy: Path) -> None:

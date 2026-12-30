@@ -326,6 +326,9 @@ class DockerSandbox:
                     )
                 sandbox_tree.check_output(out, self._limits)
                 sandbox_tree.merge(tree, copy, self._limits, self._discard)
+            except RefusedError as error:
+                error.finished = finished
+                raise
             finally:
                 with contextlib.suppress(OSError):
                     sandbox_tree.open_up(copy)

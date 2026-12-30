@@ -6,17 +6,16 @@ import io
 import json
 import os
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 from lean_fake import (
-    DumpingVerify,
+    Contained,
     FakeSandbox,
     Script,
-    UnreadableVerify,
     built,
     runner_for,
 )
@@ -385,11 +384,11 @@ def test_a_failure_with_no_container_or_no_disk_text_stays_a_fallback(
     assert set(kinds.values()) == {Kind.NOT_EXECUTED}
 
 
-def test_a_tree_verify_left_that_is_refused_is_a_wrong_reason_scope_refuses(
+def test_a_tree_a_finished_verify_left_that_is_refused_is_a_wrong_reason_scope_refuses(
     repo: Repo, tmp_path: Path
 ) -> None:
     directory = prepared(repo, "lean-proof", files=SORRY)
-    runner = runner_for(DumpingVerify(built()))
+    runner = runner_for(Contained(built(), core=True))
     report = prove(load_handoff(directory), tmp_path / "scratch", runner)
     lines = {line.check: line for line in report.lines}
     assert lines[BUILD].classification is Kind.PASSES
@@ -401,11 +400,20 @@ def test_a_tree_verify_left_that_is_refused_is_a_wrong_reason_scope_refuses(
     assert "the proof does not prove the handoff" in output
 
 
-def test_verify_output_this_machine_cannot_read_leaves_the_structure_reading(
-    repo: Repo, tmp_path: Path
+@pytest.mark.parametrize(
+    "sandbox",
+    [
+        lambda: Contained(built(), Script(status=139), core=True),
+        lambda: Contained(built(), Script(status=137, oom=True), core=True),
+        lambda: Contained(built(), unreadable=errno.EIO),
+    ],
+    ids=["segfault", "memory limit", "unreadable"],
+)
+def test_a_refused_verify_tree_that_is_the_machines_leaves_the_structure_reading(
+    repo: Repo, tmp_path: Path, sandbox: Callable[[], Contained]
 ) -> None:
     handoff = load_handoff(prepared(repo, "lean-proof", files=SORRY))
-    report = prove(handoff, tmp_path / "scratch", runner_for(UnreadableVerify(built())))
+    report = prove(handoff, tmp_path / "scratch", runner_for(sandbox()))
     assert {line.classification for line in report.lines} == {Kind.NOT_EXECUTED}
     assert all("environment failure" in line.reason for line in report.lines)
 

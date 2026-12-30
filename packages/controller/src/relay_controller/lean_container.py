@@ -756,10 +756,14 @@ class LeanContainers:
                 observed,
             )
         except RefusedError as error:
-            # No code of the candidate's runs here, so a read that failed is this machine's.
-            if isinstance(error.__cause__, OSError):
-                return Step(Ended.BROKEN, None, sandbox_failed_line(error)), None
-            return _not_accepted("verification"), None
+            # The candidate is blamed only for a tree a finished driver left and this machine read.
+            done, seconds = error.finished, plan.verify_seconds
+            completed = (
+                done is not None and ended(done, seconds, "verification").ended is Ended.PASSED
+            )
+            if completed and not isinstance(error.__cause__, OSError):
+                return _not_accepted("verification"), None
+            return Step(Ended.BROKEN, None, sandbox_failed_line(error)), None
         except SandboxError as error:
             return Step(Ended.BROKEN, None, sandbox_failed_line(error)), None
         step = ended(finished, plan.verify_seconds, "verification")
