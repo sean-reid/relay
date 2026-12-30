@@ -171,7 +171,8 @@ CASES: list[tuple[Kind, Key, dict[str, Any], str, str, str | None, bool]] = [
         damaged_key(RUN),
         {"project": PROJECT, "run_id": RUN},
         "Relay can't read part of a run in finite-model",
-        "Run 0194f5a0 has a damaged record, so relay skips it until the record is repaired.",
+        "Run 0194f5a0 can't be read, so relay skips it. Update relay if a newer version wrote it, "
+        "or repair its record.",
         f"/runs/{RUN}",
         False,
     ),
@@ -210,7 +211,8 @@ PARKED_CASES = [
     (
         "unread",
         "Relay can't read a run",
-        "Run 0194f5a0 stays on hold until its record is repaired. Relay tries again within a day.",
+        "Run 0194f5a0 can't be read. Update relay if a newer version wrote it, or repair its record. "
+        "Relay tries again within a day.",
     ),
     (
         "newer",

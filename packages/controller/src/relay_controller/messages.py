@@ -205,7 +205,8 @@ PARKED = (
     (
         "unread",
         "Relay can't read a run",
-        "Run {run} stays on hold until its record is repaired. Relay tries again within a day.",
+        "Run {run} can't be read. Update relay if a newer version wrote it, or repair its record. "
+        "Relay tries again within a day.",
     ),
     (
         "newer",
@@ -297,7 +298,8 @@ FORMS = (
         Kind.LOOP_TROUBLE,
         "damaged",
         "Relay can't read part of a run in {project}",
-        "Run {run} has a damaged record, so relay skips it until the record is repaired.",
+        "Run {run} can't be read, so relay skips it. Update relay if a newer version wrote it, "
+        "or repair its record.",
         False,
     ),
     *(
