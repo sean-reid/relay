@@ -4,7 +4,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from typing import Protocol
+from typing import Any, Protocol
 
 import httpx2
 
@@ -67,12 +67,11 @@ class _StoppedError(Exception):
     pass
 
 
-def _post(
-    url: str, data: Mapping[str, str], timeout: float, stop: threading.Event
-) -> httpx2.Response:
-    """The reply, read in pieces so that a stop or MAX_REPLY ends the read at once."""
+def read_reply(url: str, timeout: float, stop: threading.Event, **request: Any) -> httpx2.Response:
+    """The reply to one POST with no proxy and no redirect, read in pieces so that a stop or
+    MAX_REPLY ends the read at once."""
     client = httpx2.Client(timeout=timeout, follow_redirects=False, trust_env=False)
-    with client, client.stream("POST", url, data=data) as response:
+    with client, client.stream("POST", url, **request) as response:
         body = bytearray()
         for chunk in response.iter_bytes():
             if stop.is_set():
@@ -84,6 +83,12 @@ def _post(
             name: value for name, value in response.headers.items() if name.lower() not in _CODED
         }
         return httpx2.Response(response.status_code, headers=headers, content=bytes(body))
+
+
+def _post(
+    url: str, data: Mapping[str, str], timeout: float, stop: threading.Event
+) -> httpx2.Response:
+    return read_reply(url, timeout, stop, data=data)
 
 
 @dataclass
@@ -128,35 +133,16 @@ class PushoverChannel:
         return "PushoverChannel()"
 
     def send(self, message: Message) -> None:
-        result = self._exchange(message)
-        if result.response is not None:
-            _judge(result.response)
-        elif result.failure == "late":
-            raise ChannelError("Pushover did not answer in time")
-        else:
-            raise ChannelError("Pushover could not be reached")
+        answered = self._exchange(message)
+        if isinstance(answered, ChannelError):
+            raise answered
+        _judge(answered)
 
-    def _exchange(self, message: Message) -> _Result:
-        """One post, ended at the deadline wherever it is, name lookup included."""
+    def _exchange(self, message: Message) -> httpx2.Response | ChannelError:
         form = self._form(message)
-        result, stop = _Result(), threading.Event()
-
-        def work() -> None:
-            try:
-                result.response = self._post(self._url, form, self._timeout, stop)
-            except httpx2.TimeoutException:
-                result.failure = "late"
-            except Exception:
-                result.failure = "down"
-
-        worker = threading.Thread(target=work, daemon=True)
-        deadline = time.monotonic() + self._timeout
-        worker.start()
-        worker.join(max(0.0, deadline - time.monotonic()))
-        if worker.is_alive():
-            stop.set()
-            return _Result(failure="late")
-        return result
+        return exchange(
+            "Pushover", lambda stop: self._post(self._url, form, self._timeout, stop), self._timeout
+        )
 
     def _form(self, message: Message) -> dict[str, str]:
         notice = notice_of(message, self._dashboard, self._answer_key)
@@ -164,6 +150,36 @@ class PushoverChannel:
         if failure is not None:
             raise failure
         return pushover.form(self._token, self._user, notice)
+
+
+def exchange(
+    service: str, post: Callable[[threading.Event], httpx2.Response], timeout: float
+) -> httpx2.Response | ChannelError:
+    """The reply to one post, ended at the deadline wherever it is, name lookup included.
+
+    A failure is returned, so a caller raises it from a frame that holds no credential."""
+    result, stop = _Result(), threading.Event()
+
+    def work() -> None:
+        try:
+            result.response = post(stop)
+        except httpx2.TimeoutException:
+            result.failure = "late"
+        except Exception:
+            result.failure = "down"
+
+    worker = threading.Thread(target=work, daemon=True)
+    deadline = time.monotonic() + timeout
+    worker.start()
+    worker.join(max(0.0, deadline - time.monotonic()))
+    if worker.is_alive():
+        stop.set()
+        return ChannelError(f"{service} did not answer in time")
+    if result.response is not None:
+        return result.response
+    if result.failure == "late":
+        return ChannelError(f"{service} did not answer in time")
+    return ChannelError(f"{service} could not be reached")
 
 
 def checked_key(key: str | None) -> bytes | None:

@@ -7,7 +7,7 @@ import pytest
 from botocore.stub import Stubber
 from botocore.validate import validate_parameters
 
-import relay_controller.loop_main as loop_main
+from relay_controller.channel_factory import channel_from_settings
 from relay_controller.channels import ChannelError, PushoverChannel, error_word, notice_of
 from relay_controller.messages import Ident, Kind, Message, compose, run_key
 from relay_controller.sns_channel import SnsChannel, sns_from_environment
@@ -230,12 +230,12 @@ def test_the_environment_builds_a_topic_channel_only_when_the_arn_is_set() -> No
 def test_the_loops_take_the_topic_when_it_is_set_else_pushover_else_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert loop_main.channel_from_environment() is None
+    assert channel_from_settings() is None
     monkeypatch.setenv("PUSHOVER_API_TOKEN", "t")
     monkeypatch.setenv("PUSHOVER_USER_KEY", "u")
-    assert isinstance(loop_main.channel_from_environment(), PushoverChannel)
+    assert isinstance(channel_from_settings(), PushoverChannel)
     monkeypatch.setenv("RELAY_NOTICE_TOPIC_ARN", TOPIC)
-    assert isinstance(loop_main.channel_from_environment(), SnsChannel)
+    assert isinstance(channel_from_settings(), SnsChannel)
 
 
 def test_a_bad_dashboard_address_stops_the_loop_before_it_starts(
@@ -244,7 +244,7 @@ def test_a_bad_dashboard_address_stops_the_loop_before_it_starts(
     monkeypatch.setenv("RELAY_NOTICE_TOPIC_ARN", TOPIC)
     monkeypatch.setenv("RELAY_DASHBOARD_URL", "ftp://x.example")
     with pytest.raises(ValueError, match="https"):
-        loop_main.channel_from_environment()
+        channel_from_settings()
 
 
 def titled(title: str) -> Message:

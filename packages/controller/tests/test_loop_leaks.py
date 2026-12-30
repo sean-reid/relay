@@ -1,12 +1,14 @@
 """No text from a record or an exception reaches a message, a delivery, or a notice."""
 
 import dataclasses
+import json
 from datetime import timedelta
 from typing import Any
 
 import pytest
 from held_out_support import submit_held_out
 from loop_support import Shop
+from pushover_server import Reply, serving
 from pydantic import ValidationError
 from recording_channel import RecordingChannel
 from slice_support import GOOD, OWNER, altered
@@ -23,6 +25,7 @@ from telling_support import (
 from relay_controller.channels import notice_of
 from relay_controller.messages import Kind, Message
 from relay_controller.notices import FileNotifier
+from relay_controller.ntfy_channel import NtfyChannel
 from relay_controller.publisher import Stuck
 from relay_controller.scripted import OutageError, ScriptedWorker, Step, WorkerCrashError
 from relay_controller.session import ControllerError
@@ -77,6 +80,35 @@ def text_of(value: Any) -> str:
 
 def found_in(text: str) -> list[str]:
     return [secret for secret in SECRETS if secret in text]
+
+
+def check_ntfy(sent: list[Message]) -> None:
+    """Every request ntfy would be sent holds no secret, no option link and no signing key."""
+    topic, token, key = "t" * 22, "tk_" + "a" * 29, "k" * 32
+    with serving() as server:
+        channel = NtfyChannel(
+            topic,
+            url=server.base_url,
+            token=token,
+            dashboard="https://dash.example.net",
+            answer_key=key,
+        )
+        server.reply = Reply(body='{"id":"abc"}')
+        for message in sent:
+            channel.send(message)
+        assert len(server.seen) == len(sent)
+        for message, seen in zip(sent, server.seen, strict=True):
+            body = seen.raw
+            headers = str({k: v for k, v in seen.headers.items() if k != "authorization"})
+            assert not found_in(body + headers + seen.path)
+            assert key not in body + headers
+            assert token not in body + headers + seen.path
+            published = json.loads(body)
+            assert set(published) <= {"topic", "title", "message", "priority", "click"}
+            notice = notice_of(message, "https://dash.example.net", key.encode())
+            assert published.get("click") == notice.link
+            for option in notice.options:
+                assert option.url not in body
 
 
 def check_messages(sent: list[Message], asking: str) -> None:
@@ -173,6 +205,7 @@ def test_no_secret_reaches_a_message_a_delivery_or_a_notice(shop: Shop) -> None:
     assert failed
     assert all(CRASH in task.blocker for task in failed)
     check_messages(channel.sent, asks)
+    check_ntfy(channel.sent)
     stored = " ".join(path.read_text() for path in (shop.root / "outbox").glob("*.json"))
     notices = (shop.root / "loop" / "notices.jsonl").read_text()
     assert notices
