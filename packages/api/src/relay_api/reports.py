@@ -21,7 +21,6 @@ from relay_store.errors import (
     UncancellableError,
 )
 
-
 DAMAGED = "damaged"
 
 

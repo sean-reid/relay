@@ -26,11 +26,14 @@ def build(seeder: Seeder, name: str) -> dict[str, Any]:
         "carrying",
         "breaker",
         "damaged-run",
+        "damaged-manifest",
         "advice",
     ):
         ids = seeder.default()
     if name == "damaged-run":
         seeder.damage_record(ids["failed"])
+    if name == "damaged-manifest":
+        ids["manifest"] = seeder.damaged_manifest()
     if name == "advice":
         ids |= advice.seed(seeder)
     if name == "escalation":

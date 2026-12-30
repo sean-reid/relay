@@ -1,8 +1,10 @@
 import type {
   Budget,
+  DamagedRun,
   Page,
   PublishAnswer,
   PublishRequest,
+  RunAnswer,
   RunControl,
   RunDetail,
   RunEvent,
@@ -116,6 +118,34 @@ export function eventPage(value: unknown): Page<RunEvent> {
     strings(obj(event["actor"], "an event"), ["kind"], "an event");
   }
   return { items: items as RunEvent[], next };
+}
+
+const UNREADABLE_PARTS = ["record", "manifest", "records"];
+
+function damagedRun(body: Obj): DamagedRun {
+  const record = obj(body["run"], "a run");
+  strings(record, ["run_id"], "a run");
+  const found = obj(body["unreadable"], "a damaged run");
+  const { part, state, cancel } = found;
+  if (
+    typeof part !== "string" ||
+    !UNREADABLE_PARTS.includes(part) ||
+    (state !== null && typeof state !== "string") ||
+    typeof cancel !== "boolean"
+  ) {
+    throw new MalformedError("a damaged run");
+  }
+  if (part !== "record") strings(record, RUN_KEYS, "a run");
+  return {
+    run: record,
+    unreadable: found,
+    ...heldControl(body["control"] ?? null, body["control_damaged"]),
+  } as unknown as DamagedRun;
+}
+
+export function runAnswer(value: unknown): RunAnswer {
+  const body = obj(value, "a run");
+  return obj(body["run"], "a run")["state"] === "damaged" ? damagedRun(body) : runDetail(body);
 }
 
 export function runDetail(value: unknown): RunDetail {

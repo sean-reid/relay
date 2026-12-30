@@ -1,17 +1,16 @@
 """The routes of one run whose record, manifest or task record does not load."""
 
 from collections.abc import Iterator
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from control_fixture import damage_run_control
 from idp_fixture import FakeIdp
+from local_api import local_api
 
 from api_server import call, make_app, queue_upload, serve
 from bundle_fixture import Bundle
-from control_fixture import damage_run_control
-from local_api import local_api
 from records_fixture import damage_run, damage_task, make_task, move
 from relay_domain.states import RunState
 from relay_store.backend import Backend
@@ -62,11 +61,6 @@ def queued(
     cloud: Backend = request.getfixturevalue("cloud")
     with serve(make_app(cloud, idp)) as url:
         run = queue_upload(url, idp, "k", bundle).json()["run"]
-    held = cloud.inputs
-    assert isinstance(held, S3Inputs)
-    # A new reader, so the manifest the submit read is not remembered.
-    cloud = replace(cloud, inputs=S3Inputs(held.bucket, held.client, tmp_path / "cache"))
-    with serve(make_app(cloud, idp)) as url:
         yield Queued(url, cloud, run["run_id"], run["input_revision"])
 
 

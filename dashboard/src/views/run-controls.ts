@@ -1,5 +1,5 @@
 import type { Api } from "../api/client.ts";
-import type { RunDetail } from "../api/types.ts";
+import type { Controlled } from "../api/types.ts";
 import {
   controlAnnouncement,
   controlMoved,
@@ -7,7 +7,7 @@ import {
   type ControlView,
 } from "../control/state.ts";
 import { h, type Child } from "../dom.ts";
-import { controlPanel } from "./control-panel.ts";
+import { controlPanel, type Offer } from "./control-panel.ts";
 import { controlNotice, failureWords, recorded } from "./control-notice.ts";
 
 type Action = "pause" | "resume" | "cancel";
@@ -16,9 +16,9 @@ export interface RunControlsDeps {
   api: Api;
   id: string;
   signal: AbortSignal;
-  detail: () => RunDetail | null;
+  detail: () => Controlled | null;
   /** Shows the request's answer at once and keeps any poll already in flight from undoing it. */
-  apply: (next: RunDetail) => void;
+  apply: (held: Controlled) => void;
   /** Keeps any poll already in flight from replacing what the page knows now. */
   fence: () => void;
   /** Reads the run again, quietly. */
@@ -36,7 +36,7 @@ export interface Rendered {
 }
 
 export interface RunControls {
-  render: (detail: RunDetail, now: number) => Rendered;
+  render: (detail: Controlled, now: number, offer?: Offer) => Rendered;
 }
 
 const FOCUS_AFTER: Record<ControlView["kind"], string> = {
@@ -125,7 +125,7 @@ export function runControls(deps: RunControlsDeps): RunControls {
   };
 
   return {
-    render(detail, now) {
+    render(detail, now, offer = "all") {
       const view = controlView(detail);
       if (view.kind === "none" || view.kind === "damaged" || view.kind === "cancel-asked") {
         confirming = false;
@@ -134,6 +134,7 @@ export function runControls(deps: RunControlsDeps): RunControls {
       const children = controlPanel({
         view,
         now,
+        offer,
         confirming,
         sending,
         pause: () => void act("pause"),

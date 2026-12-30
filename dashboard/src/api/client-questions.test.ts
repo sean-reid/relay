@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { Api, ApiError } from "./client.ts";
+import type { RunDetail } from "./types.ts";
 
 const session = {
   token: () => Promise.resolve("t"),
@@ -104,7 +105,7 @@ describe("run detail with questions", () => {
       questions: [asked, answered],
       damaged: [{ run_id: "r", question_id: "q" }],
     });
-    const detail = await api.run("r");
+    const detail = (await api.run("r")) as RunDetail;
     expect(detail.questions).toHaveLength(2);
     expect(detail.damaged).toEqual([{ run_id: "r", question_id: "q" }]);
   });
@@ -112,13 +113,13 @@ describe("run detail with questions", () => {
   it("degrades a bad part to empty and keeps the run", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const { api } = spying({ ...base, questions: "x", damaged: 4 });
-    const detail = await api.run("r");
+    const detail = (await api.run("r")) as RunDetail;
     expect([detail.questions, detail.damaged, detail.run.run_id]).toEqual([[], [], run.run_id]);
     warn.mockRestore();
   });
 
   it("treats the parts as empty when an older API leaves them out", async () => {
     const { api } = spying(base);
-    expect((await api.run("r")).questions).toEqual([]);
+    expect(((await api.run("r")) as RunDetail).questions).toEqual([]);
   });
 });
