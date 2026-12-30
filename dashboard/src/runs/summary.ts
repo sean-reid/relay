@@ -1,5 +1,5 @@
 import type { RunSummary, TaskState } from "../api/types.ts";
-import { formatMoney, formatSpend } from "../format.ts";
+import { formatMoney } from "../format.ts";
 
 const STATED: [TaskState[], string][] = [
   [["blocked"], "blocked"],
@@ -23,9 +23,9 @@ export function taskLine(summary: RunSummary): string | null {
   return [`${summary.tasks.accepted} of ${total} ${noun} accepted`, ...rest].join(", ");
 }
 
-/** "$0.0792 of $1.00": settled spend against the run's budget. */
+/** "$0.08 of $1.00": settled spend against the run's budget. */
 export function spendLine(summary: RunSummary, budget: string): string {
-  return `${formatSpend(summary.settled_usd)} of ${formatMoney(budget)}`;
+  return `${formatMoney(summary.settled_usd)} of ${formatMoney(budget)}`;
 }
 
 /** The share of the budget settled, from 0 to 1. */

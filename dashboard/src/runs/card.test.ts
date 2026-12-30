@@ -64,7 +64,7 @@ describe("cardText", () => {
   it("shows counts, spend against the budget, the blocker, and a bar from a summary", () => {
     const text = cardText(item("needs_input", summary()), NOW);
     expect(text.counts).toBe("1 of 2 tasks accepted, 1 blocked");
-    expect(text.money).toBe("$0.2200 of $1.00");
+    expect(text.money).toBe("$0.22 of $1.00");
     expect(text.blocker).toBe("blocked: parse-weeks");
     expect(text.bar).toEqual({ percent: 22, over: false });
   });
@@ -77,6 +77,6 @@ describe("cardText", () => {
   it("marks a bar past the budget, and holds it at full width", () => {
     const text = cardText(item("running", summary({ settled_usd: "1.50" })), NOW);
     expect(text.bar).toEqual({ percent: 100, over: true });
-    expect(text.money).toBe("$1.5000 of $1.00");
+    expect(text.money).toBe("$1.50 of $1.00");
   });
 });

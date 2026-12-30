@@ -10,7 +10,7 @@ import type {
   TaskRecord,
 } from "../api/types.ts";
 import { h, type Child } from "../dom.ts";
-import { formatClock, formatCount, formatMoney, shortId } from "../format.ts";
+import { formatAttemptCost, formatClock, formatCount, formatMoney, shortId } from "../format.ts";
 import { originOf, planText, reopenedReason } from "../runs/carry.ts";
 import { attemptEscalation, tierText } from "../runs/escalation.ts";
 import { taskEstimateText } from "../runs/estimate.ts";
@@ -98,7 +98,7 @@ function attemptLines(attempt: AttemptRecord, blocker: string, copy: Child = nul
         "li",
         { class: "kv-row" },
         h("span", {}, parts.join(" · ")),
-        evidence.ledger_usd !== null && h("span", {}, formatMoney(evidence.ledger_usd)),
+        evidence.ledger_usd !== null && h("span", {}, formatAttemptCost(evidence.ledger_usd)),
       ),
     );
   }

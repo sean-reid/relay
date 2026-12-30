@@ -49,12 +49,12 @@ test("a card shows task counts and settled spend from its summary", async ({ pag
   await signIn(page);
   const ready = page.locator(`[data-key="run:${ids.publishing}"]`);
   await expect(ready).toContainText("3 of 3 tasks accepted");
-  await expect(ready).toContainText("$0.0792 of $6.00");
+  await expect(ready).toContainText("$0.08 of $6.00");
   await expect(ready).not.toContainText("run budget");
   await expect(ready.locator(".run-blocker")).toContainText("Ready to publish");
   const landed = page.locator(`[data-key="run:${ids.pullRequest}"]`);
   await expect(landed).toContainText("3 of 3 tasks accepted");
-  await expect(landed).toContainText("$0.0792 of $6.00");
+  await expect(landed).toContainText("$0.08 of $6.00");
   await expect(landed.locator(".run-blocker")).toHaveCount(0);
   await shot(page, info, "runs-summaries");
 });
@@ -85,7 +85,7 @@ test("a run with no summary is the card it always was", async ({ page }) => {
   await expect(running).toContainText("$6.00 run budget");
   await expect(running.locator(":scope > *")).toHaveCount(3);
   await expect(running.locator(".counts, .run-blocker, .bar")).toHaveCount(0);
-  await expect(running).not.toContainText(/\$0\.0000|tasks accepted|n\/a|unknown/i);
+  await expect(running).not.toContainText(/\$0\.00|tasks accepted|n\/a|unknown/i);
   const failed = page.locator(`[data-key="run:${ids.failed}"]`);
   await expect(failed.locator(":scope > *")).toHaveCount(3);
   await expect(failed).toContainText("$6.00 run budget");

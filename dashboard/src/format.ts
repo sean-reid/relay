@@ -1,25 +1,28 @@
-/** A decimal-string amount in USD: two places at least, trailing zeros past that dropped. */
-export function formatMoney(amount: string): string {
-  const match = /^(\d+)(?:\.(\d+))?$/.exec(amount);
-  if (match === null) return amount;
-  const whole = (match[1] ?? "0").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-  const fraction = (match[2] ?? "").replace(/0+$/, "").padEnd(2, "0");
-  return `$${whole}.${fraction}`;
-}
-
 /**
- * Spend on the Budget screen: dollars to four decimal places, rounded half up,
- * thousands grouped, and "<$0.0001" for a non-zero amount below that.
+ * A decimal-string amount in USD to `places`, rounded half up, thousands grouped, and "<$0.01"
+ * (at two places) for a non-zero amount that would round to nothing.
  */
-export function formatSpend(amount: string): string {
+function dollars(amount: string, places: number): string {
   const match = /^(\d+)(?:\.(\d+))?$/.exec(amount);
   if (match === null) return amount;
   const nanos =
     BigInt(match[1] ?? "0") * 1_000_000_000n + BigInt((match[2] ?? "").padEnd(9, "0").slice(0, 9));
-  const units = (nanos + 50_000n) / 100_000n;
-  if (units === 0n) return nanos === 0n ? "$0.0000" : "<$0.0001";
-  const whole = (units / 10_000n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-  return `$${whole}.${(units % 10_000n).toString().padStart(4, "0")}`;
+  const scale = 10n ** BigInt(places);
+  const step = 1_000_000_000n / scale;
+  const units = (nanos + step / 2n) / step;
+  if (units === 0n && nanos !== 0n) return `<$0.${"1".padStart(places, "0")}`;
+  const whole = (units / scale).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `$${whole}.${(units % scale).toString().padStart(places, "0")}`;
+}
+
+/** Money everywhere but inside an attempt's detail. */
+export function formatMoney(amount: string): string {
+  return dollars(amount, 2);
+}
+
+/** What one attempt cost, where fractions of a cent matter. */
+export function formatAttemptCost(amount: string): string {
+  return dollars(amount, 4);
 }
 
 export function formatCount(value: number): string {

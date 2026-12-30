@@ -104,7 +104,7 @@ describe("a run that carries tasks", () => {
     const text = screen.textContent;
     expect(text).toContain("carried");
     expect(text).toContain("Carried from run 0194f5a0, attempt api-1");
-    expect(text).toContain("$0.0125 was spent there, not counted here.");
+    expect(text).toContain("$0.01 was spent there, not counted here.");
     expect(text).toContain("reopened");
     expect(text).toContain("Reopened: check guide-covers-api changed");
     expect(text).toContain("They are tried when it starts");

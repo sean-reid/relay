@@ -1,62 +1,50 @@
 import { describe, expect, it } from "vitest";
 import { parseRetryAfter } from "./api/client.ts";
 import {
+  formatAttemptCost,
   formatClock,
   formatCount,
   formatDate,
   formatMoney,
-  formatSpend,
   relativeTime,
   shortId,
 } from "./format.ts";
 import { matchRoute } from "./router.ts";
 
 describe("formatMoney", () => {
-  it("keeps two places and trims zeros past them", () => {
+  it("shows two places for every amount", () => {
     expect(formatMoney("1")).toBe("$1.00");
-    expect(formatMoney("1.00")).toBe("$1.00");
     expect(formatMoney("5.000000000")).toBe("$5.00");
-    expect(formatMoney("0.0792")).toBe("$0.0792");
-    expect(formatMoney("0.079200000")).toBe("$0.0792");
-    expect(formatMoney("0.5")).toBe("$0.50");
+    expect(formatMoney("0.3708")).toBe("$0.37");
+    expect(formatMoney("6.0641")).toBe("$6.06");
+    expect(formatMoney("30.0000")).toBe("$30.00");
+    expect(formatMoney("0")).toBe("$0.00");
   });
 
-  it("keeps nanodollar precision without float rounding", () => {
-    expect(formatMoney("0.000000001")).toBe("$0.000000001");
-    expect(formatMoney("999999999.999999999")).toBe("$999,999,999.999999999");
+  it("rounds half up from nanodollars without a float", () => {
+    expect(formatMoney("1.005")).toBe("$1.01");
+    expect(formatMoney("1.004999999")).toBe("$1.00");
+    expect(formatMoney("999999999.999999999")).toBe("$1,000,000,000.00");
   });
 
-  it("groups thousands", () => {
+  it("marks a non-zero amount that rounds to nothing", () => {
+    expect(formatMoney("0.004999999")).toBe("<$0.01");
+    expect(formatMoney("0.005")).toBe("$0.01");
+  });
+
+  it("groups thousands and returns what it cannot parse unchanged", () => {
     expect(formatMoney("12345.6")).toBe("$12,345.60");
-  });
-
-  it("returns what it cannot parse, unchanged", () => {
     expect(formatMoney("n/a")).toBe("n/a");
   });
 });
 
-describe("formatSpend", () => {
+describe("formatAttemptCost", () => {
   it("shows four places for every amount", () => {
-    expect(formatSpend("0.50")).toBe("$0.5000");
-    expect(formatSpend("5.00")).toBe("$5.0000");
-    expect(formatSpend("0.2118")).toBe("$0.2118");
-    expect(formatSpend("0")).toBe("$0.0000");
-  });
-
-  it("rounds half up from nanodollars without a float", () => {
-    expect(formatSpend("0.00005")).toBe("$0.0001");
-    expect(formatSpend("0.000049999")).toBe("<$0.0001");
-    expect(formatSpend("0.123449999")).toBe("$0.1234");
-    expect(formatSpend("999999999.999999999")).toBe("$1,000,000,000.0000");
-  });
-
-  it("marks a non-zero amount that rounds to nothing", () => {
-    expect(formatSpend("0.000000001")).toBe("<$0.0001");
-  });
-
-  it("groups thousands and returns what it cannot parse unchanged", () => {
-    expect(formatSpend("12345.6")).toBe("$12,345.6000");
-    expect(formatSpend("n/a")).toBe("n/a");
+    expect(formatAttemptCost("0.50")).toBe("$0.5000");
+    expect(formatAttemptCost("0.079200000")).toBe("$0.0792");
+    expect(formatAttemptCost("0")).toBe("$0.0000");
+    expect(formatAttemptCost("0.00005")).toBe("$0.0001");
+    expect(formatAttemptCost("0.000049999")).toBe("<$0.0001");
   });
 });
 
