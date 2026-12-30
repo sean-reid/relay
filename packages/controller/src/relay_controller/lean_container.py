@@ -279,6 +279,10 @@ def ended(finished: Finished, seconds: int, what: str) -> Step:
     return Step(Ended.BROKEN, status, f"the {what} stopped with status {status}")
 
 
+def _not_accepted(what: str) -> Step:
+    return Step(Ended.FAILED, None, f"the {what} left output that is not accepted")
+
+
 def _candidate_phase(log: Path) -> bool:
     """Whether the build had begun to run the candidate's code. The driver prints its marker
     first and the log keeps its head, so nothing the candidate does can hide it."""
@@ -700,7 +704,7 @@ class LeanContainers:
                 observed,
             )
         except RefusedError:
-            return None, Step(Ended.FAILED, None, "the build left output that is not accepted")
+            return None, _not_accepted("build")
         except SandboxError as error:
             return None, Step(Ended.BROKEN, None, sandbox_failed_line(error))
         step = ended(finished, plan.build_seconds, "build")
@@ -751,7 +755,16 @@ class LeanContainers:
                 log,
                 observed,
             )
-        except (SandboxError, RefusedError) as error:
+        except RefusedError as error:
+            # The candidate is blamed only for a tree a finished driver left and this machine read.
+            done, seconds = error.finished, plan.verify_seconds
+            completed = (
+                done is not None and ended(done, seconds, "verification").ended is Ended.PASSED
+            )
+            if completed and not isinstance(error.__cause__, OSError):
+                return _not_accepted("verification"), None
+            return Step(Ended.BROKEN, None, sandbox_failed_line(error)), None
+        except SandboxError as error:
             return Step(Ended.BROKEN, None, sandbox_failed_line(error)), None
         step = ended(finished, plan.verify_seconds, "verification")
         written = _regular(out, "verdict.txt")

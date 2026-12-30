@@ -2,14 +2,19 @@
 
 import hashlib
 import json
+import os
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import pytest
 from lean_support import lean
 
+from relay_controller import sandbox_tree
+from relay_controller.container import DockerSandbox, Mount
 from relay_controller.container_checks import ContainerRunner
-from relay_controller.container_start import Finished
+from relay_controller.container_start import Finished, Watch
 from relay_controller.environments import Sandboxes
 from relay_controller.lean_checks import run_all_checks
 from relay_controller.lean_digest import THEOREM
@@ -96,6 +101,57 @@ def built(**changes: Any) -> Script:
     return Script(**(fields | changes))
 
 
+class Contained(DockerSandbox):
+    """The real sandbox with each container played by a script, so what a container leaves is
+    checked and merged as a real one's. `core` has the verify container leave a core dump over
+    the size limit; `unreadable` has this machine fail with that errno to read what it left."""
+
+    def __init__(self, *scripts: Script, core: bool = False, unreadable: int | None = None) -> None:
+        super().__init__("img", max_bytes=1 << 16)
+        self.scripted = FakeSandbox(*scripts)
+        self.core = core
+        self.unreadable = unreadable
+
+    def _launch(
+        self,
+        argv: Sequence[str],
+        mounts: Sequence[Mount],
+        env: Mapping[str, str],
+        network: str,
+        timeout_seconds: float,
+        log: Path,
+        watch: Watch | None = None,
+        plain: bool = False,
+    ) -> Finished:
+        held = {mount.target: mount.source for mount in mounts}
+        given = "/relay/in/"
+        finished = self.scripted.run_finished(
+            list(argv),
+            held["/work"],
+            env=dict(env),
+            files={t.removeprefix(given): p for t, p in held.items() if t.startswith(given)},
+            out=held["/relay/out"],
+            gateway_port=None,
+            timeout_seconds=timeout_seconds,
+            log=log,
+        )
+        if self.core and argv[3] == "verify":
+            (held["/work"] / "core").write_bytes(b"x" * ((1 << 16) + 1))
+        return finished
+
+    def run_finished(self, argv: Sequence[str], tree: Path, **kwargs: Any) -> Finished:
+        error = self.unreadable
+        if error is None or argv[3] != "verify":
+            return super().run_finished(argv, tree, **kwargs)
+
+        def fail(path: Path) -> None:
+            raise OSError(error, os.strerror(error), str(path))
+
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(sandbox_tree, "open_up", fail)
+            return super().run_finished(argv, tree, **kwargs)
+
+
 def make_plan() -> Plan:
     found = shared_steps(
         [
@@ -122,7 +178,7 @@ def make_trusted(tmp_path: Path) -> Path:
     return path
 
 
-def runner_for(sandbox: FakeSandbox) -> ContainerRunner:
+def runner_for(sandbox: FakeSandbox | DockerSandbox) -> ContainerRunner:
     boxes = Sandboxes()
     boxes._built["lean@4.36.0"] = sandbox
     return ContainerRunner(boxes)

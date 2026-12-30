@@ -1,5 +1,6 @@
 """LeanContainers against a scripted sandbox and no Docker: how each step ends."""
 
+import errno
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -8,6 +9,7 @@ from typing import Any
 import pytest
 from lean_fake import (
     GOOD,
+    Contained,
     FakeSandbox,
     Script,
     built,
@@ -241,9 +243,6 @@ def test_the_verify_exit_status_decides_whose_fault_it_was(
     assert (verdict is not None) == (ended is Ended.PASSED)
 
 
-LOWERED = limit_for("10g", 8 * GIB)
-
-
 @pytest.mark.parametrize("candidate_ran", [False, True])
 def test_a_build_the_lowered_limit_killed_is_an_environment_error_whoever_ran(
     plan: Plan, tree: Path, trusted: Path, tmp_path: Path, candidate_ran: bool
@@ -300,12 +299,87 @@ def test_a_verify_timeout_carries_its_limit_in_the_shared_wording(
     assert step.detail == limit_line(900)
 
 
-@pytest.mark.parametrize("error", [SandboxError("docker died"), RefusedError("a link")])
-def test_a_sandbox_or_output_fault_in_the_verify_step_is_never_the_candidates(
-    plan: Plan, trusted: Path, tmp_path: Path, error: Exception
+LOWERED = limit_for("10g", 8 * GIB)
+
+
+def verify_in(
+    script: Script, plan: Plan, trusted: Path, tmp_path: Path, **options: Any
+) -> tuple[Step, dict[str, str] | None]:
+    """Verify in the real sandbox, the container ending as `script` says."""
+    export = tmp_path / "proof.export"
+    export.write_bytes(b"{}\n")
+    sandbox = Contained(built(), script, **options)
+    return LeanContainers(sandbox).verify(plan, export, trusted, tmp_path, tmp_path / "v.log")
+
+
+def test_a_sandbox_fault_in_the_verify_step_is_never_the_candidates(
+    plan: Plan, trusted: Path, tmp_path: Path
 ) -> None:
-    (step, verdict), _ = verify_with(Script(raises=error), plan, trusted, tmp_path)
-    assert (step.ended, verdict) == (Ended.BROKEN, None)
+    script = Script(raises=SandboxError("docker died"))
+    (step, verdict), _ = verify_with(script, plan, trusted, tmp_path)
+    assert (step.ended, step.detail, verdict) == (
+        Ended.BROKEN,
+        "the sandbox failed: docker died",
+        None,
+    )
+
+
+def test_a_tree_a_finished_verify_driver_left_that_is_refused_fails_the_checks_it_decides(
+    plan: Plan, trusted: Path, tmp_path: Path
+) -> None:
+    step, verdict = verify_in(Script(), plan, trusted, tmp_path, core=True)
+    assert (step.ended, step.status, verdict) == (Ended.FAILED, None, None)
+    checks = [lean("lean_challenge", 700), lean("lean_recheck", 900)]
+    found = results(checks, Step(Ended.PASSED, 0), b"", True, step, verdict)
+    assert {(item.outcome, item.detail) for item in found.values()} == {
+        (CheckOutcome.FAILED, "the verification left output that is not accepted")
+    }
+
+
+UNFINISHED = {
+    "segfault": Script(status=139),
+    "abort": Script(status=134),
+    "killed": Script(status=137),
+    "terminated": Script(status=143),
+    "memory limit": Script(status=137, oom=True),
+    "lowered memory limit": Script(status=137, oom=True, limit=LOWERED),
+    "compiler killed": Script(status=8),
+    "checker killed": Script(status=7),
+    "no status": Script(status=None),
+    "out of time": Script(status=4),
+    "trusted side unusable": Script(status=3),
+    "usage": Script(status=2),
+    "crash": Script(status=1),
+}
+
+
+@pytest.mark.parametrize("script", UNFINISHED.values(), ids=UNFINISHED.keys())
+def test_a_refused_tree_of_a_verify_driver_that_did_not_finish_is_a_sandbox_failure(
+    plan: Plan, trusted: Path, tmp_path: Path, script: Script
+) -> None:
+    step, _ = verify_in(script, plan, trusted, tmp_path, core=True)
+    assert step.ended is Ended.BROKEN
+    assert step.detail == "the sandbox failed: the copy holds more than 65536 bytes"
+
+
+@pytest.mark.parametrize("error", [errno.EIO, errno.ENOENT, errno.EPERM, errno.ESTALE])
+def test_verify_output_this_machine_cannot_read_blames_the_sandbox(
+    plan: Plan, trusted: Path, tmp_path: Path, error: int
+) -> None:
+    step, _ = verify_in(Script(), plan, trusted, tmp_path, unreadable=error)
+    assert step.ended is Ended.BROKEN
+    assert step.detail.startswith("the sandbox failed: ")
+    assert os.strerror(error) in step.detail
+
+
+@pytest.mark.parametrize("status", [5, 6, 20])
+def test_a_status_the_verify_driver_never_returns_is_an_environment_error(
+    plan: Plan, trusted: Path, tmp_path: Path, status: int
+) -> None:
+    (step, verdict), _ = verify_with(Script(status=status), plan, trusted, tmp_path)
+    found = results([lean("lean_challenge", 700)], Step(Ended.PASSED, 0), b"", True, step, verdict)
+    (only,) = found.values()
+    assert only.outcome is CheckOutcome.ENVIRONMENT_ERROR
 
 
 @pytest.mark.parametrize(

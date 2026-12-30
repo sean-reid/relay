@@ -265,7 +265,10 @@ def results(
                 Fault.TIMED_OUT,
                 seconds=verify.seconds,
             )
-        elif verify.ended is Ended.OUT_OF_MEMORY:
+        elif verify.ended is Ended.OUT_OF_MEMORY or (
+            # With a status, FAILED is one the verify driver never returns: the image's fault.
+            verify.ended is Ended.FAILED and verify.status is None
+        ):
             found[item.id] = Executed(CheckOutcome.FAILED, verify.status, verify.detail)
         else:
             detail = verify.detail or "the verifier left no readable result"
