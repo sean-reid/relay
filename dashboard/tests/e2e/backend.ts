@@ -221,6 +221,11 @@ export const seedWide = async (): Promise<{ wide: string }> => seeded<{ wide: st
 /** One run that ended incomplete after its only attempt failed a check. */
 export const seedGaveUp = (): Promise<{ gaveUp: string }> => seeded<{ gaveUp: string }>("gave-up");
 
+/** One run whose only attempt was rejected on two checks: one that wrote nothing and one that wrote
+ * 261 lines. */
+export const seedCheckOutput = (): Promise<{ checked: string }> =>
+  seeded<{ checked: string }>("check-output");
+
 export const seedEmpty = async (): Promise<void> => {
   await seeded<object>("empty");
 };

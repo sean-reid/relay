@@ -247,6 +247,25 @@ export class Api {
     return this.call(path, hintResult, signal, { text });
   }
 
+  /** The kept tail of what a check of an attempt wrote. Not found when none was kept. */
+  async checkLog(
+    runId: string,
+    taskId: string,
+    attempt: number,
+    checkId: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const path = `/runs/${encodeURIComponent(runId)}/tasks/${encodeURIComponent(taskId)}/attempts/${attempt}/checks/${encodeURIComponent(checkId)}/log`;
+    const response = await this.send(path, signal, false);
+    if (!response.ok) throw await errorFrom(response, Date.now());
+    try {
+      return await response.text();
+    } catch (error) {
+      if (signal?.aborted === true) throw error;
+      throw new ApiError("network", 0, "The API could not be reached.");
+    }
+  }
+
   events(id: string, after: string | null, signal?: AbortSignal): Promise<Page<RunEvent>> {
     const query = new URLSearchParams({ limit: String(EVENT_PAGE) });
     if (after !== null) query.set("after", after);

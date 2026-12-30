@@ -75,7 +75,7 @@ export function attemptWho(attempt: AttemptRecord): string[] {
   );
 }
 
-function attemptLines(attempt: AttemptRecord, blocker: string, copy: Child = null): Child[] {
+function attemptLines(attempt: AttemptRecord, blocker: string, after: Child[]): Child[] {
   const lines: Child[] = [];
   const evidence = attempt.evidence;
   const who = attemptWho(attempt);
@@ -119,7 +119,7 @@ function attemptLines(attempt: AttemptRecord, blocker: string, copy: Child = nul
     const why = [attempt.failure_category, detail].filter((part) => part !== null && part !== "");
     lines.push(h("li", { class: "m" }, why.join(": ")));
   }
-  lines.push(copy);
+  lines.push(...after);
   return lines;
 }
 
@@ -135,6 +135,8 @@ export interface TaskContext {
   runId?: string;
   /** The task's hints and the box that gives it another. */
   hints?: Child;
+  /** What an attempt's failed checks wrote, listed under the attempt. */
+  output?: (attempt: AttemptRecord) => Child[];
 }
 
 function carriedLines(task: RunTask, carry: RunCarry | null): Child[] {
@@ -224,11 +226,10 @@ export function taskCard(
         "ul",
         { class: "kv" },
         ...task.attempts.flatMap((attempt) =>
-          attemptLines(
-            attempt,
-            task.record?.blocker ?? "",
+          attemptLines(attempt, task.record?.blocker ?? "", [
+            ...(context.output?.(attempt) ?? []),
             context.runId === undefined ? null : copyOpenButton(context.runId, task.id, attempt),
-          ),
+          ]),
         ),
       ),
     latest !== undefined &&
