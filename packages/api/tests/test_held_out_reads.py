@@ -28,6 +28,7 @@ from relay_domain.tasks import (
 from relay_store.errors import StoreUnavailableError
 from relay_store.local import LocalStore
 from relay_store.report import build
+from relay_store.report_held_out import Withheld
 
 SLICE = Path(__file__).parents[3] / "fixtures" / "handoffs" / "local-slice"
 SCRIPT = "heldout/iso-tests/checks/hidden.sh"
@@ -259,6 +260,36 @@ def test_the_report_counts_the_held_out_inputs_and_does_not_list_them(served: Se
         assert hashlib.sha256(Held().files[path]).hexdigest() not in text
     assert "2 held-out files are not listed." in text
     assert "| `brief.md` |" in text
+
+
+def test_a_carried_task_downstream_of_a_held_out_check_shows_no_fingerprint() -> None:
+    visible = record("unit")
+    task = TaskRecord(
+        schema_version="1.0",
+        run_id=EARLIER,
+        task_id="cli",
+        input_revision="d" * 64,
+        state=TaskState.ACCEPTED,
+        version=0,
+        carried=CarriedFrom(
+            run_id=EARLIER,
+            task_id="cli",
+            attempt_id="cli-1",
+            commit="b" * 40,
+            base_commit="1" * 40,
+            fingerprint="c" * 64,
+            check_fingerprints={"unit": digest("unit", "fingerprint")},
+            checks=(visible,),
+        ),
+        updated_at=T0,
+    )
+    shown = Withheld(frozenset({"hidden"}), ("heldout",)).task(task)
+    assert shown is not None
+    assert "fingerprint" not in shown["carried"]
+    assert shown["carried"]["check_fingerprints"] == {"unit": digest("unit", "fingerprint")}
+    nothing_held = Withheld(frozenset(), ()).task(task)
+    assert nothing_held is not None
+    assert nothing_held["carried"]["fingerprint"] == "c" * 64
 
 
 def test_run_detail_and_the_attempt_route_agree_on_every_check(served: Served) -> None:

@@ -41,7 +41,8 @@ class Withheld(NamedTuple):
                 for check_id, digest in carried.check_fingerprints.items()
                 if self.checks is not None and check_id not in self.checks | hidden
             }
-            if hidden or self.checks is None:
+            # a task's fingerprint covers those of the tasks it depends on
+            if hidden or self.checks is None or self.checks:
                 del data["carried"]["fingerprint"]
         return data
 
