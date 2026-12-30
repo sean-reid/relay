@@ -337,7 +337,7 @@ def test_a_tree_the_verify_step_left_that_is_refused_fails_every_check_it_decide
 
 
 @pytest.mark.parametrize("error", [errno.EIO, errno.ENOMEM, errno.EMFILE])
-def test_verify_output_this_machine_cannot_read_is_a_sandbox_failure(
+def test_verify_output_this_machine_cannot_read_blames_the_sandbox(
     plan: Plan, trusted: Path, tmp_path: Path, error: int
 ) -> None:
     step, _ = verify_on(UnreadableVerify, plan, trusted, tmp_path, error=error)
@@ -351,9 +351,7 @@ def test_a_status_the_verify_driver_never_returns_is_an_environment_error(
     plan: Plan, trusted: Path, tmp_path: Path, status: int
 ) -> None:
     (step, verdict), _ = verify_with(Script(status=status), plan, trusted, tmp_path)
-    found = results(
-        [lean("lean_challenge", 700)], Step(Ended.PASSED, 0), b"", True, step, verdict
-    )
+    found = results([lean("lean_challenge", 700)], Step(Ended.PASSED, 0), b"", True, step, verdict)
     (only,) = found.values()
     assert only.outcome is CheckOutcome.ENVIRONMENT_ERROR
 

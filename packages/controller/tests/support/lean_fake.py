@@ -1,7 +1,7 @@
 """A scripted stand-in for the Lean sandbox, and the checks that run through it."""
 
-import hashlib
 import errno
+import hashlib
 import json
 import os
 import tempfile
@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import pytest
 from lean_support import lean
-from pytest import MonkeyPatch
 
 from relay_controller import sandbox_tree
 from relay_controller.container_checks import ContainerRunner
@@ -122,7 +122,7 @@ class UnreadableVerify(FakeSandbox):
         def fail(path: Path) -> None:
             raise OSError(self.error, os.strerror(self.error), str(path))
 
-        with MonkeyPatch.context() as patched:
+        with pytest.MonkeyPatch.context() as patched:
             patched.setattr(os, "scandir", fail)
             sandbox_tree.check_output(kwargs["out"], sandbox_tree.Limits(1024, 100))
         return finished
