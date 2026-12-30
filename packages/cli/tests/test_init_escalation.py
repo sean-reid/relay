@@ -13,6 +13,8 @@ from typer.testing import CliRunner
 
 from relay_cli.main import app
 from relay_cli.prepare import prepare
+from relay_cli.review import build
+from relay_cli.review_text import render
 from repo_fixture import Repo
 
 BUDGET_AND_EXECUTION = """\
@@ -98,8 +100,15 @@ def test_prepare_accepts_it_and_review_shows_the_pool_and_the_ceiling(
     assert prepared.ready
     code, output = agentctl("review", str(out), "--repo", str(origin.root))
     flat = re.sub(r"\s+", " ", output)
-    assert "escalation pool $24.00 for top-code@1, $12.00 per task" in flat, (code, output)
     gross = manifest_of(out).budget.gross_ceiling_usd
+    money = flat.split(" MONEY ")[1].split(" PUBLICATION ")[0]
+    assert "starts: tasks a, b on the small tier may move to the top tier." in money, (code, output)
+    assert "gets up to $12.00 and 2 attempts there." in money, (code, output)
+    added = f"adds at most $24.00 (the escalation pool), included in the ${gross} ceiling"
+    assert added in money, (code, output)
+    agreed = flat.split(" YOU ARE AGREEING TO ")[1]
+    assert "tasks a, b on the small tier may move to the top tier" in agreed, (code, output)
+    assert added in agreed, (code, output)
     assert f"gross ceiling ${gross}" in flat, (code, output)
 
 
@@ -266,3 +275,49 @@ def test_small_tier_tasks_at_one_dollar_with_a_standard_pool_are_funded(
     )
     assert result.problems == []
     assert result.written
+
+
+def test_review_names_only_the_tasks_that_can_move_up(origin: Repo, tmp_path: Path) -> None:
+    tasks = [task("a"), task("b", tier="standard"), task("doc", kind="documentation")]
+    out, result = run_init(tmp_path, origin, tasks=tasks, escalate_to="standard")
+    assert result.problems == []
+    assert prepare(out, origin.root).problems == []
+    _code, output = agentctl("review", str(out), "--repo", str(origin.root))
+    flat = re.sub(r"\s+", " ", output)
+    assert "starts: task a on the small tier may move to the standard tier." in flat, output
+    assert output.count("then 2 on standard-code@1") == 1, output
+
+
+def test_review_of_a_spec_without_escalation_says_nothing_of_moving_up(
+    origin: Repo, tmp_path: Path
+) -> None:
+    out, result = run_init(tmp_path, origin)
+    assert result.problems == []
+    assert prepare(out, origin.root).problems == []
+    _code, output = agentctl("review", str(out), "--repo", str(origin.root))
+    assert "YOU ARE AGREEING TO" in output
+    assert "may move" not in output
+    assert "escalation" not in output
+
+
+@pytest.mark.parametrize(
+    ("carried", "said"),
+    [
+        (["a"], "starts: task b on the small tier may move to the standard tier."),
+        (["a", "b"], "no task left to run can move to the standard tier, but the $6.00"),
+    ],
+)
+def test_review_does_not_say_a_carried_task_may_move_up(
+    origin: Repo, tmp_path: Path, carried: list[str], said: str
+) -> None:
+    out, result = run_init(tmp_path, origin, tasks=[task("a"), task("b")], escalate_to="standard")
+    assert result.problems == []
+    assert prepare(out, origin.root).problems == []
+    data = build(out, origin.root)
+    taken = [
+        {"id": name, "from_task": name, "from_run": "r1", "attempt": "1", "spent_usd": None}
+        for name in carried
+    ]
+    data["carry"] = data["carry"] | {"state": "current", "from_run": "r1", "carried": taken}
+    flat = re.sub(r"\s+", " ", render(data))
+    assert flat.count(said) == 2, flat
