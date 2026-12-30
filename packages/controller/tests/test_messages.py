@@ -151,9 +151,9 @@ CASES: list[tuple[Kind, Key, dict[str, Any], str, str, str | None, bool]] = [
         month_key(MONTH),
         {"month": MONTH},
         "The monthly budget is used up",
-        "2026-11 is spent. Runs wait for next month unless you raise the limit. AWS: aws ssm "
-        "put-parameter --overwrite --name /relay/config/month_limit_usd --value USD. "
-        "Local: relay-worker loop --month-limit-usd USD.",
+        "2026-11 is spent. Runs wait for next month unless you raise it. AWS, in its region: "
+        "aws ssm put-parameter --overwrite --name /relay/config/month_limit_usd --value USD. "
+        "Local: restart relay-worker loop with --month-limit-usd USD.",
         "/budget",
         True,
     ),
@@ -162,7 +162,7 @@ CASES: list[tuple[Kind, Key, dict[str, Any], str, str, str | None, bool]] = [
         step_key(RUN, 5),
         {"project": PROJECT, "run_id": RUN, "count": 5},
         "Relay is stuck on a run in finite-model",
-        "Run 0194f5a0 failed 5 steps in a row and waiting won't fix it. Open the run to see why.",
+        "Run 0194f5a0 failed 5 steps in a row and waiting won't fix it. The worker's log says why.",
         f"/runs/{RUN}",
         False,
     ),
@@ -171,7 +171,7 @@ CASES: list[tuple[Kind, Key, dict[str, Any], str, str, str | None, bool]] = [
         damaged_key(RUN),
         {"project": PROJECT, "run_id": RUN},
         "Relay can't read part of a run in finite-model",
-        "Run 0194f5a0 has a damaged record, so relay skips it. Open the run to see it.",
+        "Run 0194f5a0 has a damaged record, so relay skips it until the record is repaired.",
         f"/runs/{RUN}",
         False,
     ),
@@ -195,12 +195,12 @@ PARKED_CASES = [
     (
         "kept",
         "Relay is stuck on a run",
-        "Run 0194f5a0 is damaged. You needn't do anything, relay tries again within a day.",
+        "Run 0194f5a0 is damaged and stays on hold until its records are repaired.",
     ),
     (
         "control",
         "Relay can't read your request for a run",
-        "Run 0194f5a0 is on hold. Open the run to see it. Relay tries again within a day.",
+        "Run 0194f5a0 is on hold until the request can be read. Relay tries again within a day.",
     ),
     (
         "newerkept",

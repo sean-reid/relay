@@ -190,12 +190,12 @@ PARKED = (
     (
         "kept",
         "Relay is stuck on a run",
-        "Run {run} is damaged. You needn't do anything, relay tries again within a day.",
+        "Run {run} is damaged and stays on hold until its records are repaired.",
     ),
     (
         "control",
         "Relay can't read your request for a run",
-        "Run {run} is on hold. Open the run to see it. Relay tries again within a day.",
+        "Run {run} is on hold until the request can be read. Relay tries again within a day.",
     ),
     (
         "newerkept",
@@ -281,23 +281,23 @@ FORMS = (
         Kind.MONTH_LIMIT,
         "month",
         "The monthly budget is used up",
-        "{month} is spent. Runs wait for next month unless you raise the limit. AWS: aws ssm "
+        "{month} is spent. Runs wait for next month unless you raise it. AWS, in its region: aws ssm "
         "put-parameter --overwrite --name /relay/config/month_limit_usd --value USD. "
-        "Local: relay-worker loop --month-limit-usd USD.",
+        "Local: restart relay-worker loop with --month-limit-usd USD.",
         True,
     ),
     Form(
         Kind.LOOP_TROUBLE,
         "step",
         "Relay is stuck on a run in {project}",
-        "Run {run} failed {count} steps in a row and waiting won't fix it. Open the run to see why.",
+        "Run {run} failed {count} steps in a row and waiting won't fix it. The worker's log says why.",
         False,
     ),
     Form(
         Kind.LOOP_TROUBLE,
         "damaged",
         "Relay can't read part of a run in {project}",
-        "Run {run} has a damaged record, so relay skips it. Open the run to see it.",
+        "Run {run} has a damaged record, so relay skips it until the record is repaired.",
         False,
     ),
     *(
