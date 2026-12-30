@@ -665,7 +665,8 @@ def status(
     client = client_for(context, store, api_url, auth_dir)
     data = _report(client, run, store, detail=True)
     backend = None if client is not None else _open(store)
-    typer.echo(reports.status(data) + status_notes(client, backend, data), nl=False)
+    short = reports.status(data, local=client is None, store=None if store is None else str(store))
+    typer.echo(short + status_notes(client, backend, data), nl=False)
 
 
 @app.command()

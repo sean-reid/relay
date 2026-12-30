@@ -1,8 +1,9 @@
 """A run as its owner reads it, built only from what the store holds."""
 
+import shlex
 from collections.abc import Iterable
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
@@ -14,7 +15,7 @@ from relay_domain.manifest import Escalation, RunManifest, Task
 from relay_domain.money import ceil_nanos, format_usd, from_nanos, to_nanos
 from relay_domain.review import ReviewFinding, finding_text
 from relay_domain.splitting import SplitPlan
-from relay_domain.states import RunState
+from relay_domain.states import RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord, attempt_route_policy
 from relay_store import report_advice, report_breaker
 from relay_store.errors import StoreError, StoreUnavailableError
@@ -329,9 +330,57 @@ def _local(timestamp: str) -> str:
     return datetime.fromisoformat(timestamp).astimezone(OWNER_ZONE).strftime("%Y-%m-%d %H:%M %Z")
 
 
-def status(report: dict[str, Any]) -> str:
+def _cents(amount: Decimal) -> str:
+    return str(amount.quantize(Decimal("0.01"), rounding=ROUND_CEILING))
+
+
+def _next_step(report: dict[str, Any], local: bool, store: str | None) -> str:
+    """What the owner does now. `local` says the run is in a file store on this machine."""
+    run = report["run"]
+    state, run_id = RunState(run["state"]), run["run_id"]
+    where = "" if store is None else f" --store {shlex.quote(store)}"
+    if state is RunState.QUEUED and local:
+        return f"relay-worker run {run_id} --month-limit-usd AMOUNT{where}"
+    if state is RunState.PUBLISHING:
+        asked = report.get("publish_request")
+        if asked and asked["problem"] is None and asked["run_version"] == run["version"]:
+            return "wait"
+        return f"agentctl publish {run_id}{' --as owner' if local else ''}{where}"
+    if state is RunState.PAUSED:
+        return f"agentctl resume {run_id}{where}"
+    if state is RunState.NEEDS_INPUT:
+        return f"agentctl questions {run_id}{where}"
+    if state is RunState.COMPLETED_WITH_PR:
+        return "review the pull request"
+    if state is RunState.MERGED:
+        return "nothing, it is merged"
+    if state in (RunState.INCOMPLETE, RunState.FAILED, RunState.CANCELLED):
+        return f"agentctl report {run_id}{where}"
+    return "wait"
+
+
+def _headline(report: dict[str, Any], local: bool, store: str | None) -> str:
+    tasks = report["tasks"]
+    done = sum(_state(task) == TaskState.ACCEPTED for task in tasks)
+    costs = [
+        (attempt["evidence"] or {}).get("ledger_usd")
+        for task in tasks
+        for attempt in task["attempts"]
+    ]
+    costs.append((report.get("breaker") or {}).get("spent_usd"))
+    spent = sum((Decimal(cost) for cost in costs if cost), Decimal(0))
+    noun = "task" if len(tasks) == 1 else "tasks"
+    return (
+        f"{done} of {len(tasks)} {noun} done, ${_cents(spent)} of "
+        f"${report['run']['budget_total_usd']}, next: {_next_step(report, local, store)}"
+    )
+
+
+def status(report: dict[str, Any], *, local: bool = False, store: str | None = None) -> str:
+    """The short form, under one line that says how far along the run is and what comes next."""
     run = report["run"]
     lines = [
+        _headline(report, local, store),
         f"run        {run['run_id']}",
         f"state      {run['state']} (version {run['version']})",
         f"project    {run['project_id']} on {run['repository']}, target {run['target_branch']}",
