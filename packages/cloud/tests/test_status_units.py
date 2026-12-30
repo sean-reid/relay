@@ -153,7 +153,7 @@ def test_without_a_sign_in_the_worker_and_the_spend_say_they_could_not_be_read()
     assert "Couldn't read this month's spend: not logged in. The limit is set to $5." in text
     assert "Sign in to see the worker's state and the month's spend: `uv run relay login`" in text
     assert needs
-    assert "relay login" not in text
+    assert "`relay login`" not in text
 
 
 def test_a_source_that_cannot_be_read_is_never_worded_as_fine() -> None:

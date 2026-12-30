@@ -609,6 +609,7 @@ def test_the_module_imports_nothing_from_the_records_that_hold_text() -> None:
         for alias in node.names
     }
     assert {name for name in imported if name.startswith("relay_")} == {
+        "relay_domain.commandline",
         "relay_domain.outbox",
         "relay_domain.states",
     }
