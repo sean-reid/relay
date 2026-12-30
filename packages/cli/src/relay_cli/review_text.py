@@ -170,6 +170,18 @@ def _proof(proof: dict[str, Any], steps: list[str], prepare: str) -> list[str]:
     return lines
 
 
+def _authoring(found: dict[str, Any] | None) -> list[str]:
+    if found is None:
+        return []
+    held = f" ({found['held_out_checks']} held out)" if found["held_out_checks"] else ""
+    guards = f", {_count(found['guards'], 'guard')}" if found["guards"] else ""
+    parts = [f"{_count(found['checks'], 'check')}{held}{guards}", _count(found["lines"], "line")]
+    if found["scoped_proofs"] is not None:
+        parts.append(_count(found["scoped_proofs"], "scoped proof"))
+        parts.append(f"at most {found['minutes_since_first_init']} min since the first init")
+    return _wrap("authoring: " + ", ".join(parts), INDENT)
+
+
 def _traced(checks: list[dict[str, Any]]) -> str:
     return ", ".join(f"{c['id']} (held out)" if c["held_out"] else c["id"] for c in checks)
 
@@ -677,7 +689,8 @@ def render(data: dict[str, Any]) -> str:
     lines += _section("WHAT AND WHERE", _where(data["where"]))
     steps = [shown(step) for step in data["prove_steps"]]
     prepare = _prepare(directory, data["repo"])
-    lines += _section("PROOF", _proof(data["proof"], steps, prepare))
+    proof = [*_proof(data["proof"], steps, prepare), *_authoring(data.get("authoring"))]
+    lines += _section("PROOF", proof)
     lines += _section("REQUIREMENTS", _vetting(data["vetting"], directory))
     if data["vetting"]["statements"]:
         lines += _section("STATEMENTS", _statements(data["vetting"]))
