@@ -68,9 +68,12 @@ def test_a_run_may_hold_several_slots_when_each_names_its_task() -> None:
             RunningSlots.model_validate(record(*twice))
 
 
-def test_a_slot_without_a_task_dumps_no_task_key() -> None:
-    made = RunningSlots.model_validate(record(running(1)) | {"waiting": []})
-    assert "task_id" not in json.loads(made.model_dump_json())["slots"][0]
+def test_a_slot_or_wait_without_a_task_dumps_no_task_key() -> None:
+    wait = {"run_id": "run-0001", "reason": "full", "since": T0}
+    made = RunningSlots.model_validate(record(running(1)) | {"waiting": [wait]})
+    dumped = json.loads(made.model_dump_json())
+    assert "task_id" not in dumped["slots"][0]
+    assert "task_id" not in dumped["waiting"][0]
     named = RunningSlot.model_validate(running(1, task_id="parse"))
     assert json.loads(named.model_dump_json())["task_id"] == "parse"
 

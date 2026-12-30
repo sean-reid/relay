@@ -3,7 +3,8 @@ import { shortId } from "../format.ts";
 
 export interface SlotRow {
   runId: string;
-  /** The run's project and short id, or the short id alone when the run is not loaded. */
+  /** The run's project and short id, or the short id alone when the run is not loaded, then the
+   * task id when there is one. */
   title: string;
   /** "carry running 12 min", or the run's reason for waiting. */
   text: string;

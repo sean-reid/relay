@@ -325,6 +325,33 @@ test.describe("with slots running", () => {
     await shot(page, info, "worker-slots-tasks");
   });
 
+  test("long task ids that share a start are shown whole @layout", async ({ page }, info) => {
+    const ids = await seedDefault();
+    const prefix = "parse-every-nested-duration-grammar-rule-";
+    const tasks = [`${prefix}for-weeks`, `${prefix}for-months`];
+    await workerIs({
+      state: "working",
+      step: "carry",
+      slots: tasks.map((task) => ({
+        run: ids.running,
+        task,
+        minutesAgo: 5,
+        limitMinutes: 60,
+      })),
+    });
+    await signIn(page);
+    const titles = page.locator("a.slot .slot-title");
+    await expect(titles).toHaveCount(2);
+    for (const [index, task] of tasks.entries()) {
+      const title = titles.nth(index);
+      await expect(title).toContainText(task);
+      expect(await title.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    }
+    await expectNoSideScroll(page);
+    await expectAccessible(page);
+    await shot(page, info, "worker-slots-long-tasks");
+  });
+
   test("a worker with no slots lists nothing", async ({ page }) => {
     await seedDefault();
     await workerIs({ state: "working", step: "carry" });

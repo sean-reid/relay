@@ -483,13 +483,21 @@ def test_two_steps_of_one_run_and_a_waiting_task_are_shown_with_their_tasks(
         for task in (None, "parse", "lint")
     )
     wait = SlotWait(run_id=RUN_A, task_id="docs", reason="waiting for a slot", since=began)
+    whole = SlotWait(run_id=RUN_A, reason="waiting for a slot", since=began)
     backend.lifecycle.running_slots(
-        RunningSlots(schema_version="1.0", at=now, host="machine-1", slots=slots, waiting=(wait,))
+        RunningSlots(
+            schema_version="1.0", at=now, host="machine-1", slots=slots, waiting=(wait, whole)
+        )
     )
     body = worker(api, idp)
+    assert "task_id" not in body["slots"][0]
+    assert "task_id" not in body["waiting"][1]
     assert [slot.get("task_id") for slot in body["slots"]] == [None, "parse", "lint"]
     assert [slot["run_id"] for slot in body["slots"]] == [RUN_A] * 3
-    assert [(wait["run_id"], wait["task_id"]) for wait in body["waiting"]] == [(RUN_A, "docs")]
+    assert [(w["run_id"], w.get("task_id")) for w in body["waiting"]] == [
+        (RUN_A, "docs"),
+        (RUN_A, None),
+    ]
 
 
 def test_a_working_worker_with_no_list_shows_no_slots(
