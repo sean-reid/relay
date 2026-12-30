@@ -89,9 +89,13 @@ describe("AnswerLinkApi", () => {
   it("reads the option an option link names and what an answered question was given", async () => {
     const option = spying({ ...page, option: { index: 1 } });
     expect((await option.api.show("t")).option).toEqual({ index: 1 });
-    const answered = { choices: ["Use A", "Use B"], ...page.question };
-    const done = spying({ question: { ...answered, answered: { answer: "Use A", by: "default" } } });
-    expect((await done.api.show("t")).question.answered).toEqual({ answer: "Use A", by: "default" });
+    const done = spying({
+      question: { ...page.question, answered: { answer: "Use A", by: "default" } },
+    });
+    expect((await done.api.show("t")).question.answered).toEqual({
+      answer: "Use A",
+      by: "default",
+    });
     for (const body of [
       { ...page, option: { index: 2 } },
       { ...page, option: { index: -1 } },
