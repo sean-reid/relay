@@ -372,7 +372,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
         happened !== null &&
           h("p", { class: "blocker", "data-key": "happened" }, `What happened: ${happened}`),
         answerButton(detail),
-        ...summaryLines(detail, view),
+        ...summaryLines(detail, view, holding !== null),
         ...publishPanel({
           view,
           repository: run.repository,
@@ -476,7 +476,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
         h(
           "div",
           { class: "card" },
-          fold("run", "this run", h("h2", { class: "sec" }, "History"), history(events, now)),
+          fold("run", null, h("h2", { class: "sec" }, "History"), history(events, now)),
         ),
     );
     announce(null, control?.said ?? null, held);

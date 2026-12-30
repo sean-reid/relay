@@ -18,10 +18,10 @@ import { candidateCard, history } from "./run-parts.ts";
 import type { Fold } from "./fold.ts";
 
 /** The sentences at the top of the page: state, spend, now, passed, waiting or failed. */
-export function summaryLines(detail: RunDetail, view: PublishView): HTMLElement[] {
+export function summaryLines(detail: RunDetail, view: PublishView, held: boolean): HTMLElement[] {
   const breaks = breaksLine(detail);
   const lines: [string, string][] = [
-    ["say-state", stateLine(detail, view)],
+    ["say-state", stateLine(detail, view, held)],
     ["say-spent", spentLine(detail)],
     ["say-now", workingLine(detail)],
     ["say-passed", passedLine(detail)],
@@ -49,7 +49,7 @@ export function runInternals(
     { class: "card" },
     fold(
       "run",
-      "this run",
+      null,
       h(
         "p",
         { class: "m mono wrap", "data-key": "run-source" },

@@ -59,7 +59,7 @@ async function main(): Promise<void> {
     await shoot(page, "runs");
 
     await page.getByText("supplier-import-duplicates").click();
-    await page.getByRole("heading", { name: "History" }).waitFor();
+    await page.getByRole("heading", { name: "Tasks" }).waitFor();
     await shoot(page, "run");
 
     await page

@@ -26,8 +26,7 @@ export function monthHeld(): string {
   });
   return `The model spending limit for ${month} is reached. No run starts new work until next month, or until the loop is started again with a larger limit. Finished work is still published.`;
 }
-export const DAMAGED =
-  "This run's last request cannot be read. The controller holds the run until it can.";
+export const DAMAGED = "This run's last request cannot be read. Relay holds the run until it can.";
 
 /** Every POST to a path ending in `suffix`, as the page sends them. */
 export function posts(page: Page, suffix: string): Request[] {

@@ -167,6 +167,14 @@ describe("the run page's words", () => {
     expect(page.textContent).toContain("latest commit dddddddd");
   });
 
+  it("says what a task starts after only until it has started", async () => {
+    const running = { ...task("guide", "running"), depends_on: ["api"] };
+    const page = await screen({ ...DETAIL, tasks: [running] });
+    expect(shown(page)).not.toContain("Starts after");
+    const waiting = await screen({ ...DETAIL, tasks: [task("guide", "pending")] });
+    expect(shown(waiting)).toContain("Starts after api.");
+  });
+
   it("uses none of the internal terms in the words it says instead", () => {
     const plain = Object.values(VOCABULARY).join(" . ");
     const found = Object.keys(VOCABULARY).filter((term) =>

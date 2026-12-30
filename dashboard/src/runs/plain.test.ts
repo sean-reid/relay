@@ -73,7 +73,7 @@ function task(id: string, state: string | null, attempts: AttemptRecord[] = []):
 
 const passed: CheckRecord = { check_id: "c", outcome: "passed", detail: "" };
 
-const line = (found: RunDetail): string => stateLine(found, publishView(found));
+const line = (found: RunDetail): string => stateLine(found, publishView(found), false);
 
 const question = {
   question_id: "q",
@@ -110,6 +110,54 @@ describe("stateLine", () => {
     ["completed_with_pr", "This run is done."],
   ])("says where a %s run stands", (state, words) => {
     expect(line(detail(state))).toBe(words);
+  });
+
+  it("says a queued run that has begun is waiting to carry on", () => {
+    const tasks = [task("api", "accepted", [attempt("accepted", "0.10")])];
+    expect(line(detail("queued", { tasks }))).toBe(
+      "This run is waiting to carry on and needs nothing from you.",
+    );
+  });
+
+  it("says a run is held by a pause on every run or an unreadable request", () => {
+    const running = detail("running");
+    expect(stateLine(running, publishView(running), true)).toBe(
+      "This run starts no new work while everything is paused.",
+    );
+    expect(line(detail("running", { control_damaged: true }))).toBe(
+      "This run is held until its last request can be read.",
+    );
+  });
+
+  it("keeps the pause in view beside a question, and knows a resume was asked", () => {
+    expect(line(detail("paused", { questions: [question] }))).toBe(
+      "This run is paused and has a question, so it needs your answer and a resume.",
+    );
+    const control = {
+      run_id: "r",
+      wanted: "running" as const,
+      requested_by: { kind: "owner", id: "o" },
+      requested_at: "2026-11-27T09:00:00Z",
+      version: 1,
+      pending: true,
+    };
+    expect(line(detail("paused", { control }))).toBe(
+      "This run is about to resume, so nothing is needed from you.",
+    );
+  });
+
+  it("points at a pull request left open on a run that ended", () => {
+    const publish_request = {
+      run_id: "r",
+      requested_by: { kind: "owner", id: "o" },
+      requested_at: "2026-11-27T09:00:00Z",
+      run_version: 4,
+      problem: "A pull request is open at https://example.com/pull/1, close it",
+      attempted_at: null,
+    };
+    expect(line(detail("cancelled", { publish_request }))).toBe(
+      "This run has ended, and a pull request of it may need your attention.",
+    );
   });
 
   it("asks for a review once there is a pull request", () => {
@@ -219,6 +267,13 @@ describe("what is being worked on, has passed and is left", () => {
     expect(workingLine(detail("running", { tasks: [parent, task("api-a", "running")] }))).toBe(
       "Working on api-a.",
     );
+  });
+
+  it("names nothing as worked on while the run is not working", () => {
+    for (const state of ["paused", "needs_input", "queued"] as const) {
+      const found = detail(state, { tasks: [task("api", "verifying"), task("b", "splitting")] });
+      expect(workingLine(found)).toBe("Nothing is being worked on right now.");
+    }
   });
 
   it("mentions a break that failed twice and nothing weaker", () => {

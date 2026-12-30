@@ -15,6 +15,7 @@ import {
   advanceUntilRequest,
   expect,
   expectAccessible,
+  openDetails,
   pollRun,
   quiesce,
   shot,
@@ -35,23 +36,36 @@ test("run detail shows the header, state, tasks, candidate, and history", async 
   await signIn(page, `/runs/${ids.publishing}`);
   await expect(page.getByRole("heading", { name: "iso-durations", level: 1 })).toBeVisible();
   const sub = page.locator(".sub.mono");
-  await expect(sub).toContainText(ids.publishing.slice(0, 8));
-  await expect(sub).toContainText(/OWNER\/REPO@[0-9a-f]{8} → main/);
+  await expect(sub).toHaveText("OWNER/REPO → main");
 
   const state = page.getByRole("region", { name: "State" });
   await expect(state).toContainText("ready to publish");
-  await expect(state).toContainText("$6.00 run budget");
+  await expect(state.locator('[data-key="say-state"]')).toHaveText(
+    "The work is done and waits for you to publish it.",
+  );
+  await expect(state.locator('[data-key="say-spent"]')).toHaveText(
+    /^Spent \$\d+\.\d{2} of the \$6\.00 budget so far\.$/,
+  );
+  await expect(state.locator('[data-key="say-now"]')).toHaveText(
+    "Nothing is being worked on right now.",
+  );
+  await expect(state.locator('[data-key="say-passed"]')).toHaveText(
+    "3 of 3 tasks accepted (api, cli and guide), and the combined change passed its checks.",
+  );
+  await expect(state.locator('[data-key="say-rest"]')).toHaveText("Nothing is waiting or failed.");
   await expect(page.getByRole("link", { name: "View pull request" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: /open pull request/i })).toHaveCount(0);
 
   const api = page.locator("article", { has: page.getByRole("heading", { name: "api" }) });
   await expect(api).toContainText("accepted");
-  await expect(api).toContainText("code · standard-code@1");
+  await expect(api.locator("p.m", { hasText: "1 of 1 check passed." })).toBeVisible();
+  await expect(api.getByText("code · standard-code@1")).toBeHidden();
+  await openDetails(page, "api");
+  await expect(api.getByText("code · standard-code@1")).toBeVisible();
   await expect(api).toContainText("Attempt 1 · sonnet · medium");
   await expect(api).toContainText("5 turns · 3 requests · 40,792 in / 3,058 out");
   await expect(api).toContainText("$0.0792");
   await expect(api).toContainText("Checks: api-has-reach passed");
-  await expect(api).toContainText("1 of 1");
 
   const cli = page.locator("article", { has: page.getByRole("heading", { name: "cli" }) });
   await expect(cli).toContainText("accepted");
@@ -61,8 +75,12 @@ test("run detail shows the header, state, tasks, candidate, and history", async 
   const guide = page.locator("article", { has: page.getByRole("heading", { name: "guide" }) });
   await expect(guide).toContainText("documentation · grounded-writing@1 · after api, cli");
 
-  await expect(page.getByRole("heading", { name: "Candidate" })).toBeVisible();
-  await expect(page.getByText(/^head [0-9a-f]{8}$/)).toBeVisible();
+  await openDetails(page, "run");
+  await expect(page.locator('[data-key="run-source"]')).toContainText(
+    `Run ${ids.publishing.slice(0, 8)} · source `,
+  );
+  await expect(page.getByRole("heading", { name: "Combined change" })).toBeVisible();
+  await expect(page.getByText(/^latest commit [0-9a-f]{8}$/)).toBeVisible();
   await expect(page.getByText(/Combined checks: api-has-reach passed/)).toBeVisible();
 
   const history = page.locator(".timeline li");
@@ -76,7 +94,7 @@ test("run detail shows the header, state, tasks, candidate, and history", async 
   await expectAccessible(page);
 });
 
-test("a run with a pull request links to it", async ({ page }, info) => {
+test("a run with a pull request links to it @layout", async ({ page }, info) => {
   await signIn(page, `/runs/${ids.pullRequest}`);
   const link = page.getByRole("link", { name: "View pull request" });
   await expect(link).toHaveAttribute("href", PULL_REQUEST);
@@ -91,6 +109,9 @@ test("a run waiting on the owner shows its blocked task @layout", async ({ page 
   const api = page.locator("article", { has: page.getByRole("heading", { name: "api" }) });
   await expect(api).toContainText("blocked");
   await expect(api).toContainText("Blocked:");
+  await expect(page.locator('[data-key="say-state"]')).toHaveText(
+    "This run is waiting for your answer.",
+  );
   await expect(page.locator(".timeline li").first()).toContainText("needs input");
   const state = page.getByRole("region", { name: "State" });
   const answer = state.getByRole("link", { name: "Answer 1 question" });
@@ -109,6 +130,9 @@ test("a run that gave up says what happened in its state card @layout", async ({
   await expect(state).toContainText("incomplete");
   await expect(state.locator('[data-key="happened"]')).toHaveText(
     /^What happened: [a-z0-9-]+ failed in task api: \S/,
+  );
+  await expect(state.locator('[data-key="say-state"]')).toHaveText(
+    "This run ended with work left undone, and nothing more happens on its own.",
   );
   await expect(state.getByRole("link", { name: /^Answer/ })).toHaveCount(0);
   await shot(page, info, "run-detail-failed");
@@ -172,7 +196,38 @@ test("a rejected attempt shows what its failed checks wrote @layout", async ({ p
   expect(asked).toHaveLength(2);
 });
 
-test("a run nothing has started on says so", async ({ page }, info) => {
+test("the summary is on the first screen, and Details opens by keyboard and stays open @layout", async ({
+  page,
+}, info) => {
+  await page.clock.install();
+  await signIn(page, `/runs/${ids.question}`);
+  const viewport = page.viewportSize();
+  const nav = await page.getByRole("navigation", { name: "Primary" }).boundingBox();
+  const fold = nav !== null && nav.y > 0 ? nav.y : (viewport?.height ?? 0);
+  for (const key of ["say-state", "say-spent", "say-now", "say-passed", "say-rest"]) {
+    const line = page.locator(`[data-key="${key}"]`);
+    await expect(line).toBeVisible();
+    const box = await line.boundingBox();
+    expect((box?.y ?? fold) + (box?.height ?? 0)).toBeLessThanOrEqual(fold);
+  }
+  await shot(page, info, "run-detail-summary");
+
+  const summary = page.locator('summary[data-key="fold:task:api"]');
+  expect((await summary.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+  const inside = page.getByText("code · standard-code@1").first();
+  await expect(inside).toBeHidden();
+  await summary.focus();
+  await page.keyboard.press("Enter");
+  await expect(inside).toBeVisible();
+  await pollRun(page, ids.question);
+  await expect(inside).toBeVisible();
+  await expect(summary).toBeFocused();
+  await summary.scrollIntoViewIfNeeded();
+  await shot(page, info, "run-detail-details", true);
+  await expectAccessible(page);
+});
+
+test("a run nothing has started on says so @layout", async ({ page }, info) => {
   await signIn(page, `/runs/${ids.running}`);
   await expect(page.getByRole("region", { name: "State" })).toContainText("running");
   for (const task of ["api", "cli", "guide"]) {
@@ -297,7 +352,9 @@ test("a run whose manifest can't be read shows what is known and cancels @layout
   await expect(state).toContainText("Relay can't read this run's manifest.");
   await expect(state).toContainText("Stored state: running");
   await expect(state).toContainText("$6.00 run budget");
+  await openDetails(page, "run");
   await expect(page.locator(".timeline li").last()).toContainText("queued");
+  await expect(page.locator(".timeline li").last()).toBeVisible();
   await expect(page.locator(".notice")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Pause" })).toHaveCount(0);
   const cancel = page.getByRole("button", { name: "Cancel run" });

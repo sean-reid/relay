@@ -1,6 +1,7 @@
 import { h, type Child } from "../dom.ts";
 
-export type Fold = (key: string, of: string, ...children: Child[]) => HTMLElement;
+/** `of` names the task for assistive technology; null is the run's own section. */
+export type Fold = (key: string, of: string | null, ...children: Child[]) => HTMLElement;
 
 /** Collapsed "Details" sections that stay as the reader left them when the page is redrawn. */
 export function folds(): Fold {
@@ -16,7 +17,11 @@ export function folds(): Fold {
           else open.delete(key);
         },
       },
-      h("summary", { "data-key": `fold:${key}`, "aria-label": `Details of ${of}` }, "Details"),
+      h(
+        "summary",
+        { "data-key": `fold:${key}`, "aria-label": of === null ? undefined : `Details of ${of}` },
+        of === null ? "Run details" : "Details",
+      ),
       ...children,
     );
 }

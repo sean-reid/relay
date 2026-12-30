@@ -172,7 +172,11 @@ export function blockerText(record: TaskRecord): string {
   return `${record.state === "ready" ? "Waiting" : "Blocked"}: ${record.blocker}`;
 }
 
-const DONE = new Set(["accepted", "failed", "cancelled"]);
+/** Whether a task's first attempt is still ahead of it. */
+function unstarted(task: RunTask): boolean {
+  const state = task.record?.state ?? "pending";
+  return state === "pending" || (state === "ready" && task.attempts.length === 0);
+}
 
 const checkList = (checks: readonly CheckRecord[]): string =>
   checks.map((check) => `${check.check_id} ${checkWord(check.outcome)}`).join(", ");
@@ -200,7 +204,12 @@ function actions(
   const shown = [...output, passed ? null : copy].filter(Boolean);
   return {
     shown:
-      shown.length === 0 ? [] : [h("li", { class: "m" }, `Attempt ${attempt.number}`), ...shown],
+      shown.length === 0
+        ? []
+        : [
+            h("li", { class: "m" }, `Attempt ${attempt.number} ${attemptWord(attempt.state)}`),
+            ...shown,
+          ],
     folded: passed ? [copy] : [],
   };
 }
@@ -276,9 +285,7 @@ export function taskCard(
       h("h3", { class: "t" }, task.id),
       h("div", { class: "pills" }, ...badges(task, context)),
     ),
-    after !== "" &&
-      !DONE.has(task.record?.state ?? "") &&
-      h("p", { class: "m" }, `Starts after ${after}.`),
+    after !== "" && unstarted(task) && h("p", { class: "m" }, `Starts after ${after}.`),
     carried && h("p", { class: "m" }, "Reused from an earlier run."),
     reopened !== null && h("p", { class: "m reopened" }, `Run again: ${reopened}`),
     plan !== null && h("p", { class: "m plan" }, plan),

@@ -12,16 +12,6 @@ const ENDED_LINES: Partial<Record<string, string>> = {
   failed: "This run failed, and nothing more happens on its own.",
   cancelled: "This run was cancelled, so nothing is needed from you.",
 };
-const LIVE_LINES: Partial<Record<string, string>> = {
-  draft: "This run is waiting to start and needs nothing from you.",
-  preflight: "This run is waiting to start and needs nothing from you.",
-  ready: "This run is waiting to start and needs nothing from you.",
-  queued: "This run is waiting to start and needs nothing from you.",
-  running: "This run is working and needs nothing from you.",
-  verifying: "This run is checking the work and needs nothing from you.",
-  needs_input: "This run is waiting to carry on.",
-  paused: "This run is paused until you resume it.",
-};
 const PUBLISHING: Record<PublishView["kind"], string> = {
   none: "The work is done.",
   ready: "The work is done and waits for you to publish it.",
@@ -32,23 +22,63 @@ const PUBLISHING: Record<PublishView["kind"], string> = {
 
 const ended = ({ run }: RunDetail): boolean => groupOf(run.state) === "finished";
 
-/** Where the run stands and what it needs from the owner. */
-export function stateLine(detail: RunDetail, view: PublishView): string {
-  const { state } = detail.run;
-  if (state === "completed_with_pr") {
-    return detail.pull_request === null
-      ? "This run is done."
-      : "This run is done, and its pull request is yours to review.";
+const WORKING = ["running", "verifying"];
+
+function pausedLine(detail: RunDetail, asking: boolean): string {
+  const resuming = detail.control?.pending === true && detail.control.wanted === "running";
+  if (resuming) {
+    return asking
+      ? "This run is about to resume, and it needs your answer."
+      : "This run is about to resume, so nothing is needed from you.";
   }
-  if (ended(detail)) return ENDED_LINES[state] ?? "This run has ended.";
-  const asking = detail.questions.some((question) => question.state === "pending");
+  return asking
+    ? "This run is paused and has a question, so it needs your answer and a resume."
+    : "This run is paused until you resume it.";
+}
+
+/** A run that has not ended, is not paused and is not publishing. */
+function liveLine(detail: RunDetail, asking: boolean, held: boolean): string {
+  const { state } = detail.run;
+  const working = WORKING.includes(state);
+  if (detail.control_damaged) return "This run is held until its last request can be read.";
+  if (held) {
+    return asking
+      ? "Everything is paused, and this run also needs your answer."
+      : "This run starts no new work while everything is paused.";
+  }
   if (asking) {
-    return state === "running" || state === "verifying"
+    return working
       ? "This run is still working, and it needs your answer."
       : "This run is waiting for your answer.";
   }
+  if (state === "running") return "This run is working and needs nothing from you.";
+  if (state === "verifying") return "This run is checking the work and needs nothing from you.";
+  if (state === "needs_input") return "This run is waiting to carry on.";
+  if (["draft", "preflight", "ready", "queued"].includes(state)) {
+    const begun = detail.tasks.some((task) => task.attempts.length > 0);
+    return `This run is waiting to ${begun ? "carry on" : "start"} and needs nothing from you.`;
+  }
+  return `This run is ${state.replaceAll("_", " ")}.`;
+}
+
+/** Where the run stands and what it needs from the owner. `held` is the hold on every run. */
+export function stateLine(detail: RunDetail, view: PublishView, held: boolean): string {
+  const { state } = detail.run;
+  if (ended(detail)) {
+    if (view.kind === "opened") {
+      return "This run has ended, and a pull request of it may need your attention.";
+    }
+    if (state === "completed_with_pr") {
+      return detail.pull_request === null
+        ? "This run is done."
+        : "This run is done, and its pull request is yours to review.";
+    }
+    return ENDED_LINES[state] ?? "This run has ended.";
+  }
+  const asking = detail.questions.some((question) => question.state === "pending");
+  if (state === "paused") return pausedLine(detail, asking);
   if (state === "publishing") return PUBLISHING[view.kind];
-  return LIVE_LINES[state] ?? `This run is ${state.replaceAll("_", " ")}.`;
+  return liveLine(detail, asking, held);
 }
 
 /** Settled spend: every finished attempt and the try at breaking the result. */
@@ -76,7 +106,8 @@ const stateOf = (task: RunTask): string => task.record?.state ?? "pending";
 
 export function workingLine(detail: RunDetail): string {
   if (ended(detail)) return "Nothing is being worked on.";
-  const busy = detail.tasks.filter((task) => ["running", "verifying"].includes(stateOf(task)));
+  if (!WORKING.includes(detail.run.state)) return "Nothing is being worked on right now.";
+  const busy = detail.tasks.filter((task) => WORKING.includes(stateOf(task)));
   const busyIds = new Set(busy.map((task) => task.id));
   const splitting = detail.tasks.filter(
     (task) => stateOf(task) === "splitting" && !task.plan?.tasks.some((id) => busyIds.has(id)),
