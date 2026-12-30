@@ -35,7 +35,7 @@ def record(check_id: str, adapter: CheckAdapter) -> CheckRecord:
         argv=("lake", "build") if adapter is CheckAdapter.COMMAND else (),
         output=f"checks/{check_id}.log",
         output_sha256=DIGEST,
-        input_digest=DIGEST,
+        input_digest=None if adapter is CheckAdapter.COMMAND else DIGEST,
         fingerprint=DIGEST,
         detail="the statement does not hold",
     )
@@ -139,8 +139,9 @@ def test_a_held_out_lean_check_shows_no_log_command_or_digest() -> None:
     for name in ("lean-axioms", "lean-recheck"):
         assert (seen[name].argv, seen[name].output, seen[name].input_digest) == ((), None, None)
         assert seen[name].fingerprint is None
-    for name in ("lean-build", "unit"):
-        assert seen[name] == next(item for item in attempt.checks if item.check_id == name)
+    kept = {item.check_id: item for item in attempt.checks}
+    assert seen["lean-build"] == kept["lean-build"].model_copy(update={"input_digest": None})
+    assert seen["unit"] == kept["unit"]
     view = opened("run-00000001", manifest, acceptance, attempt, None)
     assert view.no_logs == ("lean-axioms", "lean-held", "lean-recheck")
     (target,) = [item for item in view.checks if item.id == "lean-held"]
