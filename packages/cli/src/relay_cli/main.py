@@ -81,7 +81,7 @@ app = typer.Typer(
 
 
 @app.callback()
-def _root(
+def root_options(
     context: typer.Context,
     env_file: Annotated[
         Path | None,

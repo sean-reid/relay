@@ -18,6 +18,7 @@ from relay_controller.questions import waiting_lines, workability
 from relay_controller.scripted import ScriptedWorker, ScriptError, load_script
 from relay_controller.vet_main import add_vet_options, vet_command
 from relay_controller.watch_main import add_watch_options, watch
+from relay_domain.commandline import parse
 from relay_domain.states import RunState
 from relay_publish.publish import PublishError
 from relay_store.backend import open_backend
@@ -55,9 +56,11 @@ def _scripted_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, prog: str | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="relay-controller", description=__doc__, epilog=f"environment: {HELP}"
+        prog=prog.rsplit(" ", 1)[0] if prog else "relay-controller",
+        description=__doc__,
+        epilog=f"environment: {HELP}",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser(
@@ -106,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
         "fail before the change; free and makes no model call",
     )
     add_grade_options(grading)
-    args = parser.parse_args(argv)
+    args = parse(parser, commands, argv, prog)
     if args.command in ("run", "loop", "prove", "grade"):
         try:
             evidence_mode()
