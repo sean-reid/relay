@@ -513,6 +513,10 @@ a.slot .m {
   font-weight: 500;
 }
 
+.raise code {
+  overflow-wrap: anywhere;
+}
+
 .banner.hold {
   background: color-mix(in srgb, var(--warn) 16%, var(--surface));
   border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--surface));

@@ -105,17 +105,19 @@ EDIT_IN_THE_BLOCK = {
     ),
     "--month-limit-usd": (
         "To change the limit, edit month_limit_usd in your block and apply it. The worker keeps "
-        "its own limit in the parameter /relay/config/month_limit_usd, which you edit by hand."
+        "its own limit, which `{limit}` changes."
     ),
 }
 
 
-def _differs(flag: str, given: str, held: str, applied: bool, bucket: str) -> CloudError:
+def _differs(
+    flag: str, given: str, held: str, applied: bool, bucket: str, prefix: str
+) -> CloudError:
     if applied:
         return CloudError(
             f"{flag} {given} is not what the block was made with ({held}), and your stack has "
             f"applied it. I changed nothing, and I won't print another block for this install. "
-            f"{EDIT_IN_THE_BLOCK[flag]} The name prefix, the region and the account can't be "
+            f"{EDIT_IN_THE_BLOCK[flag].format(limit=worker_screen.limit_command(prefix))} The name prefix, the region and the account can't be "
             "changed in an install: remove it first, or use another --name-prefix for a new one."
         )
     return CloudError(
@@ -130,7 +132,9 @@ def _same_answers(options: ModuleOptions, record: Record, found: existing.Found)
         ("--month-limit-usd", options.month_limit_usd, record.month_limit_usd),
     ):
         if given is not None and given != held:
-            raise _differs(flag, given, held, bool(found.owned()), record.state_bucket)
+            raise _differs(
+                flag, given, held, bool(found.owned()), record.state_bucket, record.name_prefix
+            )
 
 
 def _megabytes(path: Path) -> str:
@@ -180,7 +184,7 @@ def _screen(
         "Cost, of this command and of the block when you apply it:",
         *[f"  {line}" for line in costs_of(work, plan, facts, run.region)],
         "",
-        *worker_screen.limits(run.email, run.month_limit, plan, kept=False),
+        *worker_screen.limits(run.email, run.month_limit, plan, kept=False, prefix=run.prefix),
         "",
         "Nothing has been changed in AWS so far.",
     ]

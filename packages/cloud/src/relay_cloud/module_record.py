@@ -105,6 +105,10 @@ def write(s3: Any, record: Record) -> Record:
     return record
 
 
+def overwrite(s3: Any, record: Record) -> None:
+    settings.put_json(s3, record.state_bucket, KEY, record.account, asdict(record))
+
+
 def start_over(bucket: str) -> str:
     """What to do to start over: the record is not all the command leaves behind."""
     return (

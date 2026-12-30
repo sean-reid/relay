@@ -57,7 +57,7 @@ PAIRS = {
     **{name: f"relay-worker {name}" for name in ("run", "loop")},
     **{
         f"cloud {name}": f"relay-cloud {name}"
-        for name in ("up", "status", "update", "down", "module", "finish")
+        for name in ("up", "status", "update", "limit", "down", "module", "finish")
     },
     "cloud notify ntfy": "relay-cloud notify ntfy",
     "dev simulate": "relay-controller run",
@@ -109,7 +109,7 @@ MOVED = {
     "agentctl": {},
     "relay-cloud": {
         name: f"cloud {name}"
-        for name in ("up", "status", "update", "down", "module", "finish", "notify")
+        for name in ("up", "status", "update", "limit", "down", "module", "finish", "notify")
     },
     "relay-controller": {
         "run": "dev simulate",

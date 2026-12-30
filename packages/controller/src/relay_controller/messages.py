@@ -285,8 +285,8 @@ FORMS = (
         Kind.MONTH_LIMIT,
         "month",
         "The monthly budget is used up",
-        "{month} is spent. Runs wait for next month unless you raise it. AWS, in its region: aws ssm "
-        "put-parameter --overwrite --name /relay/config/month_limit_usd --value USD. "
+        "{month} is spent. Runs wait for next month unless you raise it. AWS, from your relay "
+        "checkout: uv run relay-cloud limit --month-usd USD. "
         "Local: restart relay-worker loop with --month-limit-usd USD.",
         True,
     ),

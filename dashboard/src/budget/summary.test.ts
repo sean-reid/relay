@@ -9,6 +9,7 @@ import {
   limitUse,
   modelMeters,
   monthLabel,
+  needsRaise,
   runLabel,
   shiftMonth,
   spent,
@@ -146,5 +147,33 @@ describe("runLabel", () => {
     };
     expect(runLabel(item)).toBe("demo · c6bbaccc");
     expect(runLabel({ ...item, project_id: null })).toBe("unknown run · c6bbaccc");
+  });
+});
+
+describe("needsRaise", () => {
+  const now = Date.parse("2026-11-20T12:00:00Z");
+  const held = (since: string, id = "month-limit") => ({
+    paused: true,
+    changed_by: { kind: "controller", id },
+    changed_at: since,
+    spans: [],
+    version: 1,
+  });
+
+  it("is so when the month is held, with room left on paper", () => {
+    expect(needsRaise(budget(), held("2026-11-19T00:00:00Z"), now)).toBe(true);
+    expect(needsRaise(budget({ limit_usd: null }), held("2026-11-19T00:00:00Z"), now)).toBe(true);
+  });
+
+  it("is so when spend is at or over the limit", () => {
+    expect(needsRaise(budget({ limit_usd: "0.5976" }), null, now)).toBe(true);
+    expect(needsRaise(budget({ limit_usd: "0.50" }), null, now)).toBe(true);
+    expect(needsRaise(budget({ limit_usd: "0.60" }), null, now)).toBe(false);
+  });
+
+  it("is not so for another month, an old hold, or a pause the month limit did not set", () => {
+    expect(needsRaise(budget({ month: "2026-10", limit_usd: "0.10" }), null, now)).toBe(false);
+    expect(needsRaise(budget(), held("2026-10-30T00:00:00Z"), now)).toBe(false);
+    expect(needsRaise(budget(), held("2026-11-19T00:00:00Z", "owner"), now)).toBe(false);
   });
 });

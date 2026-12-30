@@ -1,5 +1,5 @@
 import { ApiError } from "../api/client.ts";
-import type { Budget } from "../api/types.ts";
+import type { Budget, StoreControl } from "../api/types.ts";
 import {
   costPerAccepted,
   currentMonth,
@@ -8,6 +8,7 @@ import {
   limitUse,
   modelMeters,
   monthLabel,
+  needsRaise,
   runLabel,
   shiftMonth,
   spent,
@@ -51,7 +52,7 @@ function tile(label: string, value: string, key: string): HTMLElement {
   );
 }
 
-function hero(budget: Budget): HTMLElement {
+function hero(budget: Budget, raise: boolean): HTMLElement {
   const used = limitUse(budget);
   const total = fromNanos(spent(budget));
   const limit = formatMoney(budget.limit_usd ?? "0");
@@ -75,6 +76,13 @@ function hero(budget: Budget): HTMLElement {
             h("span", {}, `${formatMoney(used.remaining)} ${used.over ? "over" : "left"}`),
           ),
         ]),
+    raise &&
+      h(
+        "p",
+        { class: "m raise", "data-raise": "" },
+        "To raise the limit, run ",
+        h("code", {}, "uv run relay-cloud limit --month-usd AMOUNT"),
+      ),
   );
 }
 
@@ -168,6 +176,7 @@ export function budgetScreen(ctx: Ctx): Screen {
   const first = kept(null);
   let budget: Budget | null = first?.budget ?? null;
   let month: string | null = null;
+  let control: StoreControl | null = null;
   let error: unknown = null;
   let updatedAt: number | null = first?.at ?? null;
   let disposed = false;
@@ -280,7 +289,7 @@ export function budgetScreen(ctx: Ctx): Screen {
           { class: "banner", role: "status", "data-unusable": "" },
           `${formatCount(budget.unusable)} evidence ${budget.unusable === 1 ? "record" : "records"} could not be read and ${budget.unusable === 1 ? "is" : "are"} left out, so these figures may be low.`,
         ),
-      hero(budget),
+      hero(budget, needsRaise(budget, control, ctx.now())),
       h(
         "div",
         { class: "tiles" },
@@ -314,10 +323,14 @@ export function budgetScreen(ctx: Ctx): Screen {
     for (;;) {
       const mine = generation;
       try {
-        const fresh = await ctx.api.budget(month, abort.signal);
+        const [fresh, switched] = await Promise.all([
+          ctx.api.budget(month, abort.signal),
+          ctx.api.storeControl(abort.signal).catch(() => undefined),
+        ]);
         if (disposed) return;
         if (mine !== generation) continue;
         budget = fresh;
+        control = switched ?? control;
         error = null;
         updatedAt = ctx.now();
         lastBudget.remember(ctx.email, { budget: fresh, at: updatedAt }, keyOf(fresh.month));

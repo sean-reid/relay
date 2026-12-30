@@ -82,6 +82,18 @@ def save(text: str, base: Path, tag: str) -> tuple[Path, str]:
     raise CloudError("The env files kept changing while I wrote them. Run me again.")
 
 
+def for_api(base: Path, tag: str, api_url: str) -> str | None:
+    """The text of the saved settings file that points at this API, None when there is none."""
+    for path in (*_candidates(base, tag), base / "env"):
+        try:
+            found = config.read(path)
+            if found.get("RELAY_API_URL", "").rstrip("/") == api_url.rstrip("/"):
+                return path.read_text()
+        except (config.EnvFileError, OSError):
+            continue
+    return None
+
+
 def _split(text: str, base: Path, tag: str) -> tuple[list[Path], list[Path]]:
     """The files of this deployment that hold exactly the settings it printed, and the ones that
     differ."""
