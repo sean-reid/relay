@@ -16,6 +16,7 @@ HAND_OFF = "Hand off"
 RUN = "Run"
 FOLLOW = "Follow and steer"
 ACCOUNT = "Account"
+SETUP = "Setup"
 CLOUD = "Cloud"
 DEV = "Development"
 
@@ -122,6 +123,7 @@ _take(app, FOLLOW, "status", "runs", "report", "publish", "questions", "answer",
 _take(app, FOLLOW, "pause", "resume", "cancel", "notes")
 app.add_typer(attempts, name="attempt", rich_help_panel=FOLLOW)
 _take(app, ACCOUNT, "login", "logout", "whoami")
+_forward(app, "images", WORKER, "images", "Manage the sandbox images.", SETUP)
 
 cloud = typer.Typer(cls=_Cloud, no_args_is_help=True)
 cloud.callback()(_refuse_env_file)
@@ -149,12 +151,11 @@ _forward(
 )
 _forward(dev, "watch", CONTROLLER, "watch", "Tell the owner's phone when the loop stopped or hung.")
 _forward(dev, "summarise", CONTROLLER, "summarise", "Write the summary each run's card shows.")
-_forward(dev, "images", WORKER, "images", "Manage the sandbox images.")
 _forward(dev, "lifecycle", WORKER, "lifecycle", "Write the loop's life signs to the store.")
 _forward(dev, "schema", "relay_domain.schema", None, "Export and validate the JSON Schemas.")
 app.add_typer(
     dev,
     name="dev",
-    help="Internal commands: simulation, images, life signs and schemas.",
+    help="Internal commands: simulation, life signs and schemas.",
     rich_help_panel=DEV,
 )

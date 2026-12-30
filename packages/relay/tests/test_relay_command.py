@@ -61,9 +61,9 @@ PAIRS = {
     "dev simulate-loop": "relay-controller loop",
     "dev watch": "relay-controller watch",
     "dev summarise": "relay-controller summarise",
-    "dev images": "relay-worker images",
+    "images": "relay-worker images",
     **{
-        f"dev images {name}": f"relay-worker images {name}"
+        f"images {name}": f"relay-worker images {name}"
         for name in ("build", "pull", "publish", "list", "prune")
     },
     "dev lifecycle": "relay-worker lifecycle",
@@ -113,7 +113,7 @@ MOVED = {
         "watch": "dev watch",
         "summarise": "dev summarise",
     },
-    "relay-worker": {"images": "dev images", "lifecycle": "dev lifecycle"},
+    "relay-worker": {"lifecycle": "dev lifecycle"},
     "relay-schema": {"export": "dev schema export", "validate": "dev schema validate"},
 }
 
@@ -215,7 +215,7 @@ def test_every_command_of_the_old_names_is_under_relay(env: dict[str, str], tmp_
         assert names, out
         for name in names:
             assert moved.get(name, name) in reachable, f"{program} {name}"
-    assert {"attempt open", "dev images build", "dev lifecycle beat"} <= reachable
+    assert {"attempt open", "images build", "dev lifecycle beat"} <= reachable
 
 
 def test_every_command_under_relay_has_an_old_name_here() -> None:
@@ -255,6 +255,7 @@ def test_the_help_groups_commands_by_what_they_are_for() -> None:
         "Run",
         "Follow and steer",
         "Account",
+        "Setup",
         "Cloud",
         "Development",
     ]
@@ -349,7 +350,7 @@ def test_dev_commands_answer_as_they_do_under_their_old_names(
         (["run"], "relay run"),
         (["prove"], "relay prove"),
         (["dev", "simulate"], "relay dev simulate"),
-        (["dev", "images", "build", "--bogus"], "relay dev images"),
+        (["images", "build", "--bogus"], "relay images"),
         (["dev", "lifecycle", "beat", "--bogus"], "relay dev lifecycle"),
     ],
 )
