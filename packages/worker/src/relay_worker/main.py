@@ -22,7 +22,7 @@ from relay_gateway.proxy_config import PROVIDER_KEY_ENV
 from relay_store.backend import open_backend
 from relay_store.records import resolve
 from relay_worker.images_hygiene import list_images, prune_images
-from relay_worker.images_main import build_images
+from relay_worker.images_main import build_images, short_names
 from relay_worker.images_registry import publish_images, pull_images
 from relay_worker.lifecycle_main import lifecycle_beat
 from relay_worker.loop_main import DEFAULT_CONCURRENT, work_loop
@@ -175,12 +175,16 @@ def _parser() -> argparse.ArgumentParser:
         description="Manage the sandbox images the environments name.",
     )
     actions = images.add_subparsers(dest="action", required=True)
-    actions.add_parser(
+    build = actions.add_parser(
         "build",
-        help="build every sandbox image that is missing",
-        description="Build every sandbox image the environments name unless its tag exists, "
-        "and print each tag with built or present. Needs Docker, no store, and no provider "
-        "key. Exits 1 when Docker does not answer or a build fails.",
+        help="build the sandbox images that are missing",
+        description="Build the sandbox image of each NAME, or of every environment when no NAME "
+        "is given, unless its tag exists, and print each tag with built or present. Needs "
+        "Docker, no store, and no provider key. Exits 1 when Docker does not answer or a build "
+        "fails, and 2 for a name no environment has.",
+    )
+    build.add_argument(
+        "names", nargs="*", metavar="NAME", help=f"one of {', '.join(short_names())}"
     )
     pull = actions.add_parser(
         "pull",
@@ -269,8 +273,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "images":
         if args.action == "pull":
             return pull_images(room=not args.no_room)
+        if args.action == "build":
+            return build_images(names=args.names)
         actions = {
-            "build": build_images,
             "list": list_images,
             "prune": prune_images,
             "publish": publish_images,

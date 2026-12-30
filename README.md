@@ -27,12 +27,11 @@ You need [uv](https://docs.astral.sh/uv/), Docker, git, a model provider API key
 git clone https://github.com/sean-reid/relay
 cd relay
 uv sync
-uv run relay-worker images build
 mkdir -p ~/.claude/skills
 ln -s "$PWD/skills/handoff" ~/.claude/skills/
 ```
 
-The last line links the skill to this checkout, so keep the folder where it is. The Lean image with Mathlib is the slow one to build.
+The last line links the skill to this checkout, so keep the folder where it is. The first run builds the images it needs.
 
 ## Work the run
 

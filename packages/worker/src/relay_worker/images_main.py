@@ -1,15 +1,15 @@
-"""`relay-worker images build`: build every sandbox image the environments name, if it is missing."""
+"""`relay-worker images build`: build the sandbox images the environments name, where missing."""
 
 import contextlib
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from relay_controller.container import available, build_image
 from relay_controller.dockerio import image_exists
-from relay_controller.environments import ENVIRONMENTS, Sandboxes
+from relay_controller.environments import ENVIRONMENTS, Environment, Sandboxes
 from relay_domain.environments import LEAN
 from relay_worker.images_space import make_room, space_note
 
@@ -29,8 +29,29 @@ def _duration(seconds: float) -> str:
     return f"{whole // 60} min {whole % 60} s" if whole >= 60 else f"{whole} s"
 
 
-def _anything_to_build() -> bool:
-    for spec in ENVIRONMENTS.values():
+def short_names() -> list[str]:
+    """What `images build` calls each environment: the name of its image."""
+    return sorted(spec.repository for spec in ENVIRONMENTS.values())
+
+
+def _selected(names: Sequence[str]) -> dict[str, Environment]:
+    """The environments `names` asks for, by short or full name; all of them for no names."""
+    if not names:
+        return dict(ENVIRONMENTS)
+    known = {spec.repository: name for name, spec in ENVIRONMENTS.items()}
+    found: dict[str, Environment] = {}
+    for given in names:
+        name = known.get(given, given)
+        if name not in ENVIRONMENTS:
+            raise ValueError(
+                f"there is no environment named {given}; the names are {', '.join(short_names())}"
+            )
+        found[name] = ENVIRONMENTS[name]
+    return found
+
+
+def _anything_to_build(chosen: Mapping[str, Environment]) -> bool:
+    for spec in chosen.values():
         try:
             if not image_exists(spec.tag):
                 return True
@@ -71,22 +92,29 @@ def build_images(
     build: Build = build_image,
     interactive: bool | None = None,
     interval: float = 30,
+    names: Sequence[str] = (),
 ) -> int:
-    """Build each environment's image through the loop's own path unless its tag exists, and
-    print `tag built in <time>` or `tag present` for each. A build is announced first and, when
-    `interactive` (default: stdout is a terminal), reported on every `interval` seconds. Returns 1
-    when Docker does not answer or a build fails; the other images are still built. Returns 130
-    on Ctrl-C."""
+    """Build each environment's image, or only those in `names`, through the loop's own path
+    unless its tag exists, and print `tag built in <time>` or `tag present` for each. A build is
+    announced first and, when `interactive` (default: stdout is a terminal), reported on every
+    `interval` seconds. Returns 1 when Docker does not answer or a build fails; the other images
+    are still built. Returns 130 on Ctrl-C, and 2 for a name no environment has."""
     if interactive is None:
         interactive = sys.stdout.isatty()
     try:
-        return _build_all(out, err, build, interactive, interval)
+        chosen = _selected(names)
+    except ValueError as error:
+        err(str(error))
+        return 2
+    try:
+        return _build_all(chosen, out, err, build, interactive, interval)
     except KeyboardInterrupt:
         err("interrupted")
         return 130
 
 
 def _build_all(
+    chosen: Mapping[str, Environment],
     out: Callable[[str], None],
     err: Callable[[str], None],
     build: Build,
@@ -96,10 +124,10 @@ def _build_all(
     if not available():
         err("Docker is not answering, so no image was built")
         return 1
-    if _anything_to_build():
+    if _anything_to_build(chosen):
         make_room(out, err)
     status = 0
-    for name, spec in sorted(ENVIRONMENTS.items()):
+    for name, spec in sorted(chosen.items()):
         tag = name
         label = spec.repository.replace("-", " ").capitalize()
         try:
