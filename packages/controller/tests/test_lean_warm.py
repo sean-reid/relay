@@ -18,6 +18,7 @@ from relay_controller.crashes import DiskFullError
 from relay_controller.environments import Sandboxes
 from relay_controller.lean_cache import WARM_SECONDS, LeanCache
 from relay_controller.lean_checks import warm_lean
+from relay_controller.lean_container import LeanContainers
 from relay_controller.lean_steps import Plan
 from relay_domain.acceptance import CheckDefinition
 from relay_domain.lean_imports import held_landing
@@ -198,3 +199,34 @@ def test_an_entry_a_run_finds_wrong_reaches_the_notifier_with_the_run_and_task(
     assert wrong
     assert {item["run_id"] for item in wrong} == {run_id}
     assert wrong[0]["task_id"]
+
+
+def test_a_carry_whose_checks_are_sampled_more_than_once_runs_one_audit(
+    tmp_path: Path,
+    store: LocalStore,
+    repo: Repo,
+    clock: Callable[[], datetime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sampled: list[int] = []
+    audited: list[int] = []
+    real = LeanContainers.audit
+
+    def audit(self: LeanContainers, prepared: Any, chain: Any, root: Path, used: Any) -> list[str]:
+        before = sandbox.warms
+        found = real(self, prepared, chain, root, used)
+        audited.append(sandbox.warms - before)
+        return found
+
+    def sample(self: LeanCache) -> bool:
+        sampled.append(1)
+        return True
+
+    monkeypatch.setattr(LeanCache, "sampled", sample)
+    monkeypatch.setattr(LeanContainers, "audit", audit)
+    sandbox = Lean()
+    run_id = submitted(tmp_path, repo, store)
+    carried(store, run_id, clock, sandbox)
+    assert len(sampled) > 1
+    assert len(audited) == 1
+    assert audited[0] > 0
