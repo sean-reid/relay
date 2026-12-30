@@ -1,10 +1,13 @@
 """The relay command, its tree and what it shares with the names it sits in front of."""
 
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+from contextlib import redirect_stdout
+from importlib import import_module
 from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any
@@ -18,6 +21,65 @@ from relay_app.main import app
 from repo_fixture import Repo, isolated_git
 
 BIN = Path(sys.executable).parent
+# CI makes Typer colour its help.
+ESCAPES = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# Each command under relay and what it was called.
+PAIRS = {
+    **{
+        name: f"agentctl {name}"
+        for name in [
+            "init",
+            "prepare",
+            "review",
+            "submit",
+            "scope",
+            "estimate",
+            "status",
+            "runs",
+            "report",
+            "publish",
+            "questions",
+            "answer",
+            "hint",
+            "pause",
+            "resume",
+            "cancel",
+            "notes",
+            "login",
+            "logout",
+            "whoami",
+        ]
+    },
+    "attempt open": "agentctl attempt open",
+    **{name: f"relay-controller {name}" for name in ("prove", "vet", "grade")},
+    **{name: f"relay-worker {name}" for name in ("run", "loop")},
+    **{
+        f"cloud {name}": f"relay-cloud {name}"
+        for name in ("up", "status", "update", "down", "module", "finish")
+    },
+    "dev simulate": "relay-controller run",
+    "dev simulate-loop": "relay-controller loop",
+    "dev watch": "relay-controller watch",
+    "dev summarise": "relay-controller summarise",
+    "dev images": "relay-worker images",
+    **{
+        f"dev images {name}": f"relay-worker images {name}"
+        for name in ("build", "pull", "publish", "list", "prune")
+    },
+    "dev lifecycle": "relay-worker lifecycle",
+    "dev lifecycle beat": "relay-worker lifecycle beat",
+    "dev schema": "relay-schema",
+    "dev schema export": "relay-schema export",
+    "dev schema validate": "relay-schema validate",
+}
+OLD = {
+    "agentctl": "relay_cli.main:app",
+    "relay-cloud": "relay_cloud.main:app",
+    "relay-controller": "relay_controller.main:main",
+    "relay-worker": "relay_worker.main:main",
+    "relay-schema": "relay_domain.schema:main",
+}
+GROUPS = {"attempt", "cloud", "dev"}
 SPEC = {
     "brief": "brief.md",
     "requirements": [{"id": "names-usage", "text": "The README says how to use it."}],
@@ -81,7 +143,7 @@ def done(env: dict[str, str], cwd: Path, *command: str) -> tuple[int, str, str]:
         text=True,
         timeout=120,
     )
-    return run.returncode, run.stdout, run.stderr
+    return run.returncode, ESCAPES.sub("", run.stdout), ESCAPES.sub("", run.stderr)
 
 
 def same(env: dict[str, str], cwd: Path, new: str, old: str, *args: str) -> tuple[int, str, str]:
@@ -94,9 +156,27 @@ def same(env: dict[str, str], cwd: Path, new: str, old: str, *args: str) -> tupl
 def help_of(path: list[str]) -> str:
     result = CliRunner().invoke(app, [*path, "--help"], prog_name="relay", env={"COLUMNS": "200"})
     assert result.exit_code == 0, f"{path}: {result.output}"
-    usage = result.output.strip().splitlines()[0]
+    text = ESCAPES.sub("", result.output)
+    usage = text.strip().splitlines()[0]
     assert re.match(rf"(?i)usage: {' '.join(['relay', *path])}( |$)", usage), usage
-    return result.output
+    return text
+
+
+def old_help_of(command: str) -> str:
+    program, *args = command.split()
+    module, name = OLD[program].split(":")
+    target = getattr(import_module(module), name)
+    if name == "app":
+        result = CliRunner().invoke(target, [*args, "--help"], prog_name=program)
+        return ESCAPES.sub("", result.output)
+    out = io.StringIO()
+    with redirect_stdout(out), pytest.raises(SystemExit):
+        target([*args, "--help"])
+    return ESCAPES.sub("", out.getvalue())
+
+
+def below_usage(text: str) -> str:
+    return re.split(r"(?i)usage: .*?\n[ \t]*\n", text, maxsplit=1, flags=re.S)[1]
 
 
 def choices(help_text: str) -> list[str]:
@@ -136,6 +216,35 @@ def test_every_command_of_the_old_names_is_under_relay(env: dict[str, str], tmp_
         for name in names:
             assert moved.get(name, name) in reachable, f"{program} {name}"
     assert {"attempt open", "dev images build", "dev lifecycle beat"} <= reachable
+
+
+def test_every_command_under_relay_has_an_old_name_here() -> None:
+    assert set(tree()) - GROUPS == set(PAIRS)
+
+
+@pytest.mark.parametrize(("new", "old"), PAIRS.items())
+def test_help_under_relay_is_the_help_of_the_old_command(
+    new: str, old: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "200")
+    assert below_usage(help_of(new.split())) == below_usage(old_help_of(old))
+
+
+@pytest.mark.parametrize(
+    "command", [["run", "x"], ["prove", "x"], ["cloud", "status"], ["dev", "watch"]]
+)
+def test_env_file_is_refused_where_nothing_would_read_it(
+    env: dict[str, str], tmp_path: Path, command: list[str]
+) -> None:
+    code, _, err = done(env, tmp_path, "relay", "--env-file", "env", *command)
+    assert code == 2
+    assert "--env-file has no effect here" in err
+
+
+def test_a_mistyped_cloud_command_gets_a_suggestion(env: dict[str, str], tmp_path: Path) -> None:
+    code, _, err = done(env, tmp_path, "relay", "cloud", "statsu")
+    assert code == 2
+    assert "Did you mean 'status'" in err
 
 
 def test_the_help_groups_commands_by_what_they_are_for() -> None:

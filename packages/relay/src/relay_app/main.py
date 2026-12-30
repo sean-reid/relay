@@ -10,6 +10,7 @@ from typer.main import get_command, get_command_name
 
 from relay_cli import main as agentctl
 from relay_cli.attempt_command import attempts
+from relay_cli.config import ENV_FILE_FLAG_META_KEY
 
 HAND_OFF = "Hand off"
 RUN = "Run"
@@ -45,7 +46,14 @@ class _Cloud(TyperGroup):
 
         group = get_command(cloud)
         assert isinstance(group, TyperGroup)
-        return dict(group.commands)
+        # Typer reads self.commands to suggest a name for a mistyped one.
+        self.commands.update(group.commands)
+        return dict(self.commands)
+
+
+def _refuse_env_file(context: typer.Context) -> None:
+    if context.meta.get(ENV_FILE_FLAG_META_KEY):
+        context.fail("--env-file has no effect here; leave it out, or set RELAY_ENV_FILE")
 
 
 def _take(to: typer.Typer, panel: str, *names: str) -> None:
@@ -70,6 +78,7 @@ def _forward(
     """`relay ... NAME` calls MODULE's main, with COMMAND as its first argument when given."""
 
     def call(context: typer.Context) -> None:
+        _refuse_env_file(context)
         leading = [] if command is None else [command]
         main = import_module(module).main
         raise typer.Exit(main([*leading, *context.args], prog=context.command_path))
@@ -114,8 +123,10 @@ _take(app, FOLLOW, "pause", "resume", "cancel", "notes")
 app.add_typer(attempts, name="attempt", rich_help_panel=FOLLOW)
 _take(app, ACCOUNT, "login", "logout", "whoami")
 
+cloud = typer.Typer(cls=_Cloud, no_args_is_help=True)
+cloud.callback()(_refuse_env_file)
 app.add_typer(
-    typer.Typer(cls=_Cloud, no_args_is_help=True),
+    cloud,
     name="cloud",
     help="Run relay in your own AWS account.",
     rich_help_panel=CLOUD,
