@@ -28,8 +28,7 @@ holds the sha256 of each project module's olean as the verify container reads it
 came from the cache or a compile; the files mounted for the cache are not themselves hashed,
 so an honest hit and a fresh compile give one digest and a wrong entry gives another. Format 10
 fails a check when the verify container leaves output that is not accepted, which was an
-environment error before, and reads a build or verify output that this machine could not read as
-a sandbox failure.
+environment error before; one it could not read stays a sandbox failure.
 """
 
 import hashlib

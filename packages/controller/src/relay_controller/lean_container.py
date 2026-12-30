@@ -5,7 +5,6 @@ another container."""
 
 import contextlib
 import dataclasses
-import errno
 import hashlib
 import json
 import logging
@@ -86,17 +85,6 @@ MESSAGE_PREFIX = "  | "
 MAX_EXPORT_LOG_BYTES = 4096
 MAX_VERDICT_BYTES = 4096
 MIN_COMPILE_SECONDS = 30
-HOST_ERRNOS = frozenset(
-    {
-        errno.EDQUOT,
-        errno.EIO,
-        errno.EMFILE,
-        errno.ENFILE,
-        errno.ENOMEM,
-        errno.ENOSPC,
-        errno.EROFS,
-    }
-)
 LIMITS = {
     "proof_bytes": MAX_PROOF_BYTES,
     "upstream_file_bytes": MAX_UPSTREAM_FILE_BYTES,
@@ -291,12 +279,7 @@ def ended(finished: Finished, seconds: int, what: str) -> Step:
     return Step(Ended.BROKEN, status, f"the {what} stopped with status {status}")
 
 
-def _refused(error: RefusedError, what: str) -> Step:
-    """The end of a step whose output was refused: the candidate's, unless it was this machine
-    that could not read it."""
-    cause = error.__cause__
-    if isinstance(cause, OSError) and cause.errno in HOST_ERRNOS:
-        return Step(Ended.BROKEN, None, sandbox_failed_line(error))
+def _not_accepted(what: str) -> Step:
     return Step(Ended.FAILED, None, f"the {what} left output that is not accepted")
 
 
@@ -720,8 +703,8 @@ class LeanContainers:
                 log,
                 observed,
             )
-        except RefusedError as error:
-            return None, _refused(error, "build")
+        except RefusedError:
+            return None, _not_accepted("build")
         except SandboxError as error:
             return None, Step(Ended.BROKEN, None, sandbox_failed_line(error))
         step = ended(finished, plan.build_seconds, "build")
@@ -773,7 +756,10 @@ class LeanContainers:
                 observed,
             )
         except RefusedError as error:
-            return _refused(error, "verification"), None
+            # No code of the candidate's runs here, so a read that failed is this machine's.
+            if isinstance(error.__cause__, OSError):
+                return Step(Ended.BROKEN, None, sandbox_failed_line(error)), None
+            return _not_accepted("verification"), None
         except SandboxError as error:
             return Step(Ended.BROKEN, None, sandbox_failed_line(error)), None
         step = ended(finished, plan.verify_seconds, "verification")

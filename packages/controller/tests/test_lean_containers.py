@@ -336,7 +336,7 @@ def test_a_tree_the_verify_step_left_that_is_refused_fails_every_check_it_decide
     }
 
 
-@pytest.mark.parametrize("error", [errno.EIO, errno.ENOMEM, errno.EMFILE])
+@pytest.mark.parametrize("error", [errno.EIO, errno.ENOENT, errno.EPERM, errno.ESTALE])
 def test_verify_output_this_machine_cannot_read_blames_the_sandbox(
     plan: Plan, trusted: Path, tmp_path: Path, error: int
 ) -> None:
