@@ -43,7 +43,7 @@ uv run agentctl status RUN
 uv run agentctl publish RUN --as owner
 ```
 
-`--as owner` opens the pull request with your own SSH key and GitHub CLI login. Without it, relay uses a GitHub App if configured. It never merges.
+`--as owner` opens the pull request with your own SSH key and GitHub CLI login. Without it, relay uses a GitHub App if configured, and your login if not. It never merges.
 
 You can also write a handoff yourself. `uv run agentctl init --help` describes the spec, and [the skill](skills/handoff/SKILL.md) has an example with every step.
 
