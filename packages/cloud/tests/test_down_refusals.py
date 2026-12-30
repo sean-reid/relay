@@ -432,7 +432,7 @@ def test_a_removal_with_an_empty_state_leaves_the_keys_of_another_install_alone(
     s3.put_object(
         Bucket=name, Key=settings.KEY, Body=json.dumps({**stored, "name_prefix": "gone"}).encode()
     )
-    emptied = installed.state() | {"resources": [], "outputs": {}}
+    emptied: dict[str, object] = installed.state() | {"resources": [], "outputs": {}}
     s3.put_object(Bucket=name, Key=settings.STATE_KEY, Body=json.dumps(emptied).encode())
     marker = {
         "started_at": "2026-12-01T00:00:00+00:00",

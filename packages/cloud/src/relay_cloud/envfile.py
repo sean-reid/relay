@@ -34,6 +34,15 @@ def _same(path: Path, wanted: dict[str, str]) -> bool | None:
         return None
 
 
+def _current(path: Path, wanted: dict[str, str]) -> bool:
+    """Whether agentctl reads the wanted settings from the file, whatever else it holds."""
+    try:
+        found = config.read(path)
+    except config.EnvFileError:
+        return False
+    return {key: value for key, value in found.items() if key in config.ENV_KEYS} == wanted
+
+
 def _wanted(text: str, path: Path) -> dict[str, str]:
     try:
         return config.parse(text, path)
@@ -54,7 +63,7 @@ def outcome(text: str, base: Path, tag: str) -> tuple[Path, str]:
     wanted = _wanted(text, path)
     if not path.exists():
         return path, WRITTEN
-    if _same(path, wanted):
+    if _current(path, wanted):
         return path, CURRENT
     for side in _candidates(base, tag):
         if not side.exists() or _same(side, wanted):

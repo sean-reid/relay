@@ -655,13 +655,57 @@ def test_the_app_is_refused_without_its_configuration(
     monkeypatch.delenv("RELAY_GITHUB_APP_KEY_FILE", raising=False)
     result = runner.invoke(
         app,
-        ["publish", ready.run_id, "--remote", str(ready.remote), "--store", str(ready.store.root)],
+        [
+            "publish",
+            ready.run_id,
+            "--as",
+            "app",
+            "--remote",
+            str(ready.remote),
+            "--store",
+            str(ready.store.root),
+        ],
     )
     assert result.exit_code == 1
     for needle in ("RELAY_GITHUB_APP_ID", "RELAY_GITHUB_APP_KEY_FILE", "--as owner"):
         assert needle in result.output
     assert ready.remote_branch() == ""
     assert ready.run().state is RunState.PUBLISHING
+
+
+def _by_default(ready: Published) -> Any:
+    """publish with no --as."""
+    return runner.invoke(
+        app,
+        ["publish", ready.run_id, "--remote", str(ready.remote), "--store", str(ready.store.root)],
+    )
+
+
+def test_with_no_app_configured_the_default_publishes_as_the_owner(
+    through_the_command: Published, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ready = through_the_command
+    for name in ("RELAY_GITHUB_APP_ID", "RELAY_GITHUB_APP_KEY_FILE", "RELAY_GITHUB_TOKEN_FUNCTION"):
+        monkeypatch.delenv(name, raising=False)
+    result = _by_default(ready)
+    assert result.exit_code == 0, result.output
+    assert result.output == (
+        "no GitHub App is configured, so publishing as owner\n"
+        f"published as owner\n{ready.branch}  {ready.pulls.opened[0].url}\n"
+    )
+    assert ready.remote_branch() == ready.head
+
+
+def test_an_app_that_is_half_configured_is_still_refused(
+    through_the_command: Published, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ready = through_the_command
+    monkeypatch.setenv("RELAY_GITHUB_APP_ID", APP_ID)
+    monkeypatch.delenv("RELAY_GITHUB_APP_KEY_FILE", raising=False)
+    result = _by_default(ready)
+    assert result.exit_code == 1
+    assert "RELAY_GITHUB_APP_KEY_FILE" in result.output
+    assert ready.remote_branch() == ""
 
 
 def test_an_unknown_identity_is_a_usage_error(ready: Published) -> None:

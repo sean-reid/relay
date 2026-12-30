@@ -50,6 +50,12 @@ def git_isolation(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
         yield
 
 
+@pytest.fixture(autouse=True)
+def no_env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The developer's ~/.relay/env must not supply a key to a test."""
+    monkeypatch.setenv("RELAY_ENV_FILE", str(tmp_path / "no-env"))
+
+
 @pytest.fixture
 def store(tmp_path: Path) -> LocalStore:
     return LocalStore(tmp_path / "store")

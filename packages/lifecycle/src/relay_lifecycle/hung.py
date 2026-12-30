@@ -247,23 +247,25 @@ def _gave_up(launched_at: datetime, heard: str, earlier: list[datetime], now: da
 
 def _slot_heard(slot: RunningSlot) -> str:
     hours = slot.limit_seconds / 3600
+    task = "" if slot.task_id is None else f" task {slot.task_id}"
     return (
-        f"Run {slot.run_id} has been in step {slot.step} since {utc_text(slot.started_at)}, "
+        f"Run {slot.run_id}{task} has been in step {slot.step} since {utc_text(slot.started_at)}, "
         f"past its limit of {hours:g} hours."
     )
 
 
 def slot_key(launched_at: datetime, slots: tuple[RunningSlot, ...]) -> str:
-    """The alert key for this set of hung slots: the tags of up to `SLOT_KEYED` runs."""
+    """The alert key for this set of hung slots: the tags of up to `SLOT_KEYED` runs or tasks."""
     return _key(launched_at, f"slot:{'.'.join(_tags(slots))}")
 
 
 def _tags(slots: tuple[RunningSlot, ...]) -> list[str]:
-    return sorted({hashlib.sha256(s.run_id.encode()).hexdigest()[:6] for s in slots})[:SLOT_KEYED]
+    named = {s.run_id if s.task_id is None else f"{s.run_id}/{s.task_id}" for s in slots}
+    return sorted({hashlib.sha256(name.encode()).hexdigest()[:6] for name in named})[:SLOT_KEYED]
 
 
 def _told_of(launched_at: datetime, slots: tuple[RunningSlot, ...], held: Alert | None) -> bool:
-    """Whether the held alert already names every run of `slots`; a set that only shrank adds
+    """Whether the held alert already names every run or task of `slots`; a set that only shrank adds
     nothing to tell."""
     head = _key(launched_at, "slot:")
     if held is None or not held.key.startswith(head):
