@@ -8,7 +8,7 @@ export interface WorkerSlots {
   show: (rows: SlotRow[]) => void;
 }
 
-/** What the worker has in its slots, one linked row for each run, under the worker's line. */
+/** What the worker has in its slots, one linked row for each step, under the worker's line. */
 export function workerSlots(): WorkerSlots {
   const el = h("div", { class: "worker-slots" });
   let shown = "";

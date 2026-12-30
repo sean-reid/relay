@@ -1,8 +1,9 @@
 """Pushover's request and reply rules, pure: what to post, and what its answer means."""
 
+import html
 import ipaddress
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
 PUSHOVER = "https://api.pushover.net"
@@ -11,19 +12,53 @@ LINK_TITLE = "Open in relay"
 MAX_TITLE = 250
 MAX_BODY = 1024
 MAX_URL = 512
+MAX_OPTIONS = 4
 MAX_REPLY = 65536
 MIN_RETRY_AFTER = 1
 MAX_RETRY_AFTER = 3600
 
 
 @dataclass(frozen=True)
+class OptionLink:
+    """One answer the phone can tap: the text of the choice and the full URL that confirms it."""
+
+    label: str
+    url: str
+
+
+@dataclass(frozen=True)
 class Notice:
-    """What the owner's phone is told. `link` is a full URL."""
+    """What the owner's phone is told. `link` is a full URL; `options` are shown as links under
+    the text, at most `MAX_OPTIONS`, and only when the whole message still fits."""
 
     title: str
     body: str
     urgent: bool = False
     link: str | None = None
+    options: tuple[OptionLink, ...] = ()
+
+
+def message_text(notice: Notice) -> str:
+    """The message Pushover is given: the body, and with options an escaped body followed by one
+    anchor for each option. Pushover renders anchors only in an HTML message."""
+    if not notice.options:
+        return notice.body
+    anchors = [
+        f'<a href="{html.escape(item.url)}">{html.escape(item.label, quote=False)}</a>'
+        for item in notice.options
+    ]
+    return "\n".join([html.escape(notice.body, quote=False), *anchors])
+
+
+def with_options(notice: Notice, options: tuple[OptionLink, ...]) -> Notice:
+    """`notice` with `options` when there are few enough and the message fits Pushover's limit,
+    else `notice` as it is, whose link opens the page that holds every choice."""
+    if not options or len(options) > MAX_OPTIONS:
+        return notice
+    fitted = replace(notice, options=options)
+    if len(message_text(fitted)) > MAX_BODY:
+        return notice
+    return fitted
 
 
 class UndeliveredError(Exception):
@@ -65,7 +100,8 @@ def check_limits(notice: Notice) -> None:
     if (
         not notice.body
         or len(notice.title) > MAX_TITLE
-        or len(notice.body) > MAX_BODY
+        or len(message_text(notice)) > MAX_BODY
+        or len(notice.options) > MAX_OPTIONS
         or len(notice.link or "") > MAX_URL
     ):
         raise UndeliveredError("the message is outside Pushover's limits", permanent=True)
@@ -78,9 +114,11 @@ def form(token: str, user: str, notice: Notice) -> dict[str, str]:
         "token": token,
         "user": user,
         "title": notice.title,
-        "message": notice.body,
+        "message": message_text(notice),
         "priority": "1" if notice.urgent else "0",
     }
+    if notice.options:
+        fields["html"] = "1"
     if notice.link is not None:
         fields["url"] = notice.link
         fields["url_title"] = LINK_TITLE

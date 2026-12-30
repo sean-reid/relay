@@ -4,8 +4,10 @@ import dataclasses
 from datetime import timedelta
 from typing import Any
 
+import pytest
 from held_out_support import submit_held_out
 from loop_support import Shop
+from pydantic import ValidationError
 from recording_channel import RecordingChannel
 from slice_support import GOOD, OWNER, altered
 from telling_support import (
@@ -18,20 +20,22 @@ from telling_support import (
     waiting,
 )
 
-from relay_controller.messages import Kind
+from relay_controller.channels import notice_of
+from relay_controller.messages import Kind, Message
 from relay_controller.notices import FileNotifier
 from relay_controller.publisher import Stuck
 from relay_controller.scripted import OutageError, ScriptedWorker, Step, WorkerCrashError
 from relay_controller.session import ControllerError
 from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace
-from relay_domain.questions import AskedQuestion, QuestionKind
+from relay_domain.questions import STOP, AskedQuestion, QuestionKind
 from relay_domain.results import ResultStatus
 from relay_domain.states import RunState, TaskState
 from relay_store.local import RUN_RECORD_FILE
 
 QUESTION = "LEAK-the-question-text"
-CHOICE = "LEAK-a-choice"
+# An option label is the one worker text a notice shows, so this one is as long as a label can be.
+CHOICE = "LEAK-a-choice".ljust(80, "x")
 BLOCKER = "LEAK-the-blocker"
 PROBLEM = "LEAK-the-publish-problem"
 CRASH = "LEAK-the-crash-detail"
@@ -65,6 +69,43 @@ class Leaky:
     def publish(self, run: Any, request: Any) -> Stuck:
         self.shop.records.fail_publish(request, PROBLEM, self.shop.wall())
         return Stuck(PROBLEM)
+
+
+def text_of(value: Any) -> str:
+    return " ".join(str(item) for item in dataclasses.asdict(value).values())
+
+
+def found_in(text: str) -> list[str]:
+    return [secret for secret in SECRETS if secret in text]
+
+
+def check_messages(sent: list[Message], asking: str) -> None:
+    """The run `asking` may name its option labels, in its question's notice alone."""
+    labelled = 0
+    for message in sent:
+        bare = message
+        if message.answerable is not None:
+            bare = dataclasses.replace(
+                message, answerable=dataclasses.replace(message.answerable, choices=())
+            )
+        assert not found_in(text_of(bare))
+        notice = notice_of(message, "https://dash.example.net", b"k" * 32)
+        assert not found_in(text_of(dataclasses.replace(notice, options=())))
+        labels = tuple(option.label for option in notice.options)
+        assert not found_in(" ".join(option.url for option in notice.options))
+        carried = () if message.answerable is None else message.answerable.choices
+        if message.kind is Kind.QUESTION and message.key.split("/")[1] == asking:
+            assert carried == (CHOICE, "other", STOP)
+            assert labels == (CHOICE, "other")
+            labelled += 1
+        else:
+            assert not found_in(" ".join((*carried, *labels)))
+    assert labelled
+
+
+def test_a_label_over_the_cap_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        AskedQuestion(kind=QuestionKind.OTHER, text=QUESTION, choices=(CHOICE + "x", "other"))
 
 
 def test_no_secret_reaches_a_message_a_delivery_or_a_notice(shop: Shop) -> None:
@@ -131,9 +172,7 @@ def test_no_secret_reaches_a_message_a_delivery_or_a_notice(shop: Shop) -> None:
     failed = [t for t in shop.records.tasks(flaky) if t.state is TaskState.FAILED]
     assert failed
     assert all(CRASH in task.blocker for task in failed)
-    for message in channel.sent:
-        text = " ".join(str(value) for value in dataclasses.asdict(message).values())
-        assert not [secret for secret in SECRETS if secret in text]
+    check_messages(channel.sent, asks)
     stored = " ".join(path.read_text() for path in (shop.root / "outbox").glob("*.json"))
     notices = (shop.root / "loop" / "notices.jsonl").read_text()
     assert notices

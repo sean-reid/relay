@@ -26,15 +26,17 @@ def seed(seeder: Seeder, name: str) -> dict[str, Any]:
     return {}
 
 
-def notice_link(seeder: Seeder, run_id: str, question_id: str) -> str:
-    """The path of the link the controller's notice carries for a pending question of the run."""
+def notice_link(seeder: Seeder, run_id: str, question_id: str, option: int | None = None) -> str:
+    """The path of the link the controller's notice carries for a pending question of the run,
+    or of its link for the choice at `option`."""
     records = seeder.backend.records
     run = records.run(run_id)
     pending = [q for q in records.questions(run_id) if q.pending]
     cutover = datetime(2000, 1, 1, tzinfo=UTC)
     for message in detecting.questions(run, run.project_id, pending, cutover):
         if message.answerable is not None and message.answerable.question_id == question_id:
-            link = notice_of(message, DASHBOARD, ANSWER_KEY.encode()).link
+            notice = notice_of(message, DASHBOARD, ANSWER_KEY.encode())
+            link = notice.link if option is None else notice.options[option].url
             assert link is not None
             return urlsplit(link).path
     raise KeyError(question_id)
@@ -46,7 +48,11 @@ def route(seeder: Seeder | None, path: str, body: dict[str, Any]) -> dict[str, A
         return None
     assert seeder is not None
     if path == "/link":
-        return {"path": notice_link(seeder, str(body["run"]), str(body["question"]))}
+        option = body.get("option")
+        found = notice_link(
+            seeder, str(body["run"]), str(body["question"]), None if option is None else int(option)
+        )
+        return {"path": found}
     if path == "/answer":
         seeder.answer(str(body["run"]), str(body["question"]), str(body["text"]))
         return {}

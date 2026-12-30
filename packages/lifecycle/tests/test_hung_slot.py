@@ -30,8 +30,12 @@ MIN = timedelta(minutes=1)
 HOUR = timedelta(hours=1)
 
 
-def slot(started: datetime, run: str = "run-aaaa", limit: float = 3600.0) -> RunningSlot:
-    return RunningSlot(run_id=run, step="carry", started_at=started, limit_seconds=limit)
+def slot(
+    started: datetime, run: str = "run-aaaa", limit: float = 3600.0, task: str | None = None
+) -> RunningSlot:
+    return RunningSlot(
+        run_id=run, task_id=task, step="carry", started_at=started, limit_seconds=limit
+    )
 
 
 def beaten(at: datetime, stopped: Stopped | None = None) -> LifecycleRecord:
@@ -180,3 +184,13 @@ def test_a_stop_that_does_not_take_is_forced_after_fifteen_minutes_then_failed()
         NOW,
     )
     assert failed.record is Action.FAILED
+
+
+def test_two_steps_of_one_run_are_judged_each_and_named_by_task() -> None:
+    first = slot(NOW - 5 * HOUR, task="parse")
+    second = slot(NOW - 3 * HOUR, task="lint")
+    inside = slot(NOW - 5 * MIN, task="docs")
+    found = hung_slots(LAUNCHED, beaten(NOW - MIN), listed(NOW - MIN, second, inside, first), NOW)
+    assert found == (first, second)
+    assert slot_key(LAUNCHED, (first,)) != slot_key(LAUNCHED, (second,))
+    assert slot_key(LAUNCHED, (first,)) != slot_key(LAUNCHED, (slot(NOW),))

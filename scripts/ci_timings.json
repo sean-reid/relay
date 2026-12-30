@@ -65,6 +65,7 @@
   "packages/controller/tests/test_lean_project.py": 40.8,
   "packages/controller/tests/test_lean_project_attacks.py": 61.9,
   "packages/controller/tests/test_lean_split.py": 185.5,
+  "packages/controller/tests/test_prove_lean_docker.py": 25.0,
   "packages/controller/tests/test_prove_reference_lean_docker.py": 50.0,
   "packages/controller/tests/test_vet_attack_docker.py": 43.9,
   "packages/controller/tests/test_vet_attempts_container.py": 43.7,

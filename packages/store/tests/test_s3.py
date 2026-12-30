@@ -455,9 +455,7 @@ def _no_revision(s3: S3Inputs, content: str) -> None:
         s3.index(content)
 
 
-def _swap_after_copy(
-    s3: S3Inputs, key_part: str, data: bytes
-) -> list[tuple[str, Callable[..., None]]]:
+def _swap_after_copy(s3: S3Inputs, key_part: str, data: bytes) -> None:
     """Replaces the copy of a file as S3 answers the copy, and drops the checksum from the answer."""
     other = s3_server.client_for(str(s3.client.meta.endpoint_url))
 
@@ -469,7 +467,8 @@ def _swap_after_copy(
             other.put_object(Bucket=s3.bucket, Key=context["target"], Body=data)
             parsed["CopyObjectResult"].pop("ChecksumSHA256", None)
 
-    return [("before-call.s3.CopyObject", note), ("after-call.s3.CopyObject", swap)]
+    s3.client.meta.events.register("before-call.s3.CopyObject", note)
+    s3.client.meta.events.register("after-call.s3.CopyObject", swap)
 
 
 def test_a_copy_replaced_after_it_was_made_is_refused_when_the_answer_has_no_checksum(
@@ -477,10 +476,7 @@ def test_a_copy_replaced_after_it_was_made_is_refused_when_the_answer_has_no_che
 ) -> None:
     upload_id = bundle.upload(s3)
     content = bundle.index().content_sha256
-    for event, handler in _swap_after_copy(
-        s3, f"inputs/{content}/files/brief.md", b"# Goal\n\nSomething else.\n"
-    ):
-        s3.client.meta.events.register(event, handler)
+    _swap_after_copy(s3, f"inputs/{content}/files/brief.md", b"# Goal\n\nSomething else.\n")
     with pytest.raises(UploadError, match=r"brief\.md changed while it was kept"):
         s3.finalize(upload_id)
     _no_revision(s3, content)
