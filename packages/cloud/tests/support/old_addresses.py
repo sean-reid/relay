@@ -29,8 +29,11 @@ def parse(source: str) -> dict[tuple[str, str], tuple[str, str, str | None]]:
     text = COMMENT.sub(lambda m: m[1] or "", source)
     found: dict[tuple[str, str], tuple[str, str, str | None]] = {}
     for old, new in BLOCK.findall(text):
-        keyed = KEYED.match(old)
-        kind, name, key = keyed.groups() if keyed else (*old.split("."), None)
+        key: str | None = None
+        if keyed := KEYED.match(old):
+            kind, name, key = keyed[1], keyed[2], keyed[3]
+        else:
+            kind, name = old.split(".")
         new_kind, new_name = new.removeprefix(f"{MODULE}.").split(".")
         if key is None and found.get((new_kind, new_name), (0, 0, None))[2] is not None:
             continue
@@ -49,7 +52,8 @@ def at_old_addresses(document: dict[str, Any]) -> dict[str, Any]:
             kept.append(resource)
             continue
         kind, name, key = found
-        old = {k: v for k, v in resource.items() if k != "module"} | {"name": name}
+        old: dict[str, Any] = {k: v for k, v in resource.items() if k != "module"}
+        old["name"] = name
         if key is None:
             kept.append(old)
             continue
