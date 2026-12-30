@@ -4,6 +4,9 @@ Every title and body is a fixed sentence per kind. `compose` takes no free text:
 `Ident` and `Key`, which refuse anything but ids at construction, and the rest are an enum, an
 int, and dates. The question text, a blocker, a rationale, an attempt's detail, a publish
 problem, an exception's text, and a path are not parameters, so none can reach a message.
+
+The one piece of worker-written text sent to the phone is a question's option labels, at most 80
+characters each. They travel beside the message and are never part of its title or body.
 """
 
 import ipaddress
@@ -320,11 +323,14 @@ URGENT = {form.kind: form.urgent for form in FORMS}
 
 @dataclass(frozen=True)
 class Answerable:
-    """The question a message's link may answer, and the version it had when the message was made."""
+    """The question a message's link may answer, the version it had when the message was made, and
+    the choices a single-question notice links one by one. Only the question's own choices go here.
+    The phone's message shows each as the text of its link."""
 
     run_id: Ident
     question_id: Ident
     version: int
+    choices: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

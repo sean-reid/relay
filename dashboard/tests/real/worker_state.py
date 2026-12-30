@@ -37,8 +37,9 @@ def write(seeder: Seeder, body: dict[str, Any]) -> None:
     earlier test never shows through. "asleep" takes a `reason` of idle, month or owner, and an
     optional `wakeInMinutes` and `sleptMinutesAgo`, and with `lateBeat` the beat the beat timer
     writes just after the sleep; "starting" takes `requestedMinutesAgo`; "working" takes a `step`;
-    with `slots`, each a `run`, `minutesAgo` and `limitMinutes`, and `waiting`, each a `run` and a
-    `reason`, a working worker also has the slots item; any state takes an `alert` kind.
+    with `slots`, each a `run`, `minutesAgo`, `limitMinutes` and optional `task`, and `waiting`,
+    each a `run`, a `reason` and optional `task`, a working worker also has the slots item; any
+    state takes an `alert` kind.
     """
     for sort_key in ("LIFECYCLE", "START", "SLOTS"):
         seeder.dynamodb.delete_item(
@@ -115,6 +116,7 @@ def listed(now: datetime, body: dict[str, Any]) -> RunningSlots:
         slots=tuple(
             RunningSlot(
                 run_id=slot["run"],
+                task_id=slot.get("task"),
                 step="carry",
                 started_at=now - timedelta(minutes=slot["minutesAgo"]),
                 limit_seconds=slot["limitMinutes"] * 60.0,
@@ -122,7 +124,12 @@ def listed(now: datetime, body: dict[str, Any]) -> RunningSlots:
             for slot in body.get("slots", [])
         ),
         waiting=tuple(
-            SlotWait(run_id=wait["run"], reason=wait["reason"], since=now - timedelta(minutes=1))
+            SlotWait(
+                run_id=wait["run"],
+                task_id=wait.get("task"),
+                reason=wait["reason"],
+                since=now - timedelta(minutes=1),
+            )
             for wait in body.get("waiting", [])
         ),
     )

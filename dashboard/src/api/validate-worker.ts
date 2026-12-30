@@ -5,6 +5,12 @@ const STATES = ["starting", "working", "asleep", "silent", "none"];
 const REASONS = ["idle", "month", "owner", "damaged"];
 const WHAT = "the worker's status";
 
+function taskOrAbsent(record: Record<string, unknown>): void {
+  if (record["task_id"] !== undefined && typeof record["task_id"] !== "string") {
+    throw new MalformedError(WHAT);
+  }
+}
+
 export function workerStatus(value: unknown): WorkerStatus {
   const record = obj(value, WHAT);
   if (typeof record["state"] !== "string" || !STATES.includes(record["state"])) {
@@ -24,6 +30,7 @@ export function workerStatus(value: unknown): WorkerStatus {
     for (const each of list(record["slots"], WHAT)) {
       const slot = obj(each, WHAT);
       strings(slot, ["run_id", "step", "started_at"], WHAT);
+      taskOrAbsent(slot);
       if (typeof slot["limit_seconds"] !== "number" || !(slot["limit_seconds"] > 0)) {
         throw new MalformedError(WHAT);
       }
@@ -31,7 +38,9 @@ export function workerStatus(value: unknown): WorkerStatus {
   }
   if (record["waiting"] !== undefined) {
     for (const each of list(record["waiting"], WHAT)) {
-      strings(obj(each, WHAT), ["run_id", "reason", "since"], WHAT);
+      const wait = obj(each, WHAT);
+      strings(wait, ["run_id", "reason", "since"], WHAT);
+      taskOrAbsent(wait);
     }
   }
   if (record["alert"] !== null) strings(obj(record["alert"], WHAT), ["kind", "at"], WHAT);

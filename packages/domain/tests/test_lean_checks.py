@@ -31,7 +31,8 @@ def problems(run: dict[str, Any], checks: dict[str, Any]) -> list[str]:
 
 
 def check(checks: dict[str, Any], check_id: str) -> dict[str, Any]:
-    return next(item for item in checks["checks"] if item["id"] == check_id)
+    found: dict[str, Any] = next(item for item in checks["checks"] if item["id"] == check_id)
+    return found
 
 
 def test_the_fixture_handoff_has_no_problems() -> None:

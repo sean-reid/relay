@@ -92,7 +92,8 @@ EXPORT = {"proof.export": b'{"meta":{}}\n'}
 
 
 def built(**changes: Any) -> Script:
-    return Script(**({"writes": dict(EXPORT)} | changes))
+    fields: dict[str, Any] = {"writes": dict(EXPORT)}
+    return Script(**(fields | changes))
 
 
 def make_plan() -> Plan:

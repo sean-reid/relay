@@ -253,7 +253,7 @@ def _block_events(index: int, block: dict[str, Any]) -> list[tuple[str, dict[str
             stop,
         ]
     if block["type"] == "tool_use":
-        start = block | {"input": {}}
+        start: dict[str, Any] = block | {"input": {}}
         raw = json.dumps(block["input"])
         halves = [raw[: len(raw) // 2], raw[len(raw) // 2 :]]
         return [

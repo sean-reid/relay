@@ -25,7 +25,10 @@ def load() -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 def challenge(checks: dict[str, Any], suffix: str = "") -> dict[str, Any]:
-    return next(i for i in checks["checks"] if i["id"] == f"proof-statement{suffix}")
+    found: dict[str, Any] = next(
+        i for i in checks["checks"] if i["id"] == f"proof-statement{suffix}"
+    )
+    return found
 
 
 def with_second_task(run: dict[str, Any], checks: dict[str, Any], depends: bool) -> None:

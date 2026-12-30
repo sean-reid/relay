@@ -1,16 +1,21 @@
 import { ApiError, errorFrom, REQUEST_TIMEOUT_MS } from "./client.ts";
 import { list, MalformedError, obj, strings } from "./shape.ts";
 
+const ANSWERERS = ["owner", "default", "relay"] as const;
+export type Answerer = (typeof ANSWERERS)[number];
+
 export interface LinkQuestion {
   task_id: string;
   kind: string;
   text: string;
   choices: string[];
   default?: { choice: string; at: string };
+  answered?: { answer: string; by: Answerer };
 }
 
 export interface LinkPage {
   question: LinkQuestion;
+  option?: { index: number };
 }
 
 export interface LinkAnswer {
@@ -62,6 +67,25 @@ export function linkPage(value: unknown): LinkPage {
   }
   if (found["default"] !== undefined) {
     strings(obj(found["default"], "an answer link"), ["choice", "at"], "an answer link");
+  }
+  if (found["answered"] !== undefined) {
+    const answered = obj(found["answered"], "an answer link");
+    strings(answered, ["answer", "by"], "an answer link");
+    if (!(ANSWERERS as readonly unknown[]).includes(answered["by"])) {
+      throw new MalformedError("an answer link");
+    }
+  }
+  const picked = body["option"];
+  if (picked !== undefined) {
+    const index = obj(picked, "an answer link")["index"];
+    const choices = found["choices"] as string[];
+    if (!Number.isInteger(index) || (index as number) < 0 || (index as number) >= choices.length) {
+      throw new MalformedError("an answer link");
+    }
+    return {
+      question: found as unknown as LinkQuestion,
+      option: { index: index as number },
+    };
   }
   return { question: found as unknown as LinkQuestion };
 }

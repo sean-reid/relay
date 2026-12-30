@@ -72,6 +72,10 @@ describe("the worker line", () => {
       workerLine({ ...working, step: "carry", slots: [slot, { ...slot, run_id: "s" }] }, null, NOW)
         ?.text,
     ).toBe("Worker is running: working on 2 runs");
+    expect(
+      workerLine({ ...working, step: "carry", slots: [slot, { ...slot, task_id: "t" }] }, null, NOW)
+        ?.text,
+    ).toBe("Worker is running: working on a run");
     expect(workerLine({ ...working, step: "unheard-of" }, null, NOW)?.text).toBe(
       "Worker is running",
     );

@@ -10,6 +10,7 @@ and the others are still returned.
 """
 
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
 
@@ -100,7 +101,7 @@ def _default_number(question: Question) -> int | None:
 
 def _question(run: RunRecord, project: str, attempt: str, first: Question, count: int) -> Message:
     number = _default_number(first) if count == 1 else None
-    return compose(
+    message = compose(
         Kind.QUESTION,
         question_key(Ident(run.run_id), Ident(attempt)),
         project=Ident(project),
@@ -112,6 +113,9 @@ def _question(run: RunRecord, project: str, attempt: str, first: Question, count
         choice=number,
         default_at=None if number is None else first.default_at,
     )
+    if message.answerable is None or count != 1:
+        return message
+    return replace(message, answerable=replace(message.answerable, choices=first.choices))
 
 
 def defaulted(

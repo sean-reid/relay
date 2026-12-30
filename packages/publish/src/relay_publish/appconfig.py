@@ -44,6 +44,13 @@ class AppConfig:
     function: str | None = None
 
 
+def app_configured(env: Mapping[str, str] | None = None) -> bool:
+    """Whether any setting that names a GitHub App is there, complete or not."""
+    env = os.environ if env is None else env
+    names = (FUNCTION_VARIABLE, APP_ID_VARIABLE, KEY_FILE_VARIABLE)
+    return any(env.get(name, "").strip() for name in names)
+
+
 def configuration(env: Mapping[str, str] | None = None) -> AppConfig:
     """The App's settings from the environment, or a refusal that says what to set."""
     env = os.environ if env is None else env

@@ -3,16 +3,17 @@
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 import httpx2
 
 from relay_controller.messages import Message, join_link
 from relay_domain import pushover
-from relay_domain.answer_link import LIFETIME, MIN_KEY_BYTES, Claims, link_path
-from relay_domain.pushover import MAX_REPLY, Notice, UndeliveredError
+from relay_domain.answer_link import LIFETIME, MIN_KEY_BYTES, Claims, link_path, option_of
+from relay_domain.pushover import MAX_REPLY, Notice, OptionLink, UndeliveredError, with_options
 from relay_domain.pushover import PUSHOVER as PUSHOVER
+from relay_domain.questions import is_stop
 
 TOKEN_VARIABLE = "PUSHOVER_API_TOKEN"
 USER_VARIABLE = "PUSHOVER_USER_KEY"
@@ -177,21 +178,35 @@ def notice_of(message: Message, dashboard: str | None, answer_key: bytes | None 
     """`message` as the phone gets it; its link, a path, is opened on `dashboard` when there is one.
 
     A message that may answer its question, given a key, links to the page that answers it for
-    `LIFETIME` after the message was made.
+    `LIFETIME` after the message was made. A question that names its choices also gets one link
+    for each choice but `STOP`, when they fit the message; otherwise the page link stands alone.
     """
     link = None
+    options: tuple[OptionLink, ...] = ()
     if message.link is not None and dashboard is not None:
         path = message.link
-        if message.answerable is not None and answer_key is not None:
+        answerable = message.answerable
+        if answerable is not None and answer_key is not None:
             claims = Claims(
-                message.answerable.run_id,
-                message.answerable.question_id,
-                message.answerable.version,
+                answerable.run_id,
+                answerable.question_id,
+                answerable.version,
                 message.at + LIFETIME,
             )
             path = link_path(answer_key, claims)
+            options = tuple(
+                OptionLink(
+                    choice,
+                    join_link(
+                        dashboard,
+                        link_path(answer_key, replace(claims, option=option_of(index, choice))),
+                    ),
+                )
+                for index, choice in enumerate(answerable.choices)
+                if not is_stop(choice)
+            )
         link = join_link(dashboard, path)
-    return Notice(message.title, message.body, message.urgent, link)
+    return with_options(Notice(message.title, message.body, message.urgent, link), options)
 
 
 def refusal_of(check: Callable[[], object]) -> ChannelError | None:

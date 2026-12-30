@@ -47,6 +47,7 @@ from relay_domain.estimate import ASK_RUNS, SpentHistory
 from relay_domain.events import Actor, ActorKind, StaleVersionError
 from relay_domain.loading import explain
 from relay_domain.states import RunState
+from relay_publish.appconfig import app_configured
 from relay_publish.publish import GitHubCli, PublishError, refuse_option_like
 from relay_publish.publish import publish as publish_run
 from relay_publish.requested import AppConfigError, publish_as_app, publish_requested
@@ -665,7 +666,8 @@ def status(
     client = client_for(context, store, api_url, auth_dir)
     data = _report(client, run, store, detail=True)
     backend = None if client is not None else _open(store)
-    typer.echo(reports.status(data) + status_notes(client, backend, data), nl=False)
+    short = reports.status(data, local=client is None, store=None if store is None else str(store))
+    typer.echo(short + status_notes(client, backend, data), nl=False)
 
 
 @app.command()
@@ -699,13 +701,15 @@ def publish(
         ),
     ] = None,
     identity: Annotated[
-        Identity,
+        Identity | None,
         typer.Option(
             "--as",
             help="app publishes as the GitHub App from RELAY_GITHUB_APP_ID and "
-            "RELAY_GITHUB_APP_KEY_FILE; owner uses your SSH key and GitHub CLI login.",
+            "RELAY_GITHUB_APP_KEY_FILE; owner uses your SSH key and GitHub CLI login. "
+            "Defaults to app, or to owner on this machine when no App is configured.",
+            show_default=False,
         ),
-    ] = Identity.APP,
+    ] = None,
     requested: Annotated[
         bool,
         typer.Option(
@@ -733,10 +737,10 @@ def publish(
     if (run is not None) == requested:
         typer.echo("give a run, or --requested and no run", err=True)
         raise typer.Exit(2)
-    if requested and (identity is not Identity.APP or remote is not None):
+    if requested and (identity is Identity.OWNER or remote is not None):
         typer.echo("--requested publishes as the app, to the repository's own remote", err=True)
         raise typer.Exit(2)
-    asks_api = not requested and remote is None and identity is Identity.APP
+    asks_api = not requested and remote is None and identity is not Identity.OWNER
     client = client_for(context, store, api_url, auth_dir) if asks_api else None
     if client is not None:
         assert run is not None
@@ -778,11 +782,15 @@ def publish(
 
 
 def _publish_one(
-    backend: Backend, run: str, actor: Actor, remote: str | None, identity: Identity
+    backend: Backend, run: str, actor: Actor, remote: str | None, identity: Identity | None
 ) -> str:
     run = resolve(backend.records, run)
     record = backend.records.run(run)
     now = datetime.now(UTC)
+    if identity is None:
+        identity = Identity.APP if app_configured() else Identity.OWNER
+        if identity is Identity.OWNER and record.state is not RunState.COMPLETED_WITH_PR:
+            typer.echo("no GitHub App is configured, so publishing as owner")
     if identity is Identity.APP and record.state is not RunState.COMPLETED_WITH_PR:
         result = publish_as_app(backend, record, actor, now, remote)
     else:

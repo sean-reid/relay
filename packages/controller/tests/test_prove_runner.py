@@ -5,8 +5,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from lean_support import PROOF_FILE, TRUSTED
-from prove_support import prepared
+from prove_support import command, prepared
 
 from relay_controller import prove_runner
 from relay_controller.check_result import MEMORY_KILLED
@@ -16,8 +17,9 @@ from relay_controller.container_start import Finished
 from relay_controller.environments import Sandboxes, container_sandboxes
 from relay_controller.main import main
 from relay_controller.prove import prove
+from relay_controller.prove_classify import Kind
 from relay_controller.prove_handoff import load_handoff
-from relay_controller.prove_report import LOCAL_NOTE
+from relay_controller.prove_report import LOCAL_NOTE, CheckLine, Report
 from relay_controller.sandbox_labels import STORE, sandbox_labels
 from relay_controller.sandbox_memory import GIB, limit_for
 from repo_fixture import Repo
@@ -198,6 +200,101 @@ def test_no_image_is_wanted_for_a_handoff_with_only_lean_checks(repo: Repo) -> N
     proof = {PROOF_FILE: TRUSTED.read_text(encoding="utf-8")}
     handoff = load_handoff(prepared(repo, "lean-proof", files=proof))
     assert prove_runner.command_environments(handoff) == []
+
+
+def test_the_lean_image_is_named_for_the_lean_checks(repo: Repo) -> None:
+    proof = {PROOF_FILE: TRUSTED.read_text(encoding="utf-8")}
+    handoff = load_handoff(prepared(repo, "lean-proof", files=proof))
+    assert prove_runner.lean_environments(handoff) == ["lean@4.36.0"]
+
+
+def test_a_lean_image_that_cannot_be_built_leaves_the_structure_reading(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    builds: list[object] = []
+
+    def broken(*args: object) -> str:
+        builds.append(args)
+        raise SandboxError("docker build failed: no space left on device")
+
+    monkeypatch.setattr(prove_runner, "available", lambda: True)
+    monkeypatch.setattr(
+        prove_runner, "container_sandboxes", lambda labels: container_sandboxes(labels, broken)
+    )
+    proof = {PROOF_FILE: TRUSTED.read_text(encoding="utf-8")}
+    directory = prepared(repo, "lean-proof", files=proof)
+    assert main(["prove", str(directory), "--json"]) == 0
+    out = capsys.readouterr()
+    found = json.loads(out.out)
+    assert "runner" not in found
+    checks = found["tasks"][0]["checks"]
+    assert {check["classification"] for check in checks} == {"not_executed"}
+    assert {check["structure"] for check in checks} == {"ok"}
+    assert all("no space left on device" in check["reason"] for check in checks)
+    assert "the lean@4.36.0 image is not available" in out.err
+    assert len(builds) == 1
+
+
+def report_of(*kinds: Kind) -> Report:
+    report = Report("c" * 40, "a", "m", {})
+    report.lines.extend(
+        CheckLine("t", f"c{at}", "command", kind, None, "", 0.0) for at, kind in enumerate(kinds)
+    )
+    return report
+
+
+def test_the_container_is_recorded_when_a_command_ran_or_a_proof_ran(repo: Repo) -> None:
+    lean = load_handoff(prepared(repo, "lean-proof", files={PROOF_FILE: TRUSTED.read_text()}))
+    fell_back = report_of(Kind.NOT_EXECUTED, Kind.NOT_EXECUTED)
+    ran = report_of(Kind.PASSES, Kind.FAILS)
+    assert prove_runner.recorded_runner(lean, "container", fell_back) is None
+    assert prove_runner.recorded_runner(lean, "container", ran) == "container"
+    assert prove_runner.recorded_runner(lean, None, ran) is None
+    assert prove_runner.recorded_runner(lean, "local", fell_back) == "local"
+
+
+def test_the_container_is_recorded_for_command_and_lean_checks_whose_lean_fell_back(
+    repo: Repo,
+) -> None:
+    def add(checks: dict[str, Any]) -> None:
+        checks["checks"].append(command("has-reach", "sh", "-c", "exit 1"))
+
+    def both(directory: Path) -> None:
+        run = yaml.safe_load((directory / "run.yaml").read_text())
+        run["tasks"][0]["acceptance_checks"].append("has-reach")
+        (directory / "run.yaml").write_text(yaml.safe_dump(run, sort_keys=False))
+
+    handoff = load_handoff(
+        prepared(repo, "lean-proof", add, {PROOF_FILE: TRUSTED.read_text()}, both)
+    )
+    fell_back = report_of(Kind.FAILS, Kind.NOT_EXECUTED)
+    assert prove_runner.recorded_runner(handoff, "container", fell_back) == "container"
+
+
+def test_a_command_check_runs_through_a_runner_whose_lean_image_did_not_build(
+    repo: Repo, tmp_path: Path
+) -> None:
+    def add(checks: dict[str, Any]) -> None:
+        checks["checks"].append(command("has-reach", "sh", "-c", "exit 1"))
+
+    def both(directory: Path) -> None:
+        run = yaml.safe_load((directory / "run.yaml").read_text())
+        run["tasks"][0]["acceptance_checks"].append("has-reach")
+        (directory / "run.yaml").write_text(yaml.safe_dump(run, sort_keys=False))
+
+    handoff = load_handoff(
+        prepared(repo, "lean-proof", add, {PROOF_FILE: TRUSTED.read_text()}, both)
+    )
+    box = Box(FAILS)
+    runner = prove_runner.UnbuiltLean(Sandboxes(box), "no space left on device")
+    report = prove(handoff, tmp_path / "scratch", runner)
+    kinds = {line.check: line.classification for line in report.lines}
+    assert kinds.pop("has-reach") is Kind.FAILS
+    assert set(kinds.values()) == {Kind.NOT_EXECUTED}
+    assert box.runs == 1
+    lean = [line for line in report.lines if line.check != "has-reach"]
+    assert all(line.reason.endswith("no space left on device") for line in lean)
+    assert prove_runner.recorded_runner(handoff, "container", report) == "container"
 
 
 def test_the_environments_are_those_of_the_command_checks(repo: Repo) -> None:

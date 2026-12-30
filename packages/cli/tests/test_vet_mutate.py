@@ -33,6 +33,8 @@ from relay_controller.prove_fakes import targets
 from relay_controller.prove_handoff import load_handoff
 from relay_domain.vetting import VETTING_FILE, VettingRecord
 from relay_domain.vetting_mutate import MutatedTask
+from relay_gateway.fake_provider import FakeUpstream
+from relay_gateway.serve import run_app
 from repo_fixture import Repo
 
 
@@ -387,6 +389,29 @@ def test_without_a_provider_key_it_refuses_and_writes_nothing(
     assert vet(out, root) == 4
     assert "cannot propose mutations" in capsys.readouterr().err
     assert not (out / VETTING_FILE).exists()
+
+
+def test_a_key_that_is_only_in_the_env_file_reaches_the_model(
+    repo: Repo, tmp_path: Path, env_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from relay_controller import vet_main, vet_mutate_main
+    from relay_controller.checks import LOCAL
+
+    out, root = build(repo, tmp_path, ("basic",))
+    monkeypatch.setenv("RELAY_PROVIDER_API_KEY", "placeholder")
+    monkeypatch.delenv("RELAY_PROVIDER_API_KEY")
+    env_file.parent.mkdir(mode=0o700, exist_ok=True)
+    env_file.write_text("RELAY_PROVIDER_API_KEY=only-in-the-file\n")
+    env_file.chmod(0o600)
+    monkeypatch.setattr(vet_main, "available", lambda: True)
+    monkeypatch.setattr(vet_main, "container_sandboxes", lambda labels=None: object())
+    monkeypatch.setattr(vet_mutate_main, "container_runner", lambda sandboxes, handoff: LOCAL)
+    fake = FakeUpstream()
+    fake.responder = lambda body: [{"type": "text", "text": "[]"}]
+    with run_app(fake.app) as port:
+        assert vet(out, root, "--provider-base", f"http://127.0.0.1:{port}") == 0
+    (sent,) = fake.sent()
+    assert "only-in-the-file" in " ".join(sent["headers"].values())
 
 
 def test_a_value_above_the_limit_is_refused_before_anything_runs() -> None:
