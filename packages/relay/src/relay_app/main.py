@@ -11,6 +11,7 @@ from typer.main import get_command, get_command_name
 from relay_cli import main as agentctl
 from relay_cli.attempt_command import attempts
 from relay_cli.config import ENV_FILE_FLAG_META_KEY
+from relay_cli.notify import notify
 
 HAND_OFF = "Hand off"
 RUN = "Run"
@@ -52,9 +53,14 @@ class _Cloud(TyperGroup):
         return dict(self.commands)
 
 
-def _refuse_env_file(context: typer.Context) -> None:
+def _refuse_env_file(context: typer.Context, reads_variable: bool = False) -> None:
     if context.meta.get(ENV_FILE_FLAG_META_KEY):
-        context.fail("--env-file has no effect here; leave it out, or set RELAY_ENV_FILE")
+        instead = ", or name the file in RELAY_ENV_FILE" if reads_variable else ""
+        context.fail(f"--env-file has no effect here; leave it out{instead}")
+
+
+def _no_env_file(context: typer.Context) -> None:
+    _refuse_env_file(context)
 
 
 def _take(to: typer.Typer, panel: str, *names: str) -> None:
@@ -75,11 +81,15 @@ def _forward(
     command: str | None,
     summary: str,
     panel: str | None = None,
+    reads_variable: bool = False,
 ) -> None:
-    """`relay ... NAME` calls MODULE's main, with COMMAND as its first argument when given."""
+    """`relay ... NAME` calls MODULE's main, with COMMAND as its first argument when given.
+
+    READS_VARIABLE says the main reads the env file that RELAY_ENV_FILE names.
+    """
 
     def call(context: typer.Context) -> None:
-        _refuse_env_file(context)
+        _refuse_env_file(context, reads_variable)
         leading = [] if command is None else [command]
         main = import_module(module).main
         raise typer.Exit(main([*leading, *context.args], prog=context.command_path))
@@ -108,6 +118,7 @@ _forward(
     "vet",
     "Trace each requirement of a prepared handoff to the checks that cover it.",
     HAND_OFF,
+    reads_variable=True,
 )
 _forward(
     app,
@@ -117,16 +128,27 @@ _forward(
     "Say which of the tests a change adds fail before the change.",
     HAND_OFF,
 )
-_forward(app, "run", WORKER, "run", "Work a queued run with agent sessions in containers.", RUN)
-_forward(app, "loop", WORKER, "loop", "Work every live run until stopped.", RUN)
+_forward(
+    app,
+    "run",
+    WORKER,
+    "run",
+    "Work a queued run with agent sessions in containers.",
+    RUN,
+    reads_variable=True,
+)
+_forward(
+    app, "loop", WORKER, "loop", "Work every live run until stopped.", RUN, reads_variable=True
+)
 _take(app, FOLLOW, "status", "runs", "report", "publish", "questions", "answer", "hint")
 _take(app, FOLLOW, "pause", "resume", "cancel", "notes")
 app.add_typer(attempts, name="attempt", rich_help_panel=FOLLOW)
 _take(app, ACCOUNT, "login", "logout", "whoami")
 _forward(app, "images", WORKER, "images", "Manage the sandbox images.", SETUP)
+app.add_typer(notify, name="notify", rich_help_panel=SETUP)
 
 cloud = typer.Typer(cls=_Cloud, no_args_is_help=True)
-cloud.callback()(_refuse_env_file)
+cloud.callback()(_no_env_file)
 app.add_typer(
     cloud,
     name="cloud",
@@ -148,8 +170,16 @@ _forward(
     CONTROLLER,
     "loop",
     "Work every live run with a scripted worker until stopped.",
+    reads_variable=True,
 )
-_forward(dev, "watch", CONTROLLER, "watch", "Tell the owner's phone when the loop stopped or hung.")
+_forward(
+    dev,
+    "watch",
+    CONTROLLER,
+    "watch",
+    "Tell the owner's phone when the loop stopped or hung.",
+    reads_variable=True,
+)
 _forward(dev, "summarise", CONTROLLER, "summarise", "Write the summary each run's card shows.")
 _forward(dev, "lifecycle", WORKER, "lifecycle", "Write the loop's life signs to the store.")
 _forward(dev, "schema", "relay_domain.schema", None, "Export and validate the JSON Schemas.")

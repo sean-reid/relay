@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 import yaml
+from pushover_server import Reply, serving
 from typer.main import get_command
 from typer.testing import CliRunner
 
@@ -51,6 +52,7 @@ PAIRS = {
         ]
     },
     "attempt open": "agentctl attempt open",
+    "notify ntfy": "agentctl notify ntfy",
     **{name: f"relay-controller {name}" for name in ("prove", "vet", "grade")},
     **{name: f"relay-worker {name}" for name in ("run", "loop")},
     **{
@@ -79,7 +81,7 @@ OLD = {
     "relay-worker": "relay_worker.main:main",
     "relay-schema": "relay_domain.schema:main",
 }
-GROUPS = {"attempt", "cloud", "dev"}
+GROUPS = {"attempt", "cloud", "dev", "notify"}
 SPEC = {
     "brief": "brief.md",
     "requirements": [{"id": "names-usage", "text": "The README says how to use it."}],
@@ -215,7 +217,7 @@ def test_every_command_of_the_old_names_is_under_relay(env: dict[str, str], tmp_
         assert names, out
         for name in names:
             assert moved.get(name, name) in reachable, f"{program} {name}"
-    assert {"attempt open", "images build", "dev lifecycle beat"} <= reachable
+    assert {"attempt open", "images build", "notify ntfy", "dev lifecycle beat"} <= reachable
 
 
 def test_every_command_under_relay_has_an_old_name_here() -> None:
@@ -231,14 +233,42 @@ def test_help_under_relay_is_the_help_of_the_old_command(
 
 
 @pytest.mark.parametrize(
-    "command", [["run", "x"], ["prove", "x"], ["cloud", "status"], ["dev", "watch"]]
+    ("command", "variable"),
+    [
+        (["run", "x"], True),
+        (["loop"], True),
+        (["vet", "x"], True),
+        (["dev", "simulate-loop"], True),
+        (["dev", "watch"], True),
+        (["prove", "x"], False),
+        (["images", "list"], False),
+        (["cloud", "status"], False),
+    ],
 )
-def test_env_file_is_refused_where_nothing_would_read_it(
-    env: dict[str, str], tmp_path: Path, command: list[str]
+def test_env_file_is_refused_and_the_variable_named_where_it_is_read(
+    env: dict[str, str], tmp_path: Path, command: list[str], variable: bool
 ) -> None:
     code, _, err = done(env, tmp_path, "relay", "--env-file", "env", *command)
     assert code == 2
     assert "--env-file has no effect here" in err
+    assert ("RELAY_ENV_FILE" in err) is variable
+
+
+def test_notify_reads_the_env_file_it_is_given(env: dict[str, str], tmp_path: Path) -> None:
+    topic = "octo-example-topic-0123"
+    (tmp_path / "relay").mkdir(mode=0o700)
+    stored = tmp_path / "relay" / "env"
+    with serving() as server:
+        server.reply = Reply(body='{"id":"abc123"}')
+        stored.write_text(f"RELAY_NTFY_TOPIC={topic}\nRELAY_NTFY_URL={server.base_url}\n")
+        stored.chmod(0o600)
+        command = ("--env-file", str(stored), "notify", "ntfy", "--test")
+        under_relay = done(env, tmp_path, "relay", *command)
+        assert under_relay == done(env, tmp_path, "agentctl", *command)
+    code, out, err = under_relay
+    assert code == 0, err
+    assert f"{server.base_url}/{topic}" in out
+    assert [json.loads(seen.raw)["topic"] for seen in server.seen] == [topic, topic]
 
 
 def test_a_mistyped_cloud_command_gets_a_suggestion(env: dict[str, str], tmp_path: Path) -> None:
