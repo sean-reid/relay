@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type Api } from "../api/client.ts";
 import type { CheckRecord, RunDetail } from "../api/types.ts";
 import type { Ctx } from "../ctx.ts";
-import { FakeNode, stubDom } from "../testing/fake-dom.ts";
+import { FakeNode, page, stubDom } from "../testing/fake-dom.ts";
 import { EMPTY_LINE, MISSING_LINE } from "./check-log.ts";
 import { runDetailScreen } from "./run-detail.ts";
 
@@ -88,6 +88,7 @@ async function open(
   checks: CheckRecord[] = [failed("unit")],
   state = "rejected",
 ) {
+  const signIn = vi.fn(() => Promise.resolve());
   let polls = 0;
   const timers: (() => void)[] = [];
   const read = vi.fn<Api["checkLog"]>(() => checkLog());
@@ -99,7 +100,7 @@ async function open(
   } as unknown as Api;
   const ctx = {
     api,
-    session: { signIn: () => Promise.resolve() },
+    session: { signIn },
     visibility: { hidden: () => false, subscribe: () => () => {} },
     timers: {
       setTimeout: (fn: () => void) => timers.push(fn),
@@ -112,6 +113,8 @@ async function open(
   const body = screen.el as unknown as FakeNode;
   return {
     read,
+    signIn,
+    focused: () => page.active?.attributes["data-key"],
     node: (selector: string) => body.querySelector(selector),
     text: () => body.textContent,
     press: async (selector: string) => {
@@ -181,6 +184,7 @@ describe("a failed check's output", () => {
     await run.press(ALL);
     expect(run.node(TEXT)?.textContent.startsWith("line 1\n")).toBe(true);
     expect(run.node(ALL)).toBeNull();
+    expect(run.focused()).toBe("log-text:api:1:unit");
     run.dispose();
   });
 
@@ -251,8 +255,21 @@ describe("a failed check's output", () => {
     expect(run.read).toHaveBeenCalledTimes(1);
     fail = false;
     await run.press(RETRY);
+    expect(run.focused()).toBe("log:api:1:unit");
     expect(run.node(TEXT)?.textContent).toBe("boom");
     expect(run.read).toHaveBeenCalledTimes(2);
+    run.dispose();
+  });
+
+  it("offers sign-in, not a refetch, when the API refuses the token", async () => {
+    vi.stubGlobal("location", { pathname: `/runs/${RUN}`, search: "", hash: "" });
+    const refused = new ApiError("unauthorized", 401, "You are not signed in.");
+    const run = await open(() => Promise.reject(refused));
+    await run.press(SHOW);
+    expect(run.node(RETRY)?.textContent).toBe("Sign in");
+    await run.press(RETRY);
+    expect(run.signIn).toHaveBeenCalledTimes(1);
+    expect(run.read).toHaveBeenCalledTimes(1);
     run.dispose();
   });
 });

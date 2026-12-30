@@ -27,6 +27,8 @@ export interface CheckLogHooks {
   runId: string;
   signal: AbortSignal;
   render: () => void;
+  /** Names the control the next render focuses, for one that is gone from it. */
+  focus: (key: string) => void;
   say: (text: string) => void;
   signIn: () => void;
 }
@@ -89,7 +91,12 @@ export function checkLogs(hooks: CheckLogHooks): CheckLogs {
               class: "btn quiet",
               type: "button",
               "data-key": `log-retry:${key}`,
-              onclick: refused ? hooks.signIn : again,
+              onclick: refused
+                ? hooks.signIn
+                : () => {
+                    hooks.focus(`log:${key}`);
+                    again();
+                  },
             },
             refused ? "Sign in" : "Try again",
           ),
@@ -131,6 +138,7 @@ export function checkLogs(hooks: CheckLogHooks): CheckLogs {
                 onclick: () => {
                   entry.all = true;
                   entry.top = 0;
+                  hooks.focus(`log-text:${key}`);
                   hooks.render();
                 },
               },

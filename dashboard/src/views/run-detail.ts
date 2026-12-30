@@ -278,6 +278,9 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     render: () => {
       safeRender();
     },
+    focus: (key) => {
+      focusKey = key;
+    },
     say,
     signIn,
   });
