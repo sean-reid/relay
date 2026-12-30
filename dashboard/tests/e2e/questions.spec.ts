@@ -395,7 +395,7 @@ test("a run blocked on its combined check is under Needs you and can be cancelle
 
   await tabs(page).getByRole("link", { name: "Questions, 1 waiting", exact: true }).click();
   const card = cardOf(page, "durations-combined");
-  await expect(card).toContainText("The combined check was cut short 1 times in a row");
+  await expect(card).toContainText("The combined check was cut short once");
   await expect(card).toContainText("api-has-reach 30 s");
   await card.getByRole("button", { name: "Cancel the run" }).click();
   await expect(card).toContainText("Sending this cancels the run when it is next worked.");

@@ -13,6 +13,7 @@ from prove_support import replace
 from question_support import Ticking
 from slice_support import GOOD, OWNER, altered, submit_local_slice
 
+from records_fixture import damage
 from relay_controller.check_result import Executed, Fault, limit_line, sandbox_failed_line
 from relay_controller.checks import LOCAL
 from relay_controller.combine import UNJUDGED, Combining
@@ -148,7 +149,7 @@ def test_the_run_is_blocked_with_one_question_past_the_bound(
     (question,) = run.asked
     assert question.choices == (TRY_AGAIN, CANCEL_RUN)
     assert question.task_id == "api"
-    assert f"cut short {retries + 1} times in a row" in question.text
+    assert ("cut short 3 times in a row" if retries else "cut short once,") in question.text
     assert "api-has-reach" in question.text
     assert "timed out on the base tree" in question.text
     assert "api-has-reach 30 s" in question.text
@@ -250,15 +251,30 @@ def test_a_question_lost_to_a_crash_is_asked_again(
 
 
 def test_a_judged_combined_check_clears_the_count(store: LocalStore, repo: Repo) -> None:
-    run = Run(repo, store, TIMED_OUT, TIMED_OUT, SANDBOX, TIMED_OUT, TIMED_OUT)
+    run = Run(repo, store, TIMED_OUT, TIMED_OUT)
     run.steps(2)
     assert run.cuts == 2
-    run.step()
-    assert run.cuts == 0
-    assert run.steps(2) is RunState.VERIFYING
-    assert (run.cuts, run.asked) == (2, ())
     assert run.step() is RunState.PUBLISHING
-    assert run.cuts == 0
+    assert (run.cuts, run.asked) == (0, ())
+
+
+def test_a_sandbox_failure_between_cuts_leaves_the_count(store: LocalStore, repo: Repo) -> None:
+    run = Run(repo, store, TIMED_OUT, TIMED_OUT, SANDBOX, TIMED_OUT)
+    run.steps(3)
+    assert (run.state, run.cuts) == (RunState.VERIFYING, 2)
+    assert run.step() is RunState.NEEDS_INPUT
+
+
+def test_a_damaged_question_of_an_accepted_task_does_not_hold_the_answer(
+    store: LocalStore, repo: Repo
+) -> None:
+    run = Run(repo, store, *[TIMED_OUT] * 3)
+    run.steps(3)
+    (question,) = run.asked
+    store.ask([question.model_copy(update={"question_id": "api-9-1"})])
+    damage(store, question.model_copy(update={"question_id": "api-9-1"}), "{broken")
+    run.answer(TRY_AGAIN)
+    assert run.step() is RunState.PUBLISHING
 
 
 def test_a_new_candidate_clears_the_count(

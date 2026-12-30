@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from relay_domain.questions import Question, about_run, drops
+from relay_domain.questions import Question, drops
 from relay_domain.runs import RunRecord
 from relay_domain.states import CARRIED, RunState, TaskState
 from relay_domain.tasks import TaskRecord
@@ -55,25 +55,30 @@ def workability_of(
     tasks: Iterable[TaskRecord],
     questions: Iterable[Question],
     damaged_ids: Iterable[str],
+    cut_question: str | None = None,
 ) -> Workability:
+    """`cut_question` is the question the run's candidate waits on, if it waits on one."""
     if run.state in CARRIED:
         return Workability(True)
     if run.state is not RunState.NEEDS_INPUT:
         return Workability(False)
     task_list = tuple(tasks)
-    if task_list and all(task.state is TaskState.ACCEPTED for task in task_list):
-        return _asked_about_run(questions, damaged_ids)
+    if cut_question is not None:
+        return _asked_about_run(cut_question, questions, damaged_ids)
     waiting, resumable, damaged = resumable_in(task_list, questions, damaged_ids)
     held = any(task.state is TaskState.READY for task in task_list)
     return Workability(bool(resumable) or held, waiting, resumable, damaged)
 
 
-def _asked_about_run(questions: Iterable[Question], damaged_ids: Iterable[str]) -> Workability:
-    """A run that waits with every task accepted waits on a question about the run itself."""
-    asked = tuple(q for q in questions if about_run(q))
-    waiting = tuple(q for q in asked if q.pending)
-    damaged = tuple((task_of(question_id), question_id) for question_id in damaged_ids)
-    return Workability(bool(asked) and not waiting and not damaged, waiting, (), damaged)
+def _asked_about_run(
+    cut_question: str, questions: Iterable[Question], damaged_ids: Iterable[str]
+) -> Workability:
+    """A run waiting on its combined check can be worked once that one question no longer
+    waits. A carry asks it again if it was never stored."""
+    if cut_question in damaged_ids:
+        return Workability(False, damaged=((task_of(cut_question), cut_question),))
+    waiting = tuple(q for q in questions if q.question_id == cut_question and q.pending)
+    return Workability(not waiting, waiting)
 
 
 def unasked_blocked(

@@ -299,6 +299,7 @@ describe("an answer that cancels the run", () => {
     expect(cancelsRun(asked, CANCEL_RUN)).toBe(true);
     expect(cancelsRun(asked, " cancel THE run ")).toBe(true);
     expect(cancelsRun(asked, STOP)).toBe(true);
+    expect(cancelsRun(asked, LEGACY_DROP)).toBe(true);
     expect(cancelsRun(asked, "Try again")).toBe(false);
   });
 

@@ -74,7 +74,7 @@ export function cancelsRun(
   text: string,
 ): boolean {
   if (question.asked_by !== "controller" || !question.choices.includes(CANCEL_RUN)) return false;
-  return text === STOP || text.trim().toLowerCase() === CANCEL_RUN.toLowerCase();
+  return dropsTask(question, text) || text.trim().toLowerCase() === CANCEL_RUN.toLowerCase();
 }
 
 export const CANCEL_WARNING = "Sending this cancels the run when it is next worked.";
