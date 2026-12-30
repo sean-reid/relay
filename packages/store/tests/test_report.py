@@ -2,6 +2,8 @@ import json
 import os
 from datetime import UTC, datetime
 
+import pytest
+
 from bundle_fixture import Bundle, built, submit_stored
 from relay_domain.events import Actor, ActorKind
 from relay_domain.states import AttemptState, TaskState
@@ -10,6 +12,7 @@ from relay_store.local import LocalStore
 from relay_store.report import render, status
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+CARRY = "uv run relay-worker run ID --month-limit-usd AMOUNT"
 OWNER = Actor(kind=ActorKind.OWNER, id="owner")
 
 
@@ -50,8 +53,9 @@ def test_the_report_reads_in_the_owners_time_zone(store: LocalStore, bundle: Bun
 def test_status_is_the_short_form(store: LocalStore, bundle: Bundle) -> None:
     run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
     lines = status(built(store, run.run_id)).splitlines()
-    assert lines[0] == f"run        {run.run_id}"
-    assert lines[1] == "state      queued (version 1)"
+    assert lines[0] == "0 of 3 tasks done, $0.00 of $20.00, next: wait"
+    assert lines[1] == f"run        {run.run_id}"
+    assert lines[2] == "state      queued (version 1)"
     assert lines[-1] == "  documentation  not started  after rust-implementation, lean-proof"
 
 
@@ -365,3 +369,44 @@ def test_integrated_work_that_changed_nothing_names_the_source_once(
     assert "on top of" not in "\n".join(lines)
     assert "candidate  no change from the source\n" in status(report)
     assert f"candidate  {source}" not in status(report)
+
+
+def test_the_first_line_of_status_counts_tasks_and_spend(store: LocalStore, bundle: Bundle) -> None:
+    run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
+    _attempt(store, run.run_id, run.input_revision, 1)
+    _attempt(store, run.run_id, run.input_revision, 2)
+    _evidence(store, run.run_id, "first.json", _file(1, ledger_usd="1.0901"))
+    _evidence(store, run.run_id, "second.json", _file(2, ledger_usd="0.005"))
+    report = built(store, run.run_id)
+    head = "0 of 3 tasks done, $1.10 of $20.00, next: "
+    assert status(report).splitlines()[0] == head + "wait"
+    report["breaker"] = {"spent_usd": "0.25"}
+    assert status(report).startswith("0 of 3 tasks done, $1.35 of $20.00, ")
+    del report["breaker"]
+    report["tasks"][0]["record"]["state"] = "accepted"
+    assert status(report).startswith("1 of 3 tasks done, ")
+
+
+@pytest.mark.parametrize(
+    ("state", "remote", "local"),
+    [
+        ("queued", "wait", CARRY),
+        ("running", "wait", f"wait, or if no worker is running: {CARRY}"),
+        ("verifying", "wait", f"wait, or if no worker is running: {CARRY}"),
+        ("publishing", "uv run agentctl publish ID", "uv run agentctl publish ID --as owner"),
+        ("paused", "uv run agentctl resume ID", "uv run agentctl resume ID"),
+        ("needs_input", "uv run agentctl questions ID", "uv run agentctl questions ID"),
+        ("completed_with_pr", "review the pull request", "review the pull request"),
+        ("merged", "nothing, it is merged", "nothing, it is merged"),
+        ("failed", "uv run agentctl report ID", "uv run agentctl report ID"),
+    ],
+)
+def test_the_first_line_of_status_says_what_comes_next(
+    store: LocalStore, bundle: Bundle, state: str, remote: str, local: str
+) -> None:
+    run = submit_stored(store, bundle.store_in(store), "key-1", OWNER, T0).run
+    report = built(store, run.run_id)
+    report["run"]["state"] = state
+    for here, expected in ((False, remote), (True, local)):
+        first = status(report, local=here).splitlines()[0]
+        assert first.split(", next: ")[1] == expected.replace("ID", run.run_id)
