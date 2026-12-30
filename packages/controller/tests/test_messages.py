@@ -506,7 +506,7 @@ TASKED = {"task_id": TASK, "count": 3}
 def test_a_key_that_names_other_values_than_the_message_carries_is_refused(
     kind: Kind, key: Key, values: dict[str, Any]
 ) -> None:
-    wanted = {} if kind is Kind.MONTH_LIMIT else {"project": PROJECT, "run_id": RUN}
+    wanted: dict[str, Any] = {} if kind is Kind.MONTH_LIMIT else {"project": PROJECT, "run_id": RUN}
     with pytest.raises(ValueError, match="key names"):
         compose(kind, key, at=WHEN, **(wanted | values))
 
