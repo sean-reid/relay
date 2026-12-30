@@ -299,3 +299,11 @@ def test_env_file_override_variable_points_at_another_file(
     monkeypatch.setenv("RELAY_ENV_FILE", str(other))
     result = runner.invoke(app, ["whoami"], obj=MemoryStore())
     assert "no one is logged in" in result.output
+
+
+def test_the_workers_key_is_not_a_bad_line(tmp_path: Path) -> None:
+    path = write(
+        tmp_path / "env",
+        "RELAY_API_URL=https://a.test\nRELAY_PROVIDER_API_KEY=placeholder\n",
+    )
+    assert load(path, {}) == CliConfig(api_url="https://a.test")

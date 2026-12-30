@@ -1,4 +1,4 @@
-"""Settings the CLI reads from ~/.relay/env when the environment does not set them."""
+"""Settings agentctl and relay-worker read from ~/.relay/env when the environment lacks them."""
 
 import os
 import stat
@@ -18,6 +18,7 @@ ENV_KEYS = (
     "RELAY_CLI_CLIENT_ID",
     "RELAY_AUTH_SCOPES",
 )
+WORKER_KEYS = ("RELAY_PROVIDER_API_KEY",)
 ENV_FILE_META_KEY = "relay.env_file"
 ENV_FILE_FLAG_META_KEY = "relay.env_file_is_flag"
 MAX_SHOWN_KEY = 40
@@ -105,7 +106,7 @@ def parse(text: str, path: Path) -> dict[str, str]:
         key = key.strip()
         if not separator or not key:
             raise EnvFileError(f"{path}:{number}: expected KEY=value")
-        if key not in ENV_KEYS:
+        if key not in (*ENV_KEYS, *WORKER_KEYS):
             raise EnvFileError(f"{path}:{number}: {_shown(key)} is not a setting agentctl reads")
         if key in values:
             raise EnvFileError(f"{path}:{number}: {key} is set twice")

@@ -9,6 +9,7 @@ import threading
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from relay_cli import config as env_file
 from relay_controller.candidate_scan import parse_command
 from relay_controller.evidence import HELP
 from relay_controller.evidence import mode as evidence_mode
@@ -118,8 +119,8 @@ def _parser() -> argparse.ArgumentParser:
         "with a script and spending none)",
         description="Work a queued run: every attempt is an agent session in a container "
         "behind the metering gateway, and every check runs in a container. Needs Docker "
-        "and RELAY_PROVIDER_API_KEY, which --script does not need. A run that was interrupted "
-        "can be carried again.",
+        "and RELAY_PROVIDER_API_KEY, from the environment or ~/.relay/env, which --script does "
+        "not need. A run that was interrupted can be carried again.",
     )
     run.add_argument("run", help="run id, or the start of one")
     _options(run)
@@ -129,7 +130,8 @@ def _parser() -> argparse.ArgumentParser:
         description="Work the store's live runs, up to --max-concurrent attempts at a time, for as "
         "long as it is left running: attempts and checks run in containers behind one metering "
         "gateway, and "
-        "finished runs are published. Needs RELAY_PROVIDER_API_KEY, which --script does not. "
+        "finished runs are published. Needs RELAY_PROVIDER_API_KEY, from the environment or "
+        "~/.relay/env, which --script does not. "
         "Runs wait while Docker is "
         "away. SIGTERM, or a second Ctrl-C, removes the containers of the attempts in progress "
         "and holds them as stopped by the host, which takes up to 30 seconds, then exits 130; the "
@@ -264,6 +266,16 @@ def _script_of(args: argparse.Namespace) -> Script | None:
     return load_script(args.script)
 
 
+def _provider_key() -> None:
+    """Take the provider key from the env file agentctl reads, unless the environment sets it."""
+    if os.environ.get(PROVIDER_KEY_ENV):
+        return
+    path = os.environ.get("RELAY_ENV_FILE")
+    found = env_file.read(Path(path) if path else env_file.default_path())
+    if found.get(PROVIDER_KEY_ENV):
+        os.environ[PROVIDER_KEY_ENV] = found[PROVIDER_KEY_ENV]
+
+
 def _terminate(signum: int, frame: object) -> None:
     raise KeyboardInterrupt
 
@@ -289,6 +301,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         evidence_mode()
         script = _script_of(args)
+        if script is None:
+            _provider_key()
         channel = channel_from_environment() if args.command == "loop" else None
         backend = open_backend(args.store)
         if args.command == "loop":
