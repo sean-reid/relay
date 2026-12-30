@@ -99,8 +99,8 @@ def validate(run_path: Path) -> tuple[RunManifest | None, list[str]]:
     return manifest, bundle_problems(manifest, acceptance)
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="relay-schema", description=__doc__)
+def main(argv: list[str] | None = None, prog: str = "relay-schema") -> int:
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     export_cmd = commands.add_parser("export", help="write the JSON Schemas into a directory")
     export_cmd.add_argument("directory", type=Path)

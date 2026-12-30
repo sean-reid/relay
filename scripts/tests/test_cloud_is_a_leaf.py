@@ -1,4 +1,4 @@
-"""Nothing outside the cloud package depends on it, so a change that touches only the cloud files
+"""Nothing outside the cloud package but ci_changes.LEAF_IMPORTER depends on it, so a change that touches only the cloud files
 (ci_changes.LEAF) cannot change what the other jobs report."""
 
 import re
@@ -38,7 +38,8 @@ def tracked() -> list[str]:
 
 
 def outside() -> list[str]:
-    return [path for path in tracked() if not path.startswith(ci_changes.LEAF)]
+    apart = (*ci_changes.LEAF, ci_changes.LEAF_IMPORTER)
+    return [path for path in tracked() if not path.startswith(apart)]
 
 
 def test_every_leaf_path_exists() -> None:
@@ -65,7 +66,7 @@ def requirements(pyproject: dict[str, Any]) -> list[str]:
 def test_no_other_package_declares_the_cloud_package_as_a_dependency() -> None:
     declaring = []
     for pyproject in sorted((ROOT / "packages").glob("*/pyproject.toml")):
-        if pyproject.parent.name == "cloud":
+        if pyproject.parent in (ROOT / "packages/cloud", ROOT / ci_changes.LEAF_IMPORTER):
             continue
         needs = requirements(tomllib.loads(pyproject.read_text("utf-8")))
         if any(re.match(r"relay[-_]cloud\b", need) for need in needs):
@@ -111,6 +112,10 @@ def test_no_file_outside_the_leaf_names_its_files_but_the_ones_that_route_the_jo
 
 def test_no_cloud_test_needs_docker() -> None:
     assert ids_for(["-m", "docker", "packages/cloud"]) == []
+
+
+def test_no_test_of_the_leaf_importer_needs_docker() -> None:
+    assert ids_for(["-m", "docker", ci_changes.LEAF_IMPORTER]) == []
 
 
 def _text(path: str) -> str:
