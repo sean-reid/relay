@@ -23,6 +23,7 @@ from relay_store.errors import (
     DamagedControlError,
     DamagedNotesError,
     DamagedQuestionError,
+    DamagedRecordError,
     IdempotencyConflictError,
     InvalidCursorError,
     NoBundleError,
@@ -136,6 +137,12 @@ def from_store(error: Exception) -> ApiError:
         return ApiError(
             409, "damaged_notes", "Those notes are stored in a form the API cannot read."
         )
+    if isinstance(error, DamagedRecordError):
+        return ApiError(
+            409,
+            "damaged_record",
+            "A stored record this request needs cannot be read, so it was not carried out.",
+        )
     if isinstance(error, UploadError):
         return ApiError(
             422, "upload_rejected", "The uploaded files do not match the index.", error.problems
@@ -169,7 +176,7 @@ def install(app: FastAPI) -> None:
     @app.exception_handler(StoreError)
     async def _store(_: Request, error: StoreError) -> Response:
         mapped = from_store(error)
-        if mapped.status >= 500:
+        if mapped.status >= 500 or isinstance(error, DamagedRecordError):
             LOG.error("store failure: %s", type(error).__name__)
         return respond(mapped)
 

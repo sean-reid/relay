@@ -1,6 +1,8 @@
 import {
   extendLong,
   seedCheckOutput,
+  seedDamagedManifest,
+  seedDamagedRun,
   seedDefault,
   seedEmpty,
   seedGaveUp,
@@ -263,4 +265,49 @@ test("an empty list says there are no runs yet", async ({ page }, info) => {
   await expect(page.getByText("Type /handoff in your coding agent")).toBeVisible();
   await shot(page, info, "runs-empty");
   await expectAccessible(page);
+});
+
+test("a run whose record can't be read says so, with no error and no Cancel @layout", async ({
+  page,
+}, info) => {
+  const { failed } = await seedDamagedRun();
+  const answered = page.waitForResponse((response) => response.url().endsWith(`/runs/${failed}`));
+  await signIn(page, `/runs/${failed}`);
+  expect((await answered).status()).toBe(200);
+
+  const state = page.getByRole("region", { name: "State" });
+  await expect(state).toContainText("Relay can't read this run's record.");
+  await expect(state).toContainText(`Run ${failed}`);
+  await expect(state).toContainText("Relay can't cancel a run without reading its record.");
+  await expect(page.getByRole("button", { name: "Cancel run" })).toHaveCount(0);
+  await expect(page.locator(".notice")).toHaveCount(0);
+  await expect(page.locator(".banner")).toHaveCount(0);
+  await shot(page, info, "run-detail-damaged-record", true);
+  await expectAccessible(page);
+});
+
+test("a run whose manifest can't be read shows what is known and cancels @layout", async ({
+  page,
+}, info) => {
+  const { manifest } = await seedDamagedManifest();
+  await signIn(page, `/runs/${manifest}`);
+
+  await expect(page.getByRole("heading", { name: "manifest-damaged", level: 1 })).toBeVisible();
+  const state = page.getByRole("region", { name: "State" });
+  await expect(state).toContainText("Relay can't read this run's manifest.");
+  await expect(state).toContainText("Stored state: running");
+  await expect(state).toContainText("$6.00 run budget");
+  await expect(page.locator(".timeline li").last()).toContainText("queued");
+  await expect(page.locator(".notice")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Pause" })).toHaveCount(0);
+  const cancel = page.getByRole("button", { name: "Cancel run" });
+  expect((await cancel.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  await shot(page, info, "run-detail-damaged-manifest", true);
+  await expectAccessible(page);
+
+  await cancel.click();
+  await page.getByRole("button", { name: "Cancel run" }).click();
+  await expect(state).toContainText(/Cancel requested/);
+  await expect(page.locator(".notice")).toHaveCount(0);
+  await shot(page, info, "run-detail-damaged-cancelling", true);
 });

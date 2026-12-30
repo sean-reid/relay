@@ -279,6 +279,34 @@ export interface RunDetail {
   hints: Hint[];
 }
 
+/** The fields of a run that the pause, resume and cancel controls read. */
+export interface Controlled {
+  run: { state: RunState };
+  control: RunControl | null;
+  control_damaged: boolean;
+}
+
+/** Run detail when a stored part of the run cannot be read. */
+export interface DamagedRun {
+  /** No run is stored as "damaged". Only the id is here when the record itself cannot be read. */
+  run: { run_id: string; state: "damaged" } & Partial<Omit<RunRecord, "run_id" | "state">>;
+  unreadable: {
+    /** "records" are the run's task, attempt and other records. */
+    part: "record" | "manifest" | "records";
+    /** The state the record holds, or null when the record cannot be read. */
+    state: RunState | null;
+    cancel: boolean;
+  };
+  control: RunControl | null;
+  control_damaged: boolean;
+}
+
+export type RunAnswer = RunDetail | DamagedRun;
+
+export function isDamaged(answer: RunAnswer): answer is DamagedRun {
+  return answer.run.state === "damaged";
+}
+
 export interface Hint {
   hint_id: string;
   run_id: string;

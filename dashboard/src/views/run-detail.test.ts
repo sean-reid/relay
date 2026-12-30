@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type Api } from "../api/client.ts";
-import type { Question, RunDetail } from "../api/types.ts";
+import type { DamagedRun, Question, RunDetail } from "../api/types.ts";
 import type { Ctx } from "../ctx.ts";
 import { FakeNode, page, stubDom } from "../testing/fake-dom.ts";
 import { runDetailScreen } from "./run-detail.ts";
@@ -50,17 +50,22 @@ async function flush(): Promise<void> {
 }
 
 /** A run page over a fake API whose polls answer with a fresh copy of the run each time. */
-async function open(state: "running" | "publishing", extra: Partial<RunDetail> = {}) {
+async function open(
+  state: "running" | "publishing",
+  extra: Partial<RunDetail> | DamagedRun = {},
+  events: () => Promise<unknown> = () => Promise.resolve({ items: [], next: null }),
+) {
   let polls = 0;
   const timers: (() => void)[] = [];
   const api = {
     run: () =>
-      Promise.resolve({
-        ...detail(state, `2026-11-27T09:${String(10 + polls++)}:00Z`),
-        ...extra,
-      }),
+      Promise.resolve(
+        "unreadable" in extra
+          ? extra
+          : { ...detail(state, `2026-11-27T09:${String(10 + polls++)}:00Z`), ...extra },
+      ),
     storeControl: () => Promise.reject(new Error("none")),
-    events: () => Promise.resolve({ items: [], next: null }),
+    events,
     pauseRun: offline,
     cancelRun: offline,
     publish: offline,
@@ -88,6 +93,7 @@ async function open(state: "running" | "publishing", extra: Partial<RunDetail> =
       await flush();
     },
     notice: () => body.find((node) => node.className === "notice"),
+    banner: () => body.find((node) => node.className === "banner"),
     node: (key: string) => body.querySelector(key),
     has: (key: string) => body.querySelector(key) !== null,
     focused: () => page.active?.attributes["data-key"],
@@ -185,6 +191,86 @@ describe("the run page's State card", () => {
   it("titles the browser with the project once it is known", async () => {
     const run = await open("running");
     expect(document.title).toBe("p - relay");
+    run.dispose();
+  });
+});
+
+function damaged(over: Partial<DamagedRun["unreadable"]> = {}): DamagedRun {
+  const unreadable = { part: "record", state: null, cancel: false, ...over } as const;
+  return {
+    run:
+      unreadable.part === "record"
+        ? { run_id: "0194f5a0-0000-7000-8000-000000000001", state: "damaged" }
+        : { ...detail("running").run, state: "damaged" },
+    unreadable,
+    control: null,
+    control_damaged: false,
+  };
+}
+
+describe("the run page of a damaged run", () => {
+  it("says the record can't be read, with the run id and no Cancel", async () => {
+    const run = await open("running", damaged());
+    expect(run.node(key("unreadable"))?.textContent).toBe("Relay can't read this run's record.");
+    expect(run.node(key("run-id"))?.textContent).toBe("Run 0194f5a0-0000-7000-8000-000000000001");
+    expect(run.node(key("advice"))?.textContent).toContain("can't cancel");
+    expect(run.has(key("cancel-run"))).toBe(false);
+    expect(run.has(key("pause"))).toBe(false);
+    expect(run.notice()).toBeNull();
+    run.dispose();
+  });
+
+  it("offers Cancel run alone for a manifest it can't read", async () => {
+    const run = await open(
+      "running",
+      damaged({ part: "manifest", state: "running", cancel: true }),
+    );
+    expect(run.node(key("unreadable"))?.textContent).toBe("Relay can't read this run's manifest.");
+    expect(run.node(key("stored-state"))?.textContent).toBe("Stored state: running");
+    expect(run.has(key("cancel-run"))).toBe(true);
+    expect(run.has(key("pause"))).toBe(false);
+    expect(run.has(key("advice"))).toBe(false);
+    await run.press(key("cancel-run"));
+    expect(run.has(key("cancel-confirm"))).toBe(true);
+    run.dispose();
+  });
+
+  it("has neither buttons nor advice once the run has ended", async () => {
+    const run = await open("running", damaged({ part: "manifest", state: "cancelled" }));
+    expect(run.has(key("cancel-run"))).toBe(false);
+    expect(run.has(key("advice"))).toBe(false);
+    run.dispose();
+  });
+});
+
+describe("a history the API refuses", () => {
+  const refused = (): Promise<never> =>
+    Promise.reject(new ApiError("conflict", 409, "cannot be read", "damaged_record"));
+
+  it("is still an error on a run that reads", async () => {
+    const run = await open("running", {}, refused);
+    expect(run.has(key("state"))).toBe(false);
+    expect(run.notice()).not.toBeNull();
+    run.dispose();
+  });
+
+  it("is no error on a damaged run", async () => {
+    const run = await open("running", damaged(), refused);
+    expect(run.has(key("unreadable"))).toBe(true);
+    expect(run.notice()).toBeNull();
+    expect(run.banner()).toBeNull();
+    run.dispose();
+  });
+});
+
+describe("a damaged run whose records can't be read", () => {
+  it("says why it can't be cancelled", async () => {
+    const run = await open("running", damaged({ part: "records", state: "running" }));
+    expect(run.node(key("unreadable"))?.textContent).toBe(
+      "Relay can't read some of this run's records.",
+    );
+    expect(run.node(key("advice"))?.textContent).toContain("task and attempt records");
+    expect(run.has(key("cancel-run"))).toBe(false);
     run.dispose();
   });
 });

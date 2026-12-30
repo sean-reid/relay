@@ -80,7 +80,9 @@ export function errorNotice(error: unknown, handlers: ErrorHandlers): HTMLElemen
           true,
         );
       case "conflict":
-        return notice("That run changed", error.message, [retry]);
+        return error.code === "damaged_record"
+          ? notice("A stored record can't be read", error.message, [retry])
+          : notice("That run changed", error.message, [retry]);
       case "throttled":
         return notice(
           "The API asked for a pause",

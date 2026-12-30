@@ -94,6 +94,11 @@ export const seedPublish = (): Promise<Seeded> => seeded<Seeded>("publish");
 /** The default runs, with the failed run's stored record overwritten by text that does not load. */
 export const seedDamagedRun = (): Promise<Seeded> => seeded<Seeded>("damaged-run");
 
+/** The default runs and a running one whose stored manifest does not load. Rebuilt for every test
+ * because the tests here ask to cancel it. */
+export const seedDamagedManifest = (): Promise<Seeded & { manifest: string }> =>
+  seeded<Seeded & { manifest: string }>("damaged-manifest");
+
 export interface Controlled extends Seeded {
   paused: string;
   ready: string;

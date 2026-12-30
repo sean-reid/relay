@@ -1,5 +1,5 @@
 import { TASK_STATES } from "../../src/api/validate.ts";
-import { seedControl, seedDefault, seedLong, urls } from "./backend.ts";
+import { seedControl, seedDamagedRun, seedDefault, seedLong, urls } from "./backend.ts";
 import { bearerOf, expect, signIn, test } from "./helpers.ts";
 
 // The API's answers checked against the contract, with the token the page itself holds.
@@ -108,6 +108,43 @@ test("the list and run detail answer in the contract's envelopes", async ({ page
   });
   expect(unknown.status()).toBe(404);
   expect(((await unknown.json()) as { error: { code: string } }).error.code).toBe("unknown_run");
+});
+
+test("a damaged run answers in the detail envelope, and its other routes in the error shape", async ({
+  page,
+  request,
+}) => {
+  const { failed } = await seedDamagedRun();
+  const bearer = bearerOf(page, urls.api);
+  await signIn(page);
+  const headers = { Authorization: await bearer };
+
+  const detail = await request.get(`${urls.api}/runs/${failed}`, { headers });
+  expect(detail.status()).toBe(200);
+  const body = (await detail.json()) as Record<string, unknown>;
+  expect(Object.keys(body).sort()).toEqual([
+    "candidate",
+    "control",
+    "control_damaged",
+    "damaged",
+    "hints",
+    "publish_request",
+    "pull_request",
+    "questions",
+    "run",
+    "tasks",
+    "unreadable",
+  ]);
+  expect(body["run"]).toEqual({ run_id: failed, state: "damaged" });
+  expect(body["unreadable"]).toEqual({ part: "record", state: null, cancel: false });
+
+  for (const path of ["report", "events", "questions"]) {
+    const response = await request.get(`${urls.api}/runs/${failed}/${path}`, { headers });
+    expect(response.status()).toBe(409);
+    expect(((await response.json()) as { error: { code: string } }).error.code).toBe(
+      "damaged_record",
+    );
+  }
 });
 
 test("events always answer with a next, and a caught-up read echoes it", async ({

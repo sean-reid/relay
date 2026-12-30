@@ -1,5 +1,13 @@
 import { ApiError, EVENT_PAGE } from "../api/client.ts";
-import type { RunDetail, RunEvent, RunTask, StoreControl } from "../api/types.ts";
+import {
+  isDamaged,
+  type DamagedRun,
+  type RunAnswer,
+  type RunDetail,
+  type RunEvent,
+  type RunTask,
+  type StoreControl,
+} from "../api/types.ts";
 import { holdLine, storeAnnouncement, storeView, type StoreView } from "../control/state.ts";
 import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
@@ -22,6 +30,13 @@ import { checkLogs, type CheckLogs } from "./check-log.ts";
 import { pageHeader, pill } from "./chrome.ts";
 import { publishPanel } from "./publish-panel.ts";
 import { runControls } from "./run-controls.ts";
+import {
+  damagedCardState,
+  damagedHeading,
+  damagedTarget,
+  offerFor,
+  readable,
+} from "./run-damaged.ts";
 import { emptyDraft, takesHints, type HintDraft } from "../hints/state.ts";
 import { damagedLine, questionAnchor } from "../questions/state.ts";
 import { taskQuestions } from "./question-history.ts";
@@ -106,7 +121,7 @@ function taskRow(
 }
 
 export function runDetailScreen(ctx: Ctx, id: string): Screen {
-  let detail: RunDetail | null = null;
+  let detail: RunAnswer | null = null;
   let events: RunEvent[] = [];
   let error: unknown = null;
   let missing = false;
@@ -142,7 +157,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
   };
 
   const focusAfter = (): string | null => {
-    switch (detail === null ? "none" : publishView(detail).kind) {
+    switch (readable(detail) ? publishView(detail).kind : "none") {
       case "ready":
         return "publish";
       case "pending":
@@ -155,7 +170,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
   };
 
   const send = async (): Promise<void> => {
-    if (detail === null || sending) return;
+    if (!readable(detail) || sending) return;
     sending = true;
     publishError = null;
     say("Sending the publish request.");
@@ -165,7 +180,9 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       const answer = await ctx.api.publish(id, detail.run.version, abort.signal);
       floor = started;
       if (disposed) return;
-      detail = { ...detail, run: answer.run, publish_request: answer.publish_request };
+      if (readable(detail)) {
+        detail = { ...detail, run: answer.run, publish_request: answer.publish_request };
+      }
     } catch (caught) {
       floor = started;
       if (disposed) return;
@@ -200,7 +217,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
   };
   const retryPublish = (): void => {
     publishError = null;
-    if (detail !== null && publishView(detail).kind === "ready") ask();
+    if (readable(detail) && publishView(detail).kind === "ready") ask();
     else void send();
   };
 
@@ -224,7 +241,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
   };
   const sendHint = async (taskId: string): Promise<void> => {
     const draft = draftOf(taskId);
-    if (detail === null || draft.sending) return;
+    if (!readable(detail) || draft.sending) return;
     draft.sending = true;
     draft.error = null;
     say(`Sending the hint to ${taskId}.`);
@@ -252,10 +269,13 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     api: ctx.api,
     id,
     signal: abort.signal,
-    detail: () => detail,
-    apply: (next) => {
+    detail: () => {
+      if (detail === null) return null;
+      return isDamaged(detail) ? damagedTarget(detail) : detail;
+    },
+    apply: ({ control }) => {
       floor = started;
-      detail = next;
+      if (detail !== null) detail = { ...detail, control };
     },
     fence: () => {
       floor = started;
@@ -314,6 +334,10 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       );
       return;
     }
+    if (isDamaged(detail)) {
+      renderDamaged(detail);
+      return;
+    }
     const { run, escalation: pool, estimate } = detail;
     const source = estimate === null ? null : sourceText(estimate);
     const now = ctx.now();
@@ -330,19 +354,10 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     document.title = `${run.project_id} - relay`;
     header.sub.textContent = `${shortId(run.run_id)} · ${run.repository}@${shortId(run.source_commit)} → ${run.target_branch}`;
     header.sub.className = "sub mono";
-    const active = document.activeElement;
-    const focused =
-      active instanceof HTMLElement && body.contains(active)
-        ? (active.closest<HTMLElement>("[data-key]")?.dataset["key"] ?? null)
-        : null;
+    const focused = focusedKey();
     swap(
       body,
-      error !== null &&
-        banner(
-          error instanceof ApiError && error.kind === "network"
-            ? "Cannot reach the API. Showing the last copy of this run. Retrying."
-            : "The API did not answer. Showing the last copy of this run. Retrying.",
-        ),
+      staleBanner(),
       holding !== null && h("p", { class: "banner hold", "data-key": "hold" }, holding),
       h(
         "section",
@@ -414,20 +429,67 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       events.length > 0 ? history(events, now) : h("p", { class: "muted pad" }, "No events yet."),
     );
     logs.restore();
-    const said = [
-      announcement(lastView, view, pr !== null),
-      control.said,
-      storeAnnouncement(lastStore, held),
-    ].filter((words) => words !== null);
-    if (said.length > 0) live.textContent = said.join(" ");
+    announce(announcement(lastView, view, pr !== null), control.said, held);
     lastView = view;
+    refocus(focused);
+  };
+
+  const focusedKey = (): string | null => {
+    const active = document.activeElement;
+    return active instanceof HTMLElement && body.contains(active)
+      ? (active.closest<HTMLElement>("[data-key]")?.dataset["key"] ?? null)
+      : null;
+  };
+
+  const staleBanner = (): HTMLElement | false =>
+    error !== null &&
+    banner(
+      error instanceof ApiError && error.kind === "network"
+        ? "Cannot reach the API. Showing the last copy of this run. Retrying."
+        : "The API did not answer. Showing the last copy of this run. Retrying.",
+    );
+
+  const announce = (published: string | null, controlled: string | null, held: StoreView): void => {
+    const said = [published, controlled, storeAnnouncement(lastStore, held)].filter(
+      (words) => words !== null,
+    );
+    if (said.length > 0) live.textContent = said.join(" ");
     lastStore = held;
+  };
+
+  const refocus = (focused: string | null): void => {
     if (focusKey !== null) {
       body.querySelector<HTMLElement>(`[data-key="${focusKey}"]`)?.focus({ preventScroll: true });
       focusKey = null;
     } else if (focused !== null && !body.contains(document.activeElement)) {
       lostFocus();
     }
+  };
+
+  const renderDamaged = (found: DamagedRun): void => {
+    const now = ctx.now();
+    const held = storeView(store);
+    const holding = holdLine(held, now);
+    const target = damagedTarget(found);
+    const control = target === null ? null : controls.render(target, now, offerFor(found));
+    const { title, sub } = damagedHeading(found.run);
+    confirming = false;
+    lastView = null;
+    header.title.textContent = title;
+    header.sub.textContent = sub;
+    header.sub.className = "sub mono";
+    document.title = `${title} - relay`;
+    const focused = focusedKey();
+    swap(
+      body,
+      staleBanner(),
+      holding !== null && h("p", { class: "banner hold", "data-key": "hold" }, holding),
+      damagedCardState(found, control?.section ?? []),
+      control?.notice ?? null,
+      ...(events.length > 0 ? [h("h2", { class: "sec" }, "History"), history(events, now)] : []),
+    );
+    announce(null, control?.said ?? null, held);
+    refocus(focused);
   };
 
   const safeRender = (): void => {
@@ -455,12 +517,17 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     started += 1;
     const mine = started;
     try {
-      const [fresh, switched] = await Promise.all([
+      const [fresh, switched, missed] = await Promise.all([
         ctx.api.run(id, abort.signal),
         ctx.api.storeControl(abort.signal).catch(() => undefined),
-        fetchEvents(),
+        fetchEvents().then(
+          () => null,
+          (failure: unknown) => ({ failure }),
+        ),
       ]);
       if (disposed || mine <= floor) return;
+      // The history of a run whose record cannot be read is refused.
+      if (missed !== null && !isDamaged(fresh)) throw missed.failure;
       detail = fresh;
       if (switched !== undefined) store = switched;
       error = null;

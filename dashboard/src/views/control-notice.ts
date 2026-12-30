@@ -30,6 +30,12 @@ export function controlNotice(error: unknown, handlers: ErrorHandlers): HTMLElem
         "The cancel was not recorded because a task or attempt record of this run cannot be read, and cancelling reads them. The run goes on as it is. Repair the record or wait for a newer release of the machine, then cancel again.",
       );
     }
+    if (error.kind === "conflict" && error.code === "damaged_record") {
+      return notice(
+        "Not recorded",
+        "The request was not recorded because a stored record of this run cannot be read.",
+      );
+    }
   }
   return errorNotice(error, handlers);
 }
