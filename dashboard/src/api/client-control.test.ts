@@ -234,6 +234,18 @@ describe("the worker status call", () => {
     ],
     ["slots that are not a list", { ...status, slots: "none" }],
     ["a wait without a reason", { ...status, waiting: [{ run_id: "w", since: "x" }] }],
+    [
+      "a slot whose task is a number",
+      {
+        ...status,
+        state: "working",
+        slots: [{ run_id: "r", task_id: 3, step: "carry", started_at: "x", limit_seconds: 60 }],
+      },
+    ],
+    [
+      "a wait whose task is a number",
+      { ...status, waiting: [{ run_id: "w", task_id: 3, reason: "full", since: "x" }] },
+    ],
     ["a late flag that is not a boolean", { ...status, state: "starting", late: "yes" }],
     ["a state it does not know", { ...status, state: "dreaming" }],
     ["a reason it does not know", { ...status, reason: "bored" }],
