@@ -59,6 +59,16 @@ def lean_cache_at(root: Path) -> "LeanCache | None":
         return None
 
 
+def with_lean_cache(runner: Any, root: Path) -> Any:
+    """`runner` using the cache under `root` for compiled project modules, when it can use one
+    and the cache can be opened; otherwise `runner` as it is."""
+    adopt = getattr(runner, "with_lean_cache", None)
+    if adopt is None:
+        return runner
+    cache = lean_cache_at(root)
+    return runner if cache is None else adopt(cache)
+
+
 def olean_path(module: str) -> str:
     """Where `lean -o` leaves the compiled file of `module`, relative to its root."""
     return module.replace(".", "/") + ".olean"

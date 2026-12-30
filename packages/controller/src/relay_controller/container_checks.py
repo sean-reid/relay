@@ -50,6 +50,10 @@ class ContainerRunner:
 
     isolated = True
 
+    def with_lean_cache(self, cache: LeanCache) -> "ContainerRunner":
+        """This runner keeping compiled Lean modules in `cache`."""
+        return ContainerRunner(self._sandboxes, cache)
+
     def bound(self, installed: Mapping[str, Installed]) -> "ContainerRunner":
         """This runner with `installed` mounted in the environments they name."""
         return ContainerRunner(self._sandboxes.bound(installed), self._lean_cache)
