@@ -13,7 +13,7 @@ import {
   pillFor,
   type GroupId,
 } from "../runs/group.ts";
-import { runPath } from "../router.ts";
+import { here, runPath } from "../router.ts";
 import { cardText } from "../runs/card.ts";
 import { damagedToShow } from "../runs/damaged.ts";
 import { pageHeader, pill } from "./chrome.ts";
@@ -121,7 +121,7 @@ export function runsScreen(ctx: Ctx): Screen {
       live.textContent = text;
     },
     signIn: () => {
-      void ctx.session.signIn(location.pathname);
+      void ctx.session.signIn(here());
     },
   });
 
@@ -172,7 +172,7 @@ export function runsScreen(ctx: Ctx): Screen {
   };
 
   const signIn = (): void => {
-    void ctx.session.signIn(location.pathname);
+    void ctx.session.signIn(here());
   };
 
   const bannerText = (failure: unknown): string => {

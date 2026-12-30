@@ -20,7 +20,7 @@ import { formatCount, formatSpend, relativeTime } from "../format.ts";
 import { memo } from "../memo.ts";
 import { checkKept, type Kept } from "../budget/kept.ts";
 import { Poller } from "../poll.ts";
-import { runPath } from "../router.ts";
+import { here, runPath } from "../router.ts";
 import { pageHeader } from "./chrome.ts";
 import { banner, errorNotice } from "./states.ts";
 
@@ -180,7 +180,7 @@ export function budgetScreen(ctx: Ctx): Screen {
   const el = h("div", { class: "screen" }, header.el, switcher, body);
 
   const signIn = (): void => {
-    void ctx.session.signIn(location.pathname);
+    void ctx.session.signIn(here());
   };
 
   const showing = (): string => budget?.month ?? month ?? currentMonth(ctx.now());

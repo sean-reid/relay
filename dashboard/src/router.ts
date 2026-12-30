@@ -37,3 +37,8 @@ export function tabFor(route: Route): "runs" | "questions" | "budget" | null {
 export function runPath(id: string): string {
   return `/runs/${encodeURIComponent(id)}`;
 }
+
+/** The address a sign-in returns to, its query and fragment included. */
+export function here(): string {
+  return location.pathname + location.search + location.hash;
+}

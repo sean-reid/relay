@@ -16,6 +16,7 @@ import { DAMAGED_LINE, taskRows, UNTRIED_LINE, type TaskRow } from "../runs/carr
 import { poolText } from "../runs/escalation.ts";
 import { sourceText } from "../runs/estimate.ts";
 import { pillFor } from "../runs/group.ts";
+import { here } from "../router.ts";
 import { pageHeader, pill } from "./chrome.ts";
 import { publishPanel } from "./publish-panel.ts";
 import { runControls } from "./run-controls.ts";
@@ -104,7 +105,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
   const el = h("div", { class: "screen" }, header.el, body, live);
 
   const signIn = (): void => {
-    void ctx.session.signIn(location.pathname);
+    void ctx.session.signIn(here());
   };
   const retry = (): void => {
     error = null;

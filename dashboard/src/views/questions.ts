@@ -17,6 +17,7 @@ import {
   type CardState,
   type MovedReason,
 } from "../questions/state.ts";
+import { here } from "../router.ts";
 import { pageHeader } from "./chrome.ts";
 import { questionCard, type QuestionCard } from "./question-card.ts";
 import { banner, errorNotice, notice } from "./states.ts";
@@ -50,7 +51,7 @@ export function questionsScreen(ctx: Ctx): Screen {
     live.replaceChildren(h("p", {}, text));
   };
   const signIn = (): void => {
-    void ctx.session.signIn(location.pathname);
+    void ctx.session.signIn(here());
   };
   const retry = (): void => {
     error = null;
