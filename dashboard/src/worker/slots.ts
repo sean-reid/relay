@@ -30,9 +30,11 @@ export function span(ms: number): string {
   return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
 }
 
-function titled(runId: string, runs: RunItem[] | null): string {
+function titled(runId: string, taskId: string | undefined, runs: RunItem[] | null): string {
   const found = (runs ?? []).find((item) => item.run.run_id === runId);
-  return found === undefined ? shortId(runId) : `${found.run.project_id} \u00b7 ${shortId(runId)}`;
+  const run =
+    found === undefined ? shortId(runId) : `${found.run.project_id} \u00b7 ${shortId(runId)}`;
+  return taskId === undefined ? run : `${run} \u00b7 ${taskId}`;
 }
 
 /** The steps running in slots in the order the worker lists them, oldest first, then the runs
@@ -52,7 +54,7 @@ export function slotRows(
     const name = STEPS[slot.step] ?? slot.step;
     rows.push({
       runId: slot.run_id,
-      title: titled(slot.run_id, runs),
+      title: titled(slot.run_id, slot.task_id, runs),
       text: over
         ? `${name} running ${span(ran)}, past its ${span(limit)} limit`
         : `${name} running ${span(ran)} of ${span(limit)}`,
@@ -63,7 +65,7 @@ export function slotRows(
   for (const wait of status.waiting ?? []) {
     rows.push({
       runId: wait.run_id,
-      title: titled(wait.run_id, runs),
+      title: titled(wait.run_id, wait.task_id, runs),
       text: wait.reason,
       tone: "quiet",
       waiting: true,

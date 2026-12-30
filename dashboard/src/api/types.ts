@@ -410,6 +410,7 @@ export interface WorkerAlert {
 
 export interface RunningSlot {
   run_id: string;
+  task_id?: string;
   step: string;
   started_at: string;
   limit_seconds: number;
@@ -417,6 +418,7 @@ export interface RunningSlot {
 
 export interface SlotWait {
   run_id: string;
+  task_id?: string;
   reason: string;
   since: string;
 }
