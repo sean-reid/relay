@@ -1,7 +1,9 @@
 """`hung_slots` and `plan_slot` over records alone: which beat counts, and what each stage does."""
 
+import re
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from decide_fixture import record
 
 from relay_domain.lifecycle import (
@@ -13,6 +15,8 @@ from relay_domain.lifecycle import (
     Sleep,
     Stopped,
 )
+from relay_domain.notice import read
+from relay_domain.pushover import MAX_BODY, check_limits
 from relay_domain.recoveries import Action, Recoveries, Recovery
 from relay_domain.running_slots import RunningSlot, RunningSlots
 from relay_lifecycle.decide import State
@@ -194,3 +198,43 @@ def test_two_steps_of_one_run_are_judged_each_and_named_by_task() -> None:
     assert found == (first, second)
     assert slot_key(LAUNCHED, (first,)) != slot_key(LAUNCHED, (second,))
     assert slot_key(LAUNCHED, (first,)) != slot_key(LAUNCHED, (slot(NOW),))
+
+
+@pytest.mark.parametrize("count", [1, 3, 5, 10, 50])
+def test_the_stuck_notice_fits_the_phone_and_keeps_when_the_machine_stops(count: int) -> None:
+    slots = tuple(
+        RunningSlot(
+            run_id=f"run-{n:060d}",
+            task_id=f"task-{n:058d}",
+            step="s" * 32,
+            started_at=NOW - SLOT_GRACE - MIN,
+            limit_seconds=0.000012345678,
+        )
+        for n in range(count)
+    )
+    raised = plan_slot(State.RUNNING, LAUNCHED, slots, None, None, NOW).notice
+    assert raised is not None
+    delivered = read(None, raised.text, {})
+    check_limits(delivered)
+    assert delivered.body == raised.text
+    assert len(raised.text) <= MAX_BODY
+
+    by = slots[0].overdue_since(SLOT_GRACE) + SLOT_ESCALATE_AFTER
+    assert raised.text.endswith(
+        f"If the first is still stuck at {by:%Y-%m-%d %H:%M} UTC, relay stops the machine."
+    )
+    named = [s for s in slots if f"Run {s.run_id} task {s.task_id} " in raised.text]
+    assert named == list(slots[: len(named)])
+    assert len(named) >= min(count, 3)
+    rest = count - len(named)
+    counted = re.findall(r"And (\d+) more (?:is|are) stuck\.", raised.text)
+    assert counted == ([str(rest)] if rest else [])
+
+
+def test_short_ids_leave_room_to_name_more_slots() -> None:
+    slots = tuple(slot(NOW - 2 * HOUR, f"run-{n:04d}") for n in range(50))
+    raised = plan_slot(State.RUNNING, LAUNCHED, slots, None, None, NOW).notice
+    assert raised is not None
+    named = sum(f"Run {s.run_id} " in raised.text for s in slots)
+    assert named > 5
+    assert f"And {50 - named} more are stuck." in raised.text
