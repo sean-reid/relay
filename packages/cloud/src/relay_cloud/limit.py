@@ -38,7 +38,7 @@ from relay_cloud.standin import StandIn
 from relay_cloud.status import REMOVAL
 from relay_cloud.status_screen import dollars
 from relay_cloud.target import region_for
-from relay_domain.commandline import from_checkout
+from relay_domain.commandline import from_checkout, relay_command
 
 AGAIN = f"{from_checkout('cloud limit')} --month-usd"
 FLAG = "--allow-below-spent"
@@ -214,7 +214,7 @@ def _current_screen(target: Target, values: Mapping[str, Value], spend: Spend | 
     if not target.has_worker:
         out += [
             "",
-            "This install has no worker machine. A `{relay_command('loop')}` you start yourself takes "
+            f"This install has no worker machine. A `{relay_command('loop')}` you start yourself takes "
             "--month-limit-usd.",
         ]
     return "\n".join(out)

@@ -45,6 +45,7 @@ def test_the_providers_are_comments_and_the_block_says_whose_names_the_map_takes
     )
     assert "These are your stack's own provider names." in block
     assert "init -upgrade" in block
+    assert '  description = "What `relay cloud finish` reads."\n' in block
 
 
 def test_a_value_that_looks_like_an_interpolation_is_written_as_text() -> None:

@@ -106,6 +106,17 @@ def test_nothing_a_person_reads_names_an_old_command() -> None:
     assert not found, "name the relay command instead:\n" + "\n".join(found)
 
 
+def test_no_string_holds_a_helper_call_as_text() -> None:
+    """A call in a string that lacks its f prefix is printed as written."""
+    left = [
+        f"{where}: {text!r}"
+        for where, text in python_strings()
+        if where != "packages/domain/src/relay_domain/commandline.py"
+        and re.search(r"relay_command\(|from_checkout\(|\{PROGRAM", text)
+    ]
+    assert not left, "\n".join(left)
+
+
 def test_every_allowed_string_is_still_there() -> None:
     assert set(python_strings()) >= ALLOWED
 
@@ -136,7 +147,10 @@ def test_every_command_a_message_names_exists() -> None:
     ]
     assert len(helped) > 100, helped
     assert len(written) > 50, written
-    missing = [f"{where}: relay {words}" for where, words in helped if words not in commands]
+    groups = {c for c in commands if any(other.startswith(f"{c} ") for other in commands)}
+    missing = [
+        f"{where}: relay {words}" for where, words in helped if words not in commands - groups
+    ]
     missing += [f"{where}: relay {words}" for where, words in written if unknown(words, commands)]
     assert not missing, "\n".join(missing)
 

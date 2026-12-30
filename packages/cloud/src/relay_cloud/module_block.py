@@ -170,7 +170,7 @@ module "relay" {{
 }}
 
 output "relay" {{
-  description = f"What `{relay_command("cloud finish")}` reads."
+  description = "What `{relay_command("cloud finish")}` reads."
   value = {{
 {outputs}
   }}

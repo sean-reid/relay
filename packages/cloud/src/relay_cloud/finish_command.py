@@ -27,7 +27,9 @@ def command(
     if prefix != DEFAULT_PREFIX:
         flags += ["--name-prefix", prefix]
     tail = "".join(f" {shlex.quote(flag)}" for flag in flags)
-    return (
-        f"{program} -chdir={PLACE} output -json relay | "
-        f"{from_checkout('cloud')} {subcommand} --outputs -{tail}"
-    )
+    typed = {
+        "finish": from_checkout("cloud finish"),
+        "down": from_checkout("cloud down"),
+        "update": from_checkout("cloud update"),
+    }[subcommand]
+    return f"{program} -chdir={PLACE} output -json relay | {typed} --outputs -{tail}"
