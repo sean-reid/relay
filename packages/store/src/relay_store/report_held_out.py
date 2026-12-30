@@ -7,7 +7,7 @@ from typing import Any, NamedTuple
 from relay_domain.bundle import BundleIndex
 from relay_domain.held_out import held_out_prefixes, within
 from relay_domain.manifest import RunManifest
-from relay_domain.opening import hides, unlogged, unseen
+from relay_domain.opening import hides, unlogged, unseen_all
 from relay_domain.tasks import AttemptRecord, CandidateRecord, CheckRecord, TaskRecord
 from relay_store.errors import StoreError, StoreUnavailableError
 from relay_store.inputs import Inputs, read_acceptance
@@ -41,6 +41,8 @@ class Withheld(NamedTuple):
                 for check_id, digest in carried.check_fingerprints.items()
                 if self.checks is not None and check_id not in self.checks | hidden
             }
+            if hidden or self.checks is None:
+                del data["carried"]["fingerprint"]
         return data
 
     def inputs(self, index: BundleIndex) -> dict[str, Any]:
@@ -60,10 +62,10 @@ class Withheld(NamedTuple):
     def _checks(self, records: Sequence[CheckRecord]) -> list[dict[str, Any]]:
         return [
             {
-                **unseen(item, self.checks).model_dump(mode="json"),
+                **shown.model_dump(mode="json"),
                 **({"output_withheld": True} if hides(item, self.checks) else {}),
             }
-            for item in records
+            for item, shown in zip(records, unseen_all(records, self.checks), strict=True)
         ]
 
 

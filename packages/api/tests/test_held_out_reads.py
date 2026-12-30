@@ -14,7 +14,7 @@ from idp_fixture import FakeIdp
 from local_api import local_api
 
 from api_server import call
-from bundle_fixture import HELD_OUT, Bundle, submit_stored
+from bundle_fixture import HELD_OUT, Bundle, file_evidence, submit_stored
 from relay_domain.acceptance import CheckAdapter, CheckOutcome
 from relay_domain.events import Actor, ActorKind
 from relay_domain.states import AttemptState, TaskState
@@ -25,7 +25,9 @@ from relay_domain.tasks import (
     CheckRecord,
     TaskRecord,
 )
+from relay_store.errors import StoreUnavailableError
 from relay_store.local import LocalStore
+from relay_store.report import build
 
 SLICE = Path(__file__).parents[3] / "fixtures" / "handoffs" / "local-slice"
 SCRIPT = "heldout/iso-tests/checks/hidden.sh"
@@ -51,6 +53,11 @@ def digest(check_id: str, what: str) -> str:
     return hashlib.sha256(f"{check_id} {what}".encode()).hexdigest()
 
 
+def group_digest(check_id: str) -> str:
+    """The Lean checks of one proof are verified together and share a digest."""
+    return digest("proof" if check_id.startswith("proof") else check_id, "inputs")
+
+
 def record(check_id: str) -> CheckRecord:
     adapter = CHECKS[check_id]
     return CheckRecord(
@@ -65,7 +72,7 @@ def record(check_id: str) -> CheckRecord:
         output=f"evidence/output-of-{check_id}.log",
         output_sha256=digest(check_id, "output"),
         held_out=check_id == "hidden",
-        input_digest=digest(check_id, "inputs"),
+        input_digest=group_digest(check_id),
         fingerprint=digest(check_id, "fingerprint"),
     )
 
@@ -76,7 +83,8 @@ def secrets() -> list[str]:
     for check_id in HELD:
         item = record(check_id)
         found += [f"output-of-{check_id}"]
-        found += [digest(check_id, what) for what in ("output", "inputs", "fingerprint")]
+        found += [digest(check_id, what) for what in ("output", "fingerprint")]
+        found += [group_digest(check_id)]
         found += list(item.argv[1:])
     return found
 
@@ -229,10 +237,13 @@ def test_a_held_out_check_keeps_its_result_and_nothing_of_its_files(
         found = {item["check_id"]: item for item in records}
         for check_id in HELD:
             assert_withheld(found[check_id])
-        for check_id in SHOWN:
-            assert found[check_id] == record(check_id).model_dump(mode="json")
-    fingerprints = data["tasks"][0]["record"]["carried"]["check_fingerprints"]
-    assert sorted(fingerprints) == sorted(SHOWN)
+        unit = record("unit").model_dump(mode="json")
+        build = record("proof-build").model_dump(mode="json")
+        del build["input_digest"]
+        assert (found["unit"], found["proof-build"]) == (unit, build)
+    carried = data["tasks"][0]["record"]["carried"]
+    assert sorted(carried["check_fingerprints"]) == sorted(SHOWN)
+    assert "fingerprint" not in carried
 
 
 def test_the_report_counts_the_held_out_inputs_and_does_not_list_them(served: Served) -> None:
@@ -259,6 +270,17 @@ def test_run_detail_and_the_attempt_route_agree_on_every_check(served: Served) -
     ] == opened
 
 
+def test_a_store_that_cannot_answer_raises_and_withholds_nothing_quietly(
+    served: Served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def away(*_: object) -> Path:
+        raise StoreUnavailableError("the store cannot be reached")
+
+    monkeypatch.setattr(served.store, "input_file", away)
+    with pytest.raises(StoreUnavailableError):
+        build(served.store, served.store, file_evidence(served.store), served.run_id)
+
+
 def test_an_unreadable_acceptance_manifest_withholds_every_check_and_file(served: Served) -> None:
     served.store.input_file(served.revision, "acceptance.json").unlink()
     for path in ("", "/report"):
@@ -266,7 +288,9 @@ def test_an_unreadable_acceptance_manifest_withholds_every_check_and_file(served
         for records in placed(data):
             for item in records:
                 assert_withheld(item)
-        assert data["tasks"][0]["record"]["carried"]["check_fingerprints"] == {}
+        carried = data["tasks"][0]["record"]["carried"]
+        assert carried["check_fingerprints"] == {}
+        assert "fingerprint" not in carried
     inputs = served.read("/report")["inputs"]
     assert (inputs["files"], inputs["held_out_files"]) == ([], None)
     text = served.text("/report", "text/markdown")

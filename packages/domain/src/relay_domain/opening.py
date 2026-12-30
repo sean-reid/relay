@@ -1,6 +1,6 @@
 """What a person needs, beyond the bundle, to open one attempt of a run on their own machine."""
 
-from collections.abc import Container, Iterable
+from collections.abc import Container, Iterable, Sequence
 
 from pydantic import Field
 
@@ -104,6 +104,19 @@ def unseen(record: CheckRecord, held_out: Container[str] | None) -> CheckRecord:
     )
 
 
+def unseen_all(
+    records: Sequence[CheckRecord], held_out: Container[str] | None
+) -> tuple[CheckRecord, ...]:
+    """`unseen` over records verified together. A Lean group has one input digest, which covers
+    its held-out statement, so a record sharing it with a hidden one loses it too."""
+    shared = {item.input_digest for item in records if hides(item, held_out)} - {None}
+    cut = (unseen(item, held_out) for item in records)
+    return tuple(
+        item.model_copy(update={"input_digest": None}) if item.input_digest in shared else item
+        for item in cut
+    )
+
+
 def opened(
     run_id: str,
     manifest: RunManifest,
@@ -119,9 +132,7 @@ def opened(
         repository=manifest.source.repository,
         source_commit=manifest.source.commit,
         task=task,
-        attempt=attempt.model_copy(
-            update={"checks": tuple(unseen(item, held) for item in attempt.checks)}
-        ),
+        attempt=attempt.model_copy(update={"checks": unseen_all(attempt.checks, held)}),
         checks=tuple(withheld(acceptance.check(name)) for name in task.acceptance_checks),
         bundle=bundle,
         no_logs=tuple(sorted(held)),
