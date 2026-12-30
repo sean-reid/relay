@@ -1,4 +1,4 @@
-import type { AttemptRecord, CheckRecord, RunDetail, RunTask } from "../api/types.ts";
+import type { AttemptRecord, CheckRecord, RunDetail, RunEvent, RunTask } from "../api/types.ts";
 
 const DETAIL_LIMIT = 200;
 
@@ -26,7 +26,7 @@ function inState(tasks: readonly RunTask[], state: string): RunTask[] {
 }
 
 /** One line on why a run failed or ended incomplete; null when the run holds no reason. */
-export function whatHappened(detail: RunDetail): string | null {
+export function whatHappened(detail: RunDetail, events: readonly RunEvent[]): string | null {
   const { state } = detail.run;
   if (state !== "failed" && state !== "incomplete") return null;
   const stuck = [...inState(detail.tasks, "failed"), ...inState(detail.tasks, "blocked")];
@@ -40,5 +40,6 @@ export function whatHappened(detail: RunDetail): string | null {
     const reason = taskReason(task, task.attempts.at(-1));
     if (reason !== "") return `task ${task.id} ${task.record?.state ?? "failed"}: ${reason}`;
   }
-  return null;
+  const ended = events.findLast((event) => event.entity === "run" && event.new_state === state);
+  return firstLine(ended?.rationale ?? "") || null;
 }

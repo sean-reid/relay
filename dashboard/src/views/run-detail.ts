@@ -308,7 +308,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     const control = controls.render(detail, now);
     if (view.kind !== "ready") confirming = false;
     if (lastView !== null && lastView.kind !== view.kind) publishError = null;
-    const happened = whatHappened(detail);
+    const happened = whatHappened(detail, events);
     header.title.textContent = run.project_id;
     document.title = `${run.project_id} - relay`;
     header.sub.textContent = `${shortId(run.run_id)} · ${run.repository}@${shortId(run.source_commit)} → ${run.target_branch}`;
