@@ -55,16 +55,17 @@ def build(
     digested: DigestedEvidence | None = None,
     *,
     brief: bool = False,
+    memo: report_held_out.Memo | None = None,
 ) -> dict[str, Any]:
     """The run record, its tasks and attempts, its candidate, inputs, and history, as data.
 
     With `digested`, the run's evidence is read through its digests. With `brief`, the routing
     advice, the breaker record and the input index, which a caller that does not show them need
-    not read, are left out. A run the breaker did not try has no `breaker` key.
+    not read, are left out, and the acceptance manifest is read only for a run that has checks
+    to show. A run the breaker did not try has no `breaker` key.
     """
     run = records.run(run_id)
     manifest = inputs.manifest(run.input_revision)
-    withheld = report_held_out.read(inputs, run.input_revision, manifest)
     held = {record.task_id: record for record in records.tasks(run.run_id)}
     candidate = records.candidate(run.run_id)
     readings = evidence_readings(evidence, run.run_id, digested)
@@ -74,6 +75,16 @@ def build(
     every = every_task(manifest, plans)
     attempts = records.attempts_by_task(run.run_id, [task.id for task in every])
     events = records.events(run.run_id)
+    checked = (
+        bool(candidate and candidate.checks)
+        or any(record.carried for record in held.values())
+        or any(attempt.checks for found in attempts.values() for attempt in found)
+    )
+    withheld = (
+        report_held_out.read(inputs, run, manifest, memo)
+        if checked or not brief
+        else report_held_out.Withheld(None, None)
+    )
     escalation = manifest.execution.escalation
     pooled = (
         None

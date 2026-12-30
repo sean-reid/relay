@@ -1,6 +1,8 @@
 """What a report leaves out about held-out checks: the command, log and digests in each check's
 record, and the held-out entries of the input index."""
 
+import threading
+from collections import OrderedDict
 from collections.abc import Sequence
 from typing import Any, NamedTuple
 
@@ -8,9 +10,12 @@ from relay_domain.bundle import BundleIndex
 from relay_domain.held_out import held_out_prefixes, within
 from relay_domain.manifest import RunManifest
 from relay_domain.opening import hides, unlogged, unseen_all
+from relay_domain.runs import RunRecord
 from relay_domain.tasks import AttemptRecord, CandidateRecord, CheckRecord, TaskRecord
 from relay_store.errors import StoreError, StoreUnavailableError
 from relay_store.inputs import Inputs, read_acceptance
+
+REMEMBERED = 256
 
 
 class Withheld(NamedTuple):
@@ -70,15 +75,43 @@ class Withheld(NamedTuple):
         ]
 
 
-def read(inputs: Inputs, revision: str, manifest: RunManifest) -> Withheld:
-    """What to leave out of the report of a run of `revision`. A store that cannot answer raises."""
+class Memo:
+    """What each run withholds, once read. A run's inputs never change, so it holds; a read that
+    failed is not remembered."""
+
+    def __init__(self) -> None:
+        self._held: OrderedDict[tuple[str, str], Withheld] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: tuple[str, str]) -> Withheld | None:
+        with self._lock:
+            found = self._held.get(key)
+            if found is not None:
+                self._held.move_to_end(key)
+            return found
+
+    def keep(self, key: tuple[str, str], found: Withheld) -> None:
+        with self._lock:
+            self._held[key] = found
+            while len(self._held) > REMEMBERED:
+                self._held.popitem(last=False)
+
+
+def read(inputs: Inputs, run: RunRecord, manifest: RunManifest, memo: Memo | None) -> Withheld:
+    """What to leave out of the report of `run`. A store that cannot answer raises."""
+    key = (run.run_id, run.input_revision)
+    if memo is not None and (known := memo.get(key)) is not None:
+        return known
     try:
-        acceptance = read_acceptance(inputs, revision, manifest)
+        acceptance = read_acceptance(inputs, run.input_revision, manifest)
     except StoreUnavailableError:
         raise
     except (StoreError, ValueError, OSError):
         return Withheld(None, None)
-    return Withheld(unlogged(acceptance.checks), held_out_prefixes(acceptance))
+    found = Withheld(unlogged(acceptance.checks), held_out_prefixes(acceptance))
+    if memo is not None:
+        memo.keep(key, found)
+    return found
 
 
 def input_lines(index: dict[str, Any]) -> list[str]:

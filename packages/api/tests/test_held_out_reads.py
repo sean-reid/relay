@@ -312,6 +312,23 @@ def test_a_store_that_cannot_answer_raises_and_withholds_nothing_quietly(
         build(served.store, served.store, file_evidence(served.store), served.run_id)
 
 
+def test_the_manifest_is_read_once_however_often_the_run_is_polled(
+    served: Served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read: list[str] = []
+    held = served.store.input_file
+
+    def counted(revision: str, path: str) -> Path:
+        read.append(path)
+        return held(revision, path)
+
+    monkeypatch.setattr(served.store, "input_file", counted)
+    views = [served.text("") for _ in range(4)]
+    served.text("/report")
+    assert read == ["acceptance.json"]
+    assert len(set(views)) == 1
+
+
 def test_an_unreadable_acceptance_manifest_withholds_every_check_and_file(served: Served) -> None:
     served.store.input_file(served.revision, "acceptance.json").unlink()
     for path in ("", "/report"):
