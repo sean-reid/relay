@@ -565,7 +565,7 @@ class Session:
         with no readable final record, or any amount held, means part of the budget may be held
         for an attempt that was cut off, which no model spend used: the task fails instead.
         """
-        record = record.model_copy(update={"disk_holds": 0})
+        record = record.model_copy(update={"disk_holds": 0, "base_cuts": 0})
         scope = self.tally.refusal_scope(attempt)
         budget = budget_words(scope) or "the model budget"
         own = scope in (
@@ -643,7 +643,7 @@ class Session:
         return f"{detail}; the model budget ran out: {budget} has a limit of {limit} USD"
 
     def _turn_down(self, record: TaskRecord, attempt: AttemptRecord, error: GitError) -> None:
-        record = record.model_copy(update={"disk_holds": 0})
+        record = record.model_copy(update={"disk_holds": 0, "base_cuts": 0})
         detail = self._ran_out(attempt, f"git could not process the candidate: {error}")
         self._reject(attempt, FailureCategory.SEMANTIC, detail)
         self._retry_or_stop(record, attempt, detail)
