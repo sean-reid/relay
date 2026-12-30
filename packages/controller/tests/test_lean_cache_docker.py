@@ -345,6 +345,7 @@ def test_a_pass_built_on_a_wrong_entry_is_never_the_pass_a_later_honest_run_reus
     assert olean_of(cache, defs_key).read_bytes() != wrong_olean.read_bytes()
     cache.discard(defs_key)
     assert cache.store(defs_key, "Lib.Defs", box.image_id() or "", wrong_olean)
+    assert fill(box, tmp_path / "poisoned", cache) == 1
 
     seen: list[str | None] = []
 
@@ -353,8 +354,9 @@ def test_a_pass_built_on_a_wrong_entry_is_never_the_pass_a_later_honest_run_reus
 
     plan, checks, tree, target = staged(tmp_path / "wrong", chain())
     logs = {item.id: tmp_path / f"w-{item.id}.log" for item in checks}
-    containers = LeanContainers(Recording(box), cache)  # type: ignore[arg-type]
-    wrong = containers.run(plan, checks, tree, target, logs, decide)
+    poisoned = Recording(box)
+    wrong = LeanContainers(poisoned, cache).run(plan, checks, tree, target, logs, decide)  # type: ignore[arg-type]
+    assert poisoned.cached("trust") == [0, 1]
     assert [(item.outcome, item.detail) for item in wrong.values()] == [(o, d) for o, d in HONEST]
     assert seen[0] is not None
     assert seen[0] != honest.digests[0]
@@ -362,7 +364,7 @@ def test_a_pass_built_on_a_wrong_entry_is_never_the_pass_a_later_honest_run_reus
     assert next(item.digest for item in wrong.values()) == seen[0]
 
     cache.discard(defs_key)
-    fill(box, tmp_path / "refill", cache)
+    assert fill(box, tmp_path / "refill", cache) == 2
     asked: list[str | None] = []
 
     def reuse(digest: str | None) -> dict[str, Executed] | None:
