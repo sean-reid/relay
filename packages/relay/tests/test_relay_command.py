@@ -59,6 +59,7 @@ PAIRS = {
         f"cloud {name}": f"relay-cloud {name}"
         for name in ("up", "status", "update", "down", "module", "finish")
     },
+    "cloud notify ntfy": "relay-cloud notify ntfy",
     "dev simulate": "relay-controller run",
     "dev simulate-loop": "relay-controller loop",
     "dev watch": "relay-controller watch",
@@ -81,7 +82,7 @@ OLD = {
     "relay-worker": "relay_worker.main:main",
     "relay-schema": "relay_domain.schema:main",
 }
-GROUPS = {"attempt", "cloud", "dev", "notify"}
+GROUPS = {"attempt", "cloud", "cloud notify", "dev", "notify"}
 SPEC = {
     "brief": "brief.md",
     "requirements": [{"id": "names-usage", "text": "The README says how to use it."}],
@@ -107,7 +108,8 @@ SPEC = {
 MOVED = {
     "agentctl": {},
     "relay-cloud": {
-        name: f"cloud {name}" for name in ("up", "status", "update", "down", "module", "finish")
+        name: f"cloud {name}"
+        for name in ("up", "status", "update", "down", "module", "finish", "notify")
     },
     "relay-controller": {
         "run": "dev simulate",
