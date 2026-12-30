@@ -322,11 +322,20 @@ def notify_ntfy_command(
     test: Annotated[
         bool, typer.Option("--test", help="Publish one test notice to the owner topic.")
     ] = False,
+    direct: Annotated[
+        bool,
+        typer.Option(
+            "--direct",
+            help="Post one test notice from this computer to the server and say what it answered.",
+        ),
+    ] = False,
     remove: Annotated[
         bool, typer.Option("--remove", help="Delete the stored ntfy settings.")
     ] = False,
 ) -> None:
-    options = NotifyOptions(profile, region, name_prefix, topic, new, url, token_env, test, remove)
+    options = NotifyOptions(
+        profile, region, name_prefix, topic, new, url, token_env, test, direct, remove
+    )
     raise typer.Exit(run_notify(options))
 
 

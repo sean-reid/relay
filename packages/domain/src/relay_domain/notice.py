@@ -5,6 +5,8 @@ the text, `relay.urgent` is `true` or `false`, and `relay.link` is an optional h
 `relay.options` is optional: a JSON list of at most 4 `{label, url}` entries, each label a choice a
 worker wrote, shown on the phone as a link. `relay.page` is there when `relay.link` is signed, and
 is the plain address of the same page.
+`relay.kind` = `alert` marks text relay wrote that is read like any other message. A message with
+neither kind is not relay's: it may name the account, so only some services are given its text.
 Any other message (a plain alert, a CloudWatch alarm) is forwarded with its subject as the title
 and normal priority.
 """
@@ -24,6 +26,7 @@ LINK = "relay.link"
 OPTIONS = "relay.options"
 PAGE = "relay.page"
 NOTICE = "notice"
+ALERT = "alert"
 DEFAULT_TITLE = "relay"
 MAX_SUBJECT = 100
 _SUBJECT = re.compile(r"[\x21-\x7e][\x20-\x7e]{0,99}")
@@ -50,6 +53,17 @@ def attributes(notice: Notice) -> dict[str, dict[str, str]]:
         listed = [{"label": item.label, "url": item.url} for item in notice.options]
         found[OPTIONS] = {"DataType": "String", "StringValue": json.dumps(listed)}
     return found
+
+
+def alert_attributes() -> dict[str, dict[str, str]]:
+    """The attributes that mark a message with no subject as relay's own."""
+    return {KIND: {"DataType": "String", "StringValue": ALERT}}
+
+
+def from_relay(attributes: Mapping[str, Any]) -> bool:
+    """Whether relay wrote the record these delivered attributes came with."""
+    kind = attributes.get(KIND)
+    return isinstance(kind, Mapping) and kind.get("Value") in (NOTICE, ALERT)
 
 
 def read(subject: str | None, message: str, attributes: Mapping[str, Any]) -> Notice:

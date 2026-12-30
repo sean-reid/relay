@@ -18,7 +18,7 @@ from typer.testing import CliRunner
 from relay_cloud import main, ntfy_params, prompts
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
-from relay_cloud.notify_command import NotifyOptions, notify_ntfy
+from relay_cloud.notify_command import DIRECT_BODY, NotifyOptions, notify_ntfy
 from relay_domain import ntfy
 from relay_notify import handler
 
@@ -156,6 +156,7 @@ def test_a_server_and_a_token_are_stored_and_the_token_is_never_printed(
         {"token_env": "UNSET_VARIABLE"},
         {"topic": TOPIC, "new": True},
         {"remove": True, "test": True},
+        {"remove": True, "direct": True},
     ],
 )
 def test_a_flag_that_is_wrong_is_refused_and_nothing_is_stored(options: dict[str, Any]) -> None:
@@ -296,3 +297,24 @@ def test_the_command_is_under_notify_and_says_what_it_does() -> None:
     result = CliRunner().invoke(main.app, ["notify", "ntfy", "--help"], env={"COLUMNS": "200"})
     assert result.exit_code == 0
     assert "until you type yes" in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "said"),
+    [(200, 0, "accepted the direct test notice"), (403, 1, "ntfy refused the message (403)")],
+)
+def test_direct_posts_one_fixed_sentence_with_the_stored_token_and_says_the_answer(
+    capsys: pytest.CaptureFixture[str], status: int, code: int, said: str
+) -> None:
+    function()
+    with serving() as server:
+        server.reply = Reply(status=status, body='{"id":"abc123"}')
+        run(topic=TOPIC, url=server.base_url, token_env="T", environ={"T": TOKEN})
+        capsys.readouterr()
+        assert run("no", direct=True) == code
+        (seen,) = server.seen
+    assert json.loads(seen.raw)["message"] == DIRECT_BODY
+    assert seen.headers["authorization"] == f"Bearer {TOKEN}"
+    out = capsys.readouterr().out
+    assert said in out
+    assert TOKEN not in out

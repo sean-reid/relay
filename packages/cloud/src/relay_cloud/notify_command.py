@@ -18,9 +18,11 @@ from relay_cloud.prompts import say
 from relay_cloud.provider_key import VARIABLE, Secret
 from relay_cloud.target import region_for
 from relay_domain import notice, ntfy
-from relay_domain.phone import Notice
+from relay_domain.phone import Notice, UndeliveredError
+from relay_notify.delivery import publish
 
 TEST_BODY = "This is a test notice from relay."
+DIRECT_BODY = "This is a test notice from relay, sent straight from your computer."
 NOT_FOUND = "ParameterNotFound"
 
 
@@ -34,6 +36,7 @@ class NotifyOptions:
     url: str | None = None
     token_env: str | None = None
     test: bool = False
+    direct: bool = False
     remove: bool = False
 
 
@@ -91,8 +94,11 @@ def _checked(options: NotifyOptions, environ: Mapping[str, str]) -> Secret | Non
     """Refuses flags that are wrong before anything is read, and returns the token if one is
     named."""
     others = (options.topic, options.url, options.token_env)
-    if options.remove and (options.new or options.test or any(v is not None for v in others)):
-        raise CloudError("--remove takes none of --topic, --new, --url, --token-env or --test.")
+    sends = options.test or options.direct
+    if options.remove and (options.new or sends or any(v is not None for v in others)):
+        raise CloudError(
+            "--remove takes none of --topic, --new, --url, --token-env, --test or --direct."
+        )
     if options.topic is not None and options.new:
         raise CloudError("Pass --topic or --new, not both.")
     try:
@@ -173,13 +179,24 @@ def _send_test(connection: Connection, partition: str, account: str, prefix: str
             "profile sns:Publish on it and run me again with --test."
         ) from None
     say(
-        f"I published a test notice to {prefix}-owner, the path every notice takes: the notify "
-        "function sends it to ntfy, and to Pushover and your email too where those are set up."
+        f"I published a test notice to {prefix}-owner. A notification titled 'relay test' should "
+        "reach your phone within a minute, with a copy in your email."
     )
     say(
-        "I can't see from here whether ntfy took it. If nothing arrives within a minute, look at "
-        f"the log group /aws/lambda/{prefix}-notify."
+        "If it doesn't, run me with --direct to check the server, and look at the log group "
+        f"/aws/lambda/{prefix}-notify."
     )
+
+
+def _send_direct(url: str, topic: str, token: str | None) -> bool:
+    """Posts the fixed test sentence from here, and says what the server answered."""
+    try:
+        publish(url, topic, token, Notice("relay test", DIRECT_BODY))
+    except UndeliveredError as error:
+        say(f"The direct test notice to {url} was not accepted: {error}.")
+        return False
+    say(f"The server at {url} accepted the direct test notice.")
+    return True
 
 
 def notify_ntfy(
@@ -260,4 +277,8 @@ def notify_ntfy(
     if options.test:
         partition = who.caller_arn.split(":")[1]
         _send_test(connection, partition, who.account, prefix)
+    if options.direct:
+        stored_token = token.reveal() if token else _read(ssm, ntfy_params.TOKEN)
+        if not _send_direct(url, topic, stored_token):
+            return 1
     return 0

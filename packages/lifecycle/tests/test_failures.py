@@ -104,7 +104,11 @@ def test_a_failed_publish_leaves_no_record_of_the_alert(rig: Rig) -> None:
     rig.stubs[2].add_client_error(
         "publish",
         "InternalError",
-        expected_params={"TopicArn": rig.environ["RELAY_TOPIC_ARN"], "Message": ANY},
+        expected_params={
+            "TopicArn": rig.environ["RELAY_TOPIC_ARN"],
+            "Message": ANY,
+            "MessageAttributes": ANY,
+        },
     )
     with pytest.raises(ClientError):
         rig.tick()

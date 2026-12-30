@@ -20,6 +20,10 @@ log = logging.getLogger("relay_notify")
 DROPPED = "a notice was dropped"
 NOT_FOUND = "ParameterNotFound"
 SIGNED_PATH = "a/"
+OTHERS = Notice(
+    "relay: AWS alert",
+    "An AWS alarm or budget alert fired for your relay install. The details are in your email.",
+)
 
 
 class NotSetUpError(Exception):
@@ -37,8 +41,11 @@ class NtfyParameters:
 
 @dataclass(frozen=True)
 class _Sink:
+    """`own_only` is for a service that is given the text of relay's messages and no other's."""
+
     name: str
     send: Callable[[Notice], None]
+    own_only: bool = False
 
 
 class Notifier:
@@ -48,7 +55,8 @@ class Notifier:
     the first record, and kept for the life of this object. ntfy's topic, server and token are
     read for every record, so a changed or removed topic takes effect at once. A link that does
     not start with `link_prefix` is left off the notice, and the option links are all left off if
-    any one does not; with no prefix every link is. ntfy gets no options and no signed link. An
+    any one does not; with no prefix every link is. ntfy gets no options and no signed link, and
+    for a message relay did not write it gets `OTHERS`, with nothing from the message. An
     install with no parameters of either service forwards nothing, and that is not an error: the
     owner's email subscription still gets every message.
 
@@ -129,7 +137,8 @@ class Notifier:
         if isinstance(slot, Dropped):
             self._drop(slot, sinks)
             return
-        accepted, failed = self._send(sinks, found)
+        own = notice.from_relay(topic.get("MessageAttributes") or {})
+        accepted, failed = self._send(sinks, found, own)
         failed = broken + failed
         if not accepted:
             if (
@@ -193,7 +202,7 @@ class Notifier:
             plain = replace(found, link=self._plain_link(found), page=None, options=())
             publish(url, topic, token, plain, self._timeout)
 
-        return _Sink("ntfy", send)
+        return _Sink("ntfy", send, own_only=True)
 
     def _plain_link(self, found: Notice) -> str | None:
         """The link to the page that asks for a login, never one that answers by itself."""
@@ -202,12 +211,12 @@ class Notifier:
             return None
         return None if link.startswith(self._prefix + SIGNED_PATH) else link
 
-    def _send(self, sinks: list[_Sink], found: Notice) -> tuple[bool, list[Exception]]:
+    def _send(self, sinks: list[_Sink], found: Notice, own: bool) -> tuple[bool, list[Exception]]:
         accepted = False
         failed: list[Exception] = []
         for sink in sinks:
             try:
-                sink.send(found)
+                sink.send(OTHERS if sink.own_only and not own else found)
             except UndeliveredError as error:
                 failed.append(error)
             except Exception as error:
@@ -243,7 +252,7 @@ class Notifier:
         until = _when(datetime.fromtimestamp(due.until, UTC), due.day)
         who = "notices, urgent ones too, are" if due.urgent else "ordinary notices are"
         text = Notice(notice.DEFAULT_TITLE, f"{who} being dropped until {until}", due.urgent)
-        accepted, failed = self._send(sinks, text)
+        accepted, failed = self._send(sinks, text, own=True)
         for error in failed:
             log.warning("the notice that notices are being dropped was not delivered: %s", error)
         if not accepted:

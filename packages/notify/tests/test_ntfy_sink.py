@@ -129,11 +129,91 @@ def test_ntfy_alone_gets_the_title_text_priority_token_and_link(world: World) ->
     assert world.pushover.seen == []
 
 
-def test_a_plain_alarm_goes_to_ntfy_too(world: World) -> None:
+ACCOUNT = "123456789012"
+ALARM_ARN = f"arn:aws:cloudwatch:eu-west-2:{ACCOUNT}:alarm:relay-worker-status"
+# The message a metric alarm sends to a topic, as CloudWatch documents it.
+ALARM = json.dumps(
+    {
+        "AlarmName": "relay-worker-status",
+        "AlarmDescription": "The worker failed its status check",
+        "AWSAccountId": ACCOUNT,
+        "AlarmConfigurationUpdatedTimestamp": "2026-12-01T09:00:00.000+0000",
+        "NewStateValue": "ALARM",
+        "NewStateReason": "Threshold Crossed: 1 datapoint [1.0] was greater than the threshold (0.0).",
+        "StateChangeTime": "2026-12-30T09:00:00.000+0000",
+        "Region": "EU (London)",
+        "AlarmArn": ALARM_ARN,
+        "OldStateValue": "OK",
+        "OKActions": [],
+        "AlarmActions": [f"arn:aws:sns:eu-west-2:{ACCOUNT}:relay-owner"],
+        "InsufficientDataActions": [],
+        "Trigger": {
+            "MetricName": "StatusCheckFailed",
+            "Namespace": "AWS/EC2",
+            "StatisticType": "Statistic",
+            "Statistic": "MAXIMUM",
+            "Unit": None,
+            "Dimensions": [{"value": "i-0abcdef1234567890", "name": "InstanceId"}],
+            "Period": 60,
+            "EvaluationPeriods": 1,
+            "ComparisonOperator": "GreaterThanThreshold",
+            "Threshold": 0.0,
+            "TreatMissingData": "missing",
+            "EvaluateLowSampleCountPercentile": "",
+        },
+    }
+)
+BUDGET = f"""AWS Budget Notification December 30, 2026
+AWS Account {ACCOUNT}
+
+Dear AWS Customer,
+
+You requested that we alert you when the ACTUAL Cost associated with your relay-monthly budget is
+greater than $40.00 for the current month. The ACTUAL Cost associated with this budget is $41.73.
+
+Budget Name: relay-monthly
+Budget Type: Cost
+Budgeted Amount: $50.00
+Alert Type: ACTUAL
+Alert Threshold: > $40.00
+ACTUAL Amount: $41.73
+
+arn:aws:budgets::{ACCOUNT}:budget/relay-monthly
+"""
+PRIVATE = (ACCOUNT, "arn:aws", "relay-worker", "relay-monthly", "$", "41.73", "i-0abc", "London")
+
+
+@pytest.mark.parametrize(
+    ("subject", "message"),
+    [
+        ('ALARM: "relay-worker-status" in EU (London)', ALARM),
+        ("AWS Budgets: relay-monthly has exceeded your alert threshold", BUDGET),
+        (None, f"anything at all about {ALARM_ARN} and $41.73"),
+    ],
+)
+@pytest.mark.parametrize("kind", [{}, {"relay_kind": "something-else"}])
+def test_a_message_relay_did_not_write_reaches_ntfy_as_a_fixed_sentence(
+    world: World, subject: str | None, message: str, kind: dict[str, str]
+) -> None:
+    world.pushover_set_up()
     world.ntfy_set_up()
-    alarm = json.dumps({"AlarmName": "relay-worker", "NewStateReason": "1 error"})
-    world.notifier().process({"Records": [record("ALARM", alarm)]})
-    assert world.published()[0]["message"] == "relay-worker: 1 error"
+    event = {"Records": [record(subject, message, **kind, relay_link=f"{LINK_PREFIX}runs/r")]}
+    world.notifier().process(event)
+    assert world.published() == [
+        {
+            "topic": TOPIC,
+            "title": "relay: AWS alert",
+            "message": "An AWS alarm or budget alert fired for your relay install. "
+            "The details are in your email.",
+            "priority": 3,
+        }
+    ]
+    raw = world.ntfy.seen[0].raw + str(world.ntfy.seen[0].headers)
+    for private in PRIVATE:
+        assert private not in raw
+    # Pushover is given the message as it came.
+    (pushed,) = world.pushover.seen
+    assert pushed.form["title"] == (subject or "relay")
 
 
 def test_with_neither_service_set_up_nothing_is_sent_or_raised(

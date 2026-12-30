@@ -89,3 +89,19 @@ def test_a_notice_is_published_only_when_the_phone_and_the_subject_take_it() -> 
         with pytest.raises(UndeliveredError) as raised:
             notice.check_publishable(bad)
         assert raised.value.permanent
+
+
+@pytest.mark.parametrize(
+    ("kind", "own"), [("notice", True), ("alert", True), ("other", False), (None, False)]
+)
+def test_only_a_marked_message_is_relay_s_own(kind: str | None, own: bool) -> None:
+    assert notice.from_relay({} if kind is None else attrs(relay_kind=kind)) is own
+
+
+def test_an_alert_is_read_like_any_other_message() -> None:
+    delivered = {
+        name: {"Type": a["DataType"], "Value": a["StringValue"]}
+        for name, a in notice.alert_attributes().items()
+    }
+    assert notice.from_relay(delivered)
+    assert notice.read(None, "t" * 2000, delivered) == notice.read(None, "t" * 2000, {})
