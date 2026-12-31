@@ -173,6 +173,7 @@ jobs:
       RELAY_REQUIRE_DOCKER: "1"
       RELAY_S3_ENDPOINT: http://127.0.0.1:9000
       RELAY_TEST_CACHE: /home/runner/.cache/relay-tests
+      PYTHONFAULTHANDLER: "1"
     services:
       s3:
         image: rustfs/rustfs:1.0.6
