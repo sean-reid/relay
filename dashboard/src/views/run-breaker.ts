@@ -38,11 +38,11 @@ function probeCard(probe: BreakerProbe, index: number): HTMLElement {
   );
 }
 
-/** The breaker's section, between the candidate and the history; nothing for a run without one. */
+/** What trying to break the result found, between the combined change and the history; nothing for a run without one. */
 export function breakerSection(detail: RunDetail): Child[] {
   if (detail.breaker_damaged) {
     return [
-      h("h2", { class: "sec" }, "Breaker"),
+      h("h2", { class: "sec" }, "Tried to break it"),
       h("p", { class: "banner", "data-key": "breaker-damaged" }, DAMAGED_LINE),
     ];
   }
@@ -50,7 +50,7 @@ export function breakerSection(detail: RunDetail): Child[] {
   if (record === null) return [];
   const nothing = nothingText(record);
   return [
-    h("h2", { class: "sec" }, "Breaker"),
+    h("h2", { class: "sec" }, "Tried to break it"),
     h(
       "div",
       { class: "card", "data-key": "breaker" },

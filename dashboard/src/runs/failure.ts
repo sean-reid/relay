@@ -1,5 +1,7 @@
 import type { AttemptRecord, CheckRecord, RunDetail, RunEvent, RunTask } from "../api/types.ts";
 
+import { checkWord } from "./words.ts";
+
 const DETAIL_LIMIT = 200;
 
 function firstLine(text: string): string {
@@ -14,7 +16,7 @@ function failedCheck(checks: readonly CheckRecord[]): CheckRecord | undefined {
 function checkPhrase(check: CheckRecord, where: string): string {
   const reason = firstLine(check.detail);
   const tail = reason === "" ? "" : `: ${reason}`;
-  return `${check.check_id} ${check.outcome.replaceAll("_", " ")} ${where}${tail}`;
+  return `${check.check_id} ${checkWord(check.outcome)} ${where}${tail}`;
 }
 
 function taskReason(task: RunTask, latest: AttemptRecord | undefined): string {

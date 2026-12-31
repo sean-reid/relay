@@ -1,0 +1,58 @@
+/** Each term the run page doesn't use outside Details, and the words it says instead. */
+export const VOCABULARY: Readonly<Record<string, string>> = {
+  "gross ceiling": "budget",
+  "escalation pool": "money set aside for stronger models",
+  escalated: "moved to a stronger model",
+  escalation: "move to a stronger model",
+  committed: "used or reserved",
+  "held by running work": "reserved for work in progress",
+  candidate: "combined change",
+  head: "latest commit",
+  integrated: "added",
+  breaker: "tried to break it",
+  probe: "try",
+  probes: "tries",
+  "route policy": "model",
+  tier: "model",
+  carried: "reused",
+  "carry record": "notes on what was reused",
+  reopened: "run again",
+  evidence: "record of what was done",
+  controller: "relay",
+  pending: "waiting",
+  rejected: "did not pass",
+  fenced: "set aside",
+  timed_out: "ran out of time",
+  not_run: "not run",
+  inconclusive: "unclear",
+  environment_error: "could not run",
+};
+
+/** Model tier names such as standard-code@1, which only Details shows. */
+export const TIER_NAME = /[a-z][a-z-]*@\d+/;
+
+function word(words: Readonly<Record<string, string>>, value: string): string {
+  return words[value] ?? value.replaceAll("_", " ");
+}
+
+export function taskWord(state: string): string {
+  return word({ pending: "waiting", ready: "waiting" }, state);
+}
+
+export function attemptWord(state: string): string {
+  return word(
+    {
+      claimed: "starting",
+      running: "working",
+      submitted: "being checked",
+      rejected: "did not pass",
+      fenced: "set aside",
+      timed_out: "ran out of time",
+    },
+    state,
+  );
+}
+
+export function checkWord(outcome: string): string {
+  return word({ inconclusive: "unclear", environment_error: "could not run" }, outcome);
+}

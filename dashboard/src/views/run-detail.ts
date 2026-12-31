@@ -11,7 +11,7 @@ import {
 import { holdLine, storeAnnouncement, storeView, type StoreView } from "../control/state.ts";
 import type { Ctx } from "../ctx.ts";
 import { h, swap, type Screen } from "../dom.ts";
-import { formatMoney, relativeTime, shortId } from "../format.ts";
+import { relativeTime, shortId } from "../format.ts";
 import { Poller } from "../poll.ts";
 import {
   announcement,
@@ -20,9 +20,7 @@ import {
   runMoved,
   type PublishView,
 } from "../publish/state.ts";
-import { DAMAGED_LINE, taskRows, UNTRIED_LINE, type TaskRow } from "../runs/carry.ts";
-import { poolText } from "../runs/escalation.ts";
-import { sourceText } from "../runs/estimate.ts";
+import { DAMAGED_LINE, taskRows, type TaskRow } from "../runs/carry.ts";
 import { whatHappened } from "../runs/failure.ts";
 import { groupOf, pillFor } from "../runs/group.ts";
 import { here } from "../router.ts";
@@ -41,8 +39,9 @@ import { emptyDraft, takesHints, type HintDraft } from "../hints/state.ts";
 import { damagedLine, questionAnchor } from "../questions/state.ts";
 import { taskQuestions } from "./question-history.ts";
 import { taskHints, type HintHooks } from "./task-hints.ts";
-import { candidateCard, history, safeHttpsUrl, taskCard, type TaskContext } from "./run-parts.ts";
-import { breakerSection } from "./run-breaker.ts";
+import { history, safeHttpsUrl, taskCard, type TaskContext } from "./run-parts.ts";
+import { folds, type Fold } from "./fold.ts";
+import { runInternals, runSub, summaryLines } from "./run-summary.ts";
 import { banner, errorNotice, notice } from "./states.ts";
 
 const MAX_EVENT_PAGES = 50;
@@ -88,9 +87,10 @@ function taskRow(
   now: number,
   hints: { draftOf: (taskId: string) => HintDraft; hooks: HintHooks },
   logs: CheckLogs,
+  fold: Fold,
 ): HTMLElement {
   const { carry, estimate, escalation: pool, questions } = detail;
-  const card = (each: RunTask, extra: TaskContext = {}): HTMLElement =>
+  const card = (each: RunTask, extra: Partial<TaskContext> = {}): HTMLElement =>
     taskCard(
       each,
       taskQuestions(
@@ -99,6 +99,7 @@ function taskRow(
       ),
       pool,
       {
+        fold,
         carry,
         estimate,
         runId: detail.run.run_id,
@@ -137,6 +138,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
   let focusKey: string | null = null;
   let started = 0;
   let floor = 0;
+  const fold = folds();
 
   const header = pageHeader(ctx, `Run ${shortId(id)}`, "", true);
   const body = h("div", { class: "detail" });
@@ -338,8 +340,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       renderDamaged(detail);
       return;
     }
-    const { run, escalation: pool, estimate } = detail;
-    const source = estimate === null ? null : sourceText(estimate);
+    const { run } = detail;
     const now = ctx.now();
     const { label, tone } = pillFor(run.state);
     const pr = safeHttpsUrl(detail.pull_request);
@@ -352,7 +353,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
     const happened = whatHappened(detail, events);
     header.title.textContent = run.project_id;
     document.title = `${run.project_id} - relay`;
-    header.sub.textContent = `${shortId(run.run_id)} · ${run.repository}@${shortId(run.source_commit)} → ${run.target_branch}`;
+    header.sub.textContent = runSub(run);
     header.sub.className = "sub mono";
     const focused = focusedKey();
     swap(
@@ -371,17 +372,7 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
         happened !== null &&
           h("p", { class: "blocker", "data-key": "happened" }, `What happened: ${happened}`),
         answerButton(detail),
-        h(
-          "p",
-          { class: "m" },
-          pool === null
-            ? `${formatMoney(run.budget_total_usd)} run budget`
-            : `Gross ceiling ${formatMoney(run.budget_total_usd)}, pool included`,
-        ),
-        pool !== null && h("p", { class: "m", "data-key": "pool" }, poolText(pool)),
-        source !== null && h("p", { class: "m", "data-key": "estimate-source" }, source),
-        detail.carry?.merge_untried === true &&
-          h("p", { class: "m", "data-key": "untried" }, UNTRIED_LINE),
+        ...summaryLines(detail, view, holding !== null),
         ...publishPanel({
           view,
           repository: run.repository,
@@ -417,16 +408,11 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       h("h2", { class: "sec" }, "Tasks"),
       ...(detail.tasks.length > 0
         ? taskRows(detail.tasks).map((row) =>
-            taskRow(detail as RunDetail, row, now, { draftOf, hooks: hintHooks }, logs),
+            taskRow(detail as RunDetail, row, now, { draftOf, hooks: hintHooks }, logs, fold),
           )
         : [h("p", { class: "muted pad" }, "No tasks are recorded for this run.")]),
       ...otherQuestions(detail, now),
-      ...(detail.candidate === null
-        ? []
-        : [h("h2", { class: "sec" }, "Candidate"), candidateCard(detail.candidate)]),
-      ...breakerSection(detail),
-      h("h2", { class: "sec" }, "History"),
-      events.length > 0 ? history(events, now) : h("p", { class: "muted pad" }, "No events yet."),
+      runInternals(detail, events, now, fold),
     );
     logs.restore();
     announce(announcement(lastView, view, pr !== null), control.said, held);
@@ -486,7 +472,12 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       holding !== null && h("p", { class: "banner hold", "data-key": "hold" }, holding),
       damagedCardState(found, control?.section ?? []),
       control?.notice ?? null,
-      ...(events.length > 0 ? [h("h2", { class: "sec" }, "History"), history(events, now)] : []),
+      events.length > 0 &&
+        h(
+          "div",
+          { class: "card" },
+          fold("run", null, h("h2", { class: "sec" }, "History"), history(events, now)),
+        ),
     );
     announce(null, control?.said ?? null, held);
     refocus(focused);
