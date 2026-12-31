@@ -4,24 +4,22 @@ mode, and each answer does what it says."""
 import contextlib
 from collections.abc import Callable
 from datetime import timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
+from combined_support import CombinedBase, acceptance, add_expected_diff
 from enduring_support import HOUR2, default_limits, go
-from prove_support import replace
 from question_support import Ticking
 from slice_support import GOOD, OWNER, altered, submit_local_slice
 
 from records_fixture import damage
 from relay_controller.check_result import Executed, Fault, limit_line, sandbox_failed_line
-from relay_controller.checks import LOCAL
 from relay_controller.combine import UNJUDGED, Combining
 from relay_controller.detecting import questions as notices_of
 from relay_controller.feedback import answers
 from relay_controller.local import ControllerError
 from relay_controller.messages import Message
-from relay_domain.acceptance import CheckDefinition, CheckOutcome
+from relay_domain.acceptance import CheckOutcome
 from relay_domain.control import Wanted
 from relay_domain.questions import CANCEL_RUN, STOP, TRY_AGAIN, Question, link_answerable
 from relay_domain.states import RunState, TaskState
@@ -31,48 +29,11 @@ from relay_store.local_control import LocalControl
 from relay_store.reading import workability
 from repo_fixture import Repo
 
-DIFF = "--- stdout\n+++ stdout\n@@ -1 +1 @@\n-nothing yet\n+reach(start) lists every state reachable from start\n"
 RIGHT = altered(api=GOOD.tasks["api"])
 TIMED_OUT = Executed(CheckOutcome.INCONCLUSIVE, None, limit_line(5), Fault.TIMED_OUT)
 SANDBOX = Executed(
     CheckOutcome.ENVIRONMENT_ERROR, None, sandbox_failed_line("docker went away"), Fault.SANDBOX
 )
-
-
-class CombinedBase:
-    """The local runner, except that in the combined check each run of the snapshot check on the
-    base tree ends as the next of `results` says, or as it really does once they have run out."""
-
-    def __init__(self, *results: Executed | None) -> None:
-        self.results = list(results)
-        self.base_next = False
-        self.combined = 0
-
-    def execute(self, definition: CheckDefinition, tree: Path, log: Path) -> Any:
-        if definition.expected_diff is None:
-            return LOCAL.execute(definition, tree, log)
-        if log.parent.name == "combined":
-            self.base_next = True
-            self.combined += 1
-            return LOCAL.execute(definition, tree, log)
-        base, self.base_next = self.base_next, False
-        found = self.results.pop(0) if base and self.results else None
-        if found is None:
-            return LOCAL.execute(definition, tree, log)
-        log.touch()
-        return found
-
-
-def acceptance(checks: dict[str, Any]) -> None:
-    checks["schema_version"] = "1.2"
-    replace(
-        checks,
-        "api-has-reach",
-        adapter="snapshot",
-        argv=["cat", "src/api.txt"],
-        expected_diff="expected.diff",
-        protected_paths=["expected.diff"],
-    )
 
 
 def limits(retries: int) -> Callable[[dict[str, Any]], None]:
@@ -84,8 +45,7 @@ def limits(retries: int) -> Callable[[dict[str, Any]], None]:
 
 
 def submitted(repo: Repo, store: LocalStore, retries: int = 2) -> str:
-    repo.write("expected.diff", DIFF)
-    repo.commit("add the expected diff")
+    add_expected_diff(repo)
     return submit_local_slice(repo, store, limits(retries), acceptance)
 
 

@@ -4,8 +4,8 @@ from relay_controller.questions import controller_question
 from relay_controller.session import Session
 from relay_controller.verify import Verdict, all_passed, describe
 from relay_domain.acceptance import CheckAdapter, CheckOutcome
+from relay_domain.outbox import ABOUT_RUN_SUFFIX
 from relay_domain.questions import (
-    ABOUT_RUN_SUFFIX,
     CANCEL_RUN,
     TRY_AGAIN,
     Question,

@@ -18,8 +18,7 @@ from enum import StrEnum
 from typing import Self
 from urllib.parse import urlsplit
 
-from relay_domain.outbox import KEY_PATTERN
-from relay_domain.questions import ABOUT_RUN_SUFFIX
+from relay_domain.outbox import ABOUT_RUN_SUFFIX, KEY_PATTERN
 from relay_domain.states import RunState
 
 MAX_TITLE = 90

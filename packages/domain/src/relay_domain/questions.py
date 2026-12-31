@@ -32,7 +32,6 @@ RUN_PLAN = "Run the plan"
 RUN_AS_WRITTEN = "Run the task as written"
 ACCEPT_AS_IS = "Accept it as it is"
 CANCEL_RUN = "Cancel the run"
-ABOUT_RUN_SUFFIX = "-combined"
 QUESTION_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,79}$"
 QuestionId = Annotated[str, StringConstraints(pattern=QUESTION_ID_PATTERN)]
 
