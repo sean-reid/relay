@@ -9,7 +9,6 @@ import re
 import select
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import termios
@@ -24,6 +23,7 @@ from typing import Any
 
 import boto3
 import pytest
+import stand_in_start
 
 from aws_sandbox import REGION, Sandbox, assert_sandboxed
 from relay_domain.lifecycle import Beat
@@ -49,12 +49,6 @@ def require_programs() -> None:
         pytest.skip(message)
 
 
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
-
-
 class Moto:
     """The stand-in server. Nothing here boots a machine, so while `beats` is on a thread plays
     the worker's one visible act: it writes the loop's beat, with the store's own writer, for
@@ -67,24 +61,13 @@ class Moto:
         self._beaten: set[tuple[str, str]] = set()
         self._ended = threading.Event()
         self.control = control or log.parent
-        self.port = free_port()
-        self.endpoint = f"http://127.0.0.1:{self.port}"
-        self.process = subprocess.Popen(
-            [sys.executable, str(SERVER), "-H", "127.0.0.1", "-p", str(self.port)],
-            stdout=log.open("w"),
-            stderr=subprocess.STDOUT,
-            env={**os.environ, "STAND_IN_CONTROL_DIR": str(self.control)},
+        self.process, self.port = stand_in_start.start(
+            [sys.executable, str(SERVER), "-H", "127.0.0.1", "-p", "0"],
+            log,
+            {**os.environ, "STAND_IN_CONTROL_DIR": str(self.control)},
         )
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline:
-            try:
-                urllib.request.urlopen(f"{self.endpoint}/moto-api/", timeout=2).read()
-                threading.Thread(target=self._play_the_worker, daemon=True).start()
-                return
-            except OSError:
-                time.sleep(0.3)
-        self.process.kill()
-        raise RuntimeError("the stand-in server did not start")
+        self.endpoint = f"http://127.0.0.1:{self.port}"
+        threading.Thread(target=self._play_the_worker, daemon=True).start()
 
     @property
     def beats(self) -> bool:
