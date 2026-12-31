@@ -93,7 +93,7 @@ def test_the_reviewer_reads_the_diff_on_the_review_model_and_its_verdict_comes_b
         ),
     )
     body = provider.sent()[0]["body"]
-    assert body["model"] == "claude-opus-5-5"
+    assert body["model"] == "claude-opus-5-6"
     names = {tool["name"] for tool in body["tools"]}
     assert not {"Write", "Edit"} & names
     first = first_message(body)

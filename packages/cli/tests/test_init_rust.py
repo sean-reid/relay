@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 import yaml
+from policy_fixture import on_current_policies
 from rust_handoff import SPEC, rust_repo, write_spec
 from rust_support import HELD_OUT
 from test_init import manifest_of
@@ -52,7 +53,7 @@ def test_a_rust_spec_gives_the_golden_manifests_and_prepare_accepts_it(
     made = initialize(spec_in(tmp_path), out, rust.root)
     assert made.problems == []
     assert prepare(out, rust.root).ready
-    wanted = load_yaml((GOLDEN / "run.yaml").read_text())
+    wanted = on_current_policies(load_yaml((GOLDEN / "run.yaml").read_text()))
     got = load_yaml((out / "run.yaml").read_text())
     assert got["source"] == wanted["source"] | {"commit": rust.git("rev-parse", "HEAD")}
     assert {k: v for k, v in got.items() if k != "source"} == {

@@ -23,6 +23,8 @@ def _usage(**counts: int) -> Usage:
     [
         ("claude-haiku-5-5", ("0.10", "0.50", "0.125", "0.01")),
         ("claude-sonnet-5-5", ("2", "10", "2.50", "0.10")),
+        ("claude-sonnet-5-6", ("2", "10", "2.50", "0.10")),
+        ("claude-opus-5-6", ("4", "20", "5", "0.20")),
         ("claude-opus-5-5", ("4", "20", "5", "0.20")),
         ("claude-fable-5-2", ("8", "40", "10", "0.20")),
     ],
@@ -45,7 +47,9 @@ def test_a_million_output_tokens_costs_the_listed_price() -> None:
     catalog = load_catalog()
     for model, dollars in [
         ("claude-sonnet-5-5", 10),
+        ("claude-sonnet-5-6", 10),
         ("claude-opus-5-5", 20),
+        ("claude-opus-5-6", 20),
         ("claude-fable-5-2", 40),
     ]:
         assert (

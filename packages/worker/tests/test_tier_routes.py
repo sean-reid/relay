@@ -26,6 +26,10 @@ from relay_worker.sdk_worker import check_route
 USD = 1_000_000_000
 
 TABLE = {
+    "standard-code@2": ("claude-sonnet-5-6", "medium", 60, 32_000),
+    "grounded-writing@2": ("claude-sonnet-5-6", "medium", 60, 16_000),
+    "small-code@2": ("claude-haiku-5-5", "medium", 60, 32_000),
+    "top-code@2": ("claude-opus-5-6", "high", 120, 32_000),
     "standard-code@1": ("claude-sonnet-5-5", "medium", 60, 32_000),
     "grounded-writing@1": ("claude-sonnet-5-5", "medium", 60, 16_000),
     "small-code@1": ("claude-haiku-5-5", "medium", 60, 32_000),
@@ -92,7 +96,7 @@ def test_the_route_follows_the_assignment_not_the_manifest_task(
 def test_a_route_asking_more_output_than_the_model_allows_stops_the_start(
     make_worker: Callable[..., SdkWorker],
 ) -> None:
-    ceiling = load_catalog().price("claude-opus-5-5").max_output_tokens
+    ceiling = load_catalog().price("claude-opus-5-6").max_output_tokens
     top = DEFAULT_ROUTES["top-code@1"].model_copy(update={"max_output_tokens": ceiling + 1})
     with pytest.raises(RouteError, match=f"top-code@1: {ceiling + 1} output tokens exceeds"):
         make_worker(ScriptedSandbox(writes()), routes={**DEFAULT_ROUTES, "top-code@1": top})
@@ -109,7 +113,7 @@ def test_an_output_override_above_the_ceiling_stops_the_start(
 
 
 def test_one_top_request_reserves_its_whole_output_ceiling_at_the_output_price() -> None:
-    price = load_catalog().price("claude-opus-5-5")
+    price = load_catalog().price("claude-opus-5-6")
     assert reservation_nanos(0, 32_000, price) == 640_000_000
 
 
@@ -127,6 +131,10 @@ def test_the_routes_output_maxima() -> None:
         "standard-code@1": 32_000,
         "top-code@1": 32_000,
         "grounded-writing@1": 16_000,
+        "small-code@2": 32_000,
+        "standard-code@2": 32_000,
+        "top-code@2": 32_000,
+        "grounded-writing@2": 16_000,
     }
 
 

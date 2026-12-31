@@ -24,7 +24,7 @@ from relay_controller.worker import Assignment, AttemptHeldError, ReviewCappedEr
 from relay_controller.workspace import Workspace
 from relay_domain.questions import ACCEPT_AS_IS, STOP, TRY_AGAIN
 from relay_domain.review import REVIEW_REJECTED, ReviewVerdict
-from relay_domain.routes import TOP_CODE
+from relay_domain.routes import TOP_CODE_1
 from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
 from relay_store.gitio import GitError
 from relay_store.hinting import give
@@ -161,7 +161,7 @@ def test_an_approved_change_is_accepted_and_the_review_is_an_attempt_of_its_own(
     assert review.state is AttemptState.ACCEPTED
     assert review.review.subject == work.attempt_id
     assert review.review.verdict == APPROVE
-    assert review.route_policy == TOP_CODE
+    assert review.route_policy == TOP_CODE_1
     assert (review.review.reviewer_model, review.review.worker_model) == (
         "claude-opus-5-5",
         "claude-sonnet-5-5",
@@ -186,7 +186,7 @@ def test_the_review_is_given_the_goal_the_diff_the_check_results_and_a_tree_of_t
     run_id, kept, _ = run_once(repo, store, clock, scripted(APPROVE))
     (given,) = kept[0].reviews
     assert given.task.goal == "Add the reach function to the API notes."
-    assert given.route_policy == TOP_CODE
+    assert given.route_policy == TOP_CODE_1
     assert "Files changed: src/api.txt" in given.showing
     assert "+reach(start) lists every state reachable from start" in given.showing
     assert "- api-has-reach: passed\n- api-snapshot: passed" in given.showing
