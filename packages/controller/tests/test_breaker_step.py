@@ -489,8 +489,9 @@ def test_a_breaker_held_or_cut_off_by_an_outage_is_tried_again_not_given_up_on(
         def break_result(self, assignment: Assignment) -> BreakerReport:
             raise error
 
-    with pytest.raises(RetryError):
+    with pytest.raises(RetryError) as raised:
         run_with(store, run_id, lambda ws: Away(report(), ws), clock)
+    assert raised.value.notice == "trying to break the result could not start yet"
     assert store.breaker(run_id) is None
     assert store.run(run_id).state is RunState.VERIFYING
 

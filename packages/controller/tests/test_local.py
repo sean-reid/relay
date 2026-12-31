@@ -117,7 +117,7 @@ def test_the_same_run_gives_the_same_commits_and_report(
     assert f"- Head `{first.head}` on top of `{first.base_commit}`" in text
     assert "- Combined check guide-covers-both: passed" in text
     assert "  guide  accepted  1 attempts  after api, cli" in status(report)
-    assert f"candidate  {first.head}" in status(report)
+    assert f"change     {first.head}" in status(report)
 
 
 def test_a_failed_check_is_retried_with_the_reason(
@@ -249,7 +249,7 @@ def test_conflicting_candidates_are_both_kept_and_neither_is_dropped(
     assert states(store, run_id)["cli"] is TaskState.BLOCKED
     (attempt,) = store.attempts(run_id, "cli")
     assert attempt.state is AttemptState.REJECTED
-    assert attempt.detail.startswith("the candidate conflicts with the run branch at ")
+    assert attempt.detail.startswith("the change conflicts with the run branch at ")
     assert attempt.result is not None
     assert attempt.result.candidate_commit is not None
     assert "differently" in show(store, run_id, f"{attempt.result.candidate_commit}:src/api.txt")

@@ -91,7 +91,7 @@ def test_a_candidate_touching_a_reserved_path_is_refused(
     run_id = submit_slice(manifest=writable_everywhere)
     run = carry(*seam(store), run_id, planting(api=plant), clock)
     assert run.state is RunState.INCOMPLETE
-    assert refusal(store, run_id) == f"{path} is reserved: no candidate may change it"
+    assert refusal(store, run_id) == f"{path} is reserved: no change may touch it"
 
 
 def test_a_case_variant_of_a_reserved_path_is_refused(
@@ -99,7 +99,7 @@ def test_a_case_variant_of_a_reserved_path_is_refused(
 ) -> None:
     run_id = submit_slice(manifest=writable_everywhere)
     carry(*seam(store), run_id, planting(api=add("Notes/agents.MD")), clock)
-    assert refusal(store, run_id) == "Notes/agents.MD is reserved: no candidate may change it"
+    assert refusal(store, run_id) == "Notes/agents.MD is reserved: no change may touch it"
 
 
 def test_a_candidate_that_leaves_the_reserved_paths_alone_passes(
@@ -131,8 +131,8 @@ def test_the_combined_check_refuses_a_branch_that_changed_a_reserved_path(
     assert set(states(store, run_id).values()) == {TaskState.ACCEPTED}
     assert run.state is RunState.FAILED
     assert store.events(run_id)[-1].rationale == (
-        "the combined candidate changed protected paths: "
-        "CHANGELOG.md is reserved: no candidate may change it"
+        "the combined change changed protected paths: "
+        "CHANGELOG.md is reserved: no change may touch it"
     )
 
 
@@ -142,4 +142,4 @@ def test_a_new_plain_file_with_a_reserved_directory_name_is_refused(
 ) -> None:
     run_id = submit_slice(manifest=writable_everywhere)
     carry(*seam(store), run_id, planting(api=add(name)), clock)
-    assert refusal(store, run_id) == f"{name} is reserved: no candidate may change it"
+    assert refusal(store, run_id) == f"{name} is reserved: no change may touch it"

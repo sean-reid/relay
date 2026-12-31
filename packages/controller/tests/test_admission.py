@@ -171,3 +171,13 @@ def test_a_figure_the_machine_does_not_give_is_not_a_limit() -> None:
         2, Path("/"), memory=lambda: None, cpus=lambda: None, free_disk=lambda path: DISK_FLOOR
     )()
     assert (capacity.memory, capacity.cpus, capacity.disk) == (math.inf, math.inf, 0)
+
+
+def test_a_full_machine_is_said_in_plain_words() -> None:
+    full = [
+        (Capacity(3 * GIB, 3.0, 100 * GIB, 4), "the machine's memory is all in use"),
+        (Capacity(16 * GIB, 1.5, 100 * GIB, 4), "the machine's CPUs are all in use"),
+        (Capacity(16 * GIB, 3.0, 1 * GIB, 4), "the machine's free disk is all spoken for"),
+    ]
+    for capacity, words in full:
+        assert shortfall(capacity, [LIGHT], LIGHT) == words

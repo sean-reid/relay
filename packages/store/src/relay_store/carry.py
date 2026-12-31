@@ -26,6 +26,7 @@ from relay_domain.money import Usd
 from relay_domain.splitting import SplitPlan
 from relay_domain.states import AttemptState, TaskState
 from relay_domain.tasks import CandidateRecord, CarriedFrom, TaskRecord
+from relay_store import sentences
 from relay_store.budget import remaining
 from relay_store.bundles import Bundles
 from relay_store.carry_screen import Candidate, screen
@@ -313,14 +314,14 @@ def resolve(earlier_run: EarlierRun, source: Source, bundles: Bundles | None) ->
         old_id = _paired(new.manifest, task.id)
         old, record = old_tasks.get(old_id or ""), held.get(old_id or "")
         away = next((name for name in task.depends_on if name in open_), None)
-        reason, changed = f"run {from_run} has no task {old_id}", False
+        reason, changed = sentences.no_such_task(from_run, old_id), False
         if old_id is None:
-            reason = f"the carry map gives task {task.id} of run {from_run} to another task"
+            reason = sentences.mapped_elsewhere(task.id, from_run)
         if task.id in plans:
-            open_[task.id] = OpenTask(id=task.id, reason=f"split as in run {from_run}")
+            open_[task.id] = OpenTask(id=task.id, reason=sentences.split_as_before(from_run))
             continue
         if old is not None and record is not None:
-            reason, changed = f"it was {record.state.value} in run {from_run}", False
+            reason, changed = sentences.ended_otherwise(record.state.value, from_run), False
             if task.id in unsplit:
                 reason = unsplit[task.id]
                 earlier_plan = earlier_run.plans[task.id]
@@ -332,17 +333,19 @@ def resolve(earlier_run: EarlierRun, source: Source, bundles: Bundles | None) ->
             elif record.state is TaskState.ACCEPTED:
                 changed = True
                 if record.bundle is None or record.accepted_commit is None:
-                    reason = "no bundle of its commit was kept"
+                    reason = sentences.NO_BUNDLE_KEPT
                 elif old_prints[task.id] != new_prints[task.id]:
                     reason = _differs(old, task, old_checks, new_checks) or (
-                        f"its dependency {away} reopens" if away else "an upstream task changed"
+                        sentences.dependency_runs_again(away)
+                        if away
+                        else sentences.UPSTREAM_CHANGED
                     )
                 elif away is not None:
-                    reason = f"its dependency {away} reopens"
+                    reason = sentences.dependency_runs_again(away)
                 elif (origin := earlier_run.origins.get(record.task_id)) is None:
-                    reason = "no accepted attempt produced its commit"
+                    reason = sentences.NO_ORIGIN
                 elif unrecorded(origin.checks, task.acceptance_checks):
-                    reason = "its dependencies were not recorded"
+                    reason = sentences.NO_DEPENDENCY_RECORD
                 else:
                     found[task.id] = (record, origin)
                     continue
@@ -383,7 +386,7 @@ def resolve(earlier_run: EarlierRun, source: Source, bundles: Bundles | None) ->
         listed = [plan.task_id(sub) for sub in plan.tasks]
         if not any(each in taken_over for each in listed):
             open_[name] = OpenTask(
-                id=name, reason=f"none of its sub-tasks could be carried: {open_[listed[0]].reason}"
+                id=name, reason=sentences.no_piece_reused(open_[listed[0]].reason)
             )
             continue
         splits.append(
@@ -503,7 +506,7 @@ def _unbacked(
         ):
             out.append(f"{CARRY_FILE}: task {item.id} does not have the fingerprint it says")
         elif not set(task.depends_on) <= carried:
-            out.append(f"{CARRY_FILE}: task {item.id} is carried without a dependency")
+            out.append(f"{CARRY_FILE}: {sentences.reused_without_dependency(item.id)}")
     return out
 
 

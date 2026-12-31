@@ -384,7 +384,7 @@ test("a damaged run shows in my list, marked as damaged, beside the runs that lo
   await expect(card).toHaveCount(1);
   await expect(card).toContainText(ids.failed);
   await expect(card).toContainText("damaged");
-  await expect(card).toContainText("The API cannot read this run's record");
+  await expect(card).toContainText("Relay can't read the saved state of this run");
   await expect(card).not.toHaveAttribute("href", /./);
   await expect(page.locator(`[data-key="run:${ids.failed}"]`)).toHaveCount(0);
   await expect(page.locator(".run-card")).toHaveCount(6);

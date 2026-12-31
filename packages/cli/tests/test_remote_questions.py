@@ -478,7 +478,7 @@ def test_the_help_of_each_command_names_its_modes() -> None:
     assert "Reads the API when an API URL is set and --store is not" in help_of("questions")
     answer = help_of("answer")
     assert "the answer goes to the API, which wakes the worker" in answer
-    assert "stored in the file store, and the run goes on when you run the controller" in answer
+    assert "stored in the file store, and the run goes on when you run relay" in answer
     publish = help_of("publish")
     assert "none of --store, --remote, --as owner or --requested, it asks the API" in publish
     assert "the worker machine pushes the branch and opens the pull request" in publish

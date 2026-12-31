@@ -11,9 +11,9 @@ from relay_store.inputs import Inputs
 from relay_worker.scripted_attempts import SCRIPTED
 
 NOT_COVERED = (
-    "the script has no steps for some task of this run, so the scripted loop leaves it alone"
+    "the script has no steps for some task of this run, so a scripted worker leaves it alone"
 )
-WORKED_BY_MODEL = "a model already worked this run, so the scripted loop leaves it alone"
+WORKED_BY_MODEL = "a model already worked this run, so a scripted worker leaves it alone"
 FOREVER = datetime(9999, 1, 1, tzinfo=UTC)
 
 

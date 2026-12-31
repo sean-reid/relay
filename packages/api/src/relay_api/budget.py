@@ -16,6 +16,9 @@ from relay_store.errors import StoreError, StoreUnavailableError, UnknownRunErro
 from relay_store.evidence import FAILED, UNAVAILABLE, Found, reading
 from relay_store.evidence_digest import DigestedEvidence, Seen
 
+UNREAD = "some records of what was done could not be read"
+
+
 router = APIRouter()
 Month = Annotated[str | None, Query(pattern=r"^20[0-9]{2}-(0[1-9]|1[0-2])$")]
 
@@ -105,9 +108,9 @@ def _spend(found: Found, month: str, now: str) -> tuple[Spend] | tuple[()] | Non
     """The record `found` adds, none when it is in another month, None when it is unusable."""
     if found.data is None:
         if found.reason == UNAVAILABLE:
-            raise StoreUnavailableError("some evidence could not be read")
+            raise StoreUnavailableError(UNREAD)
         if found.reason == FAILED:
-            raise StoreError("some evidence could not be read")
+            raise StoreError(UNREAD)
         return None
     try:
         item = Evidence.model_validate(found.data)

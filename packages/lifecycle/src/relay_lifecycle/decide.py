@@ -24,6 +24,7 @@ from relay_domain.lifecycle import (
     still_parked,
 )
 from relay_domain.work import Due
+from relay_lifecycle import sentences
 from relay_store.work_view import StoreViews
 
 START_AHEAD: Final = timedelta(minutes=4)
@@ -297,10 +298,7 @@ def _settled(
         return None
     shown = sorted(refused)[:REFUSED_NAMED]
     more = f" and {len(refused) - len(shown)} more" if len(refused) > len(shown) else ""
-    text = (
-        f"relay ignores run {', '.join(shown)}{more}: its manifest does not match its index. "
-        "Uploading the same bundle again rewrites the stored manifest."
-    )
+    text = sentences.ignored_runs(f"{', '.join(shown)}{more}")
     return Raise(
         AlertKind.START_FAILED, REFUSED + ".".join(tags), f"{text} Checked {utc_text(now)}."
     )
@@ -364,14 +362,7 @@ def _problems(sleep: Sleep, twice: bool) -> list[tuple[str, str]]:
     if sleep.dropped_notices:
         count = sleep.dropped_notices
         noun = "1 notice" if count == 1 else f"{count} notices"
-        found.append(
-            (
-                "drop",
-                f"relay worker did not get {noun} to your phone before it slept. It gave up after "
-                "repeated failures or the notification service refused them. The ones it gave "
-                "up on are tried again the next time the loop runs.",
-            )
-        )
+        found.append(("drop", sentences.dropped_notices(noun)))
     return found
 
 

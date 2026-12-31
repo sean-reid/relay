@@ -10,7 +10,7 @@ from typing import Annotated, Any
 
 import typer
 
-from relay_cli import skill
+from relay_cli import sentences, skill
 from relay_cli.attempt_command import attempts
 from relay_cli.carry import CarryFrom
 from relay_cli.config import ENV_FILE_FLAG_META_KEY, ENV_FILE_META_KEY
@@ -851,7 +851,8 @@ def _report(
         )
     except (ValueError, DamagedRecordError) as error:
         cause = error.__cause__ if isinstance(error.__cause__, Exception) else error
-        typer.echo(f"the store's record of {run} is damaged: {explain(cause)}", err=True)
+        unread = f"{sentences.DAMAGED_PARTS['records']}: {explain(cause)}"
+        typer.echo(sentences.damaged(run, unread), err=True)
         raise typer.Exit(2) from None
     except (StoreError, OSError) as error:
         typer.echo(str(error), err=True)
@@ -861,13 +862,9 @@ def _report(
 def _damaged_line(found: dict[str, Any]) -> str:
     """What `status` says of a run the API answers for as damaged."""
     part, state = found["unreadable"]["part"], found["unreadable"]["state"]
-    unread = {
-        "record": "its record cannot be read",
-        "manifest": "its manifest cannot be read",
-        "records": "some of its records cannot be read",
-    }.get(part, "part of it cannot be read")
+    unread = sentences.DAMAGED_PARTS.get(part, sentences.DAMAGED_PART)
     stored = "" if state is None else f"; its stored state is {state}"
-    return f"run {found['run']['run_id']} is damaged: {unread}{stored}"
+    return sentences.damaged(found["run"]["run_id"], f"{unread}{stored}")
 
 
 @app.command()

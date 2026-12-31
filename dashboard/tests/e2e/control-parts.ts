@@ -24,7 +24,7 @@ export function monthHeld(): string {
     year: "numeric",
     timeZone: "UTC",
   });
-  return `The model spending limit for ${month} is reached. No run starts new work until next month, or until the loop is started again with a larger limit. Finished work is still published.`;
+  return `The model spending limit for ${month} is reached. No run starts new work until next month, or until relay is started again with a larger limit. Finished work is still published.`;
 }
 export const DAMAGED = "This run's last request cannot be read. Relay holds the run until it can.";
 

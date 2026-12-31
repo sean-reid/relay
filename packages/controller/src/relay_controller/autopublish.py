@@ -25,7 +25,7 @@ from relay_publish.transport import ApiError
 from relay_store.backend import Backend
 
 AUTOMATIC = Actor(kind=ActorKind.CONTROLLER, id="automatic")
-AUTOMATIC_NOTE = "the controller published it after the checks passed"
+AUTOMATIC_NOTE = "relay published it after the checks passed"
 LONGEST_WAIT_SECONDS = 24 * 3600
 LOOKUP_SECONDS = 10.0
 

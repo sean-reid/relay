@@ -102,6 +102,9 @@ def test_a_cancel_ends_the_run_and_keeps_what_was_accepted(
     assert all(not question.pending for question in store.questions(run_id))
     for question in store.questions(run_id):
         assert (question.answer, question.answered_by) == (CANCEL_CLOSED, CLOSER)
+        assert str(question.answer).startswith(
+            "Relay closed this question because the owner cancelled"
+        )
     moved = run_moves(store, run_id)[-1]
     assert (moved.new_state, moved.actor, moved.rationale) == ("cancelled", OWNER, CANCEL_BLOCKER)
     assert store.publish_request(run_id) is None

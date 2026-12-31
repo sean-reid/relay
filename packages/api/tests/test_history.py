@@ -72,7 +72,9 @@ class Unreadable(FileEvidence):
 
     def read_all(self, run_id: str) -> Iterator[Found]:
         if run_id == self.run_id:
-            raise StoreUnavailableError("some of the run's evidence could not be read")
+            raise StoreUnavailableError(
+                "some of the records of what was done in this run could not be read"
+            )
         return super().read_all(run_id)
 
 

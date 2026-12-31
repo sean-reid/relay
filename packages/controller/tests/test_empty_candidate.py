@@ -98,5 +98,5 @@ def test_tasks_that_cancel_out_fail_the_run_before_any_check_runs(
     assert candidate.head != run.source_commit
     assert candidate.checks == ()
     assert store.events(run_id)[-1].rationale == (
-        f"the combined candidate changes nothing against the source commit {run.source_commit}"
+        f"the combined change has nothing that differs from the source commit {run.source_commit}"
     )

@@ -3,6 +3,7 @@ the question they end in."""
 
 from relay_controller.crashes import too_often_short
 from relay_controller.questions import controller_question
+from relay_controller.sentences import CUT_TAIL, checks_cut
 from relay_controller.session import Session
 from relay_controller.verify import Verdict, all_passed, describe
 from relay_domain.acceptance import CheckAdapter, CheckOutcome
@@ -18,11 +19,6 @@ from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_domain.tasks import CandidateRecord, CheckRecord
 from relay_store.errors import DamagedQuestionError
-
-CUT_TAIL = (
-    f'Choose "{CANCEL_RUN}" exactly to cancel the run; any other answer runs the combined '
-    "check again."
-)
 
 
 def _cut(checks: tuple[CheckRecord, ...]) -> list[CheckRecord]:
@@ -116,10 +112,7 @@ class CombinedCuts(Session):
         limits = ", ".join(f"{each.id} {each.timeout_seconds} s" for each in definitions)
         count = candidate.base_cuts
         times = "once" if count == 1 else f"{count} times in a row"
-        body = (
-            f"The combined check was cut short {times}, so the run "
-            f"is blocked: {describe(cut)}\nTime limit of each run of the check: {limits}."
-        )
+        body = checks_cut(times, describe(cut), limits)
         return self._run_question(task_id, body)
 
     def _run_question(self, task_id: str, body: str) -> Question:

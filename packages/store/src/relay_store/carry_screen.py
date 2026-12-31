@@ -10,6 +10,7 @@ from pathlib import Path
 from relay_domain.acceptance import CheckDefinition
 from relay_domain.identifiers import glob_covers, is_reserved
 from relay_domain.tasks import KeptBundle
+from relay_store import sentences
 from relay_store.bundles import BundleDamagedError, Bundles
 from relay_store.errors import StoreError
 from relay_store.gitio import GitError, git, text
@@ -100,10 +101,10 @@ class _Screen:
 def _scope(paths: Sequence[str], protecting: Sequence[CheckDefinition]) -> str | None:
     for path in paths:
         if is_reserved(path):
-            return f"it changes {path}, which is reserved"
+            return sentences.reserved_change(path)
         for check in protecting:
             if any(glob_covers(pattern, path) for pattern in check.protected_paths):
-                return f"it changes {path}, which check {check.id} protects"
+                return sentences.protected_change(path, check.id)
     return None
 
 
@@ -144,14 +145,12 @@ def _decide(
         if not work.has(source):
             raise GitError(f"the source bundle does not hold {source}")
     except GitError as error:
-        return {
-            item.task_id: f"the new source could not be read: {_last(error)}" for item in candidates
-        }
+        return {item.task_id: sentences.source_unread(_last(error)) for item in candidates}
     head = source
     for item in candidates:
         missing = [name for name in item.depends_on if name in refused]
         if missing:
-            refused[item.task_id] = f"its dependency {missing[0]} reopens"
+            refused[item.task_id] = sentences.dependency_runs_again(missing[0])
             continue
         reason, head = _apply(work, root, bundles, item, head, protecting)
         if reason is not None:
@@ -171,21 +170,21 @@ def _apply(
     path = root / f"{item.task_id}.bundle"
     try:
         if not bundles.fetch(item.run_id, item.bundle, path):
-            return ("its bundle is no longer stored", head)
+            return (sentences.BUNDLE_GONE, head)
     except BundleDamagedError:
-        return ("its stored bundle is not the one that was kept", head)
+        return (sentences.BUNDLE_CHANGED, head)
     except StoreError as error:
-        return (f"its bundle could not be read: {_last(error)}", head)
+        return (sentences.bundle_unread(_last(error)), head)
     try:
         work.fetch(path, item.task_id)
         if not work.has(item.commit) or not work.has(item.base_commit):
-            return ("its bundle does not hold its commit", head)
+            return (sentences.COMMIT_NOT_IN_BUNDLE, head)
         problem = _scope(work.paths(item.base_commit, item.commit), protecting)
         if problem:
             return (problem, head)
         merged = work.merge(head, item.commit)
     except GitError as error:
-        return (f"it does not apply onto the new source: {_last(error)}", head)
+        return (sentences.does_not_apply(_last(error)), head)
     if merged is None:
-        return ("it does not apply onto the new source: the merge conflicts", head)
+        return (sentences.MERGE_CONFLICTS, head)
     return None, merged

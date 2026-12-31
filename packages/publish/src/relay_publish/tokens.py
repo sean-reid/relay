@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from relay_publish import sentences
 from relay_publish.appconfig import (
     APP_ID_VARIABLE,
     JWT_LIFETIME_SECONDS,
@@ -156,10 +157,7 @@ def _lookup_failure(error: ApiError, repository: str) -> PublishError:
             f"the GitHub App is not installed on {repository}; install it there or pass --as owner"
         )
     if 300 <= error.status < 400:
-        return RepositoryUnavailableError(
-            f"{repository} has moved or been renamed (GitHub answered {error.status}); "
-            "correct the repository in the manifest"
-        )
+        return RepositoryUnavailableError(sentences.moved_repository(repository, error.status))
     return error
 
 
@@ -170,8 +168,5 @@ def _mint_failure(error: ApiError, repository: str) -> PublishError:
             f"(GitHub answered {error.status}); grant both and accept them on the installation"
         )
     if 300 <= error.status < 400:
-        return RepositoryUnavailableError(
-            f"{repository} has moved or been renamed (GitHub answered {error.status}); "
-            "correct the repository in the manifest"
-        )
+        return RepositoryUnavailableError(sentences.moved_repository(repository, error.status))
     return error

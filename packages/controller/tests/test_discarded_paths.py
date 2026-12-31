@@ -58,7 +58,7 @@ def test_a_candidate_that_commits_a_node_modules_path_is_refused_with_a_plain_li
         FailureCategory.SEMANTIC,
     )
     assert first.checks == ()
-    assert first.detail == f"{path} is a path the sandbox discards, so no candidate may commit it"
+    assert first.detail == f"{path} is a path the sandbox discards, so no change may commit it"
 
 
 def test_the_same_commit_is_not_refused_in_an_environment_that_discards_nothing(
@@ -140,7 +140,7 @@ def test_a_candidate_in_a_shell_task_is_refused_a_node_modules_its_node_check_wo
     carry(*seam(store), run_id, planting(api=add(path, "src/api.txt")), clock)
     first, *_ = store.attempts(run_id, "api")
     assert first.state is AttemptState.REJECTED
-    assert first.detail == f"{path} is a path the sandbox discards, so no candidate may commit it"
+    assert first.detail == f"{path} is a path the sandbox discards, so no change may commit it"
 
 
 def test_the_combined_check_refuses_a_node_modules_the_task_checks_would_discard(
@@ -157,8 +157,8 @@ def test_the_combined_check_refuses_a_node_modules_the_task_checks_would_discard
     run = carry(*seam(store), run_id, planting(api=add(path, "src/api.txt")), clock)
     assert run.state is RunState.FAILED
     assert store.events(run_id)[-1].rationale == (
-        "the combined candidate changed protected paths: "
-        f"{path} is a path the sandbox discards, so no candidate may commit it"
+        "the combined change changed protected paths: "
+        f"{path} is a path the sandbox discards, so no change may commit it"
     )
 
 

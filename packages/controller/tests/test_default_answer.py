@@ -189,7 +189,7 @@ def test_a_blocked_task_never_takes_a_default(waiting: Slice) -> None:
     [
         ("", True),
         (ESCALATED_REPEAT, False),
-        ("The escalation pool is spent.", False),
+        ("The money set aside for stronger models is used up.", False),
     ],
     ids=["no note", "escalated repeat", "pool short"],
 )

@@ -7,12 +7,8 @@ from relay_domain.stacking import MilestoneRecord, MilestoneState, PullRequestRe
 from relay_publish import stacktext
 from relay_publish.landing_result import Action, Stepped
 from relay_publish.publish import Found, PublishError, PullState, RefusedError
+from relay_publish.sentences import CLOSED_INDEX as CLOSED_INDEX
 from relay_publish.stack_pulls import NothingToMergeError, StackPulls
-
-CLOSED_INDEX = (
-    "the index pull request was closed without merging; that is the owner's call, "
-    "so nothing was reopened"
-)
 
 
 def sha256(body: str) -> str:

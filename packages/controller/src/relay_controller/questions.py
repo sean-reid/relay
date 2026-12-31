@@ -4,6 +4,9 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 
 from relay_controller import feedback
+from relay_controller.sentences import ESCALATED_REPEAT as ESCALATED_REPEAT
+from relay_controller.sentences import HELD_POINTER as HELD_POINTER
+from relay_controller.sentences import STOPPED_CLOSED as STOPPED_CLOSED
 from relay_domain.events import Actor, ActorKind
 from relay_domain.options import lifted
 from relay_domain.questions import (
@@ -31,19 +34,11 @@ from relay_store.records import Records
 MIN_CHOICES = 2
 FLAG_CHARS = 300
 LISTED_IDS = 20
-HELD_POINTER = (
-    "The held-out tests that failed are listed on the dashboard and in `relay questions`."
-)
 UNCERTAINTIES = 5
 UNCERTAINTY_CHARS = 300
 TEXT_LIMIT = 4000
 DROPPED = "the owner dropped the task"
-ESCALATED_REPEAT = "The dearer tier repeated the failure, so the check may be wrong."
 STOPPED_CLOSER = Actor(kind=ActorKind.CONTROLLER, id="stop")
-STOPPED_CLOSED = (
-    "The controller closed this question because the owner stopped the task. "
-    "The owner did not answer it."
-)
 STOP_NOTE = (
     f'Choose "{STOP}" exactly to fail the task; any other answer is passed to the next attempt.'
 )

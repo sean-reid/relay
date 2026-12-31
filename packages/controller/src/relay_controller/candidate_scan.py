@@ -11,6 +11,7 @@ from pathlib import Path
 
 from relay_controller.check_result import timed_out_line
 from relay_controller.checks import LOCAL, run_check
+from relay_controller.sentences import scan_timed_out
 from relay_controller.workspace import TooLargeError, Workspace, _place
 from relay_domain.acceptance import CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.identifiers import fold
@@ -179,7 +180,7 @@ def scan_candidate(
         )
     record = record.model_copy(update={"argv": (*scan.command, f"<{len(names)} paths>")})
     if record.detail == timed_out_line(definition.id, definition.timeout_seconds):
-        detail = f"the scan timed out on this candidate ({record.detail})"
+        detail = scan_timed_out(record.detail)
         record = record.model_copy(update={"detail": detail})
     if record.outcome is not CheckOutcome.FAILED or record.output is None:
         return record

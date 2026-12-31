@@ -16,13 +16,13 @@ from relay_publish.github_app import ApiError, AppConfig, AppSession, configurat
 from relay_publish.publish import WORKSPACE_REPOSITORY, Published, PublishError
 from relay_publish.publish import publish as publish_run
 from relay_publish.scrub import sentence
+from relay_publish.sentences import MOVED as MOVED
+from relay_publish.sentences import UNEXPECTED as UNEXPECTED
 from relay_publish.tokens import RepositoryUnavailableError
 from relay_store.backend import Backend
 from relay_store.records import every_run
 
 NOTE = "the owner requested it from the dashboard"
-MOVED = "The run changed while it was being published."
-UNEXPECTED = "Publishing failed unexpectedly; see the controller's log."
 
 
 class AppConfigError(Exception):

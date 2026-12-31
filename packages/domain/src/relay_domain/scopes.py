@@ -12,8 +12,8 @@ BUDGETS = (
     (RUN, "the run's budget"),
     (TASK, "the task's budget"),
     (ATTEMPT_PREFIX, "the task's budget"),
-    (POOL, "the escalation pool"),
-    (ESCALATED, "the escalated task's budget"),
+    (POOL, "the money set aside for stronger models"),
+    (ESCALATED, "the task's budget on the stronger model"),
 )
 
 

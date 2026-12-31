@@ -119,7 +119,7 @@ def test_a_run_that_failed_with_no_failed_task_gives_the_reason_it_failed(
     assert carry(*seam(store), run_id, scripted(), clock).state is RunState.FAILED
     summary = saved(store, run_id)
     assert summary.blocker is not None
-    assert summary.blocker.startswith("the combined candidate did not pass: api-has-reach failed")
+    assert summary.blocker.startswith("the combined change did not pass: api-has-reach failed")
 
 
 def test_a_summary_that_cannot_be_saved_does_not_fail_the_run(

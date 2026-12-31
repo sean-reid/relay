@@ -148,8 +148,8 @@ def test_at_combine_a_failed_setup_is_an_environment_error_whatever_the_candidat
     assert sandbox.calls > COMBINED_AFTER
     assert run.state is RunState.FAILED
     rationale = store.events(run_id)[-1].rationale
-    assert rationale.startswith("the combined candidate did not pass: ")
-    assert "environment_error" in rationale
+    assert rationale.startswith("the combined change did not pass: ")
+    assert "could not run" in rationale
     assert "could not be set up" not in rationale
 
 
@@ -168,7 +168,7 @@ def test_the_unattended_loop_keeps_its_retry_path_for_a_setup_that_fails_at_comb
         step = step.model_copy(update={"write": {**step.write, "package.json": "{}\n"}})
     run_id = submit_slice(manifest=everything_writable)
     sandbox = SetupFails(SetupError(FAILED_SETUP), after=COMBINED_AFTER)
-    with pytest.raises(ControllerError, match="the controller will try again"):
+    with pytest.raises(ControllerError, match="relay will try again"):
         carry(
             *seam(store),
             run_id,

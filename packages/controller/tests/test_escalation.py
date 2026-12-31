@@ -195,7 +195,7 @@ def test_a_task_the_pool_cannot_pay_for_keeps_to_its_own_limit_and_says_why(
     cli = run.task("cli")
     assert (cli.state, cli.rung) == (TaskState.FAILED, 0)
     assert cli.blocker.startswith("attempt 2 of 2 allowed was turned down (2 attempts ran)")
-    assert "; the escalation pool is spent: " in cli.blocker
+    assert "; the money set aside for stronger models is used up: " in cli.blocker
     assert run.states()["guide"] is TaskState.CANCELLED
 
 
@@ -250,7 +250,7 @@ def test_a_dearer_task_still_waiting_commits_its_whole_budget(
     assert (run.task("api").state, run.task("api").rung) == (TaskState.BLOCKED, 1)
     cli = run.task("cli")
     assert (cli.state, cli.rung) == (TaskState.FAILED, 0)
-    assert "; the escalation pool is spent: " in cli.blocker
+    assert "; the money set aside for stronger models is used up: " in cli.blocker
 
 
 def test_a_dearer_task_still_waiting_leaves_room_when_the_pool_holds_both(
@@ -273,7 +273,10 @@ def test_a_dearer_attempt_whose_cost_cannot_be_read_blocks_a_second_escalation(
     assert run.task("api").state is TaskState.ACCEPTED
     cli = run.task("cli")
     assert (cli.state, cli.rung) == (TaskState.FAILED, 0)
-    assert "; the escalation pool could not be read: " in cli.blocker
+    assert (
+        "; what is left of the money set aside for stronger models could not be read: "
+        in cli.blocker
+    )
     assert "is spent" not in cli.blocker
 
 
@@ -288,7 +291,10 @@ def test_evidence_the_tally_could_not_read_leaves_no_room_to_escalate(
     run.carry(altered(api=(GAVE_UP, GAVE_UP, API_OK)))
     task = run.task()
     assert (task.state, task.rung) == (TaskState.FAILED, 0)
-    assert "; the escalation pool could not be read: " in task.blocker
+    assert (
+        "; what is left of the money set aside for stronger models could not be read: "
+        in task.blocker
+    )
 
 
 def test_an_unreadable_pool_asks_instead_of_escalating_a_repeated_failure(
@@ -299,7 +305,10 @@ def test_an_unreadable_pool_asks_instead_of_escalating_a_repeated_failure(
     script = altered(api=(GAVE_UP, GAVE_UP, GAVE_UP, API_OK), cli=cli_wrong)
     assert run.carry(script, spend=USD, record="damaged").state is RunState.NEEDS_INPUT
     (question,) = run.store.questions(run.run_id)
-    assert "The escalation pool could not be read." in question.text
+    assert (
+        "What is left of the money set aside for stronger models could not be read."
+        in question.text
+    )
 
 
 def test_two_tasks_escalate_while_the_pool_has_room_and_both_dearer_attempts_are_accepted(
@@ -331,7 +340,7 @@ def test_a_repeated_failure_with_the_pool_spent_asks_and_says_so(
     assert run.carry(script, spend=13 * USD).state is RunState.NEEDS_INPUT
     (question,) = run.store.questions(run.run_id)
     assert question.kind is QuestionKind.STUCK
-    assert "The escalation pool is spent." in question.text
+    assert "The money set aside for stronger models is used up." in question.text
     assert (run.task("cli").state, run.task("cli").rung) == (TaskState.BLOCKED, 0)
 
 
@@ -358,7 +367,7 @@ def test_attempts_used_up_on_the_dearer_tier_fail_the_task_for_good(
     task = run.task()
     assert (task.state, task.rung, task.attempts) == (TaskState.FAILED, 1, 4)
     assert task.blocker.startswith(
-        "attempt 2 of 2 allowed was turned down (4 attempts ran: 2 on the first tier, 2 on the dearer one)"
+        "attempt 2 of 2 allowed was turned down (4 attempts ran: 2 on the first model, 2 on the stronger one)"
     )
     assert [a.number for a in run.attempts()] == [1, 2, 3, 4]
     assert run.states()["guide"] is TaskState.CANCELLED
@@ -679,8 +688,8 @@ def test_a_spent_task_budget_on_the_first_tier_escalates(
     [
         ("run", "the run's budget"),
         ("month", "the month's budget"),
-        ("pool", "the escalation pool"),
-        ("escalated", "the escalated task's budget"),
+        ("pool", "the money set aside for stronger models"),
+        ("escalated", "the task's budget on the stronger model"),
         ("other task", "the task's budget"),
         ("unnamed", "the model budget"),
         ("damaged", "the model budget"),
@@ -751,7 +760,7 @@ def test_a_task_budget_held_for_an_earlier_attempt_does_not_escalate(
     assert [a.rung for a in run.attempts()] == [0, 0]
     assert task.blocker.startswith(
         "the task's budget is spent, so no attempt can follow (2 attempts ran); "
-        "part of it is held for an attempt that was cut off: "
+        "part of it is reserved for an attempt that was cut off: "
     )
 
 
@@ -770,10 +779,10 @@ def test_a_spent_budget_on_the_dearer_tier_fails_the_task_for_good(
     assert [a.rung for a in run.attempts()] == [0, 1]
     assert task.blocker.startswith(
         "the task's budget is spent, so no attempt can follow "
-        "(2 attempts ran: 1 on the first tier, 1 on the dearer one)"
+        "(2 attempts ran: 1 on the first model, 1 on the stronger one)"
         if scope == "attempt"
-        else "the escalated task's budget is spent, so no attempt can follow "
-        "(2 attempts ran: 1 on the first tier, 1 on the dearer one)"
+        else "the task's budget on the stronger model is spent, so no attempt can follow "
+        "(2 attempts ran: 1 on the first model, 1 on the stronger one)"
     )
     assert sum(r.startswith("escalating to") for r in run.rationales()) == 1
     assert run.states()["guide"] is TaskState.CANCELLED
@@ -801,7 +810,7 @@ def test_a_spent_task_budget_with_the_pool_spent_fails_and_names_both(
     assert (cli.state, cli.rung) == (TaskState.FAILED, 0)
     assert cli.blocker.startswith(
         "the task's budget is spent, so no attempt can follow (1 attempt ran); "
-        "the escalation pool is spent: "
+        "the money set aside for stronger models is used up: "
     )
 
 

@@ -19,6 +19,7 @@ from relay_domain.pushover import MAX_BODY
 from relay_domain.recoveries import Action, Recoveries
 from relay_domain.running_slots import BEAT_SILENT as BEAT_SILENT
 from relay_domain.running_slots import RunningSlot, RunningSlots, current_slots
+from relay_lifecycle import sentences
 from relay_lifecycle.aws import LOST, Ping
 from relay_lifecycle.decide import Raise, State, utc_text
 
@@ -210,7 +211,7 @@ def _key(launched_at: datetime, suffix: str) -> str:
 def _heard(launched_at: datetime, quiet: Silence) -> str:
     beat = quiet.beat
     if quiet.resting:
-        return f"The loop stopped at {utc_text(quiet.since)} and the machine has not powered off."
+        return sentences.still_powered(utc_text(quiet.since))
     if beat is None:
         return f"It started at {utc_text(launched_at)} and has not beaten since."
     where = f"in step {beat.step}" if beat.step else "between steps"

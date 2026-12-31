@@ -42,6 +42,7 @@ from relay_controller.held_out import (
 from relay_controller.held_out_names import declared_names
 from relay_controller.host_room import below_release, room_paths
 from relay_controller.ran_tests import read_log
+from relay_controller.sentences import not_on_path
 from relay_domain.acceptance import RUNS_ARGV, CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.tasks import CheckRecord
 
@@ -118,10 +119,7 @@ def _start_failure(program: str, path: str, error: OSError) -> str:
         and os.sep not in program
         and shutil.which(program, path=path) is None
     ):
-        return (
-            f"could not start {program}: it is not on the controller's PATH. "
-            "The local runner resolves check programs on the PATH the controller was started with."
-        )
+        return not_on_path(program)
     return f"could not start {program}: {error}"
 
 

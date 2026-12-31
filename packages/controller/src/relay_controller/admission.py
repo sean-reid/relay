@@ -28,6 +28,7 @@ from relay_controller.sandbox_memory import (
     reserve_for,
     size_of,
 )
+from relay_controller.sentences import CPUS_IN_USE, DISK_SPOKEN_FOR, MEMORY_IN_USE
 
 __all__ = [
     "UNKNOWN",
@@ -116,11 +117,11 @@ def shortfall(capacity: Capacity, running: Collection[Cost], step: Cost) -> str 
     for cost in running:
         held += cost
     if held.memory + step.memory > capacity.memory:
-        return "the machine's memory is committed"
+        return MEMORY_IN_USE
     if held.cpus + step.cpus > capacity.cpus:
-        return "the machine's CPUs are committed"
+        return CPUS_IN_USE
     if held.disk + step.disk > capacity.disk:
-        return "the machine's free disk is committed"
+        return DISK_SPOKEN_FOR
     return None
 
 

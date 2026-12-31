@@ -44,6 +44,12 @@ from relay_controller.orphans import remove_attempt
 from relay_controller.questions import classified, gave_up, heal, workability
 from relay_controller.reviewing import Reviewing
 from relay_controller.sandbox_labels import attempt_key, attempting
+from relay_controller.sentences import (
+    SATISFIED_EARLIER,
+    STOPPED_MID_ATTEMPT,
+    STOPPED_OPEN,
+    conflicts,
+)
 from relay_controller.session import (
     CARRIED,
     HELD,
@@ -81,10 +87,6 @@ from relay_store.records import Records
 from relay_store.scratch import Scratch
 
 ACCEPTED = "every check passed and it merged into the run branch"
-SATISFIED_EARLIER = (
-    "every check passed on a candidate that changes no file: earlier work had already done this "
-    "task, so its commit adds no change"
-)
 
 __all__ = ["CARRIED", "ControllerError", "carry", "run_branch"]
 
@@ -298,7 +300,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
             attempts = self._close_reviews(self.records.attempts(self.run_id, record.task_id))
             last = next((a for a in attempts if a.number == record.attempts), None)
             if last is None:
-                self._retry_infrastructure(record, "the controller stopped mid-attempt")
+                self._retry_infrastructure(record, STOPPED_MID_ATTEMPT)
             elif last.state is AttemptState.ACCEPTED:
                 self._finish(record, last, (last.task_id, last.attempt_id) in integrated)
             elif last.state is AttemptState.REJECTED:
@@ -319,10 +321,10 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
             else:
                 if not is_terminal(last.state):
                     self._abandon(last)
-                self._after_crash(record, "the controller stopped mid-attempt")
+                self._after_crash(record, STOPPED_MID_ATTEMPT)
 
     def _abandon(self, attempt: AttemptRecord) -> None:
-        detail = "the controller stopped while this attempt was open"
+        detail = STOPPED_OPEN
         target = (
             AttemptState.FENCED if attempt.state is AttemptState.SUBMITTED else AttemptState.CRASHED
         )
@@ -740,9 +742,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
             self._turn_down(record, attempt, error)
             return
         if merged is None:
-            detail = self._ran_out(
-                attempt, f"the candidate conflicts with the run branch at {self._candidate().head}"
-            )
+            detail = self._ran_out(attempt, conflicts(self._candidate().head))
             self._reject(attempt, FailureCategory.SEMANTIC, detail, verdict)
             if spent(attempt):
                 self._out_of_budget(record, attempt, detail)

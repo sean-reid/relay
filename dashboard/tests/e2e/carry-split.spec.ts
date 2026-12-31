@@ -77,7 +77,7 @@ test("a task the carry record reopened gives its reason, and an untried carry sa
   await expect(api).toContainText("Run again: check api-has-reach changed");
   await expect(api).not.toContainText("reused");
   const guide = task(page, "guide");
-  await expect(guide).toContainText("Run again: its dependency api reopens");
+  await expect(guide).toContainText("Run again: its dependency api runs again");
   await expect(task(page, "cli")).toContainText("reused");
   await expect(task(page, "cli")).not.toContainText("run again");
   await expectNoSidewaysScroll(page);

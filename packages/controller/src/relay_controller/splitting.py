@@ -11,6 +11,7 @@ from relay_controller.environments import note_of
 from relay_controller.notices import Notice
 from relay_controller.questioning import Questioning
 from relay_controller.questions import STOP_NOTE, controller_question
+from relay_controller.sentences import STOPPED_OPEN, STOPPED_PLANNING
 from relay_controller.session import HOLDER
 from relay_controller.worker import Assignment, AttemptHeldError, Planner
 from relay_domain.acceptance import CheckAdapter
@@ -401,11 +402,11 @@ class Splitting(Questioning):
             self._move(
                 last,
                 AttemptState.CRASHED,
-                "the controller stopped while this attempt was open",
+                STOPPED_OPEN,
                 failure_category=FailureCategory.INFRASTRUCTURE,
-                detail="the controller stopped while this attempt was open",
+                detail=STOPPED_OPEN,
             )
-        self._fail_split(record, PLAN_FAILED, "the controller stopped while planning")
+        self._fail_split(record, PLAN_FAILED, STOPPED_PLANNING)
 
     def _settle_splits(self) -> None:
         """Accept a split task whose final sub-task was accepted, and fail one that cannot be

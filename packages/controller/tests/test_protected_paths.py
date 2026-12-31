@@ -162,8 +162,7 @@ def test_the_combined_check_refuses_a_branch_that_changed_a_protected_path(
     assert set(states(store, run_id).values()) == {TaskState.ACCEPTED}
     assert run.state is RunState.FAILED
     message = (
-        "the combined candidate changed protected paths: "
-        "src/api.txt is protected by check cli-present"
+        "the combined change changed protected paths: src/api.txt is protected by check cli-present"
     )
     assert store.events(run_id)[-1].rationale == message
     assert message in render(built(store, run_id))
@@ -183,5 +182,5 @@ def test_a_git_failure_in_the_combined_check_fails_the_run(
     run = carry(*seam(store), run_id, scripted(), clock)
     assert run.state is RunState.FAILED
     assert store.events(run_id)[-1].rationale == (
-        "git could not process the combined candidate: no such object"
+        "git could not process the combined change: no such object"
     )

@@ -7,9 +7,9 @@ import { pill } from "./chrome.ts";
 import type { Offer } from "./control-panel.ts";
 
 export const UNREADABLE_LINES: Record<DamagedRun["unreadable"]["part"], string> = {
-  record: "Relay can't read this run's record.",
-  manifest: "Relay can't read this run's manifest.",
-  records: "Relay can't read some of this run's records.",
+  record: "Relay can't read the saved state of this run.",
+  manifest: "Relay can't read the handoff saved for this run.",
+  records: "Relay can't read some of what is saved for this run.",
 };
 
 const REPAIR = "Update relay if a newer version wrote it, or repair what is stored.";
@@ -33,10 +33,10 @@ export function offerFor(found: DamagedRun): Offer {
 function withoutCancel(found: DamagedRun): string | null {
   const target = damagedTarget(found);
   if (found.unreadable.cancel) return null;
-  if (target === null) return `Relay can't cancel a run without reading its record. ${REPAIR}`;
+  if (target === null) return `Relay can't cancel a run without reading its saved state. ${REPAIR}`;
   const view = controlView(target).kind;
   if (view === "none" || view === "damaged" || view === "cancel-asked") return null;
-  return `Relay can't cancel it, because cancelling needs this run's task and attempt records and they can't be read. ${REPAIR}`;
+  return `Relay can't cancel it, because cancelling needs what is saved about this run's tasks and attempts, and that can't be read. ${REPAIR}`;
 }
 
 /** The top card of a damaged run's page: what is wrong, what is known, and what can be done. */

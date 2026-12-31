@@ -60,7 +60,7 @@ test("a run whose pool is spent shows it and the task that could not escalate @l
   await expect(task(page, "api")).toContainText("standard-code@1, moved up to top-code@1");
   const cli = task(page, "cli");
   await expect(cli).toContainText("failed");
-  await expect(cli).toContainText("the escalation pool is spent");
+  await expect(cli).toContainText("the money set aside for stronger models is used up");
   await expect(cli).not.toContainText("moved up to");
   await expectNoSidewaysScroll(page);
   await shot(page, info, "escalation-pool-spent");

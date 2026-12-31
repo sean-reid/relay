@@ -5,6 +5,8 @@ from relay_controller.combined_cuts import CombinedCuts
 from relay_controller.crashes import DiskFullError, unattributed
 from relay_controller.lean_cache import used_by
 from relay_controller.lean_reuse import Reuse, earlier_passes, stamped
+from relay_controller.sentences import UNJUDGED as UNJUDGED
+from relay_controller.sentences import did_not_pass, passed_all, protected, unchanged, unprocessed
 from relay_controller.session import ControllerError
 from relay_controller.verify import (
     Verdict,
@@ -23,8 +25,6 @@ from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_domain.tasks import CandidateRecord
 from relay_store.gitio import GitError
-
-UNJUDGED = "the combined check could not be run to a verdict, so the controller will try again"
 
 
 class Combining(CombinedCuts, Breaking):
@@ -77,19 +77,16 @@ class Combining(CombinedCuts, Breaking):
             )
             record_held_out_paths(changed, self.held_out, self.directory, "combined")
         except GitError as error:
-            return self._move_run(
-                RunState.FAILED, f"git could not process the combined candidate: {error}"
-            )
+            return self._move_run(RunState.FAILED, unprocessed(error))
         if not changed:
             return self._move_run(
                 RunState.FAILED,
-                f"the combined candidate changes nothing against the source commit "
-                f"{self.record.source_commit}",
+                unchanged(self.record.source_commit),
             )
         if violations:
             return self._move_run(
                 RunState.FAILED,
-                f"the combined candidate changed protected paths: {'; '.join(violations)}",
+                protected("; ".join(violations)),
             )
         try:
             with used_by(self.run_id, "", self.notifier):
@@ -126,7 +123,7 @@ class Combining(CombinedCuts, Breaking):
             self._break(candidate, definitions)
             return self._move_run(
                 RunState.PUBLISHING,
-                f"the combined candidate {candidate.head} passed every check",
+                passed_all(candidate.head),
                 ("candidate.json",),
             )
         if question is not None:
@@ -135,6 +132,6 @@ class Combining(CombinedCuts, Breaking):
             raise ControllerError(UNJUDGED)
         return self._move_run(
             RunState.FAILED,
-            f"the combined candidate did not pass: {describe(checks)}",
+            did_not_pass(describe(checks)),
             ("candidate.json",),
         )

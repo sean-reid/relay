@@ -225,7 +225,7 @@ def test_the_third_rejection_asks_the_owner_and_accepting_it_as_it_is_accepts_it
     assert states(store, run_id)["api"] is TaskState.BLOCKED
     (question,) = (each for each in store.questions(run_id) if each.pending)
     assert question.choices == (ACCEPT_AS_IS, STOP)
-    assert "rejected task api 3 times" in question.text
+    assert "The review did not pass task api 3 times." in question.text
     assert "src/api.txt:1: The note does not say what reach returns." in question.text
     assert f'Choose "{ACCEPT_AS_IS}"' in question.text
     last = [each for each in attempts(store, run_id) if each.review is None][-1]
@@ -377,7 +377,7 @@ def test_the_status_shows_the_level_of_the_task_and_what_each_review_found(
     assert all("change" not in item for item in report["tasks"] if item["id"] != "api")
     shown = status(report).splitlines()
     assert "    change: reviewed on acceptance" in shown
-    assert "    review of api-1 by claude-opus-5-5: rejected" in shown
+    assert "    review of api-1 by claude-opus-5-5: did not pass" in shown
     assert "      src/api.txt:1: The note does not say what reach returns." in shown
     assert "    review of api-3 by claude-opus-5-5: approved" in shown
 
@@ -432,7 +432,7 @@ def test_two_rejections_after_a_failed_check_still_reach_the_owner_question(
     assert states(store, run_id)["api"] is TaskState.BLOCKED
     assert api_record(store, run_id).semantic_attempts == 1
     (question,) = (each for each in store.questions(run_id) if each.pending)
-    assert "rejected task api 3 times" in question.text
+    assert "The review did not pass task api 3 times." in question.text
 
 
 def test_another_answer_becomes_a_hint_and_the_count_starts_again(
@@ -547,7 +547,7 @@ def test_a_candidate_that_git_cannot_export_opens_no_review_attempt(
     first, *_rest = attempts(store, run_id)
     assert first.review is None
     assert first.state is AttemptState.REJECTED
-    assert "git could not process the candidate" in first.detail
+    assert "git could not process the change" in first.detail
     assert states(store, run_id)["api"] is TaskState.ACCEPTED
 
 

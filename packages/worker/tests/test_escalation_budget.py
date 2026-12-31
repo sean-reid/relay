@@ -112,7 +112,7 @@ def test_a_task_budget_held_for_a_killed_attempt_with_no_journal_does_not_escala
     assert (task.state, task.rung) == (TaskState.FAILED, 0)
     assert task.blocker.startswith(
         "the task's budget is spent, so no attempt can follow (2 attempts ran); "
-        "part of it is held for an attempt that was cut off: "
+        "part of it is reserved for an attempt that was cut off: "
     )
     assert [a.rung for a in backend_of(machine).records.attempts(run_id, "api")] == [0, 0]
 

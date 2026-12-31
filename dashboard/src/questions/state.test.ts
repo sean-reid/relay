@@ -261,7 +261,7 @@ describe("the announcements", () => {
   it("announces sending, the recorded answer, and a failure", () => {
     expect(announcement(OPEN, SENDING)).toBe("Sending your answer.");
     expect(announcement(SENDING, { kind: "sent", drops: false })).toBe(
-      "Answer recorded. The run continues when the controller next works it.",
+      "Answer recorded. The run continues when relay next works it.",
     );
     expect(announcement(SENDING, { kind: "sent", drops: true })).toBe(
       "Answer recorded. The task will be failed when the run is next worked.",
@@ -277,9 +277,7 @@ describe("the announcements", () => {
   });
 
   it("uses the same sentence for the card as for the announcement", () => {
-    expect(sentLine(false)).toBe(
-      "Answer recorded. The run continues when the controller next works it.",
-    );
+    expect(sentLine(false)).toBe("Answer recorded. The run continues when relay next works it.");
     expect(sentLine(true)).toContain("will be failed");
   });
 });

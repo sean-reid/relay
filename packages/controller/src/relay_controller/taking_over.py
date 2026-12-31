@@ -2,6 +2,13 @@
 
 from relay_controller.bundling import keep_bundle, restore
 from relay_controller.combine import Combining
+from relay_controller.sentences import (
+    BUNDLE_LOST,
+    REUSE_FAILED,
+    budget_lifted,
+    over_approval,
+    tasks_disagree,
+)
 from relay_controller.splitting import Splitting
 from relay_controller.verify import scope_problems
 from relay_domain.approval import RUN_APPROVAL_USD, over_line
@@ -19,7 +26,7 @@ REASON_MAX = 500
 
 def _reason(text: str) -> str:
     """Why a task stays open, without control characters, cut to what a record holds."""
-    clean = shown(text).strip() or "it could not be carried"
+    clean = shown(text).strip() or "it could not be reused"
     return clean if len(clean) <= REASON_MAX else f"{clean[: REASON_MAX - 3]}..."
 
 
@@ -57,9 +64,7 @@ class TakingOver(Combining, Splitting):
             self.records, self.inputs, self.inputs.index(self.revision), self.manifest
         )
         if faults:
-            return self._move_run(
-                RunState.FAILED, f"the carried tasks do not match the store: {'; '.join(faults)}"
-            )
+            return self._move_run(RunState.FAILED, tasks_disagree("; ".join(faults)))
         for each in record.splits:
             self._split_by(record.from_run, each.plan)
         carried = {item.id: item for item in record.every_carried()}
@@ -103,7 +108,7 @@ class TakingOver(Combining, Splitting):
         if not self.workspace.has_commit(commit) and not restore(
             self.workspace, self.bundles, from_run, item.bundle, commit
         ):
-            return "its bundle could not be restored"
+            return BUNDLE_LOST
         integrated = {step.task_id for step in self._candidate().integrated}
         if item.id not in integrated:
             try:
@@ -170,16 +175,11 @@ class TakingOver(Combining, Splitting):
         approved = open_ceiling_usd(self.manifest, set(carried), shares)
         names = ", ".join(reopened)
         if not over_line(now) or any(self._held(name) for name in reopened):
-            self._say(
-                f"tasks {names} run again, so the ceiling is ${now}, not the ${approved} approved"
-            )
+            self._say(budget_lifted(names, approved, now))
             return None
         first = tasks[reopened[0]]
-        detail = (
-            f"{names} could not be carried from run {record.from_run} "
-            f"({why.get(reopened[0], 'it was left open')}); running them lifts the ceiling "
-            f"from ${approved} to ${now}, over the ${RUN_APPROVAL_USD} approval line"
-        )
-        first = self._move(first, TaskState.READY, "its carried commit cannot be used")
+        left = why.get(reopened[0], "it was left open")
+        detail = over_approval(names, record.from_run, left, approved, now, RUN_APPROVAL_USD)
+        first = self._move(first, TaskState.READY, REUSE_FAILED)
         self._block(first, detail)
         return self._move_run(RunState.NEEDS_INPUT, f"blocked tasks: {reopened[0]}")

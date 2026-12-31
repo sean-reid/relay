@@ -6,7 +6,9 @@ from typing import NamedTuple
 from relay_domain.states import TaskState
 
 FINISHED = (TaskState.ACCEPTED, TaskState.FAILED, TaskState.CANCELLED)
-NO_ESCALATION = "the task is on the dearer tier but the manifest has no escalation block or pool"
+NO_ESCALATION = (
+    "the task is to run on the stronger model, but the handoff names none or sets no money aside"
+)
 
 
 class EscalatedTask(NamedTuple):

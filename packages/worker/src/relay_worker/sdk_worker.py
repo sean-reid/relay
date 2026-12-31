@@ -548,7 +548,7 @@ class SdkWorker:
             result = self._conclude(assignment, report, facts)
         except Exception:
             return None
-        facts["detail"] = f"{_out_of_funds(refusal, binding).summary} after the candidate was in"
+        facts["detail"] = f"{_out_of_funds(refusal, binding).summary} after the change was in"
         if self._month_ends_attempt and refusal.scope == month_scope(binding.month):
             if refusal.settled_short:
                 self._month_closed(binding.month)

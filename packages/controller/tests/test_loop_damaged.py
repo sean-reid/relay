@@ -87,6 +87,9 @@ def test_a_record_that_cannot_be_read_is_work_for_29_minutes_and_parked_after_30
     assert left.wake_at is None
     assert 30 * MINUTE <= elapsed(shop) < 33 * MINUTE
     assert told(shop, RECORD_REASON) == [run_id]
+    assert shop.heard.notices[-1].reason.startswith(
+        "this run's saved state cannot be read, so relay"
+    )
     assert parked_keys(channel, "unread") == [f"unread/{run_id}/unread"]
     assert not unparked_work(shop.backend, left.parked, left.cutover_at, shop.wall())
 
