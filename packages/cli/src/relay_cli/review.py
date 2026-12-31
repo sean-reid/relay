@@ -54,7 +54,7 @@ from relay_domain.loading import explain, load_json
 from relay_domain.manifest import Escalation, RunManifest, Task, publishes_automatically
 from relay_domain.money import format_usd
 from relay_domain.proof import SCOPING_FILE, TIERS, ScopedTask, Strength
-from relay_domain.routes import CODE_TIERS
+from relay_domain.routes import CODE_TIERS, can_escalate
 from relay_domain.text import shown
 from relay_domain.vetting import VETTING_FILE, ProofAttempt, StatementAttack, VettingRecord
 from relay_domain.vetting import flags as vetting_flags
@@ -292,7 +292,7 @@ def _task(
         "guards": sum(1 for item in checks if item["strength"] == Strength.GUARD.value),
         "checks": checks,
     }
-    if escalation is not None and escalation.to != task.route_policy:
+    if escalation is not None and can_escalate(task.route_policy, escalation.to):
         data["escalation"] = {"to": escalation.to, "max_attempts": escalation.max_attempts}
     return data
 
