@@ -377,7 +377,7 @@ def test_the_status_shows_the_level_of_the_task_and_what_each_review_found(
     assert all("change" not in item for item in report["tasks"] if item["id"] != "api")
     shown = status(report).splitlines()
     assert "    change: reviewed on acceptance" in shown
-    assert "    review of api-1 by claude-opus-5-5: rejected" in shown
+    assert "    review of api-1 by claude-opus-5-5: did not pass" in shown
     assert "      src/api.txt:1: The note does not say what reach returns." in shown
     assert "    review of api-3 by claude-opus-5-5: approved" in shown
 

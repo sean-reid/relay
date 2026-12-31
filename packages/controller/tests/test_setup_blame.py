@@ -149,7 +149,7 @@ def test_at_combine_a_failed_setup_is_an_environment_error_whatever_the_candidat
     assert run.state is RunState.FAILED
     rationale = store.events(run_id)[-1].rationale
     assert rationale.startswith("the combined change did not pass: ")
-    assert "environment_error" in rationale
+    assert "could not run" in rationale
     assert "could not be set up" not in rationale
 
 

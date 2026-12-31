@@ -313,8 +313,8 @@ def test_a_scanner_that_times_out_fails_the_candidate_and_uses_an_attempt(
         ("candidate-scan", CheckOutcome.FAILED)
     ]
     assert first.failure_category is FailureCategory.SEMANTIC
-    assert "the scan timed out on this candidate" in first.detail
-    assert "the scan timed out on this candidate" in "\n".join(workers[0].feedback[1][0].lines)
+    assert "the scan timed out on this change" in first.detail
+    assert "the scan timed out on this change" in "\n".join(workers[0].feedback[1][0].lines)
     assert second.failure_category is FailureCategory.SEMANTIC
     [task] = [t for t in store.tasks(run_id) if t.task_id == "api"]
     assert (task.semantic_attempts, task.infrastructure_retries) == (2, 0)
