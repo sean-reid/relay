@@ -283,6 +283,12 @@ def _not_accepted(what: str) -> Step:
     return Step(Ended.FAILED, None, f"the {what} left output that is not accepted")
 
 
+def _overfilled(error: RefusedError, what: str) -> str:
+    """The line for a step whose container wrote more than it may, or nothing."""
+    done = error.finished
+    return f"the {what} was {done.over_scratch()}" if done and done.overfilled else ""
+
+
 def _candidate_phase(log: Path) -> bool:
     """Whether the build had begun to run the candidate's code. The driver prints its marker
     first and the log keeps its head, so nothing the candidate does can hide it."""
@@ -617,8 +623,11 @@ class LeanContainers:
                 trust_log,
                 observed,
             )
-        except RefusedError:
-            return Step(Ended.BROKEN, None, "the trusted build left output that is not accepted")
+        except RefusedError as error:
+            detail = _overfilled(error, "trusted build")
+            return Step(
+                Ended.BROKEN, None, detail or "the trusted build left output that is not accepted"
+            )
         except SandboxError as error:
             return Step(Ended.BROKEN, None, sandbox_failed_line(error))
         step = ended(finished, plan.verify_seconds, "trusted build")
@@ -703,7 +712,9 @@ class LeanContainers:
                 log,
                 observed,
             )
-        except RefusedError:
+        except RefusedError as error:
+            if detail := _overfilled(error, "build"):
+                return None, Step(Ended.FAILED, None, detail)
             return None, _not_accepted("build")
         except SandboxError as error:
             return None, Step(Ended.BROKEN, None, sandbox_failed_line(error))
@@ -758,6 +769,8 @@ class LeanContainers:
         except RefusedError as error:
             # The candidate is blamed only for a tree a finished driver left and this machine read.
             done, seconds = error.finished, plan.verify_seconds
+            if detail := _overfilled(error, "verification"):
+                return Step(Ended.FAILED, None, detail), None
             completed = (
                 done is not None and ended(done, seconds, "verification").ended is Ended.PASSED
             )

@@ -14,12 +14,13 @@ from lean_support import lean
 from relay_controller import sandbox_tree
 from relay_controller.container import DockerSandbox, Mount
 from relay_controller.container_checks import ContainerRunner
-from relay_controller.container_start import Finished, Watch
+from relay_controller.container_start import Finished
 from relay_controller.environments import Sandboxes
 from relay_controller.lean_checks import run_all_checks
 from relay_controller.lean_digest import THEOREM
 from relay_controller.lean_steps import Plan, shared_steps
 from relay_controller.sandbox_memory import MemoryLimit
+from relay_controller.scratch_watch import Watched
 from relay_domain.acceptance import CheckDefinition
 
 GOOD = "export=ok\nkind=ok\nstatement=ok\ndeclarations=ok\naxioms=ok\nkernel=ok\n"
@@ -120,7 +121,7 @@ class Contained(DockerSandbox):
         network: str,
         timeout_seconds: float,
         log: Path,
-        watch: Watch | None = None,
+        watched: Watched | None = None,
         plain: bool = False,
     ) -> Finished:
         held = {mount.target: mount.source for mount in mounts}

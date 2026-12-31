@@ -14,6 +14,7 @@ import pytest
 from loop_harness import ask
 from scripted import ScriptedSandbox, evidence_of, writes
 
+from relay_controller.container import OverfilledError, SetupOverfilledError
 from relay_controller.crashes import CRASHED, stable
 from relay_controller.questions import classified
 from relay_controller.scripted import OutageError, WorkerCrashError
@@ -289,6 +290,27 @@ def test_a_session_killed_at_its_time_limit_after_the_provider_answered_is_a_fai
     assert "less time or in smaller steps" in result.next_context
     evidence = evidence_of(tmp_path, assignment)
     assert (evidence["outcome"], evidence["timed_out"]) == ("failed", True)
+
+
+@pytest.mark.parametrize("error", [OverfilledError, SetupOverfilledError])
+def test_a_session_that_fills_its_scratch_space_is_a_failed_attempt_and_no_crash(
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    tmp_path: Path,
+    error: type[Exception],
+) -> None:
+    said = "over the scratch limit: it wrote over 1536 MiB to /work (2000 MiB reached)"
+
+    def run(*args: Any) -> int:
+        raise error(said)
+
+    result = make_worker(ScriptedSandbox(run)).work(assignment)
+    assert result.status is ResultStatus.FAILED
+    assert result.summary == said
+    assert result.candidate_commit is None
+    assert "write less" in result.next_context
+    evidence = evidence_of(tmp_path, assignment)
+    assert (evidence["outcome"], evidence["detail"]) == ("failed", said)
 
 
 def test_a_session_killed_at_its_time_limit_with_no_request_is_a_crash(

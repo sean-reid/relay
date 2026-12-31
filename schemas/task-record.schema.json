@@ -433,6 +433,12 @@
       "title": "Semantic Attempts",
       "type": "integer"
     },
+    "short_holds": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Short Holds",
+      "type": "integer"
+    },
     "state": {
       "$ref": "#/$defs/TaskState"
     },

@@ -49,16 +49,18 @@ def installing(script: str) -> Callable[[Resolved], Step]:
 
 def refused_with(
     ready: Box, files: dict[str, bytes], **hooks: object
-) -> tuple[DependencyError, float]:
+) -> tuple[DependencyError | DependencyOutageError, float]:
     ecosystem = replace(PYTHON, **hooks)  # type: ignore[arg-type]
     deps = Dependencies(ready.root / "other", [ecosystem], {"python": ready.index.egress()})
     started = time.monotonic()
     with (
-        pytest.raises(DependencyError) as caught,
+        pytest.raises((DependencyError, DependencyOutageError)) as caught,
         deps.prepare(ready.sandboxes, MapSource(files), [ENV]),
     ):
         pass
-    return caught.value, time.monotonic() - started
+    found = caught.value
+    assert isinstance(found, DependencyError | DependencyOutageError)
+    return found, time.monotonic() - started
 
 
 def test_an_install_that_writes_past_the_size_limit_is_killed_while_it_writes(
@@ -104,6 +106,7 @@ def test_a_build_that_leaves_the_disk_under_its_reserve_is_stopped(
     monkeypatch.setattr(deps_build, "DISK_RESERVE", 1 << 60)
     monkeypatch.setattr(deps_build, "POLL_SECONDS", 0.2)
     error, seconds = refused_with(ready, files, install=installing(SLEEP))
+    assert isinstance(error, DependencyOutageError)
     assert "was stopped: the disk had under" in str(error)
     assert seconds < 90
 

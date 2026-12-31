@@ -2,6 +2,7 @@
 
 from relay_controller.breaking import Breaking
 from relay_controller.combined_cuts import CombinedCuts
+from relay_controller.crashes import DiskFullError, unattributed
 from relay_controller.lean_cache import used_by
 from relay_controller.lean_reuse import Reuse, earlier_passes, stamped
 from relay_controller.session import ControllerError
@@ -90,28 +91,35 @@ class Combining(CombinedCuts, Breaking):
                 RunState.FAILED,
                 f"the combined candidate changed protected paths: {'; '.join(violations)}",
             )
-        with used_by(self.run_id, "", self.notifier):
-            checks = stamped(
-                self.fingerprints,
-                checked(
-                    self.workspace,
-                    definitions,
-                    candidate.head,
-                    "combined",
-                    self.directory,
-                    "combined",
-                    self.runner,
-                    self.held_out,
-                    owners=self._owners(),
-                    reuse=self._reuse(candidate),
-                    base=self.record.source_commit,
-                    touched=tuple(
-                        path
-                        for path in changed
-                        if any(may_write(task.writable_paths, path) for task in self.manifest.tasks)
+        try:
+            with used_by(self.run_id, "", self.notifier):
+                checks = stamped(
+                    self.fingerprints,
+                    checked(
+                        self.workspace,
+                        definitions,
+                        candidate.head,
+                        "combined",
+                        self.directory,
+                        "combined",
+                        self.runner,
+                        self.held_out,
+                        owners=self._owners(),
+                        reuse=self._reuse(candidate),
+                        base=self.record.source_commit,
+                        touched=tuple(
+                            path
+                            for path in changed
+                            if any(
+                                may_write(task.writable_paths, path) for task in self.manifest.tasks
+                            )
+                        ),
                     ),
-                ),
-            )
+                )
+        except (DiskFullError, OSError) as error:
+            if unattributed(error) and (asked := self._held_short(candidate)) is not None:
+                return asked
+            raise
         judged, question = self._counted_cuts(candidate, checks)
         self.records.save_candidate(judged)
         if all_passed(checks):

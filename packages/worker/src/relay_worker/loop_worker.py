@@ -5,7 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
-from relay_controller.crashes import is_network_outage
+from relay_controller.crashes import DISK_SHORT_ATTEMPT, is_network_outage, unattributed
 from relay_controller.dockerio import SandboxError
 from relay_controller.environments import Sandboxes
 from relay_controller.scripted import ModelDeniedError, OutageError
@@ -167,7 +167,9 @@ class LoopWorker:
             if self._host_cut():
                 raise AttemptHeldError(HOST_STOPPED) from error
             if self._disk_full(error):
-                raise AttemptHeldError(DISK_DETAIL) from error
+                raise AttemptHeldError(
+                    DISK_SHORT_ATTEMPT if unattributed(error) else DISK_DETAIL
+                ) from error
             if isinstance(error, SandboxError):
                 self._docker_failed()
             if is_network_outage(error):

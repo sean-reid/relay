@@ -25,20 +25,24 @@ from relay_controller.deps_types import (
     Step,
     guarded,
 )
-from relay_controller.deps_watch import FolderWatch
 from relay_controller.sandbox_memory import MemoryUnreadableError
 from relay_controller.sandbox_net import bind_address
+from relay_controller.sandbox_tree import Limits
+from relay_controller.scratch_watch import (
+    DISK_RESERVE,
+    MAX_FILES,
+    MAX_INSTALLED_BYTES,
+    DiskShortError,
+    Watched,
+)
 
 EXPORT_SECONDS = 180
 FETCH_SECONDS = 900
 INSTALL_SECONDS = 900
 PROBE_SECONDS = 120
 MAX_FETCH_BYTES = 1 << 30
-MAX_INSTALLED_BYTES = 3 << 29
-MAX_FILES = 150_000
 EXPORT_BYTES = 64 << 20
 EXPORT_ENTRIES = 1000
-DISK_RESERVE = 2 << 30
 POLL_SECONDS = 0.5
 LOG_BYTES = 65536
 FETCHED = "/relay/fetched"
@@ -85,15 +89,24 @@ class Builder:
                     network,
                     seconds,
                     log,
-                    None
-                    if limits is None
-                    else FolderWatch(limits[0], limits[1], limits[2], DISK_RESERVE, POLL_SECONDS),
+                    Watched(
+                        {}
+                        if limits is None
+                        else {limits[0].resolve(): Limits(limits[1], limits[2])},
+                        DISK_RESERVE,
+                        POLL_SECONDS,
+                    ),
                 )
             except MemoryUnreadableError as error:
                 raise DependencyOutageError(f"{phase}: {error}") from error
             text = log.read_bytes()[-LOG_BYTES:].decode(errors="replace") if log.exists() else ""
-        if finished.stopped:
-            raise DependencyError(f"{phase} was stopped: {finished.stopped}")
+        # A step that exited 0 was not stopped: the checks that follow it say what is too large.
+        if finished.overfilled and finished.status != 0:
+            raise DependencyError(f"{phase} was stopped: {finished.overfilled}")
+        if finished.crowded and finished.status != 0:
+            raise DependencyOutageError(f"{phase} was stopped: {finished.crowded}") from (
+                DiskShortError(finished.crowded, finished.unattributed)
+            )
         if finished.status is None:
             raise DependencyTimeoutError(
                 f"{phase} timed out after {seconds:g} seconds", network=phase == "the fetch"
@@ -123,6 +136,10 @@ class Builder:
                 limits=(out, EXPORT_BYTES, EXPORT_ENTRIES),
             )
             produced = out / "requirements.txt"
+            size = produced.stat().st_size if produced.is_file() else 0
+            if finished.overfilled or size > EXPORT_BYTES:
+                why = finished.overfilled or f"the list is over {EXPORT_BYTES >> 20} MiB"
+                raise DependencyError(f"{self._what} could not be read: {why}")
             if finished.status != 0 or not produced.is_file():
                 tail = " | ".join(text.strip().splitlines()[-6:])
                 raise DependencyError(f"{self._what} could not be read: {tail}")

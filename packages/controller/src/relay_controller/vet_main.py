@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from relay_controller.check_result import sandbox_failed_line
-from relay_controller.container import SandboxError
+from relay_controller.container import RefusedError, SandboxError
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.dockerio import available
 from relay_controller.environments import Sandboxes, UnknownEnvironmentError, container_sandboxes
@@ -115,6 +115,8 @@ def _evaluator(sandboxes: Sandboxes) -> Run:
     def run(plan: Plan, text: str) -> Evaluation:
         try:
             return evaluate(sandboxes.get(plan.environment), plan, text)
+        except RefusedError as error:
+            return Evaluation(Step(Ended.FAILED, None, str(error)), "")
         except (SandboxError, UnknownEnvironmentError, ValueError, OSError) as error:
             return Evaluation(Step(Ended.BROKEN, None, sandbox_failed_line(error)), "")
 

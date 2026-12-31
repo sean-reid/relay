@@ -16,6 +16,7 @@ from relay_controller.container import SetupError, SetupOutageError
 from relay_controller.dockerio import Daemon, SandboxError, probe_daemon
 from relay_controller.host_room import below_release, room_paths, scarce
 from relay_controller.sandbox_memory import MemoryUnreadableError
+from relay_controller.scratch_watch import DiskShortError
 from relay_controller.scripted import LimitLoweredError, OutageError, ProviderRefusedError
 from relay_domain.states import AttemptState, FailureCategory
 from relay_domain.tasks import AttemptRecord
@@ -39,7 +40,12 @@ CUT_OFF = "the worker was cut off by an outage: "
 LIMITED = "the machine's memory ended the attempt: "
 DISK_FULL_CHECKS = "the checks could not run because the disk is full"
 DISK_FULL_ATTEMPT = "the worker's disk is full, so the attempt was set aside until space is freed"
+DISK_SHORT_ATTEMPT = (
+    "the worker's disk ran short of space that no task accounts for, so the attempt was set aside"
+)
 MAX_DISK_HOLDS = 3
+# Holds no task is counted for are bounded too, or one that hides what it writes runs for ever.
+MAX_SHORT_HOLDS = 10
 QUOTE_CHARS = 300
 NO_SPACE = re.compile(r"no space left on device", re.IGNORECASE)
 UNITS = r"seconds?|secs?|ms|milliseconds?|minutes?|hours?|bytes|[KMG]i?B|tokens?"
@@ -100,9 +106,38 @@ def is_disk_full(error: BaseException | None, scarce: Callable[[], bool] = lambd
     return False
 
 
+def seen_short(error: BaseException | None) -> DiskShortError | None:
+    """The watch's own finding of a short disk behind `error`. The space may be free again by
+    the time it is read, so it is not measured a second time."""
+    while error is not None:
+        if isinstance(error, DiskShortError):
+            return error
+        error = error.__cause__
+    return None
+
+
+def unattributed(error: BaseException | None) -> bool:
+    """Whether the disk ran short in a way no task may be counted for."""
+    found = seen_short(error)
+    return found is not None and found.unattributed
+
+
+def too_often_short(holds: int) -> str:
+    """Why a task or check is stopped for the owner once it was held `holds` times in a row for a
+    short disk nothing accounts for, or nothing while that may go on."""
+    if holds < MAX_SHORT_HOLDS:
+        return ""
+    return (
+        f"the disk ran short {holds} times in a row while this ran, and nothing its containers "
+        "were seen to write accounts for it"
+    )
+
+
 def host_disk_full(error: BaseException | None, *extra: Path) -> bool:
     """Whether `error` says the disk is full while a volume that fills is under the release
     threshold, which is the only time a failure is held and not counted."""
+    if seen_short(error) is not None:
+        return True
     paths = room_paths(*extra)
     return is_disk_full(error, lambda: scarce(*paths)) and below_release(*paths)
 

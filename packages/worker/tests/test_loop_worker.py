@@ -12,7 +12,9 @@ import pytest
 from scripted import ScriptedSandbox, writes
 from slice_support import PLANNED
 
+from relay_controller.crashes import DISK_SHORT_ATTEMPT
 from relay_controller.environments import Sandboxes
+from relay_controller.scratch_watch import DiskShortError
 from relay_controller.worker import Assignment, AttemptHeldError, Planner, Reviewer
 from relay_controller.workspace import Workspace
 from relay_domain.manifest import RunManifest
@@ -24,6 +26,7 @@ from relay_gateway.fake_provider import COUNTED_TOKENS, FakeUpstream
 from relay_gateway.serve import Serving, run_app, serving
 from relay_store.evidence import EVIDENCE_DIRECTORY, FileEvidence
 from relay_store.local import LocalStore
+from relay_worker.disk_hold import DISK_DETAIL
 from relay_worker.loop_worker import SHARED_NOTE, LoopWorker
 from relay_worker.request_journal import SUFFIX, AttemptJournals
 from relay_worker.sdk_worker import FundsHeldError, MonthClosedError, SdkWorker
@@ -337,3 +340,31 @@ def test_the_loop_worker_writes_the_live_status_to_the_store(
     )
     worker.work(assign(store, run_id, tree))
     assert [status.task_id for status in store.live(run_id)] == ["api"]
+
+
+@pytest.mark.parametrize(("unknown", "said"), [(True, DISK_SHORT_ATTEMPT), (False, DISK_DETAIL)])
+def test_an_attempt_on_a_short_disk_is_held_with_what_is_known_of_the_cause(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    journaled_gateway: Serving,
+    tmp_path: Path,
+    tree: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    unknown: bool,
+    said: str,
+) -> None:
+    def short(self: SdkWorker, assignment: Assignment) -> SplitPlan:
+        raise DiskShortError("no space left on device", unattributed=unknown)
+
+    monkeypatch.setattr(SdkWorker, "work", short)
+    worker = worker_for(
+        store,
+        journaled_gateway,
+        Workspace(tmp_path / "w", NOW).commit_all,
+        lambda: NOW,
+        disk_full=lambda error: True,
+    )
+    run_id = submit_one()
+    with pytest.raises(AttemptHeldError) as held:
+        worker.work(assign(store, run_id, tree))
+    assert str(held.value) == said
