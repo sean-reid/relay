@@ -384,6 +384,10 @@ test("a running task says what its attempt is doing, and keeps the fold and focu
   await expect(line("cli")).toHaveText(
     /^Working · [67] min · no model call for [45] min · \$0\.42 so far$/,
   );
+  // Three attempts at $0.42 each, one of them no longer being written about.
+  await expect(page.locator('[data-key="say-spent"]')).toHaveText(
+    "Spent at least $1.26 of the $6.00 budget so far.",
+  );
   await shot(page, info, "run-live", true);
 
   await openDetails(page, "api");

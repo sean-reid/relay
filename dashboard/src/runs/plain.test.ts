@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { AttemptRecord, CheckRecord, RunDetail, RunState, RunTask } from "../api/types.ts";
+import type {
+  AttemptRecord,
+  CheckRecord,
+  LiveAttempt,
+  RunDetail,
+  RunState,
+  RunTask,
+} from "../api/types.ts";
 import { publishView } from "../publish/state.ts";
 import { breaksLine, passedLine, restLine, spentLine, stateLine, workingLine } from "./plain.ts";
 
@@ -195,9 +202,9 @@ describe("stateLine", () => {
 });
 
 describe("spentLine", () => {
-  it("adds finished attempts and the breaker, and leaves out what is still running", () => {
+  it("adds finished attempts and the breaker", () => {
     const tasks = [
-      task("api", "running", [attempt("rejected", "0.4918"), attempt("running", "9.00")]),
+      task("api", "ready", [attempt("rejected", "0.4918")]),
       task("cli", "accepted", [attempt("accepted", "1.7028")]),
     ];
     const breaker = {
@@ -215,6 +222,52 @@ describe("spentLine", () => {
     );
     expect(spentLine(detail("failed", { tasks, breaker_damaged: true }))).toBe(
       "Spent at least $2.19 of the $14.00 budget.",
+    );
+  });
+
+  const running: AttemptRecord = { ...attempt("running", "0"), number: 2, evidence: null };
+  const said: LiveAttempt = {
+    task_id: "api",
+    attempt: 2,
+    step: "working",
+    started_at: "2026-11-27T09:00:00Z",
+    at: "2026-11-27T09:05:00Z",
+    last_request_at: null,
+    calling: false,
+    spent_usd: "0.420000000",
+    stale: false,
+  };
+  const line = (attempts: AttemptRecord[], live: LiveAttempt[]): string =>
+    spentLine(detail("running", { tasks: [task("api", "running", attempts)], live }));
+
+  it("counts what an attempt under way has spent", () => {
+    expect(line([running], [said])).toBe("Spent $0.42 of the $14.00 budget so far.");
+  });
+
+  it("adds it to what finished attempts spent", () => {
+    expect(line([attempt("rejected", "0.50"), running], [said])).toBe(
+      "Spent $0.92 of the $14.00 budget so far.",
+    );
+  });
+
+  it("counts an attempt once when its record and its live figure both show", () => {
+    const recorded = { ...attempt("running", "0.45"), number: 2 };
+    expect(line([recorded], [said])).toBe("Spent $0.45 of the $14.00 budget so far.");
+    const stale = { ...said, stale: true };
+    expect(line([recorded], [stale])).toBe("Spent $0.45 of the $14.00 budget so far.");
+  });
+
+  it("says at least when a counted figure is stale", () => {
+    expect(line([running], [{ ...said, stale: true }])).toBe(
+      "Spent at least $0.42 of the $14.00 budget so far.",
+    );
+  });
+
+  it("adds nothing and changes no wording without a live figure for the attempt", () => {
+    const finished = attempt("rejected", "0.50");
+    expect(line([finished, running], [])).toBe("Spent $0.50 of the $14.00 budget so far.");
+    expect(line([finished, running], [{ ...said, attempt: 1, stale: true }])).toBe(
+      "Spent $0.50 of the $14.00 budget so far.",
     );
   });
 });
