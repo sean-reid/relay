@@ -8,6 +8,7 @@ from typer.testing import CliRunner, Result
 import relay_cli.submit as submit_module
 from relay_cli.main import app
 from relay_cli.prepare import prepare
+from relay_domain import installed
 from relay_domain.bundle import BundleIndex
 from relay_domain.tasks import CandidateRecord
 from relay_store.local import LocalStore
@@ -272,3 +273,14 @@ def test_status_and_report_say_when_nothing_is_integrated(
         markdown.output
     )
     assert "on top of" not in markdown.output
+
+
+@pytest.mark.parametrize(("wheel", "spelled"), [(False, "uv run relay run"), (True, "relay run")])
+def test_status_hints_at_the_command_as_it_is_run_here(
+    prepared: Path, store: LocalStore, monkeypatch: pytest.MonkeyPatch, wheel: bool, spelled: str
+) -> None:
+    run_id = _run_id(_submit(prepared, store))
+    monkeypatch.setattr(installed, "from_wheel", lambda: wheel)
+    status = runner.invoke(app, ["status", run_id, "--store", str(store.root)])
+    assert status.exit_code == 0, status.output
+    assert f", next: {spelled} {run_id} " in status.output.splitlines()[0]

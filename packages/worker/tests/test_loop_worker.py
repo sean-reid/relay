@@ -322,3 +322,18 @@ def test_a_host_cut_during_a_review_holds_the_attempt(
     )
     with pytest.raises(AttemptHeldError, match="host stopped"):
         worker.review(assign(store, submit_one(), tree))
+
+
+def test_the_loop_worker_writes_the_live_status_to_the_store(
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    journaled_gateway: Serving,
+    tmp_path: Path,
+    tree: Path,
+) -> None:
+    run_id = submit_one()
+    worker = worker_for(
+        store, journaled_gateway, Workspace(tmp_path / "w", NOW).commit_all, lambda: NOW
+    )
+    worker.work(assign(store, run_id, tree))
+    assert [status.task_id for status in store.live(run_id)] == ["api"]

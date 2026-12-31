@@ -58,6 +58,7 @@ function detail(state: RunState, asked: RunControl | null = null, damaged = fals
     breaker_damaged: false,
     damaged: [],
     hints: [],
+    live: [],
   };
 }
 

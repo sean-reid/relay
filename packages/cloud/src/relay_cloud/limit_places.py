@@ -1,7 +1,7 @@
 """The places the month's limit on model spend is kept, each read and written through the code
 that owns it.
 
-The worker's loop takes the parameter at each start and the lifecycle function reads it on every
+The worker's loop takes the parameter at each machine boot and the lifecycle function reads it on every
 run. The API, and with it the dashboard and `status`, reports the variable its live alias serves.
 `up` and `update` plan from the stored answers, so a figure missing from them would be put back.
 """
@@ -16,6 +16,7 @@ from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.module_record import Record
 from relay_cloud.settings import Settings
+from relay_domain.commandline import from_checkout
 
 PARAMETER = "/relay/config/month_limit_usd"
 VARIABLE = "RELAY_MONTH_LIMIT_USD"
@@ -133,24 +134,47 @@ class Places:
             raise CloudError(f"{settings.KEY} is gone from {self.bucket}.")
         settings.write(s3, self.bucket, replace(found, month_limit_usd=figure))
 
+    def api_settings(self) -> tuple[dict[str, str], str | None]:
+        """The function's latest variables, which a write has to carry over, and its revision."""
+        cannot = f"I couldn't read the settings of {self.function}"
+        try:
+            found = self.connection.client("lambda").get_function_configuration(
+                FunctionName=self.function
+            )
+        except (ClientError, BotoCoreError) as error:
+            code = _why(error)
+            hint = (
+                " The profile needs lambda:GetFunctionConfiguration on it."
+                if code in DENIED
+                else ""
+            )
+            raise CloudError(f"{cannot} ({code}).{hint}") from None
+        variables = _variables(found)
+        if isinstance(variables, str):
+            todo = (
+                "Open the function in the Lambda console, fix what it reports for its "
+                "environment variables, and run me again."
+                if found.get("Environment", {}).get("Error")
+                else f"Run `{from_checkout('cloud up')}` to set them again, then run me again."
+            )
+            raise CloudError(
+                f"{cannot}: Lambda did not give the variables it has ({variables}), and writing "
+                f"without them would drop them. {todo}"
+            )
+        return variables, found.get("RevisionId")
+
     def write_api(self, figure: str) -> None:
         """The function's setting. It reaches the API when the live alias moves to it."""
+        variables, revision = self.api_settings()
+        if variables.get(VARIABLE) == figure:
+            return
         lam: Any = self.connection.client("lambda")
         cannot = f"I couldn't change the settings of {self.function}"
         try:
-            found = lam.get_function_configuration(FunctionName=self.function)
-            variables = _variables(found)
-            if isinstance(variables, str):
-                raise CloudError(
-                    f"{cannot}: Lambda did not give the ones it has ({variables}), and writing "
-                    "without them would drop them."
-                )
-            if variables.get(VARIABLE) == figure:
-                return
             lam.update_function_configuration(
                 FunctionName=self.function,
                 Environment={"Variables": {**variables, VARIABLE: figure}},
-                **({"RevisionId": found["RevisionId"]} if found.get("RevisionId") else {}),
+                **({"RevisionId": revision} if revision else {}),
             )
         except (ClientError, BotoCoreError) as error:
             code = _why(error)

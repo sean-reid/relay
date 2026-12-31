@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 from command_tree import tree
 
-from relay_domain.commandline import from_checkout, relay_command
+from relay_domain import installed
+from relay_domain.commandline import from_checkout, in_checkout, relay_command
 
 ROOT = Path(__file__).resolve().parents[3]
 # A program name as a word: not a unit file, a path or a longer name such as relay-worker-.
@@ -25,7 +26,7 @@ ALLOWED = {
     ("packages/cloud/src/relay_cloud/release.py", "relay-cloud"),  # User-Agent
     ("packages/cloud/src/relay_cloud/settings.py", "relay-cloud"),  # tag on AWS resources
 }
-HELPERS = {"relay_command", "from_checkout", "relayCommand", "fromCheckout"}
+HELPERS = {"relay_command", "from_checkout", "in_checkout", "relayCommand", "fromCheckout"}
 TS_CALL = re.compile(r"\b(?:relayCommand|fromCheckout)\(\s*([^)]*?)\s*\)")
 WORD = r"[a-z][a-z-]*"
 # `relay ...` in backticks or after `uv run`, and in a skill page starting a line of code.
@@ -113,7 +114,7 @@ def test_no_string_holds_a_helper_call_as_text() -> None:
         f"{where}: {text!r}"
         for where, text in python_strings()
         if where != "packages/domain/src/relay_domain/commandline.py"
-        and re.search(r"relay_command\(|from_checkout\(|\{PROGRAM", text)
+        and re.search(r"relay_command\(|from_checkout\(|in_checkout\(|\{PROGRAM", text)
     ]
     assert not left, "\n".join(left)
 
@@ -168,4 +169,15 @@ def test_a_command_that_is_not_there_is_found(text: str) -> None:
 
 def test_the_helpers_spell_the_command() -> None:
     assert relay_command("cloud limit") == "relay cloud limit"
-    assert from_checkout("login") == "uv run relay login"
+    assert in_checkout("login") == "uv run relay login"
+
+
+@pytest.mark.parametrize(
+    ("wheel", "spelled"), [(False, "uv run relay login"), (True, "relay login")]
+)
+def test_a_hint_follows_how_relay_runs(
+    monkeypatch: pytest.MonkeyPatch, wheel: bool, spelled: str
+) -> None:
+    monkeypatch.setattr(installed, "from_wheel", lambda: wheel)
+    assert from_checkout("login") == spelled
+    assert in_checkout("login") == "uv run relay login"

@@ -20,6 +20,7 @@ from relay_domain.lifecycle import LifecycleRecord
 from relay_domain.loading import load_json, load_yaml
 from relay_domain.manifest import RunManifest
 from relay_domain.outbox import Delivery
+from relay_domain.progress import LiveStatus
 from relay_domain.publishing import PublishRequest
 from relay_domain.questions import Question
 from relay_domain.results import SubmittedResult, TaskResult
@@ -56,6 +57,7 @@ PUBLISHED: dict[str, type[BaseModel]] = {
     "worker-status": WorkerStatus,
     "routing-advice": AdviceRecord,
     "breaker-record": BreakerRecord,
+    "live-status": LiveStatus,
 }
 
 

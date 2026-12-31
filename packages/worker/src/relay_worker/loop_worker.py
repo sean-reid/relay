@@ -139,6 +139,7 @@ class LoopWorker:
             month_ends_attempt=True,
             month_closed=self._month_closed,
             host_stopped=self._host_cut,
+            live=self._records.save_live,
         )
         scope = attempt_scope(assignment.run_id, assignment.task.id, assignment.attempt_id)
         try:

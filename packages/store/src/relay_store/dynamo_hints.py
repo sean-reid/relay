@@ -1,6 +1,7 @@
 """The hints of a run in the DynamoDB table, items `HINT#<id>` beside the RUN item."""
 
 import time
+from collections.abc import Iterable
 from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -33,7 +34,12 @@ def get(db: "DynamoRecords", run_id: str, hint_id: str, deadline: float) -> Hint
 
 
 def listing(db: "DynamoRecords", run_id: str) -> tuple[Hint, ...]:
-    found = [hint for item in db._query(run_id, PREFIX, db._deadline()) if (hint := _load(item))]
+    return loaded(db._query(run_id, PREFIX, db._deadline()))
+
+
+def loaded(items: Iterable[Item]) -> tuple[Hint, ...]:
+    """The hints among `items` that load, oldest first."""
+    found = [hint for item in items if (hint := _load(item))]
     return tuple(sorted(found, key=lambda hint: (hint.given_at, hint.hint_id)))
 
 

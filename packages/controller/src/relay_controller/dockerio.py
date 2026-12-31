@@ -10,7 +10,15 @@ from collections.abc import Callable, Mapping
 from enum import Enum
 from pathlib import Path
 
-IMAGES = Path(__file__).resolve().parents[4] / "images"
+from relay_domain.installed import packed
+
+
+def images_dir() -> Path:
+    """The Dockerfiles: inside the package in a wheel, at the repository root in a checkout."""
+    return packed("relay_controller", "_images") or Path(__file__).resolve().parents[4] / "images"
+
+
+IMAGES = images_dir()
 # Docker reads this one from the environment; unset or empty, the Dockerfiles default it.
 BASE_REGISTRY = "RELAY_BASE_REGISTRY"
 DOCKERFILE = IMAGES / "python" / "Dockerfile"
