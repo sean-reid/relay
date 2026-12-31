@@ -79,7 +79,7 @@ def test_changing_the_instances_after_vet_makes_the_result_stale(
     path.write_text(json.dumps(found))
     assert prepare(out, repo.root).ready
     screen = review(out, repo)
-    assert "Not vetted; run relay-controller vet again." in screen
+    assert "Not vetted; run relay vet again." in screen
     assert "STATEMENTS" not in screen
     assert (out / VETTING_FILE).is_file()
 
@@ -213,7 +213,7 @@ def test_the_attempts_are_not_vetted_once_the_acceptance_file_changes(
     path.write_text(json.dumps(found))
     assert prepare(out, repo.root).ready
     screen = review(out, repo)
-    assert "Not vetted; run relay-controller vet again." in screen
+    assert "Not vetted; run relay vet again." in screen
     assert "NEGATION PROVED" not in screen
 
 

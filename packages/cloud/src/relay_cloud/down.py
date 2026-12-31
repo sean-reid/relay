@@ -59,9 +59,10 @@ from relay_cloud.run import Run
 from relay_cloud.standin import StandIn
 from relay_cloud.target import region_for
 from relay_cloud.tofu import Tofu
+from relay_domain.commandline import from_checkout, relay_command
 
 CHANGED = "The install changed while you were reading. I changed nothing. Run me again."
-UP = "Run `uv run relay-cloud up` to put back what the removal had turned off."
+UP = f"Run `{from_checkout('cloud up')}` to put back what the removal had turned off."
 CANCELLED = (
     "Cancelled. Nothing was deleted, and the removal is cancelled. The schedule that wakes the "
     f"worker, the lifecycle function, the worker and the deletion protections may still be "
@@ -311,7 +312,7 @@ def _lift(
             raise CloudError(f"{error} {progress.sentence()}") from None
         raise CloudError(
             f"{error} No file has been deleted. {progress.sentence()} "
-            "`uv run relay-cloud down --cancel` cancels the removal."
+            f"`{from_checkout('cloud down')} --cancel` cancels the removal."
         ) from None
 
 
@@ -362,14 +363,16 @@ class Claims:
 def _put_back(stack: bool) -> str:
     if stack:
         return "Your stack's next apply puts back what was turned off."
-    return "Run `uv run relay-cloud up` to put back what was turned off."
+    return f"Run `{from_checkout('cloud up')}` to put back what was turned off."
 
 
 def _changed(s3: Any, bucket: str, account: str, progress: Progress, token: str) -> CloudError:
     """What the owner is told when the marker is not the one this run wrote."""
     done = progress.sentence()
     again = (
-        "" if progress.touched else " Run `uv run relay-cloud down` again to see what it shows now."
+        ""
+        if progress.touched
+        else f" Run `{from_checkout('cloud down')}` again to see what it shows now."
     )
     back = f" {_put_back(progress.stack)}" if progress.touched else ""
     now = removal.peek(s3, bucket, account)
@@ -388,7 +391,7 @@ def _changed(s3: Any, bucket: str, account: str, progress: Progress, token: str)
     if now.token != token:
         return CloudError(
             "Another run of down wrote the removal marker first, so I stopped, and that run goes "
-            f"on. {done} Run `uv run relay-cloud down` again to finish whatever it leaves."
+            f"on. {done} Run `{from_checkout('cloud down')}` again to finish whatever it leaves."
         )
     return CloudError(
         f"The removal marker changed while I was working, so I stopped. {done} {removal.way_on(now, progress.stack)}{again}"
@@ -498,7 +501,7 @@ def _proof(connection: Connection, prefix: str) -> tuple[Any, str, str]:
         )
     ):
         raise CloudError(
-            f"Nothing here was set up by relay-cloud up: there is no state bucket {name} of its "
+            f"Nothing here was set up by {relay_command('cloud up')}: there is no state bucket {name} of its "
             f"own for account {who.account}, region {connection.region}, prefix {prefix}. "
             "I changed nothing."
         )
@@ -532,7 +535,7 @@ def _cancel(connection: Connection, prefix: str) -> int:
         if marker.deleting_since:
             raise CloudError(
                 f"Deletion began on {marker.deleting_since[:10]}, so the removal can no longer be "
-                "cancelled. Run `uv run relay-cloud down` to finish it. I changed nothing."
+                f"cancelled. Run `{from_checkout('cloud down')}` to finish it. I changed nothing."
             )
         if marker.cancelled_at:
             _put_back_authenticator(connection, marker)
@@ -583,14 +586,14 @@ def _finish(run: Run, s3: Any) -> bool:
         say("")
         say(
             "I could not read the platform's state to check that it is empty, so I can't say it "
-            "is removed. Run `uv run relay-cloud down` again."
+            f"is removed. Run `{from_checkout('cloud down')}` again."
         )
         return False
     if left:
         say("")
         say(
             f"The platform is not removed: its state still records {left} "
-            f"resource{'' if left == 1 else 's'}. Run `uv run relay-cloud down` again to plan "
+            f"resource{'' if left == 1 else 's'}. Run `{from_checkout('cloud down')}` again to plan "
             "what is left."
         )
         return False
@@ -722,7 +725,7 @@ def _stack(
     if record is None:
         raise CloudError(
             f"The prefix {prefix} in account {account} is claimed by `module`, which has not "
-            "recorded its answers. Run `uv run relay-cloud module` again. I changed nothing."
+            f"recorded its answers. Run `{from_checkout('cloud module')}` again. I changed nothing."
         )
     if options.cancel:
         return _cancel(connection, prefix)
@@ -761,7 +764,7 @@ def _stack(
                     raise
                 raise CloudError(
                     f"{error} The removal already holds this install's ids, so run `uv run "
-                    "relay-cloud down` without --outputs."
+                    f"{relay_command('cloud down')}` without --outputs."
                 ) from None
             added = [thing for thing in new if thing not in things]
             if added:
@@ -787,7 +790,7 @@ def _stack(
                 say(
                     "Your stack's apply has not happened, or it did not finish. I changed "
                     "nothing. Take the module block out of your stack, apply it, and run "
-                    "`uv run relay-cloud down` again."
+                    f"`{from_checkout('cloud down')}` again."
                 )
                 return 1
             say(

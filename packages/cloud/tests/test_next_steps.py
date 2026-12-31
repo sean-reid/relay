@@ -14,7 +14,7 @@ from relay_cloud import next_steps
 URL = "https://auth.example.com"
 ISSUER = "https://cognito-idp.us-west-2.amazonaws.com/us-west-2_pool"
 LOGIN_LINE = (
-    "Run `uv run agentctl login` in this folder so this computer can submit work. "
+    "Run `uv run relay login` in this folder so this computer can submit work. "
     "It opens your browser."
 )
 
@@ -52,7 +52,7 @@ def test_a_first_run_on_a_computer_that_is_not_signed_in_says_all_three(
 ) -> None:
     assert said(capsys, tmp_path, new_login=True) == [
         "First, sign in at the dashboard and set your password.",
-        "Then run `uv run agentctl login` in this folder so this computer can submit work. "
+        "Then run `uv run relay login` in this folder so this computer can submit work. "
         "It opens your browser.",
         "Then run /handoff in a project.",
     ]
@@ -117,7 +117,7 @@ def test_settings_written_beside_an_existing_env_file_are_named_in_the_login_lin
 ) -> None:
     (tmp_path / "env").write_text(settings("other-install"))
     assert said(capsys, tmp_path, new_login=False) == [
-        "After the cp above, run `uv run agentctl login` in this folder so this computer can "
+        "After the cp above, run `uv run relay login` in this folder so this computer can "
         "submit work. It opens your browser."
     ]
 

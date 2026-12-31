@@ -1,6 +1,6 @@
 """The machine that holds the repository: a bare remote, the GitHub stand-in, and a publish pass.
 
-`act` runs the same pass `agentctl publish --requested` runs, against the stack's own backend, so
+`act` runs the same pass `relay publish --requested` runs, against the stack's own backend, so
 a request made through the dashboard and the real API is published by the real code path. Only the
 GitHub edge is a stand-in, and the remote is a bare repository on disk.
 """

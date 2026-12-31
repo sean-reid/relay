@@ -36,7 +36,7 @@ def test_a_loop_refuses_to_start_while_a_manual_run_holds_the_lock(
     version = machine.store.run(run_id).version
     with (machine.store.root / "worker.lock").open("ab") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
-        with pytest.raises(RefusedError, match="another relay-worker is already working in"):
+        with pytest.raises(RefusedError, match="another worker is already working in"):
             machine.run()
     assert "sweep" not in machine.order
     assert machine.gateways == []
@@ -64,8 +64,8 @@ def test_a_manual_run_and_a_second_loop_are_refused_while_the_loop_works(
     assert machine.run() == 0
     root = machine.store.root
     assert refusals[0] == 2
-    assert refusals[1] == f"another relay-worker is already working in {root}"
-    assert f"another relay-worker is already working in {root}" in capsys.readouterr().err
+    assert refusals[1] == f"another worker is already working in {root}"
+    assert f"another worker is already working in {root}" in capsys.readouterr().err
     assert states(machine, first, second) == [RunState.PUBLISHING, RunState.PUBLISHING]
 
 

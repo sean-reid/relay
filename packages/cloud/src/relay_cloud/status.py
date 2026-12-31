@@ -34,6 +34,7 @@ from relay_cloud.standin import StandIn
 from relay_cloud.status_read import Unread
 from relay_cloud.status_screen import Facts
 from relay_cloud.target import region_for
+from relay_domain.commandline import from_checkout, relay_command
 
 REMOVAL = "A removal of this install is half done."
 
@@ -164,7 +165,7 @@ def _stack_owns(found: reading.Install) -> int | None:
     )
     if record is not None:
         say(
-            f"  Recorded by `relay-cloud module`: release {record.release[:12]} in "
+            f"  Recorded by `{relay_command('cloud module')}`: release {record.release[:12]} in "
             f"{record.zone}, for {record.owner_email}, with a ${record.month_limit_usd} a month "
             "limit on model spend."
         )
@@ -213,7 +214,7 @@ def status(
         if marker is not None and marker.cancelled_at:
             say(
                 f"A removal of this install was cancelled on {marker.cancelled_at[:10]}. Run "
-                "`uv run relay-cloud up` to put back what it turned off."
+                f"`{from_checkout('cloud up')}` to put back what it turned off."
             )
             return 3
         say(f"{REMOVAL} {removal.way_on(marker)}")

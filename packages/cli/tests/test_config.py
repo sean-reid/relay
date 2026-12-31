@@ -81,7 +81,7 @@ def test_a_quoted_value_keeps_inner_spaces_and_the_other_quote(tmp_path: Path) -
 @pytest.mark.parametrize(
     ("line", "expected"),
     [
-        ("SOMETHING_ELSE=x", "env:1: 'SOMETHING_ELSE' is not a setting agentctl reads"),
+        ("SOMETHING_ELSE=x", "env:1: 'SOMETHING_ELSE' is not a setting relay reads"),
         ("export RELAY_AUTH_URL=x", "env:1: 'export RELAY_AUTH_URL' is not a setting"),
         ("RELAY_AUTH_URL", "env:1: expected KEY=value"),
         ("=value", "env:1: expected KEY=value"),
@@ -232,7 +232,7 @@ def test_whoami_and_logout_read_the_client_id_from_the_file(env_file: Path) -> N
     write(env_file, f"RELAY_CLI_CLIENT_ID={CLIENT_ID}\n")
     store = MemoryStore()
     assert runner.invoke(app, ["whoami"], obj=store).output.strip() == (
-        "no one is logged in; run agentctl login"
+        "no one is logged in; run relay login"
     )
     result = runner.invoke(app, ["logout"], obj=store)
     assert result.exit_code == 0, result.output

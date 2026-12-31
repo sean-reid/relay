@@ -159,7 +159,7 @@ def test_a_publishing_run_is_pushed_opened_and_moved(ready: Published) -> None:
     (pull,) = ready.pulls.opened
     assert (pull.repository, pull.head, pull.base) == ("OWNER/REPO", ready.branch, "main")
     assert pull.title == "feat: api, cli and guide"
-    assert f"`agentctl report {ready.run_id}`" in pull.body
+    assert f"`relay report {ready.run_id}`" in pull.body
     assert "<details>" not in pull.body
     assert url == pull.url
     assert ready.run().state is RunState.COMPLETED_WITH_PR
@@ -807,7 +807,7 @@ def test_the_pull_request_body_names_the_tasks_says_the_checks_passed_and_ends_w
         "- cli: Add the command-line entry notes.\n"
         "- guide: Describe the API and the command line together.\n\n"
         "All checks passed on each task and on the combined result.\n\n"
-        f"The full record is in `agentctl report {ready.run_id}`.\n"
+        f"The full record is in `relay report {ready.run_id}`.\n"
     )
 
 

@@ -1,4 +1,5 @@
 import type { AttemptRecord } from "../api/types.ts";
+import { relayCommand } from "../commands.ts";
 import { h } from "../dom.ts";
 
 const SHOWN_MS = 2000;
@@ -13,7 +14,7 @@ function quote(word: string): string {
 
 /** The command that checks out an attempt of a run on the owner's machine. */
 export function openCommand(runId: string, taskId: string, attempt: AttemptRecord): string {
-  return `agentctl attempt open ${quote(runId)} ${quote(taskId)} ${attempt.number}`;
+  return `${relayCommand("attempt open")} ${quote(runId)} ${quote(taskId)} ${attempt.number}`;
 }
 
 /** A button that copies the open command of an attempt, or null when no bundle of it was kept. */

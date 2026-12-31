@@ -1,4 +1,4 @@
-"""The model side of `relay-controller vet --try-proofs`: each attempt is an agent session in the
+"""The model side of `relay vet --try-proofs`: each attempt is an agent session in the
 task's container behind the metering gateway, on the cheapest route, with a spend limit and a
 turn limit of its own."""
 

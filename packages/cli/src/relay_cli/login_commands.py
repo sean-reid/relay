@@ -1,4 +1,4 @@
-"""agentctl login, logout, and whoami."""
+"""relay login, logout, and whoami."""
 
 import webbrowser
 from datetime import UTC, datetime
@@ -27,6 +27,7 @@ from relay_cli.auth import (
 from relay_cli.callback import CALLBACK_PATH, CallbackListener, PortInUseError
 from relay_cli.config import CliConfig, EnvFileError, resolve
 from relay_cli.tokenstore import FileStore, default_directory
+from relay_domain.commandline import relay_command
 
 AuthUrlOption = Annotated[
     str | None,
@@ -220,10 +221,10 @@ def whoami(
         raise _fail(str(error), 2) from None
     stored = _stored(context, account, auth_dir)
     if stored is None:
-        raise _fail("no one is logged in; run agentctl login", 1)
+        raise _fail(f"no one is logged in; run {relay_command('login')}", 1)
     expires = _expiry(stored.expires_at)
     if expires is None:
-        raise _fail("the stored login has an unusable expiry; run agentctl login", 1)
+        raise _fail(f"the stored login has an unusable expiry; run {relay_command('login')}", 1)
     verb = "expires" if expires > datetime.now(UTC) else "expired"
     typer.echo(_shown(stored.email))
     typer.echo(f"access token {verb} {expires:%Y-%m-%d %H:%M:%S} UTC")

@@ -278,7 +278,7 @@ def test_a_wait_that_runs_out_says_it_is_draining_and_how_to_carry_on(
     text = str(error.value)
     assert "still up 2 minutes after I set its release" in text
     assert HEAD[:12] in text
-    assert "uv run relay-cloud update" in text
+    assert "uv run relay cloud update" in text
     assert log == [f"put {HEAD}"]
 
 
@@ -312,7 +312,7 @@ def test_a_worker_already_on_the_release_does_not_end_the_wait_when_the_machine_
 
 def test_the_timeout_and_the_notice_say_what_an_older_worker_does() -> None:
     assert "from before this change" in update.DRAINING
-    assert "relay-cloud status" in update.DRAINING
+    assert "relay cloud status" in update.DRAINING
     assert "ask you again" in update.DRAINING
 
 

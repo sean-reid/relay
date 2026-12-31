@@ -1,4 +1,4 @@
-"""`relay-controller vet DIR`: trace each requirement of a handoff to the checks that cover it,
+"""`relay vet DIR`: trace each requirement of a handoff to the checks that cover it,
 evaluate each proof statement on the instances its task lists, and with `--try-proofs` let a cheap
 model try to prove each statement and its negation. With `--wrong-implementations`, a cheap model
 writes wrong implementations of each code task for its checks to reject. With `--mutate-reference`,
@@ -41,6 +41,7 @@ from relay_controller.vet_mutate_main import reading as mutate_reading
 from relay_controller.vet_wrong_main import add_wrong_options, carried, drop, reading
 from relay_controller.vet_wrong_main import run as wrong_run
 from relay_controller.workspace import Workspace
+from relay_domain.commandline import relay_command
 from relay_domain.money import format_usd
 from relay_domain.vetting import (
     NOT_LISTED,
@@ -160,7 +161,7 @@ def _tried(
             args.try_spend_usd,
         )
         for item in kept:
-            print(f"relay-controller: trying task {item.task}", file=sys.stderr, flush=True)
+            print(f"relay: trying task {item.task}", file=sys.stderr, flush=True)
             try:
                 found.append(item.model_copy(update={"attack": attack.statement(item.task)}))
             except BaseException:
@@ -363,7 +364,7 @@ def vet_command(args: argparse.Namespace) -> int:
     for line in flags(record):
         print(line)
     print(
-        f"wrote {path}; run agentctl prepare {handoff.directory} --repo REPO again so the bundle lists it"
+        f"wrote {path}; run {relay_command('prepare')} {handoff.directory} --repo REPO again so the bundle lists it"
     )
     if isinstance(failure, KeyboardInterrupt):
         raise failure

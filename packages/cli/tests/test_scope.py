@@ -114,7 +114,7 @@ def test_the_whole_order_init_prepare_prove_scope_prepare_prove(
 
     done, output = scope(out, proof, "--chosen-by", "owner", "--chosen-by", "docs=advice")
     assert done == 0, output
-    assert f"agentctl prepare {out}" in output
+    assert f"relay prepare {out}" in output
     assert (out / SCOPING_FILE).is_file()
 
     assert controller(["prove", str(out), "--runner", "local"]) == 2
@@ -390,7 +390,7 @@ def test_prepare_refuses_a_record_after_the_acceptance_file_changes(
     code, output = agentctl("prepare", str(out), "--repo", str(repo.root))
     assert code == 1
     assert "attachments/scoping.json describes acceptance.json sha256" in output
-    assert "run relay-controller prove and agentctl scope again" in output
+    assert "run relay prove and relay scope again" in output
 
 
 def test_prepare_refuses_a_record_after_the_commit_moves(

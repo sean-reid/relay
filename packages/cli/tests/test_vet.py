@@ -180,7 +180,7 @@ def test_a_changed_acceptance_file_makes_the_trace_stale(repo: Repo, tmp_path: P
     found = traced(out, repo)
     assert found["state"] == "stale"
     assert "acceptance.json sha256" in found["reasons"][0]
-    assert "Not vetted; run relay-controller vet again." in review(out, repo)
+    assert "Not vetted; run relay vet again." in review(out, repo)
     assert controller(["vet", str(out)]) == 0
     code, output = agentctl("prepare", str(out), "--repo", str(repo.root))
     assert code == 0, output

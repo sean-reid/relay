@@ -6,6 +6,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
+from relay_domain.commandline import from_checkout
 from relay_domain.lifecycle import Sleep
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_lifecycle import DynamoLifecycle
@@ -36,7 +37,7 @@ def write(ssm: Any, release: str) -> None:
     except (ClientError, BotoCoreError):
         raise CloudError(
             f"I couldn't write {PARAMETER}, so the worker still takes its old release at its "
-            "next start. Run `uv run relay-cloud update` again."
+            f"next start. Run `{from_checkout('cloud update')}` again."
         ) from None
 
 
@@ -47,7 +48,7 @@ def last_sleep(connection: Connection, table: str) -> Sleep | None:
     except (ClientError, BotoCoreError, StoreError):
         raise CloudError(
             "I couldn't read the worker's record to see which release it last ran. "
-            "Run `uv run relay-cloud update` again to look again."
+            f"Run `{from_checkout('cloud update')}` again to look again."
         ) from None
     return record.sleep if record is not None else None
 

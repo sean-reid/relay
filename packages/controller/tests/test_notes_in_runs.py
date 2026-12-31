@@ -113,7 +113,7 @@ def test_notes_go_from_prepare_through_review_into_the_brief_and_the_scope_check
         f"narrow: {NARROW}",
     ]
     assert block[2].strip() == (
-        "1 proposed note not used; agentctl notes owner/repo lists them, and accept ID adds one"
+        "1 proposed note not used; relay notes owner/repo lists them, and accept ID adds one"
     )
 
     ceiling = str(gross_ceiling(prepared.manifest, prepared.carried))

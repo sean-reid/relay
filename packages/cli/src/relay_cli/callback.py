@@ -13,7 +13,7 @@ CALLBACK_PATH = "/callback"
 CONNECTION_SECONDS = 5.0
 MAX_CONNECTIONS = 8
 _PAGE = (
-    b"<!doctype html><title>agentctl</title><p>You can close this tab and return to the terminal.\n"
+    b"<!doctype html><title>relay</title><p>You can close this tab and return to the terminal.\n"
 )
 
 

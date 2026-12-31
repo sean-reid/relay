@@ -9,6 +9,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from relay_cloud import ntfy_params, provider_key
 from relay_cloud.errors import CloudError
 from relay_cloud.github_params import ID_PARAMETER, KEY_PARAMETER
+from relay_domain.commandline import relay_command
 
 PATH = "/relay/"
 STACK_PATHS = ("/relay/config/", "/relay/host/")
@@ -62,7 +63,7 @@ class Removed:
             f"{stay} If another relay install in this account uses them, leave them: this "
             "install's own resources are gone, and the state bucket I kept costs next to "
             "nothing. If nothing uses them, delete them in Parameter Store and run `uv run "
-            "relay-cloud down` again, which then removes the keys and the state bucket."
+            f"{relay_command('cloud down')}` again, which then removes the keys and the state bucket."
         )
 
 

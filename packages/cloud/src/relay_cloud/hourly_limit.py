@@ -5,6 +5,7 @@ import re
 from relay_cloud.errors import CloudError
 from relay_cloud.prices import Worker
 from relay_cloud.settings import DEFAULT_HOURLY_LIMIT
+from relay_domain.commandline import from_checkout
 
 FLAG = "--github-hourly-limit"
 DEFAULT, MIN, MAX = DEFAULT_HOURLY_LIMIT, 1, 60
@@ -36,7 +37,7 @@ def require_token_function(worker: Worker | None, given: str | None) -> None:
     if worker is None and given is not None:
         raise CloudError(
             "This install has no worker machine, so it has no token function to limit. I "
-            "changed nothing. `uv run relay-cloud up` adds a worker, and takes the same flag."
+            f"changed nothing. `{from_checkout('cloud up')}` adds a worker, and takes the same flag."
         )
 
 

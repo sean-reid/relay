@@ -1,5 +1,5 @@
 """The files each ecosystem installs its dependencies from, and the parts of reading them that
-the controller and `agentctl init` share. Nothing here touches Docker or the network."""
+the controller and `relay init` share. Nothing here touches Docker or the network."""
 
 import json
 import re

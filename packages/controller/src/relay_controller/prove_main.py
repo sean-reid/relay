@@ -1,4 +1,4 @@
-"""`relay-controller prove DIR`: show that each check of a handoff fails on the pinned commit."""
+"""`relay prove DIR`: show that each check of a handoff fails on the pinned commit."""
 
 import argparse
 import contextlib

@@ -1,4 +1,4 @@
-"""relay-controller: carry a queued run through its tasks on this machine."""
+"""relay: carry a queued run through its tasks on this machine."""
 
 import argparse
 import os

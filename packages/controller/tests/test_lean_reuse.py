@@ -151,7 +151,7 @@ def test_the_pull_request_says_which_combined_checks_were_not_run_again(
         "All checks passed on each task and on the combined result.\n"
         "12 of the 12 combined checks were not run again, "
         "because their inputs had not changed since each task passed them.\n\n"
-        f"The full record is in `agentctl report {whole.run_id}`.\n"
+        f"The full record is in `relay report {whole.run_id}`.\n"
     )
 
 

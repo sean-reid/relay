@@ -459,7 +459,7 @@ def test_a_second_invocation_in_the_same_store_is_refused_at_once(
         fcntl.flock(held, fcntl.LOCK_EX)
         status = main(["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"])
     assert status == 2
-    assert f"another relay-worker is already working in {store.root}" in capsys.readouterr().err
+    assert f"another worker is already working in {store.root}" in capsys.readouterr().err
     assert untouched(store, run_id) == before
 
 

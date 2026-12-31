@@ -18,6 +18,7 @@ from enum import StrEnum
 from typing import Self
 from urllib.parse import urlsplit
 
+from relay_domain.commandline import from_checkout, relay_command
 from relay_domain.outbox import ABOUT_RUN_SUFFIX, KEY_PATTERN
 from relay_domain.states import RunState
 
@@ -286,8 +287,8 @@ FORMS = (
         "month",
         "The monthly budget is used up",
         "{month} is spent. Runs wait for next month unless you raise it. AWS, from your relay "
-        "checkout: uv run relay-cloud limit --month-usd USD. "
-        "Local: restart relay-worker loop with --month-limit-usd USD.",
+        f"checkout: {from_checkout('cloud limit')} --month-usd USD. "
+        f"Local: restart {relay_command('loop')} with --month-limit-usd USD.",
         True,
     ),
     Form(

@@ -20,6 +20,7 @@ from relay_cloud.down_params import STACK_PATHS
 from relay_cloud.errors import CloudError
 from relay_cloud.inventory import Inventory, Resource
 from relay_cloud.module_record import Record
+from relay_domain.commandline import from_checkout
 
 MODULE = "module.relay"
 DATA = ("inputs", "evidence", "reports")
@@ -47,7 +48,7 @@ NEXT_STEP = (
     "What is left is your stack's to remove. In your stack:\n"
     "  1. Delete the module block that calls relay, and the output that shows it.\n"
     "  2. Run `terraform apply` or `tofu apply`, and let it destroy the platform.\n"
-    "  3. Run `uv run relay-cloud down` again, here. I check that it is gone, then remove the "
+    f"  3. Run `{from_checkout('cloud down')}` again, here. I check that it is gone, then remove the "
     "keys, the files and the state bucket.\n"
     "Apply with the block taken out. If you apply with the block still there, Terraform puts "
     "back what I turned off, and I turn it off again the next time you run me."

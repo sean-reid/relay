@@ -1,4 +1,4 @@
-"""The model side of `relay-controller vet --mutate-reference`: one request to the provider per
+"""The model side of `relay vet --mutate-reference`: one request to the provider per
 task, with a spend limit and a time limit, and its cost settled from the usage it reports."""
 
 import contextlib

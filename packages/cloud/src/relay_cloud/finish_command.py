@@ -5,6 +5,8 @@ so it is the same wherever the command is named: `module`'s closing text, the bl
 
 import shlex
 
+from relay_domain.commandline import from_checkout
+
 PLACE = "PATH_TO_YOUR_STACK"
 DEFAULT_PREFIX = "relay"
 
@@ -25,7 +27,9 @@ def command(
     if prefix != DEFAULT_PREFIX:
         flags += ["--name-prefix", prefix]
     tail = "".join(f" {shlex.quote(flag)}" for flag in flags)
-    return (
-        f"{program} -chdir={PLACE} output -json relay | "
-        f"uv run relay-cloud {subcommand} --outputs -{tail}"
-    )
+    typed = {
+        "finish": from_checkout("cloud finish"),
+        "down": from_checkout("cloud down"),
+        "update": from_checkout("cloud update"),
+    }[subcommand]
+    return f"{program} -chdir={PLACE} output -json relay | {typed} --outputs -{tail}"

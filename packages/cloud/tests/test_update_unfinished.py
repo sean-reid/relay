@@ -45,7 +45,7 @@ def test_an_owner_who_does_what_each_screen_says_gets_to_the_end(
     mark = len(moto.writes())
     refused = run_with_yes(sandbox, ARGS, command="update")
     assert refused.code == 1, refused.output[-3000:]
-    assert "Run `uv run relay-cloud up` to finish it" in refused.output
+    assert "Run `uv run relay cloud up` to finish it" in refused.output
     assert "Type yes" not in refused.output
     written = moto.writes()[mark:]
     assert written == [], written

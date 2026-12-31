@@ -110,7 +110,7 @@ class FileStore:
             except BlockingIOError:
                 if time.monotonic() >= cutoff:
                     raise TokenStoreError(
-                        f"another agentctl command has held the login lock for over "
+                        f"another relay command has held the login lock for over "
                         f"{self._lock_timeout:g}s; wait for it, or stop it and try again "
                         f"({self._directory})"
                     ) from None

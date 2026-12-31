@@ -258,7 +258,7 @@ def test_a_plain_rerun_keeps_the_result_and_a_changed_acceptance_file_discards_i
     stale = agentctl("review", str(out), "--repo", str(repo.root), "--json")[1]
     assert json.loads(stale)["vetting"]["state"] == "stale"
     assert (
-        "Not vetted; run relay-controller vet again."
+        "Not vetted; run relay vet again."
         in agentctl("review", str(out), "--repo", str(repo.root))[1]
     )
     with scripting(monkeypatch, THREE) as again:

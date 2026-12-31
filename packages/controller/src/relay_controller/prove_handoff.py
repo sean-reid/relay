@@ -11,6 +11,7 @@ from relay_controller.held_out import HeldOutFiles, collect
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.authoring import AUTHORING_STATE_FILE
 from relay_domain.bundle import INDEX_FILE, SOURCE_BUNDLE_FILE, BundleIndex, content_hash
+from relay_domain.commandline import relay_command
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import RunManifest
 from relay_domain.proof import SCOPING_FILE, held_out_digests, scoping_problems
@@ -18,7 +19,7 @@ from relay_store.verify import input_problems
 
 REPORT_FILES = ("preflight.md", "preflight.json", AUTHORING_STATE_FILE)
 OS_NOISE = frozenset({".DS_Store", "Thumbs.db"})
-_AGAIN = "run agentctl prepare {} --repo REPO"
+_AGAIN = f"run {relay_command('prepare')} {{}} --repo REPO"
 
 
 class NotReadyError(Exception):
