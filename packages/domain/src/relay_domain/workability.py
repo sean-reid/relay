@@ -73,8 +73,8 @@ def workability_of(
 def _asked_about_run(
     cut_question: str, questions: Iterable[Question], damaged_ids: Iterable[str]
 ) -> Workability:
-    """A run waiting on its combined check can be worked once that one question no longer
-    waits. A carry asks it again if it was never stored."""
+    """A run waiting on a question about itself can be worked once that one question no
+    longer waits. A carry asks it again if it was never stored."""
     if cut_question in damaged_ids:
         return Workability(False, damaged=((task_of(cut_question), cut_question),))
     waiting = tuple(q for q in questions if q.question_id == cut_question and q.pending)

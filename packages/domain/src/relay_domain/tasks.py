@@ -180,8 +180,10 @@ class CandidateRecord(Contract):
     """The run branch: what was integrated into it, in order, and the checks on the result.
 
     `base_cuts` counts the judgements in a row in which a snapshot check was cut short.
-    `short_holds` counts its checks in a row that were stopped for a short disk no task accounts
-    for. `cut_question` is the question the run waits on once either count was too high."""
+    `disk_holds` counts its checks in a row that were stopped for a short disk they were blamed
+    for, `short_holds` those nothing accounts for, and the `warm_` and `install_` pairs do the same
+    for the Lean warm step and the dependency install. `cut_question` is the question the run waits
+    on once any count was too high."""
 
     schema_version: Literal["1.0"]
     run_id: RunId
@@ -190,14 +192,27 @@ class CandidateRecord(Contract):
     integrated: tuple[Integration, ...] = ()
     checks: tuple[CheckRecord, ...] = ()
     base_cuts: int = Field(default=0, ge=0)
+    disk_holds: int = Field(default=0, ge=0)
     short_holds: int = Field(default=0, ge=0)
+    warm_disk_holds: int = Field(default=0, ge=0)
+    warm_short_holds: int = Field(default=0, ge=0)
+    install_disk_holds: int = Field(default=0, ge=0)
+    install_short_holds: int = Field(default=0, ge=0)
     cut_question: QuestionId | None = None
 
     @model_serializer(mode="wrap")
     def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A record with no cut serializes as before these fields existed."""
+        """A record with no cut and no hold serializes as before these fields existed."""
         data: dict[str, Any] = handler(self)
-        for name in ("base_cuts", "short_holds"):
+        for name in (
+            "base_cuts",
+            "disk_holds",
+            "short_holds",
+            "warm_disk_holds",
+            "warm_short_holds",
+            "install_disk_holds",
+            "install_short_holds",
+        ):
             if not data.get(name):
                 data.pop(name, None)
         if data.get("cut_question") is None:

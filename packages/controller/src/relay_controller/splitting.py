@@ -6,7 +6,13 @@ from pathlib import Path
 from typing import Any
 
 from relay_controller import feedback
-from relay_controller.crashes import DISK_SHORT_ATTEMPT, crash_detail, too_often_short
+from relay_controller.crashes import (
+    DISK_FULL_ATTEMPT,
+    DISK_SHORT_ATTEMPT,
+    crash_detail,
+    too_often_full,
+    too_often_short,
+)
 from relay_controller.environments import note_of
 from relay_controller.notices import Notice
 from relay_controller.questioning import Questioning
@@ -183,7 +189,7 @@ class Splitting(Questioning):
                 failure_category=FailureCategory.INFRASTRUCTURE,
                 detail=str(error),
             )
-            if stopped := too_often_short(self._held_plans(task.id)):
+            if stopped := self._plans_held(task.id):
                 self._block(record, stopped)
                 return
             self.held_plan = True
@@ -204,15 +210,20 @@ class Splitting(Questioning):
         attempt = self._move(attempt, AttemptState.SUBMITTED, "the plan arrived", plan=plan)
         self._judge_plan(record, task, attempt, plan)
 
-    def _held_plans(self, task_id: str) -> int:
-        """How many planning attempts in a row, up to the latest, a short disk nothing accounts
-        for held."""
-        held = 0
+    def _plans_held(self, task_id: str) -> str:
+        """Why the task stops for the owner after its latest planning attempts were held for a
+        short disk, or nothing while it may be planned again. An attempt held for another reason
+        neither counts nor ends the row."""
+        full = short = 0
         for attempt in reversed(self.records.attempts(self.run_id, task_id)):
-            if attempt.detail != DISK_SHORT_ATTEMPT:
+            if (
+                attempt.state is not AttemptState.CANCELLED
+                or attempt.failure_category is not FailureCategory.INFRASTRUCTURE
+            ):
                 break
-            held += 1
-        return held
+            full += attempt.detail == DISK_FULL_ATTEMPT
+            short += attempt.detail == DISK_SHORT_ATTEMPT
+        return too_often_full(full) or too_often_short(short)
 
     def _judge_plan(
         self,
@@ -396,7 +407,10 @@ class Splitting(Questioning):
             and last.state is AttemptState.CANCELLED
             and last.failure_category is FailureCategory.INFRASTRUCTURE
         ):
-            self._plan(record, task, "the planning attempt was held")
+            if stopped := self._plans_held(task.id):
+                self._block(record, stopped)
+            else:
+                self._plan(record, task, "the planning attempt was held")
             return
         if last is not None and last.state in (AttemptState.CLAIMED, AttemptState.RUNNING):
             self._move(

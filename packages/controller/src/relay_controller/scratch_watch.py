@@ -22,6 +22,8 @@ MAX_INSTALLED_BYTES = 3 << 29
 MAX_FILES = 150_000
 DISK_RESERVE = 2 << 30
 INTERVAL_SECONDS = 0.5
+# The share of the reserve a container has to have written to be blamed for a disk under it.
+FLOOR_SHARE = 4
 # A walk is followed by at least this many times its own length, so a large tree costs a bounded
 # share of one core.
 WALK_SHARE = 4
@@ -358,7 +360,8 @@ def _short(watch: ScratchWatch, free: int, now: float) -> bool | None:
         # before then does not excuse it.
         biggest = max(running, key=lambda each: (each.grown, each.started))
         start = biggest.free_at_start
-        if start < watch._reserve or not 0 < start - free <= 2 * explained:
+        small = biggest.grown < watch._reserve // FLOOR_SHARE
+        if small or start < watch._reserve or not 0 < start - free <= 2 * explained:
             return True
         if watch.grown < biggest.grown:
             return None

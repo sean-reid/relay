@@ -45,6 +45,9 @@ def checks_cut(times: str, described: str, limits: str) -> str:
     )
 
 
+HOLD_TAIL = f'Choose "{CANCEL_RUN}" exactly to cancel the run; any other answer tries again.'
+
+
 # Blockers and reasons.
 POOL_SPENT = "the money set aside for stronger models is used up"
 POOL_UNREADABLE = "what is left of the money set aside for stronger models could not be read"
@@ -60,6 +63,24 @@ STOPPED_MID_ATTEMPT = "relay stopped mid-attempt"
 STOPPED_OPEN = "relay stopped while this attempt was open"
 STOPPED_REVIEW = "relay stopped while this review was open"
 STOPPED_PLANNING = "relay stopped while planning"
+
+
+def disk_full_row(holds: int) -> str:
+    return f"the disk ran short {holds} times in a row while this ran"
+
+
+def combined_held(why: str) -> str:
+    return f"The combined check could not finish, so the run is blocked: {why}."
+
+
+def warm_held(why: str) -> str:
+    return (
+        f"The Lean modules could not be compiled ahead of the tasks, so the run is blocked: {why}."
+    )
+
+
+def install_held(why: str) -> str:
+    return f"The dependencies could not be installed, so the run is blocked: {why}."
 
 
 def both_models(first: int, stronger: int) -> str:
