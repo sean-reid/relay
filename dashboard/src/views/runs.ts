@@ -69,7 +69,11 @@ export function damagedCard(runId: string): HTMLElement {
     "div",
     { class: "card run-card damaged", "data-key": `damaged:${runId}` },
     h("span", { class: "row" }, h("span", { class: "t" }, runId), pill("damaged", "bad")),
-    h("span", { class: "m" }, "The API cannot read this run's record, so it shows no details."),
+    h(
+      "span",
+      { class: "m" },
+      "Relay can't read the saved state of this run, so it shows no details.",
+    ),
   );
 }
 

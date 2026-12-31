@@ -13,19 +13,25 @@ from relay_domain.words import VOCABULARY, internal_terms, outcome_words
 
 ROOT = Path(__file__).resolve().parents[3]
 # Modules whose every string the owner reads.
-SENTENCE_MODULES = ("relay_controller.sentences",)
+SENTENCE_MODULES = (
+    "relay_cli.sentences",
+    "relay_controller.sentences",
+    "relay_lifecycle.sentences",
+    "relay_publish.sentences",
+    "relay_store.sentences",
+)
 # Sentences named in modules that also hold other strings.
 NAMED = {
-    "relay_cli.main": ("DAMAGED_PARTS",),
+    "relay_api.budget": ("UNREAD",),
     "relay_controller.control": ("PAUSED", "RESUMED", "CANCEL_BLOCKER", "CANCEL_ATTEMPT"),
     "relay_controller.enduring": ("NOTICE_REASON", "REPEATED_REASON", "CRASHING_REASON"),
     "relay_controller.local": ("ACCEPTED",),
     "relay_controller.loop": ("CONTROL_REASON", "PUBLISH_REASON", "STUCK_REASON"),
     "relay_controller.questions": ("DROPPED", "STOP_NOTE", "KEPT_NOTE"),
     "relay_domain.deadline_stop": ("DEADLINE",),
+    "relay_domain.escalation": ("NO_ESCALATION",),
     "relay_domain.review": ("REVIEW_REJECTED",),
     "relay_domain.scopes": ("BUDGETS",),
-    "relay_publish.requested": ("MOVED", "UNEXPECTED"),
     "relay_store.summary": ("WAITING",),
     "relay_worker.provider_hold": (
         "AWAY_REASON",
@@ -41,6 +47,12 @@ NAMED = {
 # Text that stays although it holds a term, each with why.
 ALLOWED = {
     "relay loop": "a command the owner types",
+    # A check's detail and a review's failure line are compared between a task's attempts, so a
+    # run in flight keeps the wording its earlier attempts stored.
+    "the scan timed out on this candidate": "compared across attempts",
+    "it is not on the controller's PATH": "compared across attempts",
+    "the PATH the controller was started with": "compared across attempts",
+    "the review rejected the candidate": "compared across attempts",
 }
 
 
@@ -52,9 +64,11 @@ def literals(source: str) -> Iterator[str]:
         for node in ast.walk(tree)
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
     }
+    keys = {id(key) for node in ast.walk(tree) if isinstance(node, ast.Dict) for key in node.keys}
     for node in ast.walk(tree):
         if (
-            isinstance(node, ast.Constant)
+            id(node) not in keys
+            and isinstance(node, ast.Constant)
             and isinstance(node.value, str)
             and id(node) not in documentation
         ):

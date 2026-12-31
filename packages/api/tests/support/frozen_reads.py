@@ -122,9 +122,13 @@ def evidence_data(evidence: EvidenceStore, run_id: str) -> dict[tuple[str, str],
             data = item.data
             if data is None:
                 if item.reason == UNAVAILABLE:
-                    raise StoreUnavailableError("some of the run's evidence could not be read")
+                    raise StoreUnavailableError(
+                        "some of the records of what was done in this run could not be read"
+                    )
                 if item.reason == FAILED:
-                    raise StoreError("some of the run's evidence could not be read")
+                    raise StoreError(
+                        "some of the records of what was done in this run could not be read"
+                    )
                 continue
             task, attempt = data.get("task_id"), data.get("attempt_id")
             if isinstance(task, str) and isinstance(attempt, str):

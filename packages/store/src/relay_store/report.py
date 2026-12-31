@@ -33,6 +33,7 @@ from relay_store.inputs import Inputs
 from relay_store.metering import EVIDENCE_COUNTS, EVIDENCE_TEXT, fields_of
 from relay_store.plans import every_task, plans_of
 from relay_store.records import Records
+from relay_store.sentences import SOME_EVIDENCE_UNREAD
 
 OWNER_ZONE = ZoneInfo("America/Los_Angeles")
 
@@ -233,9 +234,9 @@ def evidence_data(evidence: EvidenceStore, run_id: str) -> dict[tuple[str, str],
             data = item.data
             if data is None:
                 if item.reason == UNAVAILABLE:
-                    raise StoreUnavailableError("some of the run's evidence could not be read")
+                    raise StoreUnavailableError(SOME_EVIDENCE_UNREAD)
                 if item.reason == FAILED:
-                    raise StoreError("some of the run's evidence could not be read")
+                    raise StoreError(SOME_EVIDENCE_UNREAD)
                 continue
             task, attempt = data.get("task_id"), data.get("attempt_id")
             if isinstance(task, str) and isinstance(attempt, str):
@@ -272,9 +273,9 @@ def _usable(items: Iterable[Found | Seen]) -> Iterable[Found | Seen]:
     for item in items:
         if isinstance(item, Found) and item.data is None:
             if item.reason == UNAVAILABLE:
-                raise StoreUnavailableError("some of the run's evidence could not be read")
+                raise StoreUnavailableError(SOME_EVIDENCE_UNREAD)
             if item.reason == FAILED:
-                raise StoreError("some of the run's evidence could not be read")
+                raise StoreError(SOME_EVIDENCE_UNREAD)
             continue
         yield item
 

@@ -22,7 +22,7 @@ from relay_domain.publishing import late_problem
 from relay_domain.runs import RunRecord
 from relay_domain.stacking import run_prefix
 from relay_domain.states import RunState, is_terminal
-from relay_publish import checkevidence, pulltext
+from relay_publish import checkevidence, pulltext, sentences
 from relay_publish.refusals import refused_push
 from relay_store import report as reports
 from relay_store.control import ControlRecords
@@ -263,17 +263,14 @@ def publish(
         raise RefusedError(MILESTONES_REFUSED)
     candidate = records.candidate(run.run_id)
     if candidate is None:
-        raise RefusedError(f"run {run.run_id} has no combined change")
+        raise RefusedError(sentences.no_change(run.run_id))
     repo = scratch.workspace(run.run_id) / WORKSPACE_REPOSITORY
     if not _has_commit(repo, candidate.head):
-        raise RefusedError(f"this machine does not hold the combined change {candidate.head}")
+        raise RefusedError(sentences.change_not_held(candidate.head))
     if not _has_commit(repo, run.source_commit):
-        raise RefusedError(f"this machine does not hold the source commit {run.source_commit}")
+        raise RefusedError(sentences.source_not_held(run.source_commit))
     if _tree(repo, candidate.head) == _tree(repo, run.source_commit):
-        raise RefusedError(
-            f"run {run.run_id} changed nothing against {run.source_commit}; "
-            "no pull request was opened"
-        )
+        raise RefusedError(sentences.nothing_changed(run.run_id, run.source_commit))
 
     where = located(remote or default_remote(run.repository, token is not None))
     if token is not None:
@@ -287,14 +284,9 @@ def publish(
         (pull for pull in found if pull.state is PullState.OPEN and pull is not mine), None
     )
     if mine is not None and mine.state is PullState.CLOSED:
-        raise RefusedError(
-            f"{mine.url} was closed without merging; the owner closed it, so nothing was opened"
-        )
+        raise RefusedError(sentences.closed_by_owner(mine.url))
     if mine is None and taken is not None:
-        raise RefusedError(
-            f"{taken.url} is open from {branch} at {taken.head}, not the run's "
-            f"{candidate.head}; the branch is taken"
-        )
+        raise RefusedError(sentences.branch_taken(taken.url, branch, taken.head, candidate.head))
     rationale = f"published as {branch}"
     if mine is not None and mine.state is PullState.MERGED:
         url = mine.url

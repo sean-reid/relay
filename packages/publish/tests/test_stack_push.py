@@ -111,6 +111,10 @@ def test_a_branch_holding_commits_the_head_lacks_is_refused_and_not_touched(pair
     with pytest.raises(RefusedError) as raised:
         push(pair, other)
     assert str(raised.value) == DIVERGED
+    assert str(raised.value) == (
+        "the remote branch holds commits that are not in the commit relay was about to push; "
+        "nothing was pushed"
+    )
     assert pair.remote("relay/run-abcd1234/m1") == ahead
 
 

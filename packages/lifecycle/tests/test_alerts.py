@@ -91,6 +91,9 @@ def test_a_refused_manifest_alerts_once_naming_the_run_and_starts_nothing() -> N
     assert isinstance(found.notice, Raise)
     assert (found.notice.kind, found.notice.key) == (AlertKind.START_FAILED, REFUSED + run_tag(RUN))
     assert RUN in found.notice.text
+    assert found.notice.text.startswith(
+        f"relay ignores run {RUN}: its saved handoff does not match what was uploaded."
+    )
     held = record(sleep(), alert=REFUSAL)
     assert decide(STOPPED, held, IDLE, {}, LIMIT, NOW, refused=(RUN,)).notice is None
 
@@ -128,7 +131,7 @@ def test_a_second_refused_run_alerts_again_naming_both_and_losing_one_does_not()
 def test_the_alert_says_how_to_repair_the_manifest() -> None:
     found = decide(STOPPED, record(sleep()), IDLE, {}, LIMIT, NOW, refused=(RUN,))
     assert isinstance(found.notice, Raise)
-    assert "Uploading the same bundle again rewrites the stored manifest." in found.notice.text
+    assert "Uploading the same bundle again rewrites it." in found.notice.text
 
 
 def test_the_alert_names_a_few_runs_and_counts_the_rest() -> None:

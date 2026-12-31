@@ -117,13 +117,13 @@ def discarded_path(path: str) -> str:
 
 
 def scan_timed_out(detail: str) -> str:
-    return f"the scan timed out on this change ({detail})"
+    return f"the scan timed out on this candidate ({detail})"
 
 
 def not_on_path(program: str) -> str:
     return (
-        f"could not start {program}: it is not on relay's PATH. "
-        "The local runner resolves check programs on the PATH relay was started with."
+        f"could not start {program}: it is not on the controller's PATH. "
+        "The local runner resolves check programs on the PATH the controller was started with."
     )
 
 
@@ -147,6 +147,12 @@ def over_approval(
 
 def budget_lifted(names: str, approved: object, now: object) -> str:
     return f"tasks {names} run again, so the budget is ${now}, not the ${approved} approved"
+
+
+# Why a step waits for a slot.
+MEMORY_IN_USE = "the machine's memory is all in use"
+CPUS_IN_USE = "the machine's CPUs are all in use"
+DISK_SPOKEN_FOR = "the machine's free disk is all spoken for"
 
 
 # Runs the loop holds or gives up on.

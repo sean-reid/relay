@@ -176,7 +176,7 @@ def test_prove_on_a_machine_without_cargo_reports_that_the_program_could_not_sta
         ("wrong_reason", Strength.UNPROVEN, False)
     ] * 2
     unit, held = report.lines
-    assert unit.reason.startswith("could not start cargo: it is not on relay's PATH")
+    assert unit.reason.startswith("could not start cargo: it is not on the controller's PATH")
     assert held.reason == "no exit status"
     assert not report.proven
 

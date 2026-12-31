@@ -250,7 +250,9 @@ def test_a_damaged_run_record_is_reported_in_one_line(prepared: Path, store: Loc
     (store.root / "runs" / run_id / "run.json").write_text('{"run_id": 7}')
     result = runner.invoke(app, ["status", run_id, "--store", str(store.root)])
     assert result.exit_code == 2
-    assert result.output.startswith(f"the store's record of {run_id} is damaged: ")
+    assert result.output.startswith(
+        f"run {run_id} is damaged: some of what is saved for it cannot be read: "
+    )
     assert result.output.count("\n") == 1
 
 

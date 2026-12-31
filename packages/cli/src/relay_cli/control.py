@@ -12,6 +12,7 @@ from typing import Annotated, Any, NamedTuple, NoReturn
 
 import typer
 
+from relay_cli import sentences
 from relay_cli.auth import AuthError, LoginRequiredError
 from relay_cli.login_commands import AuthDirOption
 from relay_cli.options import RunArgument, StoreOption
@@ -62,7 +63,6 @@ LOCAL_REFUSALS: dict[type[StoreError], str] = {
     UncancellableError: "damaged_records",
 }
 MONTH_HOLD = ("controller", "month-limit")
-AGAIN = "relay holds again while the month's limit is reached"
 DAMAGED = "stored in a form that cannot be read"
 READ_SECONDS = 5
 ALL = typer.Option("--all", help="Every run in the store, not one run.")
@@ -179,10 +179,10 @@ def _record(
         return
     typer.echo(f"{verb} recorded for run {view['run_id']}")
     if not view["pending"]:
-        typer.echo("the run needs no change, so relay has nothing to apply")
+        typer.echo(sentences.NOTHING_TO_APPLY)
         return
-    after = "; the attempt in progress, if any, finishes first" if wanted is Wanted.PAUSED else ""
-    typer.echo(f"relay applies it at its next step{after}; {STAYS[wanted]}")
+    after = sentences.FINISHES_FIRST if wanted is Wanted.PAUSED else ""
+    typer.echo(sentences.applies(after, STAYS[wanted]))
 
 
 def _hold(
@@ -216,9 +216,9 @@ def _hold(
         typer.echo(f"the store was already {'paused' if paused else 'not paused'}")
         return
     typer.echo(f"{verb} recorded for the whole store")
-    typer.echo("relay applies it at its next step; until then runs go on")
+    typer.echo(sentences.STORE_APPLIES)
     if month:
-        typer.echo(AGAIN)
+        typer.echo(sentences.MONTH_AGAIN)
 
 
 def pause(
