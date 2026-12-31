@@ -1,5 +1,62 @@
 # Changelog
 
+## [0.15.0](https://github.com/sean-reid/relay/compare/v0.14.0...v0.15.0) (2026-12-31)
+
+
+### Features
+
+* add a snapshot check that holds a command's output to an expected diff ([#560](https://github.com/sean-reid/relay/issues/560)) ([196296b](https://github.com/sean-reid/relay/commit/196296b4bf55fb0816b1214751fe9a61743f5d69))
+* add one relay command in front of the four CLIs ([#612](https://github.com/sean-reid/relay/issues/612)) ([05a1918](https://github.com/sean-reid/relay/commit/05a19185faf2dde748427e2b6b8c687dd754abcf))
+* add the change acceptance level with a blocking diff review ([#564](https://github.com/sean-reid/relay/issues/564)) ([6762147](https://github.com/sean-reid/relay/commit/6762147ce79e1f43ccb44883d5d1dbb124df39de))
+* answer a question from one link per option ([#588](https://github.com/sean-reid/relay/issues/588)) ([886d48f](https://github.com/sean-reid/relay/commit/886d48fcee88f1fc761c80255026773f19303641))
+* **cloud:** raise the worker's month limit with one command ([#624](https://github.com/sean-reid/relay/issues/624)) ([80439ec](https://github.com/sean-reid/relay/commit/80439ec69597fa014dc50d9e869fde42182e857f))
+* **cloud:** send notices through ntfy from a cloud install ([#621](https://github.com/sean-reid/relay/issues/621)) ([77f0ee3](https://github.com/sean-reid/relay/commit/77f0ee30877cf9a3028eb4476e4480a831d432e3))
+* **controller:** run Playwright checks in a Chromium sandbox ([#559](https://github.com/sean-reid/relay/issues/559)) ([9bc4e3a](https://github.com/sean-reid/relay/commit/9bc4e3a64c931bd802df1cdc69437ae00545c53f))
+* **dashboard:** put failed runs and open questions where I look first ([#591](https://github.com/sean-reid/relay/issues/591)) ([543e53e](https://github.com/sean-reid/relay/commit/543e53e29fb11b1e97039b94e006cb3f435f32d6))
+* **dashboard:** say what a run cost and where it stands in plain words ([#636](https://github.com/sean-reid/relay/issues/636)) ([d0c604f](https://github.com/sean-reid/relay/commit/d0c604fe615a03735cfcaebd0d98c8fbd6622c3f))
+* **dashboard:** show a failed check's output on the run page ([#609](https://github.com/sean-reid/relay/issues/609)) ([10985fc](https://github.com/sean-reid/relay/commit/10985fcddb3e56503464aad85f266e9917ba1049))
+* install relay from a release wheel without cloning ([#640](https://github.com/sean-reid/relay/issues/640)) ([7740a32](https://github.com/sean-reid/relay/commit/7740a32fa026bb3cdc65b5f853a63cf009e170ce))
+* let handoffs move a failing task to a stronger model by default ([#634](https://github.com/sean-reid/relay/issues/634)) ([4a89236](https://github.com/sean-reid/relay/commit/4a89236ff062524e191f68edac82aba32cdb6b32))
+* let readers carry several running steps of one run ([#587](https://github.com/sean-reid/relay/issues/587)) ([b204c4e](https://github.com/sean-reid/relay/commit/b204c4ee8019f315f0b9ea6cbd93c5ba386c4ee3))
+* move the standard and top tiers to the newest model versions ([#639](https://github.com/sean-reid/relay/issues/639)) ([4d2f18e](https://github.com/sean-reid/relay/commit/4d2f18e01699230599b68c2d67ed21d9f6d6482a))
+* name the project and the next step in every notice ([#590](https://github.com/sean-reid/relay/issues/590)) ([e58a2e5](https://github.com/sean-reid/relay/commit/e58a2e555e466662f8bd9048ef58210c93105a15))
+* name the relay command in every hint and help line ([#632](https://github.com/sean-reid/relay/issues/632)) ([98f20c1](https://github.com/sean-reid/relay/commit/98f20c137da4ad79068ae1fa5b2353eaf2ee117d))
+* record what a handoff's checks cost to write ([#581](https://github.com/sean-reid/relay/issues/581)) ([0af5ef7](https://github.com/sean-reid/relay/commit/0af5ef75701049696f5b0fba8c6271233b8796a8))
+* run Lean checks in prove when the image is there ([#580](https://github.com/sean-reid/relay/issues/580)) ([4521302](https://github.com/sean-reid/relay/commit/4521302bbb109f80e18ea344400008568649a8fd))
+* send notices through ntfy ([#613](https://github.com/sean-reid/relay/issues/613)) ([9bee129](https://github.com/sean-reid/relay/commit/9bee129dc58744d03d7fe40c5d6cd430acb8cbc7))
+* smooth the first local run ([#592](https://github.com/sean-reid/relay/issues/592)) ([497ac2c](https://github.com/sean-reid/relay/commit/497ac2cbdfc82a609211037e305d95db1c30d88c))
+* **worker:** record a sandbox's anonymous and file memory beside its peak ([#569](https://github.com/sean-reid/relay/issues/569)) ([3d81d7f](https://github.com/sean-reid/relay/commit/3d81d7f77a5dd2b52e5698ec8e28bdc9eee54816))
+
+
+### Bug Fixes
+
+* ask the owner when a combined check's base run keeps being cut ([#635](https://github.com/sean-reid/relay/issues/635)) ([a665aae](https://github.com/sean-reid/relay/commit/a665aae059b94eb9701daf42c8a00748d217774e))
+* blame a snapshot check's base-run fault on the handoff ([#577](https://github.com/sean-reid/relay/issues/577)) ([d142cc4](https://github.com/sean-reid/relay/commit/d142cc4664c0a4af50fe73384dc949d7815dd597))
+* **controller:** break a tie between review answers by when the question was asked ([#570](https://github.com/sean-reid/relay/issues/570)) ([549fb83](https://github.com/sean-reid/relay/commit/549fb83e4277e50cf9dc26145495a26e5a9fe1dc))
+* **controller:** clear a change task's disk holds when its merge conflicts ([#571](https://github.com/sean-reid/relay/issues/571)) ([116b0d7](https://github.com/sean-reid/relay/commit/116b0d7687fc681803829e965d94c8904055b05e))
+* **controller:** find sandbox cgroups inside nested systemd slices ([#567](https://github.com/sean-reid/relay/issues/567)) ([bec25fe](https://github.com/sean-reid/relay/commit/bec25fe800240b569d283ba2294e375c0b23539e))
+* **controller:** use a cgroup parent with a slash as written ([#572](https://github.com/sean-reid/relay/issues/572)) ([a7272f4](https://github.com/sean-reid/relay/commit/a7272f4de64fcb4e12e6149beb178fd3db533591))
+* hide held-out check fields in run detail and the report ([#620](https://github.com/sean-reid/relay/issues/620)) ([443ffd3](https://github.com/sean-reid/relay/commit/443ffd3d1edf896ca987a973d4697ffb349b1c4d))
+* hold a task refused funds that other attempts hold ([#589](https://github.com/sean-reid/relay/issues/589)) ([21b1d13](https://github.com/sean-reid/relay/commit/21b1d13e81ec189bdeb8eb39176678ddcb1157c4))
+* keep the stuck-run notice's last sentence when many slots hang ([#617](https://github.com/sean-reid/relay/issues/617)) ([5597eb1](https://github.com/sean-reid/relay/commit/5597eb15b7e599e1384af12d52c5b1e74217691c))
+* **lean:** count a refused tree in verify against the candidate ([#616](https://github.com/sean-reid/relay/issues/616)) ([fef9fd5](https://github.com/sean-reid/relay/commit/fef9fd5287cffe5b877be73d2e3dcc8cf4b0d38a))
+* **lean:** fail a test file whose code forges a pass ([#558](https://github.com/sean-reid/relay/issues/558)) ([d9b3e41](https://github.com/sean-reid/relay/commit/d9b3e41b1391ed920039ff7e1c379328db286c46))
+* say when a check's lines couldn't be counted ([#615](https://github.com/sean-reid/relay/issues/615)) ([2c33e10](https://github.com/sean-reid/relay/commit/2c33e10503b312f2cbf63c5532d38c2c724af9ae))
+* show a damaged run instead of an error page ([#625](https://github.com/sean-reid/relay/issues/625)) ([7cfecfe](https://github.com/sean-reid/relay/commit/7cfecfe77d3dfb451a0252971faf11f8df538c39))
+* type the nine files the next mypy rejects ([#608](https://github.com/sean-reid/relay/issues/608)) ([56b2d7c](https://github.com/sean-reid/relay/commit/56b2d7c19bf40428c458eff20415a48ee1aba780))
+* type three places the next mypy rejects ([#631](https://github.com/sean-reid/relay/issues/631)) ([72df41e](https://github.com/sean-reid/relay/commit/72df41e20bf7ca6dedd6f448d99cbc6d91929f26))
+
+
+### Performance
+
+* reuse compiled upstream Lean modules across tasks ([#583](https://github.com/sean-reid/relay/issues/583)) ([f44dd7a](https://github.com/sean-reid/relay/commit/f44dd7ae64f56ea9052cf122b416e444aa3d305c))
+* weigh a Lean step at 5g and one CPU so two can run at once ([#578](https://github.com/sean-reid/relay/issues/578)) ([fddc83c](https://github.com/sean-reid/relay/commit/fddc83c4548260b52fec8d9985827e2c2f2eed13))
+
+
+### Dependencies
+
+* **dashboard:** raise minimatch to 11.0.31 ([#618](https://github.com/sean-reid/relay/issues/618)) ([9a3fdc6](https://github.com/sean-reid/relay/commit/9a3fdc6fa3ec4eab638f7cbe6a7c241fc7bd01b2))
+
 ## [0.14.0](https://github.com/sean-reid/relay/compare/v0.13.0...v0.14.0) (2026-12-19)
 
 
