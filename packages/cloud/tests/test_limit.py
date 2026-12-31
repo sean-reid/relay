@@ -213,6 +213,30 @@ def test_a_bad_figure_is_refused(installed: Installed, figure: str) -> None:
     assert installed.moto.writes() == []
 
 
+def test_a_bad_figure_is_refused_before_aws_is_asked_anything(installed: Installed) -> None:
+    args = ["--profile", "no-such-profile", "--region", "us-west-2", f"{FLAG}=0"]
+    done = run_without_terminal(installed.sandbox, args, command="limit")
+    assert done.code == 1
+    assert "is not above zero" in done.output, done.output[-4000:]
+
+
+def test_variables_lambda_cannot_give_stop_it_before_any_write(installed: Installed) -> None:
+    control = installed.moto.control / "environment-error"
+    control.touch()
+    try:
+        done = limit(installed, FLAG, "60")
+    finally:
+        control.unlink()
+    said = " ".join(clean(done.output).split())
+    assert done.code == 1, said[-4000:]
+    assert "KMSAccessDeniedException" in said
+    assert "Open the function in the Lambda console" in said
+    assert "I changed nothing." in said
+    assert "Type yes" not in said
+    assert installed.moto.writes() == []
+    assert held_at(installed) == ("5", "5", "5")
+
+
 def test_a_worker_parameter_the_profile_cannot_write_leaves_everything_alone(
     installed: Installed,
 ) -> None:

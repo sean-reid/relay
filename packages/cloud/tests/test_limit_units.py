@@ -139,3 +139,44 @@ def test_another_error_is_given_by_its_code_alone() -> None:
 def test_the_up_screen_names_the_install_it_means(prefix: str, command: str) -> None:
     lines = worker_screen.limits("owner@example.com", "5", Plan({}, {}), kept=True, prefix=prefix)
     assert command in lines[0]
+
+
+@pytest.mark.parametrize(
+    ("environment", "todo"),
+    [
+        ({"Error": {"ErrorCode": "KMSAccessDeniedException"}}, "Lambda console"),
+        ({}, "uv run relay-cloud up"),
+    ],
+)
+def test_unreadable_variables_say_what_to_do(environment: dict[str, Any], todo: str) -> None:
+    with pytest.raises(CloudError, match=todo):
+        places(Lambda(environment)).api_settings()
+
+
+class Parameters:
+    def __init__(self, code: str) -> None:
+        self.code = code
+
+    def put_parameter(self, **_: Any) -> None:
+        error: Any = {"Error": {"Code": self.code, "Message": ""}}
+        raise ClientError(error, "PutParameter")
+
+
+def parameter_refusal(code: str) -> str:
+    class Only(Connection):
+        def client(self, service: str, *, quick: bool = False, patient: bool = False) -> Any:
+            assert service == "ssm"
+            return Parameters(code)
+
+    with pytest.raises(CloudError) as raised:
+        Places(Only(None, REGION), "relay-api", "bucket", None).write_worker("60")  # type: ignore[arg-type]
+    return str(raised.value)
+
+
+def test_a_parameter_the_profile_may_not_write_names_the_permission() -> None:
+    assert "needs ssm:PutParameter" in parameter_refusal("AccessDeniedException")
+
+
+def test_another_refusal_of_the_parameter_gives_no_permission_hint() -> None:
+    said = parameter_refusal("ThrottlingException")
+    assert said.endswith("(ThrottlingException).")
