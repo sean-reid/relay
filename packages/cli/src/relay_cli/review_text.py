@@ -654,6 +654,22 @@ def _choices(chosen: dict[str, int] | None) -> str:
     )
 
 
+SENT = "this handoff's brief and its tasks' goals and writable paths"
+
+
+def _sent(sent: bool | None) -> list[str]:
+    """What leaves for the classification service on submit, nothing when nothing does."""
+    if sent is False:
+        return []
+    if sent:
+        text = f"{SENT} are sent to the classification service when you submit"
+    else:
+        text = (
+            f"{SENT} may be sent to the classification service, depending on the install's settings"
+        )
+    return _wrap(text, INDENT, INDENT * 2)
+
+
 def _agreeing(
     agree: dict[str, Any],
     publication: dict[str, Any],
@@ -672,6 +688,7 @@ def _agreeing(
         *moves,
         *_wrap(f"publication: {sentence}", INDENT, INDENT * 2),
         *_field("sandbox deployment", _sandbox(agree["sandbox_deployment"])),
+        *_sent(agree["sent_to_service"]),
         f"{INDENT}{_count(agree['milestones'], 'milestone')}",
         f"{INDENT}{_count(agree['weak_or_unproven_tasks'], 'weak or unproven task')}",
         *(
@@ -754,7 +771,8 @@ def render(data: dict[str, Any]) -> str:
         ],
     )
     lines += _questions(data["open"])
-    lines += _section("ADVICE", _wrap(data["advice"].capitalize() + ".", INDENT))
+    if data["advice"]:
+        lines += _section("ADVICE", _wrap(data["advice"].capitalize() + ".", INDENT))
     flags = shlex.join([shown(item) for item in data["agreeing"]["submit_flags"]])
     root = data["where"]["destination"] or {}
     first = shlex.join([PROGRAM, *(shown(item) for item in root.get("root_flags", []))])

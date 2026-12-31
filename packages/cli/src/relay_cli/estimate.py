@@ -86,7 +86,11 @@ def _brief(directory: Path, manifest: RunManifest) -> str:
 
 
 def estimate(
-    directory: Path, history: SpentHistory, as_of: date, ask: Ask | None = None
+    directory: Path,
+    history: SpentHistory,
+    as_of: date,
+    ask: Ask | None = None,
+    host: str | None = None,
 ) -> Estimated:
     """Write the estimate for the handoff in `directory`, read as it is now. With `ask`, the chance
     of passing is asked for each task too; when nothing comes back the file says why."""
@@ -122,8 +126,11 @@ def estimate(
         tasks=result.tasks,
         advice=advice,
         advice_note=None if chances is None else chances.reason_text,
+        advice_sends=history.advice_sends,
+        advice_host=None if history.advice_sends is None else host,
     )
-    data = (record.model_dump_json(indent=2) + "\n").encode()
+    unsaid = {"advice_sends", "advice_host"} if record.advice_sends is None else None
+    data = (record.model_dump_json(indent=2, exclude=unsaid) + "\n").encode()
     if len(data) > ESTIMATE_MAX_BYTES:
         result.problems.append(f"the estimate is {len(data)} bytes, over {ESTIMATE_MAX_BYTES}")
         return result

@@ -39,6 +39,13 @@ FINISH_OUTPUTS = (
     "worker_ssm_parameters",
 )
 OPTIONAL = (
+    "  # Routing advice. A repository asked about has its brief and task goals sent to a",
+    "  # classification service when a run is submitted, and none is unless you say so:",
+    '  # routing_repositories          = ["owner/name"]',
+    "  # routing_all_repositories      = true",
+    '  # routing_excluded_repositories = ["owner/name"]',
+    "  # routing_daily_limit           = 500",
+    "",
     "  # The worker makes its own network unless you give it one. If you do, remove",
     "  # worker_availability_zone above, since the zone is the subnet's:",
     '  # worker_network = { subnet_id = "subnet-...", security_group_id = "sg-..." }',

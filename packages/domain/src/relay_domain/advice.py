@@ -20,6 +20,10 @@ class NoAdvice(StrEnum):
     BRIEF = "brief"
     NO_CODE_TASKS = "no_code_tasks"
     FAILED = "failed"
+    OPTED_OUT = "opted_out"
+    UNIDENTIFIED = "unidentified"
+    LIMIT = "limit"
+    NO_TIME = "no_time"
 
 
 class Unasked(StrEnum):
@@ -37,6 +41,10 @@ REASON_TEXT: dict[NoAdvice, str] = {
     NoAdvice.BRIEF: "not asked: the bundle's brief could not be read or is not its brief file",
     NoAdvice.NO_CODE_TASKS: "not asked: the run has no code or proof task",
     NoAdvice.FAILED: "not asked: the question could not be prepared",
+    NoAdvice.OPTED_OUT: "not asked: the repository is opted out",
+    NoAdvice.UNIDENTIFIED: "not asked: the repository could not be identified",
+    NoAdvice.LIMIT: "no advice: daily limit reached",
+    NoAdvice.NO_TIME: "not asked: the submit had no time left for it",
 }
 
 

@@ -12,6 +12,10 @@ def test_an_owner_takes_asks_up_to_the_limit_and_the_next_is_refused(records: Re
     assert taken == [1, 2, 3, None, None]
 
 
+def test_a_limit_of_zero_refuses_the_first_ask_of_a_day(records: Records) -> None:
+    assert records.take_ask("owner-a", DAY, 0) is None
+
+
 def test_each_owner_and_each_day_counts_on_its_own(records: Records) -> None:
     assert records.take_ask("owner-a", DAY, 1) == 1
     assert records.take_ask("owner-a", DAY, 1) is None

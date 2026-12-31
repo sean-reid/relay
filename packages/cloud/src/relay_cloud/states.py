@@ -10,6 +10,7 @@ import json
 from typing import Any
 
 from relay_cloud import plans
+from relay_cloud.advice import DEFAULT_DAILY_LIMIT, Scope
 from relay_cloud.errors import CloudError
 from relay_cloud.settings import DEFAULT_HOURLY_LIMIT
 
@@ -127,6 +128,21 @@ def deployed_advice(text: str | None, stored: list[str]) -> list[str]:
     return [
         part for part in str(variables.get("RELAY_ROUTING_REPOSITORIES", "")).split(",") if part
     ]
+
+
+def deployed_scope(text: str | None, stored: Scope) -> Scope:
+    """The advice scope the API function in the state runs with, `stored` when the state has no
+    API function."""
+    variables = _function_variables(text, "api")
+    if variables is None:
+        return stored
+    excluded = str(variables.get("RELAY_ROUTING_EXCLUDED_REPOSITORIES", ""))
+    limit = str(variables.get("RELAY_ROUTING_DAILY_LIMIT", DEFAULT_DAILY_LIMIT))
+    return Scope(
+        str(variables.get("RELAY_ROUTING_ALL_REPOSITORIES", "")) == "1",
+        tuple(part for part in excluded.split(",") if part),
+        int(limit) if limit.isdecimal() else stored.daily_limit,
+    )
 
 
 def untainted(text: str) -> str:

@@ -9,9 +9,10 @@ from fastapi import APIRouter, Header, Response
 from fastapi.responses import JSONResponse
 from pydantic import TypeAdapter, ValidationError
 
-from relay_api.advice import MIN_REMAINING_SECONDS, WRITE_SECONDS, BriefError
+from relay_api.advice import MIN_REMAINING_SECONDS, WRITE_SECONDS, BriefError, no_advice
 from relay_api.deps import Owner, Stores
 from relay_api.errors import ApiError
+from relay_domain.advice import AdviceRecord, NoAdvice
 from relay_domain.base import Contract
 from relay_domain.bundle import BRIEF_FILE, BundleIndex
 from relay_domain.events import Actor, ActorKind
@@ -37,6 +38,7 @@ URL_SECONDS = 900
 MAX_FILES = 1000
 MAX_PATH_CHARS = 300
 MAX_RESPONSE_BYTES = 5_000_000
+ADVICE_ASKS = "advice:"
 router = APIRouter()
 _KEY = TypeAdapter(IdempotencyKey)
 
@@ -123,31 +125,46 @@ def queue_run(
     queued, kept = _submit(body, stores, owner, key)
     if queued.created and kept is not None:
         stores.nudge()
-        _advise(stores, queued.run, kept)
+        _advise(stores, queued.run, kept, owner.subject)
     return _answer(queued)
 
 
-def _advise(stores: Stores, run: RunRecord, kept: Kept) -> None:
+def _advise(stores: Stores, run: RunRecord, kept: Kept, owner: str) -> None:
     """Ask for and store the run's routing advice, on top of the submit: at most 4 s to ask and
     2 s to store, and only while the request has 6 s of its budget left. The worker is already
     nudged, and whatever happens here, the submit goes on."""
-    if stores.advisor is None:
+    advisor = stores.advisor
+    if advisor is None:
         return
     try:
         left = remaining()
         if left is not None and left < MIN_REMAINING_SECONDS:
             LOG.info("no routing advice for %s: the request has %.1f s left", run.run_id, left)
+            if advisor.refusal(run.repository) is None:
+                _keep(stores, no_advice(run.run_id, NoAdvice.NO_TIME))
             return
-        record = stores.advisor.advise(
-            run.run_id, run.repository, lambda: _inputs(stores, run, kept)
+        day = _now().date().isoformat()
+
+        def take() -> bool:
+            key = f"{ADVICE_ASKS}{owner}"
+            return stores.records.take_ask(key, day, advisor.daily_limit) is not None
+
+        _keep(
+            stores,
+            advisor.advise(
+                run.run_id, run.repository, lambda: _inputs(stores, run, kept), take=take
+            ),
         )
-        left = remaining()
-        seconds = WRITE_SECONDS if left is None else min(WRITE_SECONDS, left)
-        if seconds > 0:
-            with request_budget(seconds):
-                stores.records.save_advice(record)
     except Exception as error:
         LOG.warning("could not store routing advice for %s: %s", run.run_id, type(error).__name__)
+
+
+def _keep(stores: Stores, record: AdviceRecord) -> None:
+    left = remaining()
+    seconds = WRITE_SECONDS if left is None else min(WRITE_SECONDS, left)
+    if seconds > 0:
+        with request_budget(seconds):
+            stores.records.save_advice(record)
 
 
 def _inputs(stores: Stores, run: RunRecord, kept: Kept) -> tuple[RunManifest, bytes]:

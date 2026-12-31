@@ -17,7 +17,7 @@ def estimate(body: PassChanceRequest, stores: Stores, owner: Owner) -> dict[str,
     """The chance of an accepted result for each code or proof task of `manifest`, on each tier.
 
     The manifest and brief come from the caller, who is signed in as the owner. Only a repository
-    on the routing list is asked about, and what goes to the service is what the advice questions
+    the install asks for is sent, and what goes to the service is what the advice questions
     take of them (the brief cut to its limit, and each task's kind, environment, goal and
     writable paths); no held-out check, source or file of the bundle is sent. An ask that reaches
     the service counts toward the owner's daily limit and answers 429 when it is used.

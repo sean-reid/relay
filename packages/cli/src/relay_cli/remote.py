@@ -5,7 +5,7 @@ import re
 import time
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from relay_auth import strictjson
 from relay_auth.netio import Reply, TooLargeError, send
@@ -60,6 +60,10 @@ class ApiClient:
         self._base = base_url.rstrip("/")
         self._token = token
         self._sleep = sleep
+
+    @property
+    def host(self) -> str | None:
+        return urlsplit(self._base).hostname
 
     def call(
         self,
@@ -190,12 +194,12 @@ def detail(client: ApiClient, reference: str) -> dict[str, Any]:
     return data
 
 
-def spend_history(client: ApiClient, runs: int) -> SpentHistory:
-    """The API's rows of what finished tasks of the newest `runs` runs cost."""
+def spend_history(client: ApiClient, runs: int, repository: str | None = None) -> SpentHistory:
+    """The API's rows of what finished tasks of the newest `runs` runs cost, and, with
+    `repository`, whether a submit for it goes to the classification service."""
+    params = {"runs": runs, **({} if repository is None else {"repository": repository})}
     try:
-        return SpentHistory.model_validate(
-            client.json("GET", "/history/spend", params={"runs": runs})
-        )
+        return SpentHistory.model_validate(client.json("GET", "/history/spend", params=params))
     except ValueError:
         raise RemoteError(
             200, "bad_reply", "the API answered with something other than a spend history"

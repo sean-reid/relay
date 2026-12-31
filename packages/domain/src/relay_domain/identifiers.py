@@ -17,7 +17,7 @@ CommitId = Annotated[str, StringConstraints(pattern=r"^([0-9a-f]{40}|[0-9a-f]{64
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
 
-def _check_repository(value: str) -> str:
+def check_repository(value: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}", value):
         raise ValueError("repository is OWNER/NAME")
     name = value.split("/")[1]
@@ -75,7 +75,7 @@ def _check_glob(value: str) -> str:
     return value
 
 
-Repository = Annotated[str, AfterValidator(_check_repository)]
+Repository = Annotated[str, AfterValidator(check_repository)]
 BranchName = Annotated[str, AfterValidator(_check_branch)]
 RelativeGlob = Annotated[str, AfterValidator(_check_relative), AfterValidator(_check_glob)]
 RelativePath = Annotated[str, AfterValidator(_check_relative), AfterValidator(_check_plain)]

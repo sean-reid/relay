@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from relay_cloud import advice, hourly_limit, plans, worker_screen
+from relay_cloud.advice import UNSET, Scope
 from relay_cloud.costs import cost_lines
 from relay_cloud.plans import Plan
 from relay_cloud.worker_screen import WorkerFacts
@@ -98,6 +99,8 @@ class Facts:
     dashboard_domain_live: bool = False
     advice: tuple[str, ...] = ()
     advice_was: tuple[str, ...] = ()
+    advice_scope: Scope = UNSET
+    advice_scope_was: Scope = UNSET
     token_limit: int = hourly_limit.DEFAULT
     token_limit_was: int = hourly_limit.DEFAULT
     app_lines: list[str] = field(default_factory=list)
@@ -267,6 +270,7 @@ def render(facts: Facts) -> str:
             )
             + "."
         )
+    lines += [f"  {line}" for line in advice.lines(facts.advice_scope, facts.advice_scope_was)]
     if facts.token_limit != facts.token_limit_was:
         lines.append(f"  Token limit: {facts.token_limit} an hour, from {facts.token_limit_was}.")
     if any(

@@ -65,6 +65,9 @@ class SpentHistory(Contract):
 
     runs_read: int = Field(ge=0)
     items: tuple[SpentRow, ...]
+    advice_sends: bool | None = None
+    """Whether a submit for the repository named in the request sends it to the classification
+    service. None when no repository was named."""
 
 
 class EstimatedTask(Contract):
@@ -107,6 +110,10 @@ class EstimateRecord(Contract):
     tasks: tuple[EstimatedTask, ...] = Field(min_length=1, max_length=MAX_TASKS)
     advice: PassSource | None = None
     advice_note: str | None = Field(default=None, max_length=300)
+    advice_sends: bool | None = None
+    """What the API said a submit of this handoff would do, None when it said nothing."""
+    advice_host: str | None = Field(default=None, max_length=253)
+    """The host of the API that said it, since another install may answer otherwise."""
 
     @model_validator(mode="after")
     def _unique(self) -> Self:

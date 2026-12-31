@@ -67,10 +67,21 @@ class Options:
     advice_repository: tuple[str, ...] = ()
     clear_advice_repositories: bool = False
     github_hourly_limit: str | None = None
+    advice_all_repositories: bool | None = None
+    no_advice_repository: tuple[str, ...] = ()
+    clear_no_advice_repositories: bool = False
+    advice_daily_limit: str | None = None
 
     @property
     def advice_given(self) -> advice.Given:
-        return advice.given(list(self.advice_repository), self.clear_advice_repositories)
+        return advice.given(
+            list(self.advice_repository),
+            self.clear_advice_repositories,
+            self.advice_all_repositories,
+            list(self.no_advice_repository),
+            self.clear_no_advice_repositories,
+            self.advice_daily_limit,
+        )
 
     @property
     def size_given(self) -> worker_size.Given:
@@ -159,7 +170,7 @@ def _apply_platform(
         worker_data_volume_gb=worker.data_volume_gb if worker else 0,
         advice_repositories=list(run.advice_repositories),
         broker_hourly_limit=run.hourly_limit,
-    )
+    ).with_scope(run.advice_scope)
     if before != stored:
         settings.write(s3, run.bucket, stored)
     _stop(run, "settings")
@@ -476,6 +487,8 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     domain, live = domain_step.settle(options.dashboard_domain, stored, platform_state)
     was = stored.advice_repositories if stored else []
     listed = advice.settle(options.advice_given, was)
+    scope_was = stored.advice_scope if stored else advice.Scope()
+    scope = advice.settle_scope(options.advice_given, scope_was)
     hourly_was = stored.broker_hourly_limit if stored else hourly_limit.DEFAULT
     hourly = hourly_limit.settle(options.github_hourly_limit, hourly_was)
     chosen = worker_step.choose(
@@ -504,6 +517,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         live,
         tuple(listed),
         hourly,
+        scope,
     )
     say(
         "Building the API package, the token function's package and the dashboard. "
@@ -609,7 +623,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
                 dashboard_domain_live=live,
                 advice_repositories=list(listed),
                 broker_hourly_limit=hourly,
-            )
+            ).with_scope(scope)
             if kept != stored:
                 settings.write(s3, name, kept)
         if run.dashboard_domain and run.dashboard_domain_live:
@@ -660,6 +674,8 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
                 dashboard_domain_live=live,
                 advice=tuple(listed),
                 advice_was=tuple(states.deployed_advice(platform_state, was)),
+                advice_scope=scope,
+                advice_scope_was=states.deployed_scope(platform_state, scope_was),
                 token_limit=hourly,
                 token_limit_was=states.deployed_limit(platform_state, hourly_was),
                 app_lines=github_step.screen_lines(connection.client("ssm"), options.app),

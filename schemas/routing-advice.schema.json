@@ -49,7 +49,11 @@
         "unusable",
         "brief",
         "no_code_tasks",
-        "failed"
+        "failed",
+        "opted_out",
+        "unidentified",
+        "limit",
+        "no_time"
       ],
       "title": "NoAdvice",
       "type": "string"

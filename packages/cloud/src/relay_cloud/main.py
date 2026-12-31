@@ -177,6 +177,33 @@ def up_command(
     clear_advice_repositories: Annotated[
         bool, typer.Option(help="Empty the stored list before adding any --advice-repository.")
     ] = False,
+    advice_all_repositories: Annotated[
+        bool | None,
+        typer.Option(
+            "--advice-all-repositories/--no-advice-all-repositories",
+            help="Send the runs of every repository to the classification service for advice, "
+            "or go back to the listed ones only. Without it the stored setting stays, and a "
+            "first install has it off.",
+        ),
+    ] = None,
+    no_advice_repository: Annotated[
+        list[str] | None,
+        typer.Option(
+            help="A repository, as owner/name, never sent for advice, even when it is listed or "
+            "every repository is on. Repeat the flag or separate names with commas."
+        ),
+    ] = None,
+    clear_no_advice_repositories: Annotated[
+        bool,
+        typer.Option(help="Empty the stored opt-outs before adding any --no-advice-repository."),
+    ] = False,
+    advice_daily_limit: Annotated[
+        str | None,
+        typer.Option(
+            help="How many runs of one owner are sent for advice a UTC day. Without it the "
+            "stored limit stays, 500 on a first install."
+        ),
+    ] = None,
     github_hourly_limit: Annotated[
         str | None,
         typer.Option(
@@ -211,6 +238,10 @@ def up_command(
             tuple(advice_repository or ()),
             clear_advice_repositories,
             github_hourly_limit,
+            advice_all_repositories,
+            tuple(no_advice_repository or ()),
+            clear_no_advice_repositories,
+            advice_daily_limit,
         )
     )
     raise typer.Exit(code)
@@ -271,6 +302,33 @@ def update_command(
     clear_advice_repositories: Annotated[
         bool, typer.Option(help="Empty the stored list before adding any --advice-repository.")
     ] = False,
+    advice_all_repositories: Annotated[
+        bool | None,
+        typer.Option(
+            "--advice-all-repositories/--no-advice-all-repositories",
+            help="Send the runs of every repository to the classification service for advice, "
+            "or go back to the listed ones only. Without it the stored setting stays, and a "
+            "first install has it off.",
+        ),
+    ] = None,
+    no_advice_repository: Annotated[
+        list[str] | None,
+        typer.Option(
+            help="A repository, as owner/name, never sent for advice, even when it is listed or "
+            "every repository is on. Repeat the flag or separate names with commas."
+        ),
+    ] = None,
+    clear_no_advice_repositories: Annotated[
+        bool,
+        typer.Option(help="Empty the stored opt-outs before adding any --no-advice-repository."),
+    ] = False,
+    advice_daily_limit: Annotated[
+        str | None,
+        typer.Option(
+            help="How many runs of one owner are sent for advice a UTC day. Without it the "
+            "stored limit stays, 500 on a first install."
+        ),
+    ] = None,
     github_hourly_limit: Annotated[
         str | None,
         typer.Option(
@@ -293,6 +351,10 @@ def update_command(
                 tuple(advice_repository or ()),
                 clear_advice_repositories,
                 github_hourly_limit,
+                advice_all_repositories,
+                tuple(no_advice_repository or ()),
+                clear_no_advice_repositories,
+                advice_daily_limit,
             )
         )
     )
