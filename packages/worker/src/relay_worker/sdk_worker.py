@@ -7,7 +7,7 @@ import signal
 import tempfile
 import threading
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -57,7 +57,7 @@ from relay_store.evidence import (
 )
 from relay_worker.agent_files import _breaker, _plan, _report, _review, _session
 from relay_worker.attempt_time import attempt_seconds
-from relay_worker.live import LiveWatch, watching
+from relay_worker.live import Following, LiveWatch
 from relay_worker.models import (
     EFFORTS,
     AssignmentFile,
@@ -348,10 +348,11 @@ class SdkWorker:
         step = (
             LiveStep.REVIEWING if reviewing else LiveStep.PLANNING if planning else LiveStep.WORKING
         )
-        with self._watched(assignment, binding, step):
+        with self._following(assignment, binding, step) as following:
             report: Report | SplitPlan | BreakerReport | ReviewVerdict | None = None
             failure: Exception | None = None
             try:
+                following.start()
                 report = self._run(assignment, route, token, facts, planning, breaking, reviewing)
             except Exception as error:
                 if self._host_stopped():
@@ -363,24 +364,29 @@ class SdkWorker:
                 self._interrupted(assignment, route, stem, binding, facts)
                 raise
             with _signals_held(redeliver=True):
-                return self._finish(assignment, route, stem, binding, facts, report, failure)
+                try:
+                    return self._finish(assignment, route, stem, binding, facts, report, failure)
+                finally:
+                    following.stop()
 
-    def _watched(
+    def _following(
         self, assignment: Assignment, binding: AttemptBinding, step: LiveStep
-    ) -> AbstractContextManager[None]:
+    ) -> Following:
         """The breaker is no task of the run, so nothing shows it."""
         if self._live is None or assignment.task.id == BREAKER_TASK:
-            return nullcontext()
-        watch = LiveWatch(
-            self._live,
-            lambda: self._gateway.progress(binding),
-            run_id=assignment.run_id,
-            task_id=assignment.task.id,
-            attempt=assignment.number,
-            step=step,
-            clock=self._clock,
+            return Following(None)
+        return Following(
+            LiveWatch(
+                self._live,
+                lambda: self._gateway.progress(binding),
+                run_id=assignment.run_id,
+                task_id=assignment.task.id,
+                attempt=assignment.number,
+                step=step,
+                # The API ages these against real time, and `self._clock` is not read off-thread.
+                clock=lambda: datetime.now(UTC),
+            )
         )
-        return watching(watch)
 
     def _interrupted(
         self,

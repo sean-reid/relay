@@ -14,7 +14,7 @@ from relay_controller.worker import Assignment
 from relay_domain.progress import REPEAT_EVERY, WRITE_EVERY, LiveStatus, LiveStep
 from relay_gateway.serve import Progress
 from relay_worker import SdkWorker
-from relay_worker.live import LiveWatch, watching
+from relay_worker.live import Following, LiveWatch
 
 START = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 EVERY = WRITE_EVERY.total_seconds()
@@ -79,8 +79,8 @@ def test_the_last_request_is_when_a_call_was_seen_to_start_or_end() -> None:
         None if status.last_request_at is None else (status.last_request_at - START).seconds
         for status in clock.saved
     ]
-    assert at == [None, 20, 20, 60]
-    assert [status.calling for status in clock.saved] == [False, True, True, False]
+    assert at == [None, 20, 60]
+    assert [status.calling for status in clock.saved] == [False, True, False]
 
 
 def test_a_store_that_fails_is_logged_once_and_asked_again_no_sooner(
@@ -112,7 +112,8 @@ def test_the_thread_writes_finished_and_ends_however_the_block_does(
 ) -> None:
     clock = Clock()
     try:
-        with watching(clock.watch(), sample_seconds=0.01):
+        with Following(clock.watch(), sample_seconds=0.01) as following:
+            following.start()
             if error is not None:
                 raise error
     except (RuntimeError, KeyboardInterrupt):
@@ -171,3 +172,21 @@ def test_a_store_that_cannot_be_written_does_not_fail_the_attempt(
 
     result = make_worker(ScriptedSandbox(writes()), live=refuse).work(assignment)
     assert result.candidate_commit is not None
+
+
+def test_a_thread_that_never_started_is_stopped_without_complaint() -> None:
+    clock = Clock()
+    with Following(clock.watch()):
+        pass
+    assert clock.saved == []
+
+
+@pytest.mark.parametrize(("call", "step"), [("plan", "planning"), ("review", "reviewing")])
+def test_an_attempt_says_which_step_it_is(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment, call: str, step: str
+) -> None:
+    saved: list[LiveStatus] = []
+    worker = make_worker(ScriptedSandbox(lambda tree, out: 1), live=saved.append)
+    with pytest.raises(WorkerCrashError):
+        getattr(worker, call)(assignment)
+    assert saved[0].step == step

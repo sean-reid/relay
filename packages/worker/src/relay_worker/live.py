@@ -3,9 +3,9 @@
 import logging
 import threading
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from datetime import datetime
+from typing import Self
 
 from relay_domain.progress import REPEAT_EVERY, WRITE_EVERY, LiveStatus, LiveStep
 from relay_gateway.serve import Progress
@@ -105,26 +105,40 @@ class LiveWatch:
             LOG.warning("the live status was not written: %s", type(error).__name__)
 
 
-@contextmanager
-def watching(watch: LiveWatch, sample_seconds: float = SAMPLE_SECONDS) -> Iterator[None]:
-    """Run `watch` for the block, and have it write `finished` however the block ends."""
-    stop = threading.Event()
+class Following:
+    """Runs a watch in a thread from `start` to `stop`, which has it write `finished`. With no
+    watch both do nothing. `stop` is safe however far `start` got."""
 
-    def follow() -> None:
-        watch.tick()
-        while not stop.wait(sample_seconds):
-            watch.tick()
-        watch.finish()
+    def __init__(self, watch: LiveWatch | None, sample_seconds: float | None = None) -> None:
+        self._watch = watch
+        self._sample_seconds = SAMPLE_SECONDS if sample_seconds is None else sample_seconds
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._follow, name="live-status", daemon=True)
 
-    thread = threading.Thread(target=follow, name="live-status", daemon=True)
-    try:
-        thread.start()
-    except RuntimeError as error:
-        LOG.warning("the live status was not written: %s", type(error).__name__)
-        yield
-        return
-    try:
-        yield
-    finally:
-        stop.set()
-        thread.join(FINISH_SECONDS)
+    def start(self) -> None:
+        if self._watch is None:
+            return
+        try:
+            self._thread.start()
+        except RuntimeError as error:
+            LOG.warning("the live status was not written: %s", type(error).__name__)
+
+    def stop(self) -> None:
+        if self._stop.is_set():
+            return
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join(FINISH_SECONDS)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.stop()
+
+    def _follow(self) -> None:
+        assert self._watch is not None
+        self._watch.tick()
+        while not self._stop.wait(self._sample_seconds):
+            self._watch.tick()
+        self._watch.finish()
