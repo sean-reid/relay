@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from relay_controller.held_out import MAX_FEEDBACK_LINE_CHARS, MAX_FEEDBACK_LINES
 from relay_controller.worker import Answered, Feedback
 from relay_domain.acceptance import CheckOutcome
-from relay_domain.questions import Question
+from relay_domain.questions import Question, about_run
 from relay_domain.states import AttemptState, FailureCategory
 from relay_domain.tasks import AttemptRecord
 
@@ -124,7 +124,7 @@ def answers(questions: Sequence[Question]) -> tuple[Answered, ...]:
 
     A first entry with no answer says how many earlier ones are left out.
     """
-    given = [question for question in questions if question.answer is not None]
+    given = [q for q in questions if q.answer is not None and not about_run(q)]
     kept = tuple(
         Answered(
             question=clip(question.text, QUESTION_CHARS),

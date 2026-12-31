@@ -195,6 +195,10 @@ export const seedHints = async (): Promise<string> =>
 export const seedManyQuestions = (): Promise<{ many: string }> =>
   seeded<{ many: string }>("questions-many");
 
+/** One enduring run whose combined check kept being cut short, so it asks about the run. */
+export const seedCombinedQuestion = (): Promise<{ combined: string }> =>
+  seeded<{ combined: string }>("questions-combined");
+
 /** Answers a question as another client would, so the page's copy of it is stale. */
 export async function answeredElsewhere(
   run: string,
