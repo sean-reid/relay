@@ -24,6 +24,9 @@ def _key(owner: str, day: str) -> Item:
 
 
 def take(db: "DynamoRecords", owner: str, day: str, limit: int) -> int | None:
+    if limit <= 0:
+        return None
+
     def call() -> int | None:
         try:
             reply = db.client.update_item(

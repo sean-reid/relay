@@ -339,6 +339,6 @@ def make_advisor(environ: Mapping[str, str], client: Any = None) -> Advisor:
         _names(environ, REPOSITORIES),
         KeySource(parameter, client) if parameter else None,
         all_repositories=_on(environ),
-        excluded=_names(environ, EXCLUDED),
+        excluded=frozenset(name.removesuffix(".git") for name in _names(environ, EXCLUDED)),
         daily_limit=int(limit) if limit.isdecimal() else DEFAULT_DAILY_LIMIT,
     )

@@ -55,8 +55,11 @@ def estimate_through(
     repositories: tuple[str, ...],
 ) -> None:
     asking = advisor(jev, ssm(KEY)[0], repositories=repositories)
-    with local_api(tmp_path / "api", idp, advisor=asking) as (api, _, _):
-        through(monkeypatch, api, idp)
+    with (
+        local_api(tmp_path / "api", idp, advisor=asking) as (api, _, _),
+        monkeypatch.context() as to,
+    ):
+        through(to, api, idp)
         code, output = agentctl("estimate", str(prepared))
     assert code == 0, output
     prepare(repo, prepared)

@@ -1,10 +1,13 @@
 """`update` with advice repositories: a name added and kept by a later update without the flag."""
 
 import pytest
-from down_world import down
+from an_install import READ_ARGS
 from domain_world import clean, stored, variables
+from down_world import CONFIRM
 from stand_in_state import Standard
 from update_support import API, Installed, advice_applied, current_of, update
+
+from stand_in_world import run_without_terminal
 
 pytestmark = pytest.mark.tofu
 
@@ -75,5 +78,5 @@ def test_every_repository_with_an_opt_out_is_shown_applied_kept_turned_off_and_r
     assert "advice_all_repositories" not in stored(installed.moto)
     assert stored(installed.moto)["advice_excluded"] == [ADD]
 
-    removed = down(installed)
+    removed = run_without_terminal(installed.sandbox, [*READ_ARGS, *CONFIRM], command="down")
     assert removed.code == 0, clean(removed.output)[-3000:]

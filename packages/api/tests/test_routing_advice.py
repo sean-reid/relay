@@ -297,9 +297,7 @@ def test_the_worker_is_nudged_before_the_advice_is_asked(
 
 
 class Exploding(Advisor):
-    def advise(
-        self, run_id: str, repository: str, load: Any, take: Any = None
-    ) -> AdviceRecord:
+    def advise(self, run_id: str, repository: str, load: Any, take: Any = None) -> AdviceRecord:
         raise RuntimeError("the advice path broke")
 
 

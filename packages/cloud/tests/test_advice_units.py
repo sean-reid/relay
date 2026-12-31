@@ -158,8 +158,8 @@ class Bucket:
     def __init__(self) -> None:
         self.body = b""
 
-    def put_object(self, *, Body: bytes, **_: Any) -> None:
-        self.body = Body
+    def put_object(self, **request: Any) -> None:
+        self.body = request["Body"]
 
     def get_object(self, **_: Any) -> dict[str, Any]:
         return {"Body": io.BytesIO(self.body)}
@@ -175,7 +175,8 @@ def test_the_stored_answers_remember_the_scope_and_hold_no_new_key_without_one()
     scope = advice.Scope(True, ("a/one",), 9)
     settings.write(s3, "b", plain.with_scope(scope))
     found = settings.read(s3, "b", "1")
-    assert found is not None and found.advice_scope == scope
+    assert found is not None
+    assert found.advice_scope == scope
 
 
 def test_the_state_says_which_scope_is_deployed() -> None:

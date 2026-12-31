@@ -325,7 +325,7 @@ variable "broker_handler" {
 }
 
 variable "routing_repositories" {
-  description = "Repositories, each owner/name, whose runs are sent to the classification service for advice when they are submitted. A run of any other repository sends nothing. Empty by default. The advice is stored with the run and does not change how it is routed."
+  description = "Repositories, each owner/name, whose runs are sent to the classification service for advice when they are submitted. A run of any other repository sends nothing unless routing_all_repositories is on, and one on routing_excluded_repositories never does. Empty by default. The advice is stored with the run and does not change how it is routed."
   type        = list(string)
   default     = []
 

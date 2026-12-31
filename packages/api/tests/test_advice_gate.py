@@ -71,6 +71,7 @@ def configured(jev: FakeJev, environ: dict[str, str], client: Any = None) -> Adv
         ({ALL_REPOSITORIES: "1", EXCLUDED: "owner/secret"}, "Owner/SECRET", NoAdvice.OPTED_OUT),
         ({ALL_REPOSITORIES: "1", EXCLUDED: "owner/secret"}, "owner/secret-two", None),
         ({REPOSITORIES: "owner/repo", EXCLUDED: "owner/repo"}, "owner/repo", NoAdvice.OPTED_OUT),
+        ({ALL_REPOSITORIES: "1", EXCLUDED: "owner/secret.git"}, "owner/secret", NoAdvice.OPTED_OUT),
         ({ALL_REPOSITORIES: "1"}, "", NoAdvice.UNIDENTIFIED),
         ({ALL_REPOSITORIES: "1"}, "host/owner/repo", NoAdvice.UNIDENTIFIED),
         ({ALL_REPOSITORIES: "1"}, "owner/repo.git", NoAdvice.UNIDENTIFIED),
@@ -208,9 +209,7 @@ def test_the_pass_chance_route_follows_the_gate(
         (Advisor(frozenset({"owner/repo"}), KeySource(PARAMETER)), True),
         (Advisor(frozenset(), KeySource(PARAMETER), all_repositories=True), True),
         (
-            Advisor(
-                frozenset(), KeySource(PARAMETER), all_repositories=True, daily_limit=0
-            ),
+            Advisor(frozenset(), KeySource(PARAMETER), all_repositories=True, daily_limit=0),
             False,
         ),
     ],
