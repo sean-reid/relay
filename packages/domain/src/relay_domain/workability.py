@@ -55,15 +55,30 @@ def workability_of(
     tasks: Iterable[TaskRecord],
     questions: Iterable[Question],
     damaged_ids: Iterable[str],
+    cut_question: str | None = None,
 ) -> Workability:
+    """`cut_question` is the question the run's candidate waits on, if it waits on one."""
     if run.state in CARRIED:
         return Workability(True)
     if run.state is not RunState.NEEDS_INPUT:
         return Workability(False)
     task_list = tuple(tasks)
+    if cut_question is not None:
+        return _asked_about_run(cut_question, questions, damaged_ids)
     waiting, resumable, damaged = resumable_in(task_list, questions, damaged_ids)
     held = any(task.state is TaskState.READY for task in task_list)
     return Workability(bool(resumable) or held, waiting, resumable, damaged)
+
+
+def _asked_about_run(
+    cut_question: str, questions: Iterable[Question], damaged_ids: Iterable[str]
+) -> Workability:
+    """A run waiting on its combined check can be worked once that one question no longer
+    waits. A carry asks it again if it was never stored."""
+    if cut_question in damaged_ids:
+        return Workability(False, damaged=((task_of(cut_question), cut_question),))
+    waiting = tuple(q for q in questions if q.question_id == cut_question and q.pending)
+    return Workability(not waiting, waiting)
 
 
 def unasked_blocked(

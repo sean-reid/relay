@@ -45,11 +45,14 @@ from relay_cli.carry import CarryFrom
 from relay_cli.gates import gross_ceiling
 from relay_cli.prepare import prepare
 from relay_cli.submit import submit
+from relay_controller.check_result import Executed, Fault, limit_line
+from relay_controller.checks import LOCAL, CheckRunner
 from relay_controller.deps_types import Prepare
 from relay_controller.local import carry
 from relay_controller.scripted import Script, Step
 from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
+from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.carry import CARRY_FILE, CarryRecord, schema_of
 from relay_domain.control import Wanted
 from relay_domain.events import Actor, ActorKind
@@ -112,6 +115,33 @@ PROVISIONAL = "the attempt did not finish; the most it could spend is counted as
 
 
 HELD_LINES = ["failed: test_reach_of_sink", "failed: <b>test_loop</b> stays text"]
+
+
+REACH_DIFF = (
+    "--- stdout\n+++ stdout\n@@ -1 +1 @@\n-nothing yet\n"
+    "+reach(start) lists every state reachable from start\n"
+)
+
+
+class CombinedBaseTimesOut:
+    """The local runner, except that the combined check's run on the base tree times out."""
+
+    isolated = False
+
+    def __init__(self) -> None:
+        self.base_next = False
+
+    def execute(self, definition: CheckDefinition, tree: Path, log: Path) -> Any:
+        if definition.expected_diff is None:
+            return LOCAL.execute(definition, tree, log)
+        if log.parent.name == "combined":
+            self.base_next = True
+            return LOCAL.execute(definition, tree, log)
+        base, self.base_next = self.base_next, False
+        if not base:
+            return LOCAL.execute(definition, tree, log)
+        log.touch()
+        return Executed(CheckOutcome.INCONCLUSIVE, None, limit_line(30), Fault.TIMED_OUT)
 
 
 class Seeder:
@@ -241,6 +271,7 @@ class Seeder:
         carry_from: str | None = None,
         merge_untried: bool = False,
         dependencies: Prepare | None = None,
+        runner: CheckRunner = LOCAL,
     ) -> RunRecord:
         """Submit, then carry with the scripted worker, as `relay-controller run --script` does.
 
@@ -273,6 +304,7 @@ class Seeder:
                 run.run_id,
                 worker or scripted(script),
                 clock,
+                runner=runner,
                 evidence=self.backend.evidence,
                 enduring=enduring,
                 bundles=self.backend.bundles,
@@ -352,6 +384,36 @@ class Seeder:
         )
         assert run.state is RunState.NEEDS_INPUT, run.state
         return {"inline": run.run_id}
+
+    def combined_question(self) -> dict[str, str]:
+        """One enduring run whose combined check was cut short past its bound, so the controller
+        asked about the run, by a real carry."""
+        with self._git():
+            self.repo.write("expected.diff", REACH_DIFF)
+            self.repo.commit("add the expected diff")
+        checks = json.loads((SLICE / "acceptance.json").read_text())
+        checks["schema_version"] = "1.2"
+        (reach,) = [c for c in checks["checks"] if c["id"] == "api-has-reach"]
+        reach.update(
+            adapter="snapshot",
+            argv=["cat", "src/api.txt"],
+            expected_diff="expected.diff",
+            protected_paths=["expected.diff"],
+        )
+
+        def once(run: dict[str, Any]) -> None:
+            run["execution"]["max_infrastructure_retries"] = 0
+
+        run = self.carried(
+            "durations-combined",
+            datetime.now(UTC) - 5 * MINUTE,
+            edit=once,
+            acceptance=checks,
+            enduring=True,
+            runner=CombinedBaseTimesOut(),
+        )
+        assert run.state is RunState.NEEDS_INPUT, run.state
+        return {"combined": run.run_id}
 
     def many_questions(self) -> dict[str, str]:
         """One run whose worker asked ten questions at once, so the tab's badge reads 9+."""

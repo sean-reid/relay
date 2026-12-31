@@ -7,17 +7,19 @@ from typing import Any
 
 import boto3
 import pytest
+from combined_support import CombinedBase, acceptance, add_expected_diff
 from held_out_support import submit_held_out
 from loop_support import Shop
 from moto import mock_aws
 from pushover_server import Reply, serving
 from pydantic import ValidationError
 from recording_channel import RecordingChannel
-from slice_support import GOOD, OWNER, altered
+from slice_support import GOOD, OWNER, altered, submit_local_slice
 from telling_support import (
     DEADLINE_HOURS,
     about,
     fast_deadline,
+    notices_text,
     on_request,
     patient,
     start,
@@ -25,6 +27,7 @@ from telling_support import (
 )
 
 from relay_controller.channels import notice_of
+from relay_controller.check_result import Executed, Fault
 from relay_controller.messages import Kind, Message
 from relay_controller.notices import FileNotifier
 from relay_controller.ntfy_channel import ntfy_from_environment
@@ -34,6 +37,7 @@ from relay_controller.session import ControllerError
 from relay_controller.sns_channel import SnsChannel
 from relay_controller.worker import Assignment, Worker
 from relay_controller.workspace import Workspace
+from relay_domain.acceptance import CheckOutcome
 from relay_domain.questions import STOP, AskedQuestion, QuestionKind
 from relay_domain.results import ResultStatus
 from relay_domain.states import RunState, TaskState
@@ -48,7 +52,9 @@ PROBLEM = "LEAK-the-publish-problem"
 CRASH = "LEAK-the-crash-detail"
 ERROR = "LEAK-the-controller-error"
 RECORD = "LEAK-the-damaged-record"
-SECRETS = (QUESTION, CHOICE, BLOCKER, PROBLEM, CRASH, ERROR, RECORD)
+COMMAND = "LEAK-the-check-command"
+OUTPUT = "LEAK-the-check-output"
+SECRETS = (QUESTION, CHOICE, BLOCKER, PROBLEM, CRASH, ERROR, RECORD, COMMAND, OUTPUT)
 
 LEAKY_ASK = Step(
     status=ResultStatus.BLOCKED,
@@ -259,3 +265,42 @@ def test_no_secret_reaches_a_message_a_delivery_or_a_notice(shop: Shop) -> None:
     for secret in SECRETS:
         assert secret not in stored
         assert secret not in notices
+
+
+def test_the_notice_for_a_cut_combined_check_says_only_that_a_question_waits(shop: Shop) -> None:
+    channel = RecordingChannel()
+    start(shop, channel)
+    add_expected_diff(shop.repo)
+
+    def once(run: dict[str, Any]) -> None:
+        run["project_id"] = "slice-combined"
+        run["execution"].update(deadline_hours=720, max_infrastructure_retries=0)
+
+    command = ("sh", "-c", f"cat src/api.txt # {COMMAND}")
+    run_id = submit_local_slice(
+        shop.repo,
+        shop.records,
+        once,
+        lambda checks: acceptance(checks, command),
+        at=shop.wall(),
+    )
+    cut = Executed(CheckOutcome.INCONCLUSIVE, None, OUTPUT, Fault.TIMED_OUT)
+    runner = CombinedBase(cut)
+    shop.until(lambda: waiting(shop, run_id), channel=channel, runner=runner)
+    shop.loop(channel=channel, runner=runner)
+
+    (question,) = shop.records.questions(run_id)
+    assert OUTPUT in question.text
+    (message,) = about(channel, Kind.QUESTION)
+    assert message.answerable is None
+    notice = notice_of(message, "https://dash.example.net", b"k" * 32)
+    assert notice.title == "slice-combined: a question is waiting"
+    assert notice.options == ()
+    for said in (text_of(message), text_of(notice)):
+        assert not found_in(said)
+        assert "api-has-reach" not in said
+        assert "cut short" not in said
+    check_ntfy(channel.sent)
+    check_function_ntfy(channel.sent)
+    stored = " ".join(path.read_text() for path in (shop.root / "outbox").glob("*.json"))
+    assert not found_in(stored + notices_text(shop))

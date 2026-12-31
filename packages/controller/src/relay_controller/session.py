@@ -428,7 +428,12 @@ class Session:
             candidate_commit=candidate,
             head=merged.head,
         )
-        update = {"head": merged.head, "integrated": (*current.integrated, step)}
+        update = {
+            "head": merged.head,
+            "integrated": (*current.integrated, step),
+            "base_cuts": 0,
+            "cut_question": None,
+        }
         self.records.save_candidate(current.model_copy(update=update))
         self._point_branch(merged.head)
 

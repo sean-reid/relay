@@ -19,6 +19,7 @@ from relay_domain.events import (
 )
 from relay_domain.identifiers import CommitId, RelativePath, RunId, Sha256, Slug, VersionedRef
 from relay_domain.leases import Lease
+from relay_domain.questions import QuestionId
 from relay_domain.results import TaskResult
 from relay_domain.review import ReviewRecord
 from relay_domain.runs import RunRecord
@@ -175,7 +176,10 @@ class Integration(Contract):
 
 
 class CandidateRecord(Contract):
-    """The run branch: what was integrated into it, in order, and the checks on the result."""
+    """The run branch: what was integrated into it, in order, and the checks on the result.
+
+    `base_cuts` counts the judgements in a row in which a snapshot check was cut short.
+    `cut_question` is the question the run waits on once there were too many."""
 
     schema_version: Literal["1.0"]
     run_id: RunId
@@ -183,6 +187,18 @@ class CandidateRecord(Contract):
     head: CommitId
     integrated: tuple[Integration, ...] = ()
     checks: tuple[CheckRecord, ...] = ()
+    base_cuts: int = Field(default=0, ge=0)
+    cut_question: QuestionId | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """A record with no cut serializes as before these fields existed."""
+        data: dict[str, Any] = handler(self)
+        if not data.get("base_cuts"):
+            data.pop("base_cuts", None)
+        if data.get("cut_question") is None:
+            data.pop("cut_question", None)
+        return data
 
 
 def advance[R: (RunRecord, TaskRecord, AttemptRecord)](
