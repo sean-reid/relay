@@ -34,7 +34,8 @@ export function liveLine(
   now: number,
 ): string | null {
   const latest = task.attempts.at(-1);
-  if (latest?.state === "submitted" && task.record?.state === "verifying") return "Running checks.";
+  if (latest?.state === "submitted" && task.record?.state === "verifying")
+    return "Waiting on checks.";
   const entry = entries.find((item) => item.task_id === task.id);
   if (entry === undefined || entry.attempt !== latest?.number) return null;
   if (entry.stale) return `No update for ${span(now - Date.parse(entry.at))}.`;

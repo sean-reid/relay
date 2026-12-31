@@ -73,8 +73,8 @@ describe("liveLine", () => {
     expect(liveLine(task("running", "running"), [{ ...ENTRY, task_id: "cli" }], NOW)).toBeNull();
   });
 
-  it("says only that checks are running once the attempt is handed in", () => {
-    expect(liveLine(task("verifying", "submitted"), [ENTRY], NOW)).toBe("Running checks.");
+  it("says only that checks are awaited once the attempt is handed in", () => {
+    expect(liveLine(task("verifying", "submitted"), [ENTRY], NOW)).toBe("Waiting on checks.");
   });
 
   it("writes spans in seconds, minutes and hours", () => {

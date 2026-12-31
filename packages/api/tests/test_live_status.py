@@ -54,10 +54,9 @@ def gateway(monkeypatch: pytest.MonkeyPatch) -> Iterator[Serving]:
 @pytest.fixture
 def running(cloud: Backend, bundle: Bundle) -> AttemptRecord:
     """A running run whose first task has a running attempt."""
+    bundle.store_in(cloud.inputs)
     run_id = submit_run(cloud.records, bundle)
-    run = cloud.records.run(run_id)
-    for state in (RunState.PREFLIGHT, RunState.RUNNING):
-        run = move(cloud.records, run, state)
+    move(cloud.records, cloud.records.run(run_id), RunState.RUNNING)
     task = make_task(cloud.records, run_id, TASK)
     attempt = make_attempt(cloud.records, task, 1)
     move(cloud.records, move(cloud.records, task, TaskState.READY), TaskState.RUNNING)
@@ -72,13 +71,13 @@ def detail(api: str, idp: FakeIdp, run_id: str) -> dict[str, Any]:
     return found
 
 
-def status(attempt: AttemptRecord, **changes: Any) -> LiveStatus:
+def status(record: AttemptRecord, **changes: Any) -> LiveStatus:
     now = datetime.now(UTC)
     fields: dict[str, Any] = {
         "schema_version": "1.0",
-        "run_id": attempt.run_id,
-        "task_id": attempt.task_id,
-        "attempt": attempt.number,
+        "run_id": record.run_id,
+        "task_id": record.task_id,
+        "attempt": record.number,
         "step": LiveStep.WORKING,
         "started_at": now - timedelta(minutes=6),
         "at": now,
@@ -177,7 +176,7 @@ def test_a_silent_attempt_is_marked_stale_and_not_hidden(
     cloud.records.save_live(status(running, at=quiet))
     with serve(make_app(cloud, idp)) as api:
         (entry,) = detail(api, idp, running.run_id)["live"]
-    assert (entry["stale"], entry["spent_usd"]) == (True, "0.420000000")
+    assert (entry["stale"], entry["spent_usd"]) == (True, "0.42")
     assert set(entry) == {
         "task_id",
         "attempt",
