@@ -16,6 +16,7 @@ from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.module_record import Record
 from relay_cloud.settings import Settings
+from relay_domain.commandline import from_checkout
 
 PARAMETER = "/relay/config/month_limit_usd"
 VARIABLE = "RELAY_MONTH_LIMIT_USD"
@@ -154,7 +155,7 @@ class Places:
                 "Open the function in the Lambda console, fix what it reports for its "
                 "environment variables, and run me again."
                 if found.get("Environment", {}).get("Error")
-                else "Run `uv run relay-cloud up` to set them again, then run me again."
+                else f"Run `{from_checkout('cloud up')}` to set them again, then run me again."
             )
             raise CloudError(
                 f"{cannot}: Lambda did not give the variables it has ({variables}), and writing "

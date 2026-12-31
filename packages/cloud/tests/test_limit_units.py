@@ -145,7 +145,7 @@ def test_the_up_screen_names_the_install_it_means(prefix: str, command: str) -> 
     ("environment", "todo"),
     [
         ({"Error": {"ErrorCode": "KMSAccessDeniedException"}}, "Lambda console"),
-        ({}, "uv run relay-cloud up"),
+        ({}, "uv run relay cloud up"),
     ],
 )
 def test_unreadable_variables_say_what_to_do(environment: dict[str, Any], todo: str) -> None:
