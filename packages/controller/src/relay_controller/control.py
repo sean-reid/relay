@@ -10,6 +10,7 @@ from relay_controller.notices import Notice, Notifier
 from relay_domain.control import RunControl, Wanted
 from relay_domain.control import applicable as applicable
 from relay_domain.events import Actor, ActorKind
+from relay_domain.questions import about_run
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, RunState, is_terminal
 from relay_store.control import ControlRecords
@@ -164,6 +165,9 @@ class Wishes:
         accept_integrated(self.records, run_id, CONTROLLER, self.clock)
         cancel_tasks(self.records, run_id, CANCEL_BLOCKER, CONTROLLER, self.clock)
         close_questions(self.records, run_id, CANCEL_BLOCKER, CANCEL_CLOSED, CLOSER, self.clock)
+        for question in self.records.questions(run_id):
+            if question.pending and about_run(question):
+                self.records.answer_question(question, CANCEL_CLOSED, CLOSER, self.clock())
         moved = self.records.advance(
             self.records.run(run_id),
             RunState.CANCELLED,

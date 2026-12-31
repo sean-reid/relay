@@ -17,6 +17,8 @@ def seed(seeder: Seeder, name: str) -> dict[str, Any]:
     """The runs a questions scenario makes, or nothing for any other scenario."""
     if name == "questions":
         return dict(seeder.questions())
+    if name == "questions-combined":
+        return dict(seeder.combined_question())
     if name == "questions-many":
         return dict(seeder.many_questions())
     if name == "questions-default":

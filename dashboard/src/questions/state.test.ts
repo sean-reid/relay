@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api/client.ts";
 import {
+  CANCEL_RUN,
   LEGACY_DROP,
   STOP,
+  cancelsRun,
   typedAnswer,
   MAX_ANSWER,
   NEAR_LIMIT,
@@ -286,5 +288,32 @@ describe("the default line", () => {
   it("names the choice and the time it is taken", () => {
     const line = defaultLine("Use B", "2026-11-27T18:30:00Z", Date.parse("2026-11-27T10:00:00Z"));
     expect(line).toMatch(/^If unanswered, "Use B" is taken at \d{2}:\d{2}\.$/);
+  });
+});
+
+describe("an answer that cancels the run", () => {
+  const offered = { asked_by: "controller", choices: ["Try again", CANCEL_RUN, STOP] } as const;
+  const asked = { ...offered, choices: [...offered.choices] };
+
+  it("is the cancel choice in any case, or the stop choice", () => {
+    expect(cancelsRun(asked, CANCEL_RUN)).toBe(true);
+    expect(cancelsRun(asked, " cancel THE run ")).toBe(true);
+    expect(cancelsRun(asked, STOP)).toBe(true);
+    expect(cancelsRun(asked, LEGACY_DROP)).toBe(true);
+    expect(cancelsRun(asked, "Try again")).toBe(false);
+  });
+
+  it("is never one on a worker's question or one that does not offer it", () => {
+    expect(cancelsRun({ ...asked, asked_by: "worker" }, CANCEL_RUN)).toBe(false);
+    expect(cancelsRun({ ...asked, choices: ["Try again", STOP] }, CANCEL_RUN)).toBe(false);
+  });
+
+  it("is said on the sent card", () => {
+    expect(sentLine(true, true)).toContain("run will be cancelled");
+    expect(step({ kind: "sending" }, { type: "sent", drops: false, cancels: true })).toEqual({
+      kind: "sent",
+      drops: false,
+      cancels: true,
+    });
   });
 });

@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from relay_domain.events import Actor, ActorKind
 from relay_domain.questions import (
+    CANCEL_RUN,
     LEGACY_DROP,
     MAX_CHOICES,
     STOP,
@@ -13,6 +14,8 @@ from relay_domain.questions import (
     Question,
     QuestionKind,
     QuestionState,
+    about_run,
+    cancels,
     drops,
     question_id,
     raised,
@@ -192,3 +195,27 @@ def test_a_typed_stop_is_sent_as_the_exact_label_and_nothing_else_changes(
     typed: str, sent: str
 ) -> None:
     assert typed_answer(typed) == sent
+
+
+@pytest.mark.parametrize(
+    ("answer", "cancelling"),
+    [(CANCEL_RUN, True), (" cancel THE run ", True), (STOP, True), ("Try again", False)],
+)
+def test_a_question_about_the_run_is_cancelled_by_its_own_choice_or_the_stop_one(
+    answer: str, cancelling: bool
+) -> None:
+    about = stored().model_copy(
+        update={"asked_by": Asker.CONTROLLER, "choices": ("Try again", CANCEL_RUN)}
+    )
+    assert about_run(about)
+    assert cancels(
+        about.model_copy(update={"answer": answer, "state": QuestionState.ANSWERED})
+    ) is (cancelling)
+
+
+def test_a_workers_question_never_cancels_the_run() -> None:
+    asked_by_worker = stored().model_copy(
+        update={"choices": (CANCEL_RUN, "B"), "answer": CANCEL_RUN}
+    )
+    assert not about_run(asked_by_worker)
+    assert not cancels(asked_by_worker)

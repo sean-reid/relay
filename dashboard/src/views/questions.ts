@@ -252,7 +252,7 @@ export function questionsScreen(ctx: Ctx): Screen {
         card.version,
         abort.signal,
       );
-      outcome = step(next, { type: "sent", drops: result.drops });
+      outcome = step(next, { type: "sent", drops: result.drops, cancels: card.cancels() });
     } catch (failure) {
       if (disposed) return;
       why = movedReason(failure);

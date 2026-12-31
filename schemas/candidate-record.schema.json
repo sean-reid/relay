@@ -190,12 +190,18 @@
     }
   },
   "additionalProperties": false,
-  "description": "The run branch: what was integrated into it, in order, and the checks on the result.",
+  "description": "The run branch: what was integrated into it, in order, and the checks on the result.\n\n`base_cuts` counts the judgements in a row in which a snapshot check was cut short.\n`cut_question` is the question the run waits on once there were too many.",
   "properties": {
     "base_commit": {
       "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
       "title": "Base Commit",
       "type": "string"
+    },
+    "base_cuts": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Base Cuts",
+      "type": "integer"
     },
     "checks": {
       "default": [],
@@ -204,6 +210,19 @@
       },
       "title": "Checks",
       "type": "array"
+    },
+    "cut_question": {
+      "anyOf": [
+        {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,79}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cut Question"
     },
     "head": {
       "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
