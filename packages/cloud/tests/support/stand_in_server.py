@@ -5,7 +5,8 @@ moto 5.2 cannot list cache policies, hold response headers policies or publish a
 the dashboard's distribution uses all three. They are added here the way moto's own origin access control
 is, with the config stored as sent and returned as stored. The same goes for the budget calls that
 the worker's budget reads back. Run as
-`python stand_in_server.py --host 127.0.0.1 --port N`.
+`python stand_in_server.py --host 127.0.0.1 --port N`. With STAND_IN_PORT_FILE set, the port it
+bound is written there, which is how port 0 is used.
 """
 
 import io
@@ -44,6 +45,7 @@ from moto.s3.responses import S3Response
 from moto.server import DomainDispatcherApplication, main
 from moto.servicequotas.responses import ServiceQuotasResponse
 from moto.sns.responses import SNSResponse
+from werkzeug.serving import BaseWSGIServer
 
 CACHING_OPTIMIZED = "658327ea-f89d-4fab-a63d-7e88639e58f6"
 _MANAGED_CONFIG = {
@@ -878,6 +880,22 @@ def _end_with_the_parent() -> None:
     os._exit(0)
 
 
+def _report_the_port(path: str) -> None:
+    """Writes the bound port to `path` once the server listens. moto builds URLs from MOTO_PORT."""
+    announce = BaseWSGIServer.log_startup
+
+    def log_startup(server: BaseWSGIServer) -> None:
+        os.environ["MOTO_PORT"] = str(server.port)
+        with open(f"{path}.part", "w") as written:
+            written.write(str(server.port))
+        os.replace(f"{path}.part", path)
+        announce(server)
+
+    BaseWSGIServer.log_startup = log_startup
+
+
 if __name__ == "__main__":
+    if port_file := os.environ.get("STAND_IN_PORT_FILE"):
+        _report_the_port(port_file)
     threading.Thread(target=_end_with_the_parent, daemon=True).start()
     main(sys.argv[1:])
