@@ -53,7 +53,7 @@ def estimate_through(
     idp: FakeIdp,
     jev: FakeJev,
     repositories: tuple[str, ...],
-) -> None:
+) -> str:
     asking = advisor(jev, ssm(KEY)[0], repositories=repositories)
     with (
         local_api(tmp_path / "api", idp, advisor=asking) as (api, _, _),
@@ -63,6 +63,7 @@ def estimate_through(
         code, output = agentctl("estimate", str(prepared))
     assert code == 0, output
     prepare(repo, prepared)
+    return str(api)
 
 
 def repository_of(prepared: Path) -> str:
@@ -81,14 +82,26 @@ def test_the_screen_says_what_the_api_said(
     asked: bool,
 ) -> None:
     listed = (repository_of(prepared).lower(),) if asked else ()
-    estimate_through(monkeypatch, repo, prepared, tmp_path, idp, jev, listed)
-    screen = review(prepared)
+    api = estimate_through(monkeypatch, repo, prepared, tmp_path, idp, jev, listed)
+    screen = review(prepared, **{**SETTINGS, "RELAY_API_URL": api})
     agreeing = screen.split("YOU ARE AGREEING TO")[1]
     assert (WILL in agreeing) is asked
     assert MAY not in screen
     assert ("classification service" in screen) is asked
     assert ("ADVICE" in screen) is asked
     assert jev.requests == []
+
+
+def test_what_one_install_said_is_not_claimed_of_another(
+    monkeypatch: pytest.MonkeyPatch,
+    repo: Repo,
+    prepared: Path,
+    tmp_path: Path,
+    idp: FakeIdp,
+    jev: FakeJev,
+) -> None:
+    estimate_through(monkeypatch, repo, prepared, tmp_path, idp, jev, ())
+    assert MAY in review(prepared)
 
 
 def test_without_the_setting_the_screen_claims_neither_way(prepared: Path) -> None:

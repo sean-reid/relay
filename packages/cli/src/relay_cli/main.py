@@ -489,7 +489,8 @@ def estimate(
     ask = None if not advice or client is None else asker(client)
     try:
         history = _spent(client, store, _repository(path))
-        result = estimate_handoff(path, history, datetime.now(UTC).date(), ask)
+        host = None if client is None else client.host
+        result = estimate_handoff(path, history, datetime.now(UTC).date(), ask, host)
     except (StoreError, OSError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None

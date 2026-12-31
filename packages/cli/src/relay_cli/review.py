@@ -357,7 +357,7 @@ def _sent_to_service(
         return False
     if all(task.kind is TaskKind.DOCUMENTATION for task in manifest.tasks):
         return False
-    if destination is None or estimate is None:
+    if destination is None or estimate is None or estimate.advice_host != destination["host"]:
         return None
     return estimate.advice_sends
 

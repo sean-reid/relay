@@ -111,6 +111,8 @@ class EstimateRecord(Contract):
     advice_note: str | None = Field(default=None, max_length=300)
     advice_sends: bool | None = None
     """What the API said a submit of this handoff would do, None when it said nothing."""
+    advice_host: str | None = Field(default=None, max_length=253)
+    """The host of the API that said it, since another install may answer otherwise."""
 
     @model_validator(mode="after")
     def _unique(self) -> Self:

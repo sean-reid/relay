@@ -5,7 +5,7 @@ import re
 import time
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from relay_auth import strictjson
 from relay_auth.netio import Reply, TooLargeError, send
@@ -60,6 +60,10 @@ class ApiClient:
         self._base = base_url.rstrip("/")
         self._token = token
         self._sleep = sleep
+
+    @property
+    def host(self) -> str | None:
+        return urlsplit(self._base).hostname
 
     def call(
         self,
