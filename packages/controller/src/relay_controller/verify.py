@@ -14,11 +14,13 @@ from relay_controller.held_out import HeldOutFiles, held_paths
 from relay_controller.lean_checks import run_all_checks
 from relay_controller.lean_reuse import Reuse
 from relay_controller.sandbox_tree import discarded
+from relay_controller.sentences import discarded_path, missing_commit, reserved_path, wrong_base
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import RUNS_ARGV, CheckAdapter, CheckDefinition, CheckOutcome
 from relay_domain.identifiers import glob_covers, globs_overlap, is_reserved, may_write
 from relay_domain.manifest import Task
 from relay_domain.tasks import CheckRecord
+from relay_domain.words import outcome_words
 from relay_store.gitio import GitError
 
 
@@ -82,7 +84,7 @@ def all_passed(checks: Sequence[CheckRecord]) -> bool:
 def _short(check: CheckRecord) -> str:
     if check.held_out:
         return check.detail
-    return f"{check.check_id} {check.outcome.value}" + (
+    return f"{check.check_id} {outcome_words(check.outcome.value)}" + (
         f" ({check.detail})" if check.detail else ""
     )
 
@@ -152,11 +154,7 @@ def record_held_out_paths(
 
 
 def reserved_problems(paths: Sequence[str]) -> list[str]:
-    return [
-        f"{printable(path)} is reserved: no candidate may change it"
-        for path in paths
-        if is_reserved(path)
-    ]
+    return [reserved_path(printable(path)) for path in paths if is_reserved(path)]
 
 
 def discarded_problems(environments: Iterable[str], paths: Sequence[str]) -> list[str]:
@@ -171,9 +169,7 @@ def discarded_problems(environments: Iterable[str], paths: Sequence[str]) -> lis
         }
     )
     return [
-        f"{printable(path)} is a path the sandbox discards, so no candidate may commit it"
-        for path in paths
-        if patterns and discarded(patterns, path)
+        discarded_path(printable(path)) for path in paths if patterns and discarded(patterns, path)
     ]
 
 
@@ -193,9 +189,9 @@ def scope_problems(
     held_out: HeldOutFiles | None = None,
 ) -> list[str]:
     if not workspace.has_commit(candidate):
-        return [f"the candidate commit {candidate} does not exist"]
+        return [missing_commit(candidate)]
     if not workspace.is_ancestor(base, candidate):
-        return [f"the candidate {candidate} does not build on its base {base}"]
+        return [wrong_base(candidate, base)]
     problems: list[str] = []
     changes = workspace.changes(base, candidate)
     if not changes:

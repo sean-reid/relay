@@ -11,7 +11,7 @@ MAX_FINDINGS = 10
 MAX_FILE = 300
 MAX_PROBLEM = 600
 SHOWN_PROBLEM = 300
-REVIEW_REJECTED = "the review rejected the candidate"
+REVIEW_REJECTED = "the review did not pass the change"
 
 
 class ReviewFinding(Contract):

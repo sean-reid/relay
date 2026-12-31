@@ -11,7 +11,7 @@ from relay_publish.stack_pulls import NothingToMergeError, StackPulls
 
 CLOSED_INDEX = (
     "the index pull request was closed without merging; that is the owner's call, "
-    "so nothing was reopened"
+    "so nothing was opened again"
 )
 
 

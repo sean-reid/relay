@@ -105,9 +105,9 @@ def _spend(found: Found, month: str, now: str) -> tuple[Spend] | tuple[()] | Non
     """The record `found` adds, none when it is in another month, None when it is unusable."""
     if found.data is None:
         if found.reason == UNAVAILABLE:
-            raise StoreUnavailableError("some evidence could not be read")
+            raise StoreUnavailableError("some records of what was done could not be read")
         if found.reason == FAILED:
-            raise StoreError("some evidence could not be read")
+            raise StoreError("some records of what was done could not be read")
         return None
     try:
         item = Evidence.model_validate(found.data)

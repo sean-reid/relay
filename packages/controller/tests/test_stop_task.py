@@ -57,6 +57,7 @@ def test_a_stop_fails_the_task_at_once_and_closes_the_question_still_open(
     assert not first.pending
     assert not second.pending
     assert second.answer == STOPPED_CLOSED
+    assert second.answer.startswith("Relay closed this question because the owner stopped")
     assert second.answered_by is not None
     assert second.answered_by.id == "stop"
     assert [a.number for a in slice_run.backend.records.attempts(slice_run.run_id, "api")] == [1]

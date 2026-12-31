@@ -96,7 +96,7 @@ def test_a_changed_check_reopens_its_task_and_the_task_that_builds_on_it(
     reasons = {item.id: (item.reason, item.changed) for item in found.open}
     assert reasons == {
         "api": ("check api-has-reach changed", True),
-        "guide": ("its dependency api reopens", True),
+        "guide": ("its dependency api runs again", True),
     }
     seen: list[str] = []
     assert work(backend, run_id, clock, playing(seen, GOOD)).state is RunState.PUBLISHING
@@ -156,7 +156,7 @@ def test_a_commit_that_does_not_apply_onto_a_moved_source_reopens(
     assert [item.id for item in found.carried] == ["cli"]
     reasons = {item.id: item.reason for item in found.open}
     assert reasons["api"].startswith("it does not apply onto the new source")
-    assert reasons["guide"] == "its dependency api reopens"
+    assert reasons["guide"] == "its dependency api runs again"
     seen: list[str] = []
     done = work(backend, run_id, clock, playing(seen, GOOD))
     assert done.state is RunState.PUBLISHING
@@ -278,5 +278,5 @@ def test_a_stored_bundle_that_is_not_the_one_kept_is_not_carried_and_nor_is_what
     reasons = {item.id: item.reason for item in found.open}
     assert reasons == {
         "api": "its stored bundle is not the one that was kept",
-        "guide": "its dependency api reopens",
+        "guide": "its dependency api runs again",
     }

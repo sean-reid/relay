@@ -15,6 +15,12 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from relay_controller.loop_state import write_atomically
+from relay_controller.sentences import CONTROL_REASON as CONTROL_REASON
+from relay_controller.sentences import KEPT_REASON as KEPT_REASON
+from relay_controller.sentences import NEWER_KEPT_REASON as NEWER_KEPT_REASON
+from relay_controller.sentences import NEWER_REASON as NEWER_REASON
+from relay_controller.sentences import RECORD_REASON as RECORD_REASON
+from relay_controller.sentences import UNREADABLE_REASON as UNREADABLE_REASON
 from relay_domain.events import UtcDatetime
 from relay_domain.lifecycle import DAMAGED_CAP
 from relay_store.errors import (
@@ -31,40 +37,6 @@ DAMAGED = Path("loop") / "damaged.json"
 PARK_AFTER = timedelta(minutes=30)
 LAST_EVERY = timedelta(minutes=1)
 WAIT_LIMIT = timedelta(hours=2)
-WAYS_BACK = (
-    "it is tried again when the stored run changes, when you cancel it, when the machine is "
-    "released to a newer version, or after a day"
-)
-WAYS_BACK_KEPT = (
-    "it is tried again when the stored run changes, when the machine is released to a newer "
-    "version, or after a day"
-)
-RECORD_REASON = (
-    "this run's stored record cannot be read, so the controller stopped retrying it; it is "
-    "tried again when the record is repaired, when the machine is released to a newer version, "
-    "or after a day"
-)
-UNREADABLE_REASON = (
-    f"this run's stored manifest cannot be read, so the controller stopped retrying it; {WAYS_BACK}"
-)
-KEPT_REASON = (
-    "this run's stored records cannot be read, and cancelling it needs them, so the controller "
-    f"stopped retrying it; {WAYS_BACK_KEPT}"
-)
-CONTROL_REASON = (
-    "the request you made for this run cannot be read, so the controller holds the run and "
-    "stopped retrying it; it is taken back when the loop next runs after the request reads "
-    "again, when the machine is released to a newer version, or after a day"
-)
-NEWER_REASON = (
-    "this run's manifest names something this machine's release does not know, and the release "
-    f"may be older than the handoff, so the controller stopped retrying it; {WAYS_BACK}"
-)
-NEWER_KEPT_REASON = (
-    "this run's records name something this machine's release does not know, and the release "
-    "may be older than the handoff; cancelling it needs them, so the controller stopped "
-    f"retrying it; {WAYS_BACK_KEPT}"
-)
 
 
 class Kind(StrEnum):

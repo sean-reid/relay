@@ -335,10 +335,10 @@ def resolve(earlier_run: EarlierRun, source: Source, bundles: Bundles | None) ->
                     reason = "no bundle of its commit was kept"
                 elif old_prints[task.id] != new_prints[task.id]:
                     reason = _differs(old, task, old_checks, new_checks) or (
-                        f"its dependency {away} reopens" if away else "an upstream task changed"
+                        f"its dependency {away} runs again" if away else "an upstream task changed"
                     )
                 elif away is not None:
-                    reason = f"its dependency {away} reopens"
+                    reason = f"its dependency {away} runs again"
                 elif (origin := earlier_run.origins.get(record.task_id)) is None:
                     reason = "no accepted attempt produced its commit"
                 elif unrecorded(origin.checks, task.acceptance_checks):
@@ -383,7 +383,7 @@ def resolve(earlier_run: EarlierRun, source: Source, bundles: Bundles | None) ->
         listed = [plan.task_id(sub) for sub in plan.tasks]
         if not any(each in taken_over for each in listed):
             open_[name] = OpenTask(
-                id=name, reason=f"none of its sub-tasks could be carried: {open_[listed[0]].reason}"
+                id=name, reason=f"none of its sub-tasks could be reused: {open_[listed[0]].reason}"
             )
             continue
         splits.append(
@@ -503,7 +503,7 @@ def _unbacked(
         ):
             out.append(f"{CARRY_FILE}: task {item.id} does not have the fingerprint it says")
         elif not set(task.depends_on) <= carried:
-            out.append(f"{CARRY_FILE}: task {item.id} is carried without a dependency")
+            out.append(f"{CARRY_FILE}: task {item.id} is reused without a dependency")
     return out
 
 

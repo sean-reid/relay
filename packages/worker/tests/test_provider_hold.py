@@ -130,7 +130,7 @@ def test_a_refused_key_is_probed_at_the_five_minute_cap_with_its_own_notice(
         assert held == Hold(REFUSED_REASON, now + LONGEST_WAIT)
         now = held.until
     assert [n.reason for n in heard.notices] == [REFUSED_REASON]
-    assert "revoked" in REFUSED_REASON
+    assert "the provider refused the key as revoked" in heard.notices[0].reason
 
 
 def test_a_denied_key_is_probed_at_the_five_minute_cap_and_its_notice_names_the_access(

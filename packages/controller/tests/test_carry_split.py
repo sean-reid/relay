@@ -247,7 +247,7 @@ def test_a_sub_task_that_does_not_apply_onto_the_new_source_reopens_with_what_bu
     assert [item.id for item in split.carried] == ["api-state"]
     reasons = {item.id: item.reason for item in split.open}
     assert reasons["api-reach"].startswith("it does not apply onto the new source")
-    assert reasons["api-join"] == "its dependency api-reach reopens"
+    assert reasons["api-join"] == "its dependency api-reach runs again"
     seen: list[str] = []
     done = work(backend, run_id, clock, playing(seen, PLANNED))
     assert seen == ["api-reach-1", "api-join-1", "guide-1"]

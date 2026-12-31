@@ -7,6 +7,9 @@ from datetime import datetime
 from relay_controller.closing import accept_integrated, cancel_tasks, close_questions
 from relay_controller.held import MONTH_ACTOR, deadline_with, hold_spans, read_store
 from relay_controller.notices import Notice, Notifier
+from relay_controller.sentences import CANCEL_CLOSED as CANCEL_CLOSED
+from relay_controller.sentences import DAMAGED as DAMAGED
+from relay_controller.sentences import DAMAGED_STORE as DAMAGED_STORE
 from relay_domain.control import RunControl, Wanted
 from relay_domain.control import applicable as applicable
 from relay_domain.events import Actor, ActorKind
@@ -24,12 +27,6 @@ PAUSED = "the owner asked to pause the run"
 RESUMED = "the owner asked to resume the run; the time it was paused does not count"
 CANCEL_BLOCKER = "the owner cancelled the run"
 CANCEL_ATTEMPT = "the owner cancelled the run, so the result was not used"
-CANCEL_CLOSED = (
-    "The controller closed this question because the owner cancelled the run. "
-    "The owner did not answer it."
-)
-DAMAGED_STORE = "the store's pause switch cannot be read, so the controller holds every run"
-DAMAGED = "the owner's request for this run cannot be read, so the controller holds the run"
 CONTROLLER = Actor(kind=ActorKind.CONTROLLER, id="local")
 CLOSER = Actor(kind=ActorKind.CONTROLLER, id="cancel")
 STORE_KEY = ""

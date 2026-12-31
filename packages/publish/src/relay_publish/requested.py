@@ -22,7 +22,7 @@ from relay_store.records import every_run
 
 NOTE = "the owner requested it from the dashboard"
 MOVED = "The run changed while it was being published."
-UNEXPECTED = "Publishing failed unexpectedly; see the controller's log."
+UNEXPECTED = "Publishing failed unexpectedly; see relay's log."
 
 
 class AppConfigError(Exception):

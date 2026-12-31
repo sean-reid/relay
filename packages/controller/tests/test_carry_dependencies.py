@@ -52,7 +52,7 @@ def test_a_task_accepted_before_digests_were_recorded_runs_again(
     assert {(item.id, item.reason, item.changed) for item in found.open} == {
         ("api", "its dependencies were not recorded", True),
         ("cli", "its dependencies were not recorded", True),
-        ("guide", "its dependency api reopens", True),
+        ("guide", "its dependency api runs again", True),
     }
     seen: list[str] = []
     assert work(backend, run_id, clock, playing(seen, GOOD)).state is RunState.PUBLISHING

@@ -19,7 +19,7 @@ from relay_worker.loop_holds import FIRST_WAIT, LONGEST_WAIT
 
 AWAY_REASON = "the provider is not answering, so runs wait until it does"
 REFUSED_REASON = (
-    "the provider rejected the key as revoked, expired or malformed, "
+    "the provider refused the key as revoked, expired or malformed, "
     "so runs wait until it is replaced"
 )
 DENIED_REASON = (

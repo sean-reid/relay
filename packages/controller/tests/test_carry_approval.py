@@ -56,7 +56,7 @@ def test_tasks_that_reopen_past_the_approval_line_wait_for_the_owner(
     assert done.state is RunState.PUBLISHING
     assert seen == ["api-1", "cli-1", "guide-1"]
     assert len(backend.records.questions(run_id)) == 1
-    assert "run again, so the ceiling is $33.00, not the $3.00 approved" in capsys.readouterr().err
+    assert "run again, so the budget is $33.00, not the $3.00 approved" in capsys.readouterr().err
 
 
 def test_tasks_that_reopen_under_the_line_run_and_say_so(
@@ -72,4 +72,4 @@ def test_tasks_that_reopen_under_the_line_run_and_say_so(
     assert done.state is RunState.PUBLISHING
     assert seen == ["cli-1", "guide-1"]
     assert backend.records.questions(run_id) == ()
-    assert "run again, so the ceiling is $23.00, not the $3.00 approved" in capsys.readouterr().err
+    assert "run again, so the budget is $23.00, not the $3.00 approved" in capsys.readouterr().err

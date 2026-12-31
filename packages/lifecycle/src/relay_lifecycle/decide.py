@@ -298,8 +298,8 @@ def _settled(
     shown = sorted(refused)[:REFUSED_NAMED]
     more = f" and {len(refused) - len(shown)} more" if len(refused) > len(shown) else ""
     text = (
-        f"relay ignores run {', '.join(shown)}{more}: its manifest does not match its index. "
-        "Uploading the same bundle again rewrites the stored manifest."
+        f"relay ignores run {', '.join(shown)}{more}: its saved handoff does not match what "
+        "was uploaded. Uploading the same bundle again rewrites it."
     )
     return Raise(
         AlertKind.START_FAILED, REFUSED + ".".join(tags), f"{text} Checked {utc_text(now)}."
@@ -369,7 +369,7 @@ def _problems(sleep: Sleep, twice: bool) -> list[tuple[str, str]]:
                 "drop",
                 f"relay worker did not get {noun} to your phone before it slept. It gave up after "
                 "repeated failures or the notification service refused them. The ones it gave "
-                "up on are tried again the next time the loop runs.",
+                "up on are tried again the next time relay runs.",
             )
         )
     return found

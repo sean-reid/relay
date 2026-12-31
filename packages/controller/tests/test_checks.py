@@ -164,8 +164,8 @@ def test_missing_program_is_environment_error(tree: Path, run_dir: Path) -> None
     record = run(definition("relay-no-such-program"), tree, run_dir)
     assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
     assert record.detail == (
-        "could not start relay-no-such-program: it is not on the controller's PATH. "
-        "The local runner resolves check programs on the PATH the controller was started with."
+        "could not start relay-no-such-program: it is not on relay's PATH. "
+        "The local runner resolves check programs on the PATH relay was started with."
     )
     assert os.environ["PATH"] not in record.detail
     assert record.exit_status is None
@@ -195,14 +195,14 @@ def test_a_script_with_a_missing_interpreter_does_not_blame_the_path(
     record = run(definition("relay-broken-script"), tree, run_dir)
     assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
     assert record.detail.startswith("could not start relay-broken-script: ")
-    assert "not on the controller's PATH" not in record.detail
+    assert "not on relay's PATH" not in record.detail
 
 
 def test_a_missing_tree_does_not_blame_the_path(tmp_path: Path, run_dir: Path) -> None:
     record = run(sh("true"), tmp_path / "no-such-tree", run_dir)
     assert record.outcome is CheckOutcome.ENVIRONMENT_ERROR
     assert record.detail == "check unit could not be run"
-    assert "not on the controller's PATH" not in record.detail
+    assert "not on relay's PATH" not in record.detail
 
 
 def test_a_check_whose_program_in_the_tree_cannot_run_rejects_the_candidate(

@@ -204,7 +204,7 @@ def consume(reader: DigestedEvidence, run_id: str | None = None) -> int:
     count = 0
     for item in reader.read(run_id):
         if isinstance(item, Found) and item.reason in (UNAVAILABLE, FAILED):
-            raise StoreError("some evidence could not be read")
+            raise StoreError("some records of what was done could not be read")
         count += 1
     return count
 

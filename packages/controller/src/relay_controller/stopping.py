@@ -2,6 +2,7 @@
 
 from relay_controller.closing import cancel_tasks, close_questions
 from relay_controller.control import CONTROLLER
+from relay_controller.sentences import DEADLINE_CLOSED
 from relay_controller.session import Session
 from relay_domain.deadline_stop import DEADLINE as DEADLINE
 from relay_domain.deadline_stop import EXPIRING as EXPIRING
@@ -11,10 +12,7 @@ from relay_domain.events import Actor, ActorKind
 from relay_domain.tasks import TaskRecord
 
 CLOSER = Actor(kind=ActorKind.CONTROLLER, id="deadline")
-CLOSED = (
-    "The controller closed this question because the run passed its deadline. "
-    "The owner did not answer it."
-)
+CLOSED = DEADLINE_CLOSED
 
 
 class Stopping(Session):

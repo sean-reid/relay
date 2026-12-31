@@ -38,6 +38,8 @@ from relay_controller.notifying import Telling
 from relay_controller.publisher import Done, Late, Outcome, Publisher, Retry, RetryAfter, Stuck
 from relay_controller.reclaim import Reclaimer
 from relay_controller.sandbox_labels import attempt_key, attempting
+from relay_controller.sentences import DAMAGED_REASON as DAMAGED_REASON
+from relay_controller.sentences import STEP_REASON as STEP_REASON
 from relay_controller.session import ControllerError, RetryError
 from relay_controller.slots import Slots
 from relay_controller.worker import Worker
@@ -57,12 +59,10 @@ from relay_store.records import sort_key
 __all__ = ["run_loop"]
 
 DEFAULT_INTERVAL = 15.0
-STEP_REASON = "this run keeps failing in the controller"
 CONTROL_REASON = "applying the owner's request for this run keeps failing"
 PUBLISH_REASON = "publishing keeps failing for reasons that may pass"
 STUCK_REASON = "publishing cannot go on until the owner or the repository changes"
 PUBLISH_NOTICE_AFTER = 2
-DAMAGED_REASON = "this run's record cannot be read, so the controller leaves it alone"
 
 
 def _log(line: str) -> None:

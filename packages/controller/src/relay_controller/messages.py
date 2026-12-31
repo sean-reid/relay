@@ -199,7 +199,7 @@ PARKED = (
     (
         "kept",
         "Relay is stuck on a run",
-        "Run {run} is damaged and stays on hold until its records are repaired.",
+        "Run {run} is damaged and stays on hold until what is saved for it is repaired.",
     ),
     (
         "control",
@@ -214,7 +214,7 @@ PARKED = (
     (
         "unread",
         "Relay can't read a run",
-        "Run {run} can't be read. Update relay if a newer version wrote it, or repair its record. "
+        "Run {run} can't be read. Update relay if a newer version wrote it, or repair what is saved. "
         "Relay tries again within a day.",
     ),
     (
@@ -318,7 +318,7 @@ FORMS = (
         "damaged",
         "Relay can't read part of a run in {project}",
         "Run {run} can't be read, so relay skips it. Update relay if a newer version wrote it, "
-        "or repair its record.",
+        "or repair what is saved for it.",
         False,
     ),
     *(

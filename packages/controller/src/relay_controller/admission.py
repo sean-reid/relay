@@ -116,11 +116,11 @@ def shortfall(capacity: Capacity, running: Collection[Cost], step: Cost) -> str 
     for cost in running:
         held += cost
     if held.memory + step.memory > capacity.memory:
-        return "the machine's memory is committed"
+        return "the machine's memory is all in use"
     if held.cpus + step.cpus > capacity.cpus:
-        return "the machine's CPUs are committed"
+        return "the machine's CPUs are all in use"
     if held.disk + step.disk > capacity.disk:
-        return "the machine's free disk is committed"
+        return "the machine's free disk is all spoken for"
     return None
 
 

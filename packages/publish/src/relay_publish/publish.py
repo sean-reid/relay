@@ -263,10 +263,10 @@ def publish(
         raise RefusedError(MILESTONES_REFUSED)
     candidate = records.candidate(run.run_id)
     if candidate is None:
-        raise RefusedError(f"run {run.run_id} has no candidate")
+        raise RefusedError(f"run {run.run_id} has no combined change")
     repo = scratch.workspace(run.run_id) / WORKSPACE_REPOSITORY
     if not _has_commit(repo, candidate.head):
-        raise RefusedError(f"this machine does not hold the candidate {candidate.head}")
+        raise RefusedError(f"this machine does not hold the combined change {candidate.head}")
     if not _has_commit(repo, run.source_commit):
         raise RefusedError(f"this machine does not hold the source commit {run.source_commit}")
     if _tree(repo, candidate.head) == _tree(repo, run.source_commit):

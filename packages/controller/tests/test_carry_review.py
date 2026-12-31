@@ -87,13 +87,13 @@ def test_review_names_why_a_task_that_was_accepted_runs_again(
     assert [item["id"] for item in carry["carried"]] == ["cli"]
     assert carry["changed"] == [
         {"id": "api", "reason": "check api-has-reach changed"},
-        {"id": "guide", "reason": "its dependency api reopens"},
+        {"id": "guide", "reason": "its dependency api runs again"},
     ]
     assert carry["open"] == []
     assert_each_task_in_one_block(data)
     text = render(data)
     assert "task api: check api-has-reach changed" in text
-    assert "task guide: its dependency api reopens" in text
+    assert "task guide: its dependency api runs again" in text
 
 
 def test_review_names_a_task_whose_dependencies_were_not_recorded(
@@ -109,7 +109,7 @@ def test_review_names_a_task_whose_dependencies_were_not_recorded(
     assert [item["reason"] for item in carry["changed"]] == [
         "its dependencies were not recorded",
         "its dependencies were not recorded",
-        "its dependency api reopens",
+        "its dependency api runs again",
     ]
     assert_each_task_in_one_block(data)
     assert "task api: its dependencies were not recorded" in render(data)

@@ -427,6 +427,7 @@ def test_a_task_left_splitting_before_its_planning_attempt_fails(
     run = carry(*seam(store), run_id, worker, clock)
     assert run.state is RunState.FAILED
     assert states(store, run_id)["api"] is TaskState.FAILED
+    assert "relay stopped while planning" in store.tasks(run_id)[0].blocker
     assert states(store, run_id)["guide"] is TaskState.CANCELLED
 
 

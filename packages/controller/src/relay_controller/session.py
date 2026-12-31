@@ -21,6 +21,14 @@ from relay_controller.held_out import HeldOutFiles, collect, source_conflicts
 from relay_controller.identity import PLACEHOLDER, CommitIdentity
 from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.proved import failing_at_source
+from relay_controller.sentences import (
+    HELD_FOR_CUT_OFF,
+    POOL_SPENT,
+    POOL_UNREADABLE,
+    REFUSAL_UNREAD,
+    bad_change,
+    both_models,
+)
 from relay_controller.verify import Verdict
 from relay_controller.worker import HOST_STOPPED, HostStop, Worker
 from relay_controller.workspace import Workspace
@@ -63,8 +71,6 @@ from relay_store.tally import Tally
 
 HOLDER = "local-worker"
 HELD = (TaskState.RUNNING, TaskState.VERIFYING)
-POOL_SPENT = "the escalation pool is spent"
-POOL_UNREADABLE = "the escalation pool could not be read"
 
 
 def spent(attempt: AttemptRecord) -> bool:
@@ -587,9 +593,9 @@ class Session:
             return
         why = f"; {short}" if short else ""
         if own and not settled:
-            why = "; part of it is held for an attempt that was cut off"
+            why = f"; {HELD_FOR_CUT_OFF}"
         if scope is None:
-            why = "; the attempt's record of which budget refused could not be read"
+            why = f"; {REFUSAL_UNREAD}"
         reason = f"{budget} is spent, so no attempt can follow{self._ran(record)}{why}: {detail}"
         self._give_up(record, reason, own, semantic_attempts=record.semantic_attempts + 1)
 
@@ -626,7 +632,7 @@ class Session:
         asked = sum(feedback.asked(attempt) for attempt in attempts)
         noun = "attempt" if len(attempts) == 1 else "attempts"
         rungs = Counter(attempt.rung for attempt in attempts)
-        split = f": {rungs[0]} on the first tier, {rungs[1]} on the dearer one" if rungs[1] else ""
+        split = both_models(rungs[0], rungs[1]) if rungs[1] else ""
         said = f", {asked} asked the owner" if asked else ""
         return f" ({len(attempts)} {noun} ran{split}{said})"
 
@@ -651,7 +657,7 @@ class Session:
 
     def _turn_down(self, record: TaskRecord, attempt: AttemptRecord, error: GitError) -> None:
         record = record.model_copy(update={"disk_holds": 0, "short_holds": 0, "base_cuts": 0})
-        detail = self._ran_out(attempt, f"git could not process the candidate: {error}")
+        detail = self._ran_out(attempt, bad_change(error))
         self._reject(attempt, FailureCategory.SEMANTIC, detail)
         self._retry_or_stop(record, attempt, detail)
 

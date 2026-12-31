@@ -210,7 +210,7 @@ def _key(launched_at: datetime, suffix: str) -> str:
 def _heard(launched_at: datetime, quiet: Silence) -> str:
     beat = quiet.beat
     if quiet.resting:
-        return f"The loop stopped at {utc_text(quiet.since)} and the machine has not powered off."
+        return f"Relay stopped at {utc_text(quiet.since)} and the machine has not powered off."
     if beat is None:
         return f"It started at {utc_text(launched_at)} and has not beaten since."
     where = f"in step {beat.step}" if beat.step else "between steps"

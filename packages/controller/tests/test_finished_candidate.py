@@ -92,7 +92,7 @@ def test_a_refuted_candidate_beside_a_spent_task_budget_fails_the_task_without_a
 
 @pytest.mark.parametrize(
     ("scope", "words"),
-    [("run", "the run's budget"), ("pool", "the escalation pool")],
+    [("run", "the run's budget"), ("pool", "the money set aside for stronger models")],
 )
 def test_a_refuted_candidate_beside_a_budget_that_is_not_the_tasks_own_never_escalates(
     tmp_path: Path, scope: str, words: str
@@ -115,7 +115,11 @@ def test_a_refuted_candidate_beside_a_spent_budget_on_the_dearer_tier_fails_the_
     task = run.task()
     assert (task.state, task.rung, task.attempts) == (TaskState.FAILED, 1, 2)
     assert [a.rung for a in run.attempts()] == [0, 1]
-    words = "the escalated task's budget" if scope == "escalated" else "the escalation pool"
+    words = (
+        "the task's budget on the stronger model"
+        if scope == "escalated"
+        else "the money set aside for stronger models"
+    )
     assert task.blocker.startswith(f"{words} is spent, so no attempt can follow")
 
 

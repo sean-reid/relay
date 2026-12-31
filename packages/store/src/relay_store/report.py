@@ -309,7 +309,7 @@ def _reviews(attempts: list[dict[str, Any]]) -> list[str]:
         if review is None or not found:
             continue
         who = f" by {review['reviewer_model']}" if review.get("reviewer_model") else ""
-        said = "approved" if found["verdict"] == "approve" else "rejected"
+        said = "approved" if found["verdict"] == "approve" else "did not pass"
         lines.append(f"    review of {review['subject']}{who}: {said}")
         lines += [
             f"      {_line(finding_text(ReviewFinding.model_validate(item)))}"
@@ -397,7 +397,7 @@ def status(report: dict[str, Any], *, local: bool = False, store: str | None = N
         f"project    {run['project_id']} on {run['repository']}, target {run['target_branch']}",
         f"source     {run['source_commit']}",
         f"inputs     {run['input_revision']}",
-        f"ceiling    ${run['budget_total_usd']}",
+        f"budget     ${run['budget_total_usd']}",
         f"submitted  {_local(run['submitted_at'])}",
         f"deadline   {_local(run['deadline_at'])}",
         "tasks",
@@ -417,14 +417,14 @@ def status(report: dict[str, Any], *, local: bool = False, store: str | None = N
             lines.append("    change: reviewed on acceptance")
         lines += _reviews(task["attempts"])
         if task["record"] and task["record"].get("reopened"):
-            lines.append(f"    reopened: {_line(task['record']['reopened'])}")
+            lines.append(f"    run again: {_line(task['record']['reopened'])}")
         if any(attempt.get("satisfied_earlier") for attempt in task["attempts"]):
             lines.append("    satisfied by earlier work; its commit adds no change")
         if task["record"] and task["record"]["blocker"]:
             lines.append(f"    {_line(task['record']['blocker'])}")
     candidate = report["candidate"]
     if candidate:
-        lines.append(f"candidate  {_candidate_head(candidate)}")
+        lines.append(f"change     {_candidate_head(candidate)}")
     if report["pull_request"]:
         lines.append(f"pull request  {report['pull_request']}")
     return "\n".join(lines) + "\n"
@@ -602,7 +602,7 @@ def _commit(commit: str | None) -> str:
 def _candidate_head(candidate: dict[str, Any]) -> str:
     if candidate["head"] != candidate["base_commit"]:
         return str(candidate["head"])
-    return "no change from the source" if candidate["integrated"] else "nothing integrated yet"
+    return "no change from the source" if candidate["integrated"] else "nothing added yet"
 
 
 def _candidate_lines(candidate: dict[str, Any] | None) -> list[str]:

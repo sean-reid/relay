@@ -151,7 +151,7 @@ def _decide(
     for item in candidates:
         missing = [name for name in item.depends_on if name in refused]
         if missing:
-            refused[item.task_id] = f"its dependency {missing[0]} reopens"
+            refused[item.task_id] = f"its dependency {missing[0]} runs again"
             continue
         reason, head = _apply(work, root, bundles, item, head, protecting)
         if reason is not None:

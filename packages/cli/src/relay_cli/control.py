@@ -62,7 +62,7 @@ LOCAL_REFUSALS: dict[type[StoreError], str] = {
     UncancellableError: "damaged_records",
 }
 MONTH_HOLD = ("controller", "month-limit")
-AGAIN = "the loop holds again while the month's limit is reached"
+AGAIN = "relay holds again while the month's limit is reached"
 DAMAGED = "stored in a form that cannot be read"
 READ_SECONDS = 5
 ALL = typer.Option("--all", help="Every run in the store, not one run.")
@@ -182,7 +182,7 @@ def _record(
         typer.echo("the run needs no change, so the controller has nothing to apply")
         return
     after = "; the attempt in progress, if any, finishes first" if wanted is Wanted.PAUSED else ""
-    typer.echo(f"the controller applies it at its next step{after}; {STAYS[wanted]}")
+    typer.echo(f"relay applies it at its next step{after}; {STAYS[wanted]}")
 
 
 def _hold(
@@ -216,7 +216,7 @@ def _hold(
         typer.echo(f"the store was already {'paused' if paused else 'not paused'}")
         return
     typer.echo(f"{verb} recorded for the whole store")
-    typer.echo("the controller applies it at its next step; until then runs go on")
+    typer.echo("relay applies it at its next step; until then runs go on")
     if month:
         typer.echo(AGAIN)
 

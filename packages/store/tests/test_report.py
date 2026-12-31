@@ -337,8 +337,9 @@ def test_a_candidate_with_nothing_integrated_says_so(store: LocalStore, bundle: 
     assert f"- Nothing has been integrated yet; the source commit is `{'1' * 40}`\n" in text
     assert "on top of" not in text
     assert "Head `" not in text
-    assert "candidate  nothing integrated yet\n" in status(report)
-    assert "1" * 40 not in status(report).split("candidate  ")[1]
+    assert "change     nothing added yet\n" in status(report)
+    assert "\nbudget     $" in status(report)
+    assert "1" * 40 not in status(report).split("change     ")[1]
 
 
 def test_a_candidate_with_an_integrated_task_reads_as_before(
@@ -352,7 +353,7 @@ def test_a_candidate_with_an_integrated_task_reads_as_before(
     assert f"- Head `{'3' * 40}` on top of `{'1' * 40}`" in lines
     assert f"- Integrated rust-implementation from `{'2' * 40}`, giving `{'3' * 40}`" in lines
     assert "Nothing has been integrated yet" not in "\n".join(lines)
-    assert f"candidate  {'3' * 40}\n" in status(report)
+    assert f"change     {'3' * 40}\n" in status(report)
 
 
 def test_integrated_work_that_changed_nothing_names_the_source_once(
@@ -370,8 +371,8 @@ def test_integrated_work_that_changed_nothing_names_the_source_once(
     )
     assert f"- Integrated rust-implementation from `{'2' * 40}`, giving `{source}`" in lines
     assert "on top of" not in "\n".join(lines)
-    assert "candidate  no change from the source\n" in status(report)
-    assert f"candidate  {source}" not in status(report)
+    assert "change     no change from the source\n" in status(report)
+    assert f"change     {source}" not in status(report)
 
 
 def test_the_first_line_of_status_counts_tasks_and_spend(store: LocalStore, bundle: Bundle) -> None:

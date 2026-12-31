@@ -21,7 +21,7 @@ from relay_store.backend import Backend
 pytestmark = pytest.mark.docker
 
 OWNER = Actor(kind=ActorKind.OWNER, id="owner")
-LATER = "the controller applies it at its next step"
+LATER = "relay applies it at its next step"
 
 
 def test_pause_resume_and_cancel_are_recorded_through_the_api_by_prefix(
@@ -217,6 +217,6 @@ def test_the_months_hold_is_named_and_resume_all_says_it_holds_again_through_the
     resumed = cli("resume", "--all")
     assert resumed.exit_code == 0, resumed.output
     assert resumed.output.splitlines()[-1] == (
-        "the loop holds again while the month's limit is reached"
+        "relay holds again while the month's limit is reached"
     )
     assert not cloud.control.store_control().paused

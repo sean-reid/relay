@@ -106,7 +106,7 @@ def test_a_task_whose_check_changed_is_reopened_with_the_reason_recorded(
     assert [item["id"] for item in body["carry"]["carried"]] == ["cli"]
     assert body["carry"]["reopened"] == [
         {"id": "api", "reason": "check api-has-reach changed"},
-        {"id": "guide", "reason": "its dependency api reopens"},
+        {"id": "guide", "reason": "its dependency api runs again"},
     ]
 
 
@@ -309,7 +309,7 @@ def test_a_task_reopened_when_the_run_starts_says_why_in_the_detail_and_the_repo
     lines = text.splitlines()
     for name, why in (("api", CHANGED), ("cli", CHANGED), ("guide", STAYS)):
         at = next(n for n, line in enumerate(lines) if line.startswith(f"  {name}  "))
-        assert lines[at + 1] == f"    reopened: {why}"
+        assert lines[at + 1] == f"    run again: {why}"
     assert reopened_events(backend, run_id) == ["api", "cli", "guide"]
 
 
@@ -380,7 +380,7 @@ def test_a_reason_from_git_is_scrubbed_before_it_is_logged_stored_asked_or_print
     assert event.rationale == f"not carried from run {earlier}"
     data = build(backend.records, backend.inputs, backend.evidence, run_id)
     plain = status(data)
-    assert f"reopened: {clean}" in plain
+    assert f"run again: {clean}" in plain
     assert clean in capsys.readouterr().err
     line = next(row for row in render(data).splitlines() if "was reopened at start" in row)
     for text in (plain, line, asked.text, cli.blocker, event.rationale):
@@ -444,7 +444,7 @@ def test_a_task_that_carries_on_a_restart_no_longer_says_it_was_reopened(
     assert guide.carried is not None
     assert guide.reopened is None
     data = build(backend.records, backend.inputs, backend.evidence, run_id)
-    assert "reopened: its dependency api stays open" not in status(data)
+    assert "run again: its dependency api stays open" not in status(data)
     assert "Task `guide` was reopened" not in render(data)
     assert [item["id"] for item in detail(backend, run_id)["carry"]["reopened"]] == ["api", "cli"]
 
@@ -468,6 +468,6 @@ def test_a_task_the_prepared_record_already_lists_is_not_listed_twice(
     assert view["reopened"] == [
         {"id": "api", "reason": "its dependencies were not recorded"},
         {"id": "cli", "reason": "its dependencies were not recorded"},
-        {"id": "guide", "reason": "its dependency api reopens"},
+        {"id": "guide", "reason": "its dependency api runs again"},
         {"id": "x", "reason": "stored too"},
     ]

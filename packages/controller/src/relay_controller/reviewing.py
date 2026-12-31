@@ -19,6 +19,15 @@ from relay_controller.lean_reuse import stamped
 from relay_controller.questioning import Questioning
 from relay_controller.questions import controller_question
 from relay_controller.scripted import ModelDeniedError, OutageError
+from relay_controller.sentences import (
+    NO_REVIEWER,
+    OWNER_ACCEPTED,
+    REVIEW_NOTE,
+    STOPPED_REVIEW,
+    conflicts,
+    rejected_blocker,
+    review_rejected,
+)
 from relay_controller.session import HOLDER, RetryError, spent
 from relay_controller.verify import Verdict
 from relay_controller.worker import Assignment, AttemptHeldError, ReviewCappedError, Reviewer
@@ -39,12 +48,6 @@ from relay_store.hinting import give
 from relay_store.reading import resumable_tasks
 
 REVIEW_REJECTIONS = 3
-NO_REVIEWER = "the worker cannot review a change, so its candidate was not accepted"
-REVIEW_NOTE = (
-    f'Choose "{ACCEPT_AS_IS}" to accept the last candidate, whose checks passed, or "{STOP}" '
-    "to fail the task. Any other answer goes to the next attempt as a hint."
-)
-OWNER_ACCEPTED = "the owner accepted the candidate as it is, though the review rejected it"
 REVIEW_FAILED = "the review did not end with a verdict"
 WAITING = "the review could not run yet"
 
@@ -83,7 +86,7 @@ class Reviewing(Questioning):
             and attempt.state in (AttemptState.CLAIMED, AttemptState.RUNNING)
         ]
         for attempt in open_reviews:
-            detail = "the controller stopped while this review was open"
+            detail = STOPPED_REVIEW
             self._move(
                 attempt,
                 AttemptState.CRASHED,
@@ -307,10 +310,7 @@ class Reviewing(Questioning):
             return
         if not any(question.pending for question in held):
             listed = "\n".join(f"- {finding_text(item)}" for item in found.findings)
-            body = (
-                f"The review rejected task {record.task_id} {count} times. "
-                f"On attempt {attempt.number} it found:\n{listed}"
-            )
+            body = review_rejected(record.task_id, count, attempt.number, listed)
             self._ask(
                 [
                     controller_question(
@@ -327,7 +327,7 @@ class Reviewing(Questioning):
                     )
                 ]
             )
-        blocker = f"the review rejected it {count} times"
+        blocker = rejected_blocker(count)
         self._move(record, TaskState.BLOCKED, blocker, blocker=blocker, disk_holds=0, short_holds=0)
 
     def _owner_accepted(self, task_id: str, attempt: AttemptRecord) -> bool:
@@ -365,7 +365,7 @@ class Reviewing(Questioning):
             self._turn_down(record, attempt, error)
             return
         if merged is None:
-            detail = f"the candidate conflicts with the run branch at {self._candidate().head}"
+            detail = conflicts(self._candidate().head)
             self._reject(attempt, FailureCategory.SEMANTIC, detail)
             self._block(record, detail)
             return

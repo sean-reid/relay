@@ -265,8 +265,8 @@ def test_status_and_report_say_when_nothing_is_integrated(
     )
 
     status = runner.invoke(app, ["status", run_id, *where])
-    assert "candidate  nothing integrated yet\n" in status.output
-    assert source not in status.output.split("candidate  ")[1]
+    assert "change     nothing added yet\n" in status.output
+    assert source not in status.output.split("change     ")[1]
 
     markdown = runner.invoke(app, ["report", run_id, *where])
     assert f"- Nothing has been integrated yet; the source commit is `{source}`\n" in (

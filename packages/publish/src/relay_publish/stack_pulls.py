@@ -24,7 +24,9 @@ from relay_publish.publish import (
 from relay_publish.transport import Api, ApiError
 from relay_store.gitio import git
 
-DIVERGED = "the remote branch holds commits the pushed head does not contain; nothing was pushed"
+DIVERGED = (
+    "the remote branch holds commits that what was pushed does not contain; nothing was pushed"
+)
 NO_COMMITS = "No commits between"
 OPENED_UNREAD = (
     "the pull request was opened and could not be read back; look it up before opening another"

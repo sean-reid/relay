@@ -158,7 +158,7 @@ def _lookup_failure(error: ApiError, repository: str) -> PublishError:
     if 300 <= error.status < 400:
         return RepositoryUnavailableError(
             f"{repository} has moved or been renamed (GitHub answered {error.status}); "
-            "correct the repository in the manifest"
+            "correct the repository in the handoff"
         )
     return error
 
@@ -172,6 +172,6 @@ def _mint_failure(error: ApiError, repository: str) -> PublishError:
     if 300 <= error.status < 400:
         return RepositoryUnavailableError(
             f"{repository} has moved or been renamed (GitHub answered {error.status}); "
-            "correct the repository in the manifest"
+            "correct the repository in the handoff"
         )
     return error

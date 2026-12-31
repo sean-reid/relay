@@ -113,6 +113,8 @@ def test_the_run_is_blocked_with_one_question_past_the_bound(
     assert "api-has-reach" in question.text
     assert "timed out on the base tree" in question.text
     assert "api-has-reach 30 s" in question.text
+    assert "api-has-reach unclear (" in question.text
+    assert "inconclusive" not in question.text
     assert not link_answerable(question)
     found = workability(store, store.run(run.run_id))
     assert (found.workable, found.waiting) == (False, (question,))

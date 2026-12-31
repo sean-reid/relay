@@ -344,7 +344,7 @@ def test_a_machine_that_hangs_while_powering_off_is_stopped_past_the_bound(
     assert (found["recovery"], found["notice"]) == ("stop", "raise no_heartbeat")
     assert stops(rig) == [False]
     text = rig.messages()[0]
-    assert text.startswith("relay worker hung. The loop stopped at")
+    assert text.startswith("relay worker hung. Relay stopped at")
     assert f"{last:%Y-%m-%d %H:%M} UTC and the machine has not powered off" in text
     assert running(rig, last + 66 * MIN, launched, state="stopping")["recovery"] is None
     found = running(rig, last + 77 * MIN, launched, state="stopping", stop=True)

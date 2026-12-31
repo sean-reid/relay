@@ -183,6 +183,7 @@ def test_a_stop_closes_a_question_still_pending_on_a_task_it_cancels(
     (stored,) = store.questions(run_id)
     assert not stored.pending
     assert (stored.answer, stored.answered_by) == (CLOSED, CLOSER)
+    assert str(stored.answer).startswith("Relay closed this question because the run passed")
     assert store.pending_questions().questions == ()
     assert store.summaries([run_id])[run_id].blocker == DEADLINE
 
