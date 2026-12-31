@@ -8,7 +8,7 @@ export interface Origin {
 }
 
 export const UNTRIED_LINE =
-  "Carried commits were not tried against this source when the run was prepared. They are tried when it starts, and a task that doesn't merge runs instead.";
+  "Reused work was not tried against this source when the run was prepared. It is tried when the run starts, and a task that doesn't merge runs instead.";
 
 /** Where a task was taken over from, or null when it ran in this run. */
 export function originOf(task: RunTask, carry: RunCarry | null): Origin | null {
@@ -54,4 +54,4 @@ export function planText(task: RunTask, count: number): string | null {
 }
 
 export const DAMAGED_LINE =
-  "This run's carry record could not be read, so old spend and reopened tasks are not shown.";
+  "What this run reused from an earlier run could not be read, so earlier spend and tasks run again are not shown.";

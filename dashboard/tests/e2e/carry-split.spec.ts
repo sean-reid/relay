@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import { seedCarrying, type Carrying, type Seeded } from "./backend.ts";
-import { expect, expectAccessible, shot, signIn, test } from "./helpers.ts";
+import { expect, expectAccessible, openDetails, shot, signIn, test } from "./helpers.ts";
 
 let ids: Seeded & Carrying;
 
@@ -34,18 +34,19 @@ test("a task carried from an earlier run says so, links to it and shows the old 
 }, info) => {
   await signIn(page, `/runs/${ids.carrying}`);
   const api = task(page, "api");
-  await expect(api).toContainText("carried");
+  await expect(api).toContainText("Reused from an earlier run.");
   await expect(api).toContainText("accepted");
+  await openDetails(page, "api");
   const origin = api.locator('[data-key="carried:api"]');
-  await expect(origin).toContainText("Carried from run");
+  await expect(origin).toContainText("Reused from run");
   await expect(origin).toContainText("attempt api-1");
   await expect(api).toContainText("$0.01 was spent there, not counted here.");
   await expect(api).not.toContainText("No attempt has started");
   await expectTouchTargets(api);
-  await expect(task(page, "cli")).toContainText("carried");
+  await expect(task(page, "cli")).toContainText("reused");
 
   const guide = task(page, "guide");
-  await expect(guide).not.toContainText("carried");
+  await expect(guide).not.toContainText(/reused/i);
   await expect(guide).toContainText("Attempt 1");
   await expect(page.locator('[data-key="untried"]')).toHaveCount(0);
   await expectNoSidewaysScroll(page);
@@ -53,7 +54,7 @@ test("a task carried from an earlier run says so, links to it and shows the old 
   await expectAccessible(page);
 
   await page.emulateMedia({ colorScheme: "dark" });
-  await expect(api).toContainText("carried");
+  await expect(api).toContainText("reused");
   await shot(page, info, "carry-run-dark", true);
   await expectAccessible(page);
   await page.emulateMedia({ colorScheme: "light" });
@@ -67,24 +68,24 @@ test("a task the carry record reopened gives its reason, and an untried carry sa
   page,
 }, info) => {
   await signIn(page, `/runs/${ids.reopening}`);
-  const state = page.getByRole("region", { name: "State" });
-  await expect(state.locator('[data-key="untried"]')).toContainText(
-    "They are tried when it starts",
+  await openDetails(page, "run");
+  await expect(page.locator('[data-key="untried"]')).toContainText(
+    "It is tried when the run starts",
   );
   const api = task(page, "api");
-  await expect(api).toContainText("reopened");
-  await expect(api).toContainText("Reopened: check api-has-reach changed");
-  await expect(api).not.toContainText("carried");
+  await expect(api).toContainText("run again");
+  await expect(api).toContainText("Run again: check api-has-reach changed");
+  await expect(api).not.toContainText("reused");
   const guide = task(page, "guide");
-  await expect(guide).toContainText("Reopened: its dependency api reopens");
-  await expect(task(page, "cli")).toContainText("carried");
-  await expect(task(page, "cli")).not.toContainText("reopened");
+  await expect(guide).toContainText("Run again: its dependency api reopens");
+  await expect(task(page, "cli")).toContainText("reused");
+  await expect(task(page, "cli")).not.toContainText("run again");
   await expectNoSidewaysScroll(page);
   await shot(page, info, "carry-reopened", true);
   await expectAccessible(page);
 
   await page.emulateMedia({ colorScheme: "dark" });
-  await expect(api).toContainText("Reopened");
+  await expect(api).toContainText("Run again");
   await shot(page, info, "carry-reopened-dark", true);
   await page.emulateMedia({ colorScheme: "light" });
 });
@@ -97,10 +98,10 @@ test("a task reopened when the run started gives its reason, and a failed attemp
   await signIn(page, `/runs/${ids.started}`);
   const why = "dependencies changed in environment shell@project";
   const api = task(page, "api");
-  await expect(api).toContainText(`Reopened: ${why}`);
-  await expect(task(page, "cli")).toContainText(`Reopened: ${why}`);
-  await expect(task(page, "guide")).toContainText("Reopened: its dependency api stays open");
-  await expect(api).not.toContainText("Carried from run");
+  await expect(api).toContainText(`Run again: ${why}`);
+  await expect(task(page, "cli")).toContainText(`Run again: ${why}`);
+  await expect(task(page, "guide")).toContainText("Run again: its dependency api stays open");
+  await expect(api).not.toContainText("Reused from run");
 
   const copy = api.getByRole("button", { name: "Copy the command that opens attempt 1 of api" });
   await expect(copy).toHaveText("Copy command");
@@ -136,10 +137,10 @@ test("a run whose carry record cannot be read says so and still shows its tasks 
 }, info) => {
   await signIn(page, `/runs/${ids.damaged}`);
   await expect(page.locator('[data-key="carry-damaged"]')).toContainText(
-    "carry record could not be read",
+    "reused from an earlier run could not be read",
   );
   await expect(task(page, "api")).toBeVisible();
-  await expect(task(page, "api")).toContainText("Carried from run");
+  await expect(task(page, "api")).toContainText("Reused from run");
   await expect(task(page, "api")).not.toContainText("was spent there");
   await expectNoSidewaysScroll(page);
   await shot(page, info, "carry-damaged", true);
@@ -160,7 +161,8 @@ test("a task that split shows its plan with the sub-tasks nested and the join ma
   await expect(api).toContainText(
     "Split into 3 tasks: reach and the state names are separate files, joined at the end",
   );
-  await expect(api).toContainText("Joined by api-join.");
+  await openDetails(page, "api");
+  await expect(api.getByText("Joined by api-join.")).toBeVisible();
   const nested = api.locator(".subs > article");
   await expect(nested.getByRole("heading", { level: 3 })).toHaveText([
     "api-reach",
@@ -194,7 +196,7 @@ test("a task still splitting reads splitting and has no join yet @layout", async
   await expect(api).not.toContainText("Joined by");
   const nested = api.locator(".subs > article");
   await expect(nested.nth(0)).toContainText("accepted");
-  await expect(nested.nth(2)).toContainText("pending");
+  await expect(nested.nth(2)).toContainText("waiting");
   await expect(nested.nth(2)).not.toContainText("joined");
   await expectNoSidewaysScroll(page);
   await shot(page, info, "split-midway", true);

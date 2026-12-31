@@ -16,9 +16,11 @@ import { attemptEscalation, tierText } from "../runs/escalation.ts";
 import { taskEstimateText } from "../runs/estimate.ts";
 import type { Tone } from "../runs/group.ts";
 import { reviewFindings, reviewText, CHANGE_LEVEL } from "../runs/review.ts";
+import { attemptWord, checkWord, taskWord } from "../runs/words.ts";
 import { runPath } from "../router.ts";
 import { copyOpenButton } from "./attempt-copy.ts";
 import { pill } from "./chrome.ts";
+import { folds, type Fold } from "./fold.ts";
 
 const TASK_TONES: Record<string, Tone> = {
   accepted: "good",
@@ -47,7 +49,7 @@ const REUSED = /^reused from attempt [^:]+/;
 /** A combined check as one phrase, saying which attempt it was taken from when it was not run again. */
 export function checkText(check: CheckRecord): string {
   const reused = REUSED.exec(check.detail);
-  return `${check.check_id} ${words(check.outcome)}${reused ? ` (${reused[0]})` : ""}`;
+  return `${check.check_id} ${checkWord(check.outcome)}${reused ? ` (${reused[0]})` : ""}`;
 }
 
 function words(text: string): string {
@@ -75,7 +77,7 @@ export function attemptWho(attempt: AttemptRecord): string[] {
   );
 }
 
-function attemptLines(attempt: AttemptRecord, blocker: string, after: Child[]): Child[] {
+function attemptLines(attempt: AttemptRecord, blocker: string): Child[] {
   const lines: Child[] = [];
   const evidence = attempt.evidence;
   const who = attemptWho(attempt);
@@ -84,7 +86,7 @@ function attemptLines(attempt: AttemptRecord, blocker: string, after: Child[]): 
       "li",
       { class: "kv-row" },
       h("span", {}, who.join(" · ")),
-      h("span", {}, words(attempt.state)),
+      h("span", {}, attemptWord(attempt.state)),
     ),
   );
   if (evidence && evidence.input_tokens !== null && evidence.output_tokens !== null) {
@@ -119,12 +121,13 @@ function attemptLines(attempt: AttemptRecord, blocker: string, after: Child[]): 
     const why = [attempt.failure_category, detail].filter((part) => part !== null && part !== "");
     lines.push(h("li", { class: "m" }, why.join(": ")));
   }
-  lines.push(...after);
   return lines;
 }
 
 /** What sets a task apart in its run: where it was carried from, and where it sits in a split. */
 export interface TaskContext {
+  /** Where what only matters for debugging goes. */
+  fold: Fold;
   carry?: RunCarry | null;
   estimate?: RunEstimate | null;
   /** The sub-task cards under a task that split. */
@@ -146,7 +149,7 @@ function carriedLines(task: RunTask, carry: RunCarry | null): Child[] {
     h(
       "p",
       { class: "m origin", "data-key": `carried:${task.id}` },
-      "Carried from run ",
+      "Reused from run ",
       h("a", { href: runPath(origin.run_id), "data-link": true }, shortId(origin.run_id)),
       `, attempt ${origin.attempt_id}`,
     ),
@@ -158,9 +161,9 @@ function carriedLines(task: RunTask, carry: RunCarry | null): Child[] {
 function badges(task: RunTask, context: TaskContext): HTMLElement[] {
   const state = task.record?.state ?? "not started";
   return [
-    pill(words(state), TASK_TONES[state] ?? "idle"),
-    originOf(task, context.carry ?? null) !== null && pill("carried", "info"),
-    reopenedReason(task, context.carry ?? null) !== null && pill("reopened", "warn"),
+    pill(taskWord(state), TASK_TONES[state] ?? "idle"),
+    originOf(task, context.carry ?? null) !== null && pill("reused", "info"),
+    reopenedReason(task, context.carry ?? null) !== null && pill("run again", "warn"),
     context.joins != null && pill("joined", "good"),
   ].filter((item): item is HTMLElement => item !== false);
 }
@@ -169,36 +172,66 @@ export function blockerText(record: TaskRecord): string {
   return `${record.state === "ready" ? "Waiting" : "Blocked"}: ${record.blocker}`;
 }
 
-export function taskCard(
+/** Whether a task's first attempt is still ahead of it. */
+function unstarted(task: RunTask): boolean {
+  const state = task.record?.state ?? "pending";
+  return state === "pending" || (state === "ready" && task.attempts.length === 0);
+}
+
+const checkList = (checks: readonly CheckRecord[]): string =>
+  checks.map((check) => `${check.check_id} ${checkWord(check.outcome)}`).join(", ");
+
+/** The latest attempt's checks as a count, naming only the ones that did not pass. */
+function checksLine(task: RunTask): string | null {
+  const checks = task.attempts.at(-1)?.checks ?? [];
+  if (checks.length === 0) return null;
+  const passed = checks.filter((check) => check.outcome === "passed").length;
+  const total = Math.max(task.checks.length, checks.length);
+  const count = `${passed} of ${total} ${total === 1 ? "check" : "checks"} passed`;
+  const rest = checks.filter((check) => check.outcome !== "passed");
+  return rest.length === 0 ? `${count}.` : `${count}: ${checkList(rest)}.`;
+}
+
+/** What the owner acts on for one attempt: its failed checks' output and the command that opens it. */
+function actions(
   task: RunTask,
-  asked: Child = null,
-  pool: RunEscalation | null = null,
-  context: TaskContext = {},
-): HTMLElement {
+  attempt: AttemptRecord,
+  context: TaskContext,
+): { shown: Child[]; folded: Child[] } {
+  const output = context.output?.(attempt) ?? [];
+  const copy = context.runId === undefined ? null : copyOpenButton(context.runId, task.id, attempt);
+  const passed = attempt.state === "accepted";
+  const shown = [...output, passed ? null : copy].filter(Boolean);
+  return {
+    shown:
+      shown.length === 0
+        ? []
+        : [
+            h("li", { class: "m" }, `Attempt ${attempt.number} ${attemptWord(attempt.state)}`),
+            ...shown,
+          ],
+    folded: passed ? [copy] : [],
+  };
+}
+
+function internals(
+  task: RunTask,
+  pool: RunEscalation | null,
+  context: TaskContext,
+  folded: Child[][],
+): Child[] {
   const estimate = context.estimate ?? null;
   const figures = estimate?.tasks.find((item) => item.id === task.id);
-  const latest = task.attempts.at(-1);
-  const passed = latest?.checks.filter((check) => check.outcome === "passed").length ?? 0;
-  const subs = context.subs ?? [];
-  const plan = planText(task, subs.length);
-  const reopened = reopenedReason(task, context.carry ?? null);
-  const carried = originOf(task, context.carry ?? null) !== null;
-  return h(
-    "article",
-    { class: "card" },
-    h(
-      "div",
-      { class: "row" },
-      h("h3", { class: "t" }, task.id),
-      h("div", { class: "pills" }, ...badges(task, context)),
-    ),
+  const latest = task.attempts.at(-1)?.checks ?? [];
+  const after = task.depends_on.join(", ");
+  return [
     h(
       "p",
       { class: "m" },
       [
         task.kind.replaceAll("_", " "),
         tierText(task, pool),
-        task.depends_on.length > 0 ? `after ${task.depends_on.join(", ")}` : null,
+        after !== "" ? `after ${after}` : null,
         task.change === true ? CHANGE_LEVEL : null,
       ]
         .filter((part): part is string => part !== null)
@@ -212,40 +245,71 @@ export function taskCard(
         taskEstimateText(figures, estimate),
       ),
     ...carriedLines(task, context.carry ?? null),
-    reopened !== null && h("p", { class: "m reopened" }, `Reopened: ${reopened}`),
     context.joins != null &&
       h("p", { class: "m" }, `Its commit is what ${context.joins} was accepted with.`),
-    plan !== null && h("p", { class: "m plan" }, plan),
     task.record?.joined_by !== undefined &&
       h("p", { class: "m" }, `Joined by ${task.record.joined_by}.`),
-    task.record !== null &&
-      task.record.blocker !== "" &&
-      h("p", { class: "blocker" }, blockerText(task.record)),
     task.attempts.length > 0 &&
       h(
         "ul",
         { class: "kv" },
-        ...task.attempts.flatMap((attempt) =>
-          attemptLines(attempt, task.record?.blocker ?? "", [
-            ...(context.output?.(attempt) ?? []),
-            context.runId === undefined ? null : copyOpenButton(context.runId, task.id, attempt),
-          ]),
-        ),
+        ...task.attempts.flatMap((attempt, index) => [
+          ...attemptLines(attempt, task.record?.blocker ?? ""),
+          ...(folded[index] ?? []),
+        ]),
       ),
-    latest !== undefined &&
-      latest.checks.length > 0 &&
-      h(
-        "p",
-        { class: "m checks" },
-        `Checks: ${latest.checks.map((check) => `${check.check_id} ${words(check.outcome)}`).join(", ")}`,
-        h("span", { class: "count" }, `${passed} of ${task.checks.length}`),
-      ),
+    latest.length > 0 && h("p", { class: "m" }, `Checks: ${checkList(latest)}`),
+  ];
+}
+
+export function taskCard(
+  task: RunTask,
+  asked: Child = null,
+  pool: RunEscalation | null = null,
+  context: TaskContext = { fold: folds() },
+): HTMLElement {
+  const subs = context.subs ?? [];
+  const plan = planText(task, subs.length);
+  const reopened = reopenedReason(task, context.carry ?? null);
+  const carried = originOf(task, context.carry ?? null) !== null;
+  const acts = task.attempts.map((attempt) => actions(task, attempt, context));
+  const shown = acts.flatMap((each) => each.shown);
+  const checks = checksLine(task);
+  const after = task.depends_on.join(", ");
+  return h(
+    "article",
+    { class: "card" },
+    h(
+      "div",
+      { class: "row" },
+      h("h3", { class: "t" }, task.id),
+      h("div", { class: "pills" }, ...badges(task, context)),
+    ),
+    after !== "" && unstarted(task) && h("p", { class: "m" }, `Starts after ${after}.`),
+    carried && h("p", { class: "m" }, "Reused from an earlier run."),
+    reopened !== null && h("p", { class: "m reopened" }, `Run again: ${reopened}`),
+    plan !== null && h("p", { class: "m plan" }, plan),
+    task.record !== null &&
+      task.record.blocker !== "" &&
+      h("p", { class: "blocker" }, blockerText(task.record)),
+    checks !== null && h("p", { class: "m" }, checks),
+    shown.length > 0 && h("ul", { class: "kv" }, ...shown),
     task.attempts.length === 0 &&
       !carried &&
       subs.length === 0 &&
       h("p", { class: "m" }, "No attempt has started."),
     asked,
     context.hints,
+    context.fold(
+      `task:${task.id}`,
+      task.id,
+      ...internals(
+        task,
+        pool,
+        context,
+        acts.map((each) => each.folded),
+      ),
+    ),
     subs.length > 0 && h("div", { class: "subs" }, ...subs),
   );
 }
@@ -253,14 +317,18 @@ export function taskCard(
 export function candidateCard(candidate: Candidate): HTMLElement {
   const moved = candidate.head !== candidate.base_commit;
   const text = moved
-    ? `${candidate.integrated.length} integrated on ${shortId(candidate.base_commit)}`
+    ? `${candidate.integrated.length} added on top of ${shortId(candidate.base_commit)}`
     : candidate.integrated.length > 0
-      ? "The integrated work changed nothing."
-      : "Nothing integrated yet.";
+      ? "The finished work changed nothing."
+      : "Nothing added yet.";
   return h(
     "div",
     { class: "card" },
-    h("div", { class: "row" }, h("span", { class: "mono" }, `head ${shortId(candidate.head)}`)),
+    h(
+      "div",
+      { class: "row" },
+      h("span", { class: "mono" }, `latest commit ${shortId(candidate.head)}`),
+    ),
     h("p", { class: "m" }, text),
     candidate.checks.length > 0 &&
       h("p", { class: "m" }, `Combined checks: ${candidate.checks.map(checkText).join(", ")}`),

@@ -5,9 +5,13 @@ import re
 import shutil
 import subprocess
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
+
+from relay_domain.loading import load_yaml
+from relay_domain.manifest import RunManifest
 
 ROOT = Path(__file__).resolve().parents[2]
 SKILL = (ROOT / "skills" / "handoff" / "SKILL.md").read_text()
@@ -187,6 +191,14 @@ def test_the_example_goes_from_init_to_a_queued_run(work: Path) -> None:
             assert docker.returncode == 4
             assert "start Docker, or pass --runner local" in docker.stderr
         outputs.append(run(command + (" --runner local" if "prove" in command else "")))
+    made = RunManifest.model_validate(load_yaml((work / "handoff" / "run.yaml").read_text()))
+    assert made.execution.escalation is not None
+    assert made.execution.escalation.to == "standard-code@1"
+    assert made.budget.escalation_model_usd == Decimal("6.00")
+    screen = " ".join(outputs[-1].split())
+    moves = "tasks parser, cli on the small tier may move to the standard tier"
+    assert screen.count(moves) == 2
+    assert "adds at most $6.00 (the escalation pool), included in the $10.40 ceiling" in screen
     assert "ready  content sha256" in outputs[1]
     assert "every check fails as a check" in outputs[2]
     assert "no check that covers it" not in outputs[4]
@@ -271,6 +283,8 @@ RULES = [
     "a bare `--chosen-by owner` claims every task",
     "Do not set `budget_usd` unless the owner names an amount.",
     "Do not add numbers yourself.",
+    "with `escalate_to: standard` in the spec unless the owner asks for `top` or for none",
+    "Leave the line out when the owner said no",
     "Get a yes that names the amount before you run it.",
     "`--approve-ceiling AMOUNT` equal to the ceiling",
     "the owner's yes must name that amount",

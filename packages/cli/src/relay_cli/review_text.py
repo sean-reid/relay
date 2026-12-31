@@ -8,6 +8,7 @@ from typing import Any
 from relay_domain.carry import UNINSTALLED, UNTRIED
 from relay_domain.commandline import PROGRAM, relay_command
 from relay_domain.money import format_usd
+from relay_domain.proof import TIERS
 from relay_domain.text import shown
 
 WIDTH = 100
@@ -286,7 +287,46 @@ def _statements(found: dict[str, Any]) -> list[str]:
     return lines
 
 
-def _money(money: dict[str, Any], carry: dict[str, Any]) -> list[str]:
+def _movers(tasks: list[dict[str, Any]], carry: dict[str, Any]) -> list[str]:
+    """Each starting tier with the tasks to be run on it that may move up."""
+    carried = {item["id"] for item in carry.get("carried", [])}
+    found: dict[str, list[str]] = {}
+    for task in tasks:
+        if "escalation" in task and task["id"] not in carried:
+            found.setdefault(task["tier"]["name"], []).append(task["id"])
+    return [
+        f"{'task' if len(ids) == 1 else 'tasks'} {', '.join(ids)} on the {tier} tier"
+        for tier, ids in found.items()
+    ]
+
+
+def _escalation(
+    money: dict[str, Any], tasks: list[dict[str, Any]], carry: dict[str, Any]
+) -> list[str]:
+    """Who starts where and may move up, and the most that adds to what the run can spend."""
+    pool = money.get("escalation")
+    if not pool:
+        return []
+    target = TIERS.get(pool["to"], pool["to"])
+    total = f"included in the ${money['gross_ceiling_usd']} ceiling"
+    movers = _movers(tasks, carry)
+    if not movers:
+        text = (
+            f"no task left to run can move to the {target} tier, but the ${pool['pool_usd']} "
+            f"escalation pool is still {total}"
+        )
+        return _wrap(text, INDENT, INDENT * 2)
+    attempts = next(task["escalation"]["max_attempts"] for task in tasks if "escalation" in task)
+    text = (
+        f"{' and '.join(movers)} may move to the {target} tier. A task moves once, when it uses "
+        "up its attempts or its budget or fails the same way twice, and gets up to "
+        f"${pool['task_budget_usd']} and {_count(attempts, 'attempt')} there."
+    )
+    most = f"Moving up adds at most ${pool['pool_usd']} (the escalation pool), {total}."
+    return [*_wrap(f"starts: {text}", INDENT, INDENT * 2), *_wrap(most, INDENT, INDENT * 2)]
+
+
+def _money(money: dict[str, Any], carry: dict[str, Any], moves: list[str]) -> list[str]:
     line = (
         f"model ${money['model_usd']} (reserve ${money['verification_reserve_usd']}), "
         f"compute ${money['compute_usd']}, other ${money['other_usd']}"
@@ -295,17 +335,9 @@ def _money(money: dict[str, Any], carry: dict[str, Any]) -> list[str]:
     ceiling = (
         f"gross ceiling ${money['gross_ceiling_usd']}, {over} the ${money['approval_line_usd']}"
     )
-    pool = money.get("escalation")
-    pooled = (
-        [
-            f"{INDENT}escalation pool ${pool['pool_usd']} for {pool['to']}, ${pool['task_budget_usd']} per task"
-        ]
-        if pool
-        else []
-    )
     return [
         *_wrap(line, INDENT, INDENT * 2),
-        *pooled,
+        *moves,
         f"{INDENT}{ceiling} approval line",
         *_untried(carry),
         *_estimate(money["estimate"]),
@@ -623,7 +655,11 @@ def _choices(chosen: dict[str, int] | None) -> str:
 
 
 def _agreeing(
-    agree: dict[str, Any], publication: dict[str, Any], proof: dict[str, Any], command: str
+    agree: dict[str, Any],
+    publication: dict[str, Any],
+    proof: dict[str, Any],
+    moves: list[str],
+    command: str,
 ) -> list[str]:
     sentence = _publish(publication)
     if agree["publication"] == AUTO_MERGE:
@@ -633,6 +669,7 @@ def _agreeing(
         f"{INDENT}tiers: {', '.join(agree['tiers'])}",
         f"{INDENT}tiers chosen: {_choices(agree['tiers_chosen_by'])}",
         f"{INDENT}ceiling ${agree['gross_ceiling_usd']}",
+        *moves,
         *_wrap(f"publication: {sentence}", INDENT, INDENT * 2),
         *_field("sandbox deployment", _sandbox(agree["sandbox_deployment"])),
         f"{INDENT}{_count(agree['milestones'], 'milestone')}",
@@ -702,7 +739,8 @@ def render(data: dict[str, Any]) -> str:
         lines += _section("CARRY", _carry(data["carry"]))
     if data["notes"]["present"]:
         lines += _section("NOTES", _notes(data["notes"]))
-    lines += _section("MONEY", _money(data["money"], data["carry"]))
+    moves = _escalation(data["money"], data["tasks"], data["carry"])
+    lines += _section("MONEY", _money(data["money"], data["carry"], moves))
     lines += _section(
         "PUBLICATION",
         [
@@ -722,6 +760,6 @@ def render(data: dict[str, Any]) -> str:
     first = shlex.join([PROGRAM, *(shown(item) for item in root.get("root_flags", []))])
     command = f"{first} submit {shlex.quote(directory)}" + (f" {flags}" if flags else "")
     lines += _section(
-        "YOU ARE AGREEING TO", _agreeing(data["agreeing"], pub, data["proof"], command)
+        "YOU ARE AGREEING TO", _agreeing(data["agreeing"], pub, data["proof"], moves, command)
     )
     return "\n".join(lines) + "\n"
