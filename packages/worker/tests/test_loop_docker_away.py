@@ -115,7 +115,7 @@ def test_a_failing_image_build_is_that_runs_step_failing_and_never_an_attempt(
     assert machine.store.tasks(run_id) == ()
     assert states(machine, run_id) == [RunState.QUEUED]
     (notice,) = notices(machine)
-    assert notice["reason"] == "this run keeps failing in the controller (SandboxError)"
+    assert notice["reason"] == "this run keeps failing inside relay (SandboxError)"
 
 
 def test_the_store_labels_reach_the_sweep_and_the_sandboxes_the_loop_builds(

@@ -26,8 +26,8 @@ def binding(rung: int) -> AttemptBinding:
             1,
             [
                 "the month's budget",
-                "the escalation pool",
-                "the escalated task's budget",
+                "the money set aside for stronger models",
+                "the task's budget on the stronger model",
                 "the task's budget",
             ],
         ),
