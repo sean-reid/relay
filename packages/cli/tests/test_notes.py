@@ -169,7 +169,7 @@ def test_a_login_the_api_does_not_accept_is_refused_and_stores_nothing(
         configure(monkeypatch, idp, url, auth_directory)
         login(idp, auth_directory, token="not-a-token")
         result = runner.invoke(app, ["notes", REPO, "add", "x"])
-        assert (result.exit_code, "agentctl login" in result.output) == (1, True)
+        assert (result.exit_code, "relay login" in result.output) == (1, True)
         login(idp, auth_directory, token=access_token(idp, READ_ONLY))
         weak = runner.invoke(app, ["notes", REPO, "add", "x"])
         assert weak.exit_code != 0

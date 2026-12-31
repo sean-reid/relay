@@ -75,8 +75,7 @@ def finish_line(output: str) -> str:
 
 
 LOGIN_COMMAND = (
-    "`uv run agentctl login` in this folder so this computer can submit work. "
-    "It opens your browser."
+    "`uv run relay login` in this folder so this computer can submit work. It opens your browser."
 )
 LOGIN_LINE = f"Run {LOGIN_COMMAND}"
 FIRST_RUN_CLOSING = (

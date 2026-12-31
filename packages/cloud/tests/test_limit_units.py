@@ -60,7 +60,7 @@ def test_the_command_takes_an_amount_only_when_the_loop_does(figure: str) -> Non
 
 @pytest.mark.parametrize("figure", ["0", "0.00"])
 def test_zero_says_how_to_stop_runs(figure: str) -> None:
-    with pytest.raises(CloudError, match="uv run agentctl pause --all"):
+    with pytest.raises(CloudError, match="uv run relay pause --all"):
         refuse_figure(figure)
 
 
@@ -132,8 +132,8 @@ def test_another_error_is_given_by_its_code_alone() -> None:
 @pytest.mark.parametrize(
     ("prefix", "command"),
     [
-        ("relay", "`uv run relay-cloud limit --month-usd USD`"),
-        ("mine", "`uv run relay-cloud limit --month-usd USD --name-prefix mine`"),
+        ("relay", "`uv run relay cloud limit --month-usd USD`"),
+        ("mine", "`uv run relay cloud limit --month-usd USD --name-prefix mine`"),
     ],
 )
 def test_the_up_screen_names_the_install_it_means(prefix: str, command: str) -> None:

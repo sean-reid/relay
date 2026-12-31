@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Literal
 
 from relay_cloud.github_host import GitHubHost
+from relay_domain.commandline import from_checkout
 
-COMMAND = "uv run relay-cloud up"
+COMMAND = from_checkout("cloud up")
 AGAIN = COMMAND
 _again: ContextVar[str] = ContextVar("again", default=COMMAND)
 

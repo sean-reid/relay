@@ -798,7 +798,7 @@ def test_a_host_name_whose_dns_points_elsewhere_is_told_what_to_change(tmp_path:
         domain_step.apply_naming_the_host(run, Refusing(tmp_path, outputs()), tmp_path / "plan")
     message = str(refused.value)
     assert f"Change the CNAME for {HOST} to the dashboard's CloudFront address, " in message
-    assert "d111111abcdef8.cloudfront.net, then run `uv run relay-cloud up` again." in message
+    assert "d111111abcdef8.cloudfront.net, then run `uv run relay cloud up` again." in message
     assert f"expected when {HOST} served an earlier install" in message
     assert "already exists" not in message
     assert "delete it yourself" not in message
@@ -818,10 +818,10 @@ def test_the_refusal_keeps_the_half_made_text_and_the_rerun_command_it_is_given(
     run = a_run(tmp_path, HOST, True)
     with pytest.raises(AliasInUseError) as refused:
         domain_step.apply_naming_the_host(
-            run, Refusing(tmp_path, outputs()), tmp_path / "plan", "uv run relay-cloud update"
+            run, Refusing(tmp_path, outputs()), tmp_path / "plan", "uv run relay cloud update"
         )
     message = str(refused.value)
-    assert "run `uv run relay-cloud update` again" in message
+    assert "run `uv run relay cloud update` again" in message
     assert "run `up`" not in message
     assert "Whatever it already created stays. " + HALF_MADE in message
 

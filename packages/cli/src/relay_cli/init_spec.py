@@ -1,4 +1,4 @@
-"""The spec `agentctl init` reads: the judgment of a handoff, and nothing it can derive."""
+"""The spec `relay init` reads: the judgment of a handoff, and nothing it can derive."""
 
 import re
 from decimal import Decimal

@@ -1,6 +1,6 @@
 """The release the loop runs, kept apart from the loop's lifecycle record.
 
-Only the loop writes it and only `relay-cloud update` reads it, from an item of its own, so every
+Only the loop writes it and only `relay cloud update` reads it, from an item of its own, so every
 released reader of the lifecycle record loads that record unchanged.
 """
 

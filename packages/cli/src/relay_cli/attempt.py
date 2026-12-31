@@ -1,4 +1,4 @@
-"""agentctl attempt open: an attempt of a run as a checkout on this machine, and its check run again."""
+"""relay attempt open: an attempt of a run as a checkout on this machine, and its check run again."""
 
 import hashlib
 import os
@@ -14,6 +14,7 @@ from relay_cli.bundle_read import open_plain
 from relay_cli.remote import ApiClient, attempt_bundle, attempt_log, opened_attempt
 from relay_cli.remote import resolve as remote_resolve
 from relay_cli.repository import repository_problems
+from relay_domain.commandline import relay_command
 from relay_domain.opening import OpenedAttempt
 from relay_domain.tasks import CheckRecord, KeptBundle
 from relay_domain.text import shown
@@ -233,7 +234,7 @@ def _keep_logs(
 
 def command_again(run_id: str, opened: OpenedAttempt) -> str:
     return (
-        f"agentctl attempt open {shlex.quote(run_id)} {shlex.quote(opened.task.id)} "
+        f"{relay_command('attempt open')} {shlex.quote(run_id)} {shlex.quote(opened.task.id)} "
         f"{opened.attempt.number}"
     )
 

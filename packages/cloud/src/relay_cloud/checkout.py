@@ -7,7 +7,7 @@ from pathlib import Path
 
 from relay_cloud.aws import without_aws
 from relay_cloud.errors import CloudError
-from relay_cloud.github_types import COMMAND
+from relay_domain.commandline import in_checkout
 
 MARKERS = (
     "infra/platform/versions.tf",
@@ -21,8 +21,8 @@ def find() -> Path:
     root = Path(__file__).resolve().parents[4]
     if not all((root / marker).is_file() for marker in MARKERS):
         raise CloudError(
-            "I only run from a relay checkout, with its infra and scripts beside me. "
-            f"Clone the repository, run `uv sync`, and start me with `{COMMAND}`."
+            "The cloud commands need a relay checkout for now: clone "
+            f"https://github.com/sean-reid/relay, run `uv sync` in it and start with `{in_checkout('cloud up')}`."
         )
     return root
 

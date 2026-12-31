@@ -77,6 +77,7 @@ ignore = ["E501"]
 known-first-party = [
   "api_server",
   "relay_app",
+  "build_dist",
   "bundle_fixture",
   "cloud_fixtures",
   "relay_api",
@@ -143,6 +144,7 @@ mypy_path = [
   "packages/cloud/tests/support",
   "packages/controller/tests/support",
   "packages/notify/tests/support",
+  "packages/relay/tests/support",
   "packages/worker/tests/support",
   "images/lean/relay-lean",
   "images/generic",
@@ -170,6 +172,7 @@ pythonpath = [
   "packages/store/tests/support",
   "packages/controller/tests/support",
   "packages/notify/tests/support",
+  "packages/relay/tests/support",
   "packages/routing/tests/support",
   "packages/worker/tests/support",
   "images/lean/relay-lean",

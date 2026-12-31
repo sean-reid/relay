@@ -4,7 +4,6 @@ import logging
 import os
 import tempfile
 from collections.abc import Callable, Mapping
-from importlib.metadata import version
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -16,6 +15,7 @@ from relay_api.auth import Authenticate
 from relay_api.deps import no_key
 from relay_api.nudge import make_nudge
 from relay_api.pass_chance import make_pass_chance
+from relay_domain.installed import version_of
 from relay_domain.money import Usd
 from relay_store.backend import WORK, open_backend
 from relay_store.clients import Limits
@@ -87,7 +87,7 @@ def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.enviro
         backend.lifecycle,
         backend.notes,
         authenticate,
-        version("relay-api"),
+        version_of("relay-api"),
         month_limit_usd=limit,
         nudge=make_nudge(environ),
         advisor=advisor,

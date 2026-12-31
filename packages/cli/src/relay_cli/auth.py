@@ -1,4 +1,4 @@
-"""Owner login for agentctl: OAuth authorization code flow with PKCE, token storage, refresh."""
+"""Owner login: OAuth authorization code flow with PKCE, token storage, refresh."""
 
 import base64
 import hashlib
@@ -15,6 +15,7 @@ from typing import Any, Protocol, runtime_checkable
 from relay_auth import strictjson
 from relay_auth.netio import TooLargeError, request
 from relay_auth.verify import TokenError, Verifier
+from relay_domain.commandline import relay_command
 
 DEFAULT_SCOPES = "openid email relay-api/runs:read relay-api/runs:write"
 REFRESH_MARGIN_SECONDS = 60
@@ -35,7 +36,7 @@ class AuthError(Exception):
 
 
 class LoginRequiredError(Exception):
-    """No usable stored login; run agentctl login."""
+    """No usable stored login; run relay login."""
 
 
 @runtime_checkable
@@ -331,12 +332,12 @@ def login_state(config: AuthConfig, store: TokenStore, now: datetime) -> tuple[s
 def _current_token(config: AuthConfig, store: TokenStore, now: datetime) -> str:
     stored = Tokens.load(store.get(config.client_id))
     if stored is None:
-        raise LoginRequiredError(f"{NOT_LOGGED_IN}; run agentctl login")
+        raise LoginRequiredError(f"{NOT_LOGGED_IN}; run {relay_command('login')}")
     if stored.expires_at - now.timestamp() > REFRESH_MARGIN_SECONDS:
         return stored.access_token
     if stored.refresh_token is None:
         store.delete(config.client_id)
-        raise LoginRequiredError(f"{LOGIN_EXPIRED}; run agentctl login")
+        raise LoginRequiredError(f"{LOGIN_EXPIRED}; run {relay_command('login')}")
     status, body = _post(
         f"{config.url}/oauth2/token",
         {
@@ -350,7 +351,7 @@ def _current_token(config: AuthConfig, store: TokenStore, now: datetime) -> str:
         error = body.get("error")
         if error == "invalid_grant":
             store.delete(config.client_id)
-            raise LoginRequiredError("the login was refused; run agentctl login")
+            raise LoginRequiredError(f"the login was refused; run {relay_command('login')}")
         if error in CLIENT_ERRORS:
             raise AuthError(
                 f"the provider rejected the client ({error}); check RELAY_CLI_CLIENT_ID "

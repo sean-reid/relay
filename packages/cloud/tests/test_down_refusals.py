@@ -380,7 +380,7 @@ def test_up_refuses_while_a_removal_is_half_done_and_gives_the_command(
         installed.drop_marker()
     assert done.code == 1, done.output
     assert "A removal of this install is half done in account 123456789012" in done.output
-    assert "Run `uv run relay-cloud down` to finish it" in done.output
+    assert "Run `uv run relay cloud down` to finish it" in done.output
     assert "I changed nothing" in done.output
 
 
@@ -480,7 +480,7 @@ def test_up_and_status_name_the_cancel_only_while_nothing_has_been_deleted(
         "format": 1,
         "deleting_since": "",
     }
-    cancel = "`uv run relay-cloud down --cancel`"
+    cancel = "`uv run relay cloud down --cancel`"
     try:
         s3.put_object(
             Bucket=STATE_BUCKET, Key=settings.REMOVING_KEY, Body=json.dumps(marker).encode()
@@ -500,8 +500,8 @@ def test_up_and_status_name_the_cancel_only_while_nothing_has_been_deleted(
         installed.drop_marker()
     assert cancel not in up.output
     assert cancel not in status.output
-    assert "Run `uv run relay-cloud down` to finish it." in up.output
-    assert "Run `uv run relay-cloud down` to finish it." in status.output
+    assert "Run `uv run relay cloud down` to finish it." in up.output
+    assert "Run `uv run relay cloud down` to finish it." in status.output
 
 
 def test_a_cancelled_marker_is_said_by_status_and_cancel_and_down_starts_over_only_after_the_number(
@@ -522,7 +522,7 @@ def test_a_cancelled_marker_is_said_by_status_and_cancel_and_down_starts_over_on
         status = run_without_terminal(installed.sandbox, READ_ARGS, command="status")
         assert status.code == 3, status.output
         assert status.output.strip() == (
-            "A removal of this install was cancelled on 2026-12-01. Run `uv run relay-cloud up` "
+            "A removal of this install was cancelled on 2026-12-01. Run `uv run relay cloud up` "
             "to put back what it turned off."
         )
         installed.moto.forget_calls()

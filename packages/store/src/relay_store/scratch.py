@@ -6,7 +6,7 @@ Under the root:
                      directory also holds the run's records
     work/<run id>/   the controller's git repository and working trees for the run; the loop
                      removes it once the run is over
-    worker.lock      held by the one relay-worker invocation working this root
+    worker.lock      held by the one worker invocation working this root
     loop.lock        held by the one controller loop working this root
 """
 

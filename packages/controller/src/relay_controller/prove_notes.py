@@ -3,6 +3,7 @@
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from relay_domain.commandline import relay_command
 from relay_domain.notes import OriginKind
 from relay_store.backend import open_backend
 from relay_store.handoff_notes import propose_note
@@ -33,4 +34,6 @@ def propose_all(
     for line in wanted:
         found = propose_note(notes, repository, line, OriginKind.PROVE, None, say)
         if found is not None:
-            say(f"proposed note {found.id}; agentctl notes {repository} accept {found.id}")
+            say(
+                f"proposed note {found.id}; {relay_command('notes')} {repository} accept {found.id}"
+            )

@@ -113,7 +113,7 @@ def test_update_says_the_host_name_waits_for_its_certificate_when_it_is_not_live
     text = update_screen.render(facts_for(dashboard_domain=HOST))
     assert f"The dashboard's host name {HOST} is waiting for its certificate" in text
     assert "https://" not in text.split("waiting")[0].split("The dashboard's")[-1]
-    assert "Run `uv run relay-cloud up`" in text
+    assert "Run `uv run relay cloud up`" in text
 
 
 def test_update_says_nothing_of_a_host_name_when_there_is_none() -> None:
@@ -243,7 +243,7 @@ def test_status_says_it_is_waiting_for_the_certificate_when_it_is_not_live() -> 
     line = status_screen.dashboard_line(status_facts(domain=HOST))
     assert line.text == [
         CLOUDFRONT,
-        f"Waiting for the certificate for {HOST}. Run `uv run relay-cloud up` to carry on.",
+        f"Waiting for the certificate for {HOST}. Run `uv run relay cloud up` to carry on.",
     ]
     assert line.problem
 

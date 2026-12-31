@@ -97,8 +97,8 @@ PLACES = [
 def test_a_linked_skill_finds_its_relay_checkout(tmp_path: Path, shell: str, place: str) -> None:
     if shutil.which(shell) is None:
         pytest.skip(f"no {shell} here")
-    for page in ("README.md", "site/index.html"):
-        assert 'ln -s "$PWD/skills/handoff" ~/.claude/skills/' in (ROOT / page).read_text()
+    assert "uv run relay skill install --link" in (ROOT / "README.md").read_text()
+    assert 'ln -s "$PWD/skills/handoff" ~/.claude/skills/' in (ROOT / "site/index.html").read_text()
     skill = ROOT / "skills" / "handoff"
     home, project = tmp_path / "home", tmp_path / "project"
     (project / "sub").mkdir(parents=True)
@@ -174,15 +174,15 @@ def test_the_example_goes_from_init_to_a_queued_run(work: Path) -> None:
     assert "`--runner local`" in SKILL
     names = [" ".join(command.split()[:2]) for command in commands]
     assert names == [
-        "agentctl init",
-        "agentctl prepare",
-        "relay-controller prove",
-        "relay-controller prove",
-        "relay-controller vet",
-        "agentctl scope",
-        "agentctl estimate",
-        "agentctl prepare",
-        "agentctl review",
+        "relay init",
+        "relay prepare",
+        "relay prove",
+        "relay prove",
+        "relay vet",
+        "relay scope",
+        "relay estimate",
+        "relay prepare",
+        "relay review",
     ]
     outputs = []
     for command in commands:
@@ -207,16 +207,16 @@ def test_the_example_goes_from_init_to_a_queued_run(work: Path) -> None:
     assert "No estimate was made" not in outputs[-1]
     assert "no history" in outputs[-1]
     submit = outputs[-1].rstrip().splitlines()[-1].strip()
-    assert submit.startswith("agentctl submit ")
+    assert submit.startswith("relay submit ")
     assert re.fullmatch(r"run [0-9a-f-]{36}  queued", run(submit).strip())
 
 
 def test_the_commands_handed_to_the_owner_run_from_outside_the_checkout(tmp_path: Path) -> None:
     given = re.findall(r'`uv run --project "CHECKOUT" ([^`]+)`', SKILL)
     assert [" ".join(command.split()[:2]) for command in given] == [
-        "relay-worker run",
-        "agentctl status",
-        "agentctl publish",
+        "relay run",
+        "relay status",
+        "relay publish",
     ]
     for command in given:
         words = command.replace("AMOUNT", "5").split()

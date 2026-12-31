@@ -35,7 +35,7 @@ def _same(path: Path, wanted: dict[str, str]) -> bool | None:
 
 
 def _current(path: Path, wanted: dict[str, str]) -> bool:
-    """Whether agentctl reads the wanted settings from the file, whatever else it holds."""
+    """Whether relay reads the wanted settings from the file, whatever else it holds."""
     try:
         found = config.read(path)
     except config.EnvFileError:

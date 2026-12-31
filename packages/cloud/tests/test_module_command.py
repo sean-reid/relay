@@ -302,7 +302,7 @@ def test_status_says_the_stack_looks_after_the_install_and_that_nothing_is_appli
     assert done.code == 3, done.output
     text = " ".join(done.output.split())
     assert "Your own Terraform or OpenTofu stack looks after this install." in text
-    assert "Recorded by `relay-cloud module`: release" in text
+    assert "Recorded by `relay cloud module`: release" in text
     assert (
         f"I found none of its functions, tables, roles, user pools, APIs or distributions under the prefix relay in {REGION}."
         in text

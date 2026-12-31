@@ -12,7 +12,7 @@ from relay_store.local import LocalStore
 from relay_store.report import render, status
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
-CARRY = "uv run relay-worker run ID --month-limit-usd AMOUNT"
+CARRY = "uv run relay run ID --month-limit-usd AMOUNT"
 OWNER = Actor(kind=ActorKind.OWNER, id="owner")
 
 
@@ -396,12 +396,12 @@ def test_the_first_line_of_status_counts_tasks_and_spend(store: LocalStore, bund
         ("queued", "wait", CARRY),
         ("running", "wait", f"wait, or if no worker is running: {CARRY}"),
         ("verifying", "wait", f"wait, or if no worker is running: {CARRY}"),
-        ("publishing", "uv run agentctl publish ID", "uv run agentctl publish ID --as owner"),
-        ("paused", "uv run agentctl resume ID", "uv run agentctl resume ID"),
-        ("needs_input", "uv run agentctl questions ID", "uv run agentctl questions ID"),
+        ("publishing", "uv run relay publish ID", "uv run relay publish ID --as owner"),
+        ("paused", "uv run relay resume ID", "uv run relay resume ID"),
+        ("needs_input", "uv run relay questions ID", "uv run relay questions ID"),
         ("completed_with_pr", "review the pull request", "review the pull request"),
         ("merged", "nothing, it is merged", "nothing, it is merged"),
-        ("failed", "uv run agentctl report ID", "uv run agentctl report ID"),
+        ("failed", "uv run relay report ID", "uv run relay report ID"),
     ],
 )
 def test_the_first_line_of_status_says_what_comes_next(

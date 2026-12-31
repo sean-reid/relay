@@ -1,6 +1,8 @@
-"""Parse a command line whose subcommand goes by another name."""
+"""How relay commands are parsed and spelled."""
 
 import argparse
+
+from relay_domain import installed
 
 
 def parse(
@@ -15,3 +17,21 @@ def parse(
     chosen = commands.choices[argv[0]]
     chosen.prog = prog
     return chosen.parse_args(argv[1:], argparse.Namespace(command=argv[0]))
+
+
+PROGRAM = "relay"
+
+
+def relay_command(words: str) -> str:
+    """How a message spells the command that `words` names under relay, e.g. "cloud limit"."""
+    return f"{PROGRAM} {words}"
+
+
+def in_checkout(words: str) -> str:
+    """The same, as typed in a relay checkout, for a command that only runs from one."""
+    return f"uv run {relay_command(words)}"
+
+
+def from_checkout(words: str) -> str:
+    """The same, as typed where this relay runs: a wheel puts relay on the PATH, a checkout does not."""
+    return relay_command(words) if installed.from_wheel() else in_checkout(words)

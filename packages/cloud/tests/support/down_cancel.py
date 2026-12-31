@@ -37,7 +37,7 @@ def check_killed_then_cancelled(shared: Installed, action: str, after: str) -> N
     assert shared.marker() is not None
     half = run_without_terminal(shared.sandbox, READ_ARGS, command="status")
     assert half.code == 3, half.output
-    assert "or `uv run relay-cloud down --cancel` to cancel it." in half.output
+    assert "or `uv run relay cloud down --cancel` to cancel it." in half.output
 
     moto.forget_calls()
     said = down(shared, "--cancel")
@@ -45,21 +45,21 @@ def check_killed_then_cancelled(shared: Installed, action: str, after: str) -> N
     assert said.output.strip() == (
         "Cancelled. Nothing was deleted, and the removal is cancelled. The schedule that wakes "
         "the worker, the lifecycle function, the worker and the deletion protections may still "
-        "be turned off. Run `uv run relay-cloud up` to put back what the removal had turned off."
+        "be turned off. Run `uv run relay cloud up` to put back what the removal had turned off."
     )
     assert all(versions(moto, b) for b in names(shared).values())
     moto.forget_calls()
     again = down(shared, "--cancel")
     assert again.code == 0, again.output
     assert again.output.strip() == (
-        "The removal is already cancelled. Nothing was deleted. Run `uv run relay-cloud up` to "
+        "The removal is already cancelled. Nothing was deleted. Run `uv run relay cloud up` to "
         "put back what the removal had turned off."
     )
     assert moto.writes() == []
     cancelled = run_without_terminal(shared.sandbox, READ_ARGS, command="status")
     assert cancelled.code == 3, cancelled.output
     assert "was cancelled on" in cancelled.output
-    assert "Run `uv run relay-cloud up` to put back what it turned off." in cancelled.output
+    assert "Run `uv run relay cloud up` to put back what it turned off." in cancelled.output
 
     changed = settings_of(shared) != before
     done = up(shared)

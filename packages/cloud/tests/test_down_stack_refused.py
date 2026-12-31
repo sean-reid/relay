@@ -28,7 +28,7 @@ def test_nothing_is_emptied_or_written_when_the_run_is_refused(applied: Applied)
     asked = down(applied)
     assert asked.code == 1, asked.output[-2000:]
     said = " ".join(asked.output.split())
-    assert "relay-cloud down --outputs -" in said
+    assert "relay cloud down --outputs -" in said
     assert "run the apply again until it succeeds" in said
     assert "deletion protection of the table and of the user pool" in said
     assert moto.writes()[mark:] == []

@@ -11,6 +11,7 @@ from relay_cli.options import RunArgument, StoreOption, require_direct_store
 from relay_cli.remote import ApiClient
 from relay_cli.remote import resolve as remote_resolve
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused
+from relay_domain.commandline import relay_command
 from relay_domain.events import Actor, ActorKind
 from relay_domain.hints import MAX_HINT, Hint, HintRefusedError
 from relay_domain.text import shown
@@ -30,7 +31,7 @@ def give_remote(client: ApiClient, run: str, task: str, text: str) -> str:
 def hint(
     context: typer.Context,
     run: RunArgument,
-    task: Annotated[str, typer.Argument(help="Task id, as agentctl status prints it.")],
+    task: Annotated[str, typer.Argument(help=f"Task id, as {relay_command('status')} prints it.")],
     text: Annotated[
         str, typer.Argument(help=f"What to tell the task, up to {MAX_HINT} characters.")
     ],

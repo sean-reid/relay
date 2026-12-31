@@ -23,29 +23,29 @@ It splits the plan into tasks, writes the brief and the checks, and shows you wh
 
 You need [uv](https://docs.astral.sh/uv/), Docker, git, a GitHub remote, an SSH key, a [GitHub CLI](https://cli.github.com) login, an Anthropic API key and a coding agent that can use skills, such as Claude Code.
 
+<!-- x-release-please-start-version -->
 ```sh
-git clone https://github.com/sean-reid/relay
-cd relay
-uv sync
-mkdir -p ~/.claude/skills
-ln -s "$PWD/skills/handoff" ~/.claude/skills/
+v=0.14.0
+uv tool install --python 3.12 "https://github.com/sean-reid/relay/releases/download/v$v/relay_app-$v-py3-none-any.whl"
+relay skill install
 ```
+<!-- x-release-please-end -->
 
-The last line links the skill to this checkout, so keep the folder where it is. The first run builds the images it needs.
+To develop relay or use cloud commands, clone it, run `uv sync` and `uv run relay skill install --link`, and put `uv run` before the commands below. The first run builds the images it needs.
 
 ## Work the run
 
-In AWS, the run starts by itself. On your own machine, set `RELAY_PROVIDER_API_KEY` and use the run id that `/handoff` gives you, from the relay folder:
+In AWS, the run starts by itself. On your own machine, set `RELAY_PROVIDER_API_KEY` and use the run id that `/handoff` gives you:
 
 ```sh
-uv run relay run RUN --month-limit-usd 20
-uv run relay status RUN
-uv run relay publish RUN --as owner
+relay run RUN --month-limit-usd 20
+relay status RUN
+relay publish RUN --as owner
 ```
 
 `--as owner` opens the pull request with your own SSH key and GitHub CLI login. Without it, relay uses a GitHub App if configured, and your login if not. It never merges.
 
-You can also write a handoff yourself. `uv run relay init --help` describes the spec, and [the skill](skills/handoff/SKILL.md) has an example with every step.
+You can also write a handoff yourself. `relay init --help` describes the spec, and [the skill](skills/handoff/SKILL.md) has an example with every step.
 
 ## What it can check
 
@@ -66,7 +66,7 @@ A code check runs the agent's code inside the test process, so code written to c
 
 In the cloud, you submit from your laptop and can then turn it off. A worker machine starts when there's work and powers off when it's idle. You follow runs, answer questions and publish from a dashboard.
 
-You need an AWS profile with administrator rights, [OpenTofu](https://opentofu.org), Node and an Anthropic API key. Then, from the relay folder:
+You need an AWS profile with administrator rights, [OpenTofu](https://opentofu.org), Node and an Anthropic API key. Then, from a clone:
 
 ```sh
 uv run relay cloud up

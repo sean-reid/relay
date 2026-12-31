@@ -1,4 +1,4 @@
-"""What `agentctl init` says before submit about the dependencies a run installs: what the install
+"""What `relay init` says before submit about the dependencies a run installs: what the install
 refuses, what a committed copy overrides, and what a task that changes the lock means."""
 
 from pathlib import Path

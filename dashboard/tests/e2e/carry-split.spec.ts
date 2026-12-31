@@ -120,7 +120,7 @@ test("a task reopened when the run started gives its reason, and a failed attemp
   await page.keyboard.press("Enter");
   await expect(copy).toHaveText("Copied");
   const copied = await page.evaluate(() => navigator.clipboard.readText());
-  expect(copied).toBe(`agentctl attempt open ${ids.started} api 1`);
+  expect(copied).toBe(`relay attempt open ${ids.started} api 1`);
   await shot(page, info, "reopened-at-start", true);
   await expectAccessible(page);
 

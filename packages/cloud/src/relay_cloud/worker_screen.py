@@ -8,6 +8,7 @@ from relay_cloud.beat import WAIT_SECONDS
 from relay_cloud.plans import Plan
 from relay_cloud.provider_key import PARAMETER
 from relay_cloud.release import REPOSITORY
+from relay_domain.commandline import from_checkout
 
 ALARM = "aws_cloudwatch_metric_alarm"
 BUDGET = "aws_budgets_budget"
@@ -35,7 +36,7 @@ def _machine(facts: WorkerFacts) -> list[str]:
         return [
             f"  Worker machine: already there, a {size} {where}. I leave it, its disks and the "
             f"release it runs ({worker.release[:12]}) alone. This checkout is at "
-            f"{facts.head[:12]}; to move the worker to it, run `uv run relay-cloud update`.",
+            f"{facts.head[:12]}; to move the worker to it, run `{from_checkout('cloud update')}`.",
         ]
     lines = [
         f"  Worker machine: a {size} {where}, installing release {worker.release[:12]} of "
@@ -138,7 +139,7 @@ def cost(facts: WorkerFacts, plan: Plan, region: str) -> list[str]:
 
 def limit_command(prefix: str) -> str:
     named = "" if prefix == "relay" else f" --name-prefix {prefix}"
-    return f"uv run relay-cloud limit --month-usd USD{named}"
+    return f"{from_checkout('cloud limit')} --month-usd USD{named}"
 
 
 def limits(email: str, month_limit: str, plan: Plan, *, kept: bool, prefix: str) -> list[str]:

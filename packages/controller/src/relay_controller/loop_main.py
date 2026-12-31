@@ -1,4 +1,4 @@
-"""The `relay-controller loop` command: the loop wired to the clock, the signals, and a script."""
+"""The `relay dev simulate-loop` command: the loop wired to the clock, the signals, and a script."""
 
 import argparse
 import contextlib

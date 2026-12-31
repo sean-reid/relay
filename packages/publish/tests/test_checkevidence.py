@@ -358,7 +358,7 @@ def test_written_records_reach_the_pull_request_body(tmp_path: Path) -> None:
     assert "- reach (The reach function answers for every state): rust-tests (fails" in text
     assert "rejects 3/4" in text
     assert "lean-challenge (held out, fails at the source commit)" in text
-    assert text.index(checkevidence.HEAD) < text.index(f"`agentctl report {RUN}`")
+    assert text.index(checkevidence.HEAD) < text.index(f"`relay report {RUN}`")
 
 
 def test_a_bundle_with_neither_record_adds_nothing(tmp_path: Path) -> None:

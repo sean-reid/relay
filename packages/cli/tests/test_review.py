@@ -120,7 +120,7 @@ def test_a_prepared_handoff_prints_every_section_in_order(prepared: Path, repo: 
     assert "up to 60 turns" in output
     assert "check api-has-reach  command  not proven" in output
     assert "has not been proved" in output
-    assert f"agentctl submit {prepared}" in output
+    assert f"relay submit {prepared}" in output
     assert "3 weak or unproven tasks" in output
     assert "gross ceiling $6.00, not over the $25 approval line" in output
     assert "if this repository is on the advice list" in output.lower()
@@ -458,7 +458,7 @@ def test_a_directory_name_with_control_characters_says_to_type_the_command(
     assert code == 0, output
     assert "\x1b" not in output
     assert "type the command by hand" in output
-    assert "agentctl submit" in output
+    assert "relay submit" in output
 
 
 def test_the_not_current_screen_and_its_json_agree(prepared: Path) -> None:

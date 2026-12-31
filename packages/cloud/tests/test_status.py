@@ -182,7 +182,7 @@ def test_without_a_sign_in_it_says_what_it_could_not_read_and_the_command_that_s
     assert "The machine is running. Last heard from" in out
     assert "Couldn't read this month's spend" in out
     assert "The limit is set to $5." in out
-    assert "uv run agentctl login" in out
+    assert "uv run relay login" in out
     assert "API 0.14.2." in out
     assert [token for _, _, token in api.asked] == [None]
     changed_nothing(installed, api)
@@ -194,7 +194,7 @@ def test_a_login_that_ran_out_is_a_missing_one(installed: Installed, api: Api) -
     done = status(installed, api)
     assert done.code == 3, done.output
     assert "Couldn't ask the worker what it is doing" in done.output
-    assert "uv run agentctl login" in done.output
+    assert "uv run relay login" in done.output
     assert {path for _, path, _ in api.asked} == {"/health"}
 
 
@@ -376,7 +376,7 @@ def test_a_half_done_removal_is_said_and_nothing_else_is(installed: Installed, a
     finally:
         s3.delete_object(Bucket=STATE_BUCKET, Key=settings.REMOVING_KEY)
     assert done.code == 3, done.output
-    assert done.output.strip() == f"{REMOVAL} Run `uv run relay-cloud down` to finish it."
+    assert done.output.strip() == f"{REMOVAL} Run `uv run relay cloud down` to finish it."
     assert written == []
 
 
@@ -505,7 +505,7 @@ def test_a_stored_login_for_another_deployment_is_not_used(installed: Installed,
     installed.sign_in(client="someoneelsesclient")
     done = status(installed, api)
     assert done.code == 3, done.output
-    assert "uv run agentctl login" in done.output
+    assert "uv run relay login" in done.output
     assert {path for _, path, _ in api.asked} == {"/health"}
 
 
@@ -515,7 +515,7 @@ def test_a_login_the_api_refuses_is_a_missing_one(installed: Installed, api: Api
     done = status(installed, api)
     assert done.code == 3, done.output
     assert "the API did not accept the stored sign-in" in done.output
-    assert "uv run agentctl login" in done.output
+    assert "uv run relay login" in done.output
 
 
 def test_an_expired_login_is_refreshed_through_this_installs_own_provider(
@@ -528,7 +528,7 @@ def test_an_expired_login_is_refreshed_through_this_installs_own_provider(
     assert done.code == 3, done.output
     assert ("POST", "/oauth2/token") in [(m, p) for m, p, _ in api.asked]
     assert "/worker" not in [p for _, p, _ in api.asked]
-    assert "uv run agentctl login" in done.output
+    assert "uv run relay login" in done.output
 
 
 @pytest.mark.parametrize(

@@ -24,6 +24,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from relay_cloud.errors import CloudError
 from relay_cloud.inventory import Inventory
 from relay_cloud.settings import REMOVING_KEY
+from relay_domain.commandline import from_checkout, relay_command
 
 FORMAT = 1
 LOST = (
@@ -111,7 +112,7 @@ def read_held(s3: Any, bucket: str, account: str) -> Held | None:
             f"began. I changed nothing. If no `down` is running, delete that one object, "
             f"s3://{bucket}/{REMOVING_KEY}, and run me again. That is safe when no earlier "
             "removal turned anything off or deleted anything. If one did, run `uv run "
-            "relay-cloud up` after deleting it."
+            f"{relay_command('cloud up')}` after deleting it."
         ) from None
 
 
@@ -333,20 +334,20 @@ def require_recorded(found: Marker, inventory: Inventory) -> None:
 
 
 CANCELLED = (
-    "Run `uv run relay-cloud up` to put back what it turned off, or `uv run relay-cloud down` "
+    f"Run `{from_checkout('cloud up')}` to put back what it turned off, or `{from_checkout('cloud down')}` "
     "to remove the install after all."
 )
 CANCELLED_IN_A_STACK = (
-    "The cancel did not finish. Run `uv run relay-cloud down --cancel` once more."
+    f"The cancel did not finish. Run `{from_checkout('cloud down')} --cancel` once more."
 )
 
 
 def way_on(found: Marker | None, stack: bool = False) -> str:
     """How the owner goes on with a removal that was begun: finish it, and until deleting begins,
     cancel it."""
-    finish_it = "Run `uv run relay-cloud down` to finish it"
+    finish_it = f"Run `{from_checkout('cloud down')}` to finish it"
     if found is not None and found.cancelled_at:
         return CANCELLED_IN_A_STACK if stack else CANCELLED
     if found is not None and not found.deleting_since:
-        return f"{finish_it}, or `uv run relay-cloud down --cancel` to cancel it."
+        return f"{finish_it}, or `{from_checkout('cloud down')} --cancel` to cancel it."
     return f"{finish_it}."

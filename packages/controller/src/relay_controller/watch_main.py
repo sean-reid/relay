@@ -1,4 +1,4 @@
-"""The `relay-controller watch` command: the watcher wired to the clocks, the signals, and the phone channel."""
+"""The `relay dev watch` command: the watcher wired to the clocks, the signals, and the phone channel."""
 
 import argparse
 import sys

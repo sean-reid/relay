@@ -21,6 +21,7 @@ from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.inventory import Inventory, parse
 from relay_cloud.parts import FUNCTIONS, Part
+from relay_domain.commandline import from_checkout
 
 KEY = "settings/commits.json"
 KEEP = 50
@@ -254,7 +255,7 @@ def _say(late: list[Part], head: str) -> str:
 def say_late(late: list[Part], head: str, url: str) -> str:
     return (
         f"relay is set up at {url}, but the {_say(late, head)}, which is the commit this "
-        "checkout is at. I changed nothing. Run `uv run relay-cloud update` to bring every part "
+        f"checkout is at. I changed nothing. Run `{from_checkout('cloud update')}` to bring every part "
         "to it."
     )
 
@@ -262,7 +263,7 @@ def say_late(late: list[Part], head: str, url: str) -> str:
 def note_late(late: list[Part], head: str) -> str:
     return (
         f"The {_say(late, head)}. `up` leaves it as it is. When it is done, run "
-        "`uv run relay-cloud update` to bring every part to this commit."
+        f"`{from_checkout('cloud update')}` to bring every part to this commit."
     )
 
 
@@ -271,5 +272,5 @@ def refuse_adding_a_worker(late: list[Part], head: str) -> CloudError:
         f"This install's {_say(late, head)}, which is the commit this checkout is at, and `up` "
         "would add the worker and the functions around it at that commit. They would meet "
         "code that does not know what they know. I changed nothing. Run "
-        "`uv run relay-cloud update` first, then run `uv run relay-cloud up` again."
+        f"`{from_checkout('cloud update')}` first, then run `{from_checkout('cloud up')}` again."
     )

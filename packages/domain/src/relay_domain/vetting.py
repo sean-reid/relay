@@ -1,4 +1,4 @@
-"""The record `relay-controller vet` keeps as `attachments/vetting.json`: each requirement of a
+"""The record `relay vet` keeps as `attachments/vetting.json`: each requirement of a
 handoff and the checks that enforce it, and what each proof statement evaluates to on the
 instances its owner listed."""
 
@@ -9,6 +9,7 @@ from pydantic import Field, model_validator
 
 from relay_domain.acceptance import AcceptanceManifest, CheckAdapter
 from relay_domain.base import Contract
+from relay_domain.commandline import relay_command
 from relay_domain.hashing import manifest_hash
 from relay_domain.identifiers import CommitId, Sha256, Slug
 from relay_domain.loading import explain, load_json
@@ -21,7 +22,7 @@ VETTING_SCHEMA_VERSION: Literal["1.0"] = "1.0"
 VETTING_FILE = "attachments/vetting.json"
 VETTING_MAX_BYTES = 256 * 1024
 MAX_TASKS = 200
-AGAIN = "run relay-controller vet again"
+AGAIN = f"run {relay_command('vet')} again"
 NOT_LISTED = "no requirements listed"
 
 

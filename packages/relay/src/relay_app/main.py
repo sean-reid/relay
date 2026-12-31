@@ -9,6 +9,7 @@ from typer.core import TyperCommand, TyperGroup
 from typer.main import get_command, get_command_name
 
 from relay_cli import main as agentctl
+from relay_cli import skill
 from relay_cli.attempt_command import attempts
 from relay_cli.config import ENV_FILE_FLAG_META_KEY
 from relay_cli.notify import notify
@@ -35,7 +36,7 @@ class _Forward(TyperCommand):
 
 
 class _Cloud(TyperGroup):
-    """The relay-cloud commands, imported when one of them is asked for."""
+    """The `relay cloud` group, imported when one of its commands is asked for."""
 
     def list_commands(self, ctx: Any) -> list[str]:
         return list(self._commands())
@@ -146,6 +147,7 @@ app.add_typer(attempts, name="attempt", rich_help_panel=FOLLOW)
 _take(app, ACCOUNT, "login", "logout", "whoami")
 _forward(app, "images", WORKER, "images", "Manage the sandbox images.", SETUP)
 app.add_typer(notify, name="notify", rich_help_panel=SETUP)
+app.add_typer(skill.app, name="skill", rich_help_panel=SETUP)
 
 cloud = typer.Typer(cls=_Cloud, no_args_is_help=True)
 cloud.callback()(_no_env_file)

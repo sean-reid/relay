@@ -157,7 +157,7 @@ def test_a_worker_that_is_there_is_not_resized_by_up_and_the_refusal_names_updat
     text = str(raised.value)
     assert "already a t4g.large with a 64 GB data volume" in text
     assert (
-        "`uv run relay-cloud update --worker-instance-type r7g.large --worker-volume-gb 100`"
+        "`uv run relay cloud update --worker-instance-type r7g.large --worker-volume-gb 100`"
         in text
     )
     assert choose(Given("t4g.large", "64")).worker.instance_type == "t4g.large"

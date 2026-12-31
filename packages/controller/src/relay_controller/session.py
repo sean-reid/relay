@@ -25,6 +25,7 @@ from relay_controller.verify import Verdict
 from relay_controller.worker import HOST_STOPPED, HostStop, Worker
 from relay_controller.workspace import Workspace
 from relay_domain.acceptance import AcceptanceManifest, CheckDefinition, CheckOutcome
+from relay_domain.commandline import relay_command
 from relay_domain.deadline_stop import past_deadline
 from relay_domain.escalation import FINISHED, EscalatedTask, pool_standing
 from relay_domain.events import Actor
@@ -209,7 +210,7 @@ class Session:
         if not self.scripted:
             raise ControllerError(
                 f"run {self.run_id} has held-out check {names}, which is secret only when the "
-                "worker and the checks both run in containers; use relay-worker"
+                f"worker and the checks both run in containers; use {relay_command('run')}"
             )
         print(
             f"run {self.run_id}: held-out check {names} is not secret under the local runner",
