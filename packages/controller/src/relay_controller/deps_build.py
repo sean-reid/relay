@@ -99,9 +99,10 @@ class Builder:
             except MemoryUnreadableError as error:
                 raise DependencyOutageError(f"{phase}: {error}") from error
             text = log.read_bytes()[-LOG_BYTES:].decode(errors="replace") if log.exists() else ""
-        if finished.overfilled:
+        # A step that exited 0 was not stopped: the checks that follow it say what is too large.
+        if finished.overfilled and finished.status != 0:
             raise DependencyError(f"{phase} was stopped: {finished.overfilled}")
-        if finished.crowded:
+        if finished.crowded and finished.status != 0:
             raise DependencyOutageError(f"{phase} was stopped: {finished.crowded}")
         if finished.status is None:
             raise DependencyTimeoutError(

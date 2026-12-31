@@ -111,3 +111,27 @@ def test_a_container_under_the_limit_is_untouched(
     assert (finished.status, finished.overfilled, finished.crowded) == (0, "", "")
     assert (tree / "kept").stat().st_size == 3 * MIB
     assert (out / "kept").stat().st_size == 3 * MIB
+
+
+@pytest.mark.skipif(
+    not Path("/sys/fs/cgroup/cgroup.controllers").exists(),
+    reason="the files a container holds open are read from its cgroup on the host",
+)
+def test_a_session_that_writes_to_a_deleted_file_is_killed(
+    docker_image: str, tree: Path, out: Path, tmp_path: Path
+) -> None:
+    script = "exec 3>/work/gone; rm /work/gone; dd if=/dev/zero bs=1M count=64 >&3; sleep 300"
+    started = time.monotonic()
+    with pytest.raises(OverfilledError, match="it wrote over 16 MiB to /work"):
+        sandbox(docker_image).run(
+            ["sh", "-c", script],
+            tree,
+            env={},
+            files={},
+            out=out,
+            gateway_port=None,
+            timeout_seconds=240,
+            log=tmp_path / "log",
+        )
+    assert time.monotonic() - started < BOUND_SECONDS
+    assert leftovers() == []

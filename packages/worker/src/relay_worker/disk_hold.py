@@ -4,7 +4,7 @@ import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from relay_controller.crashes import DISK_FULL_ATTEMPT, is_disk_full
+from relay_controller.crashes import DISK_FULL_ATTEMPT, is_disk_full, seen_short
 from relay_controller.holds import Hold
 from relay_controller.host_room import ENTER_BELOW, FREE_AGAIN
 from relay_controller.notices import Notice, Notifier
@@ -48,7 +48,9 @@ class DiskHold:
     def attempt_failed(self, error: Exception) -> bool:
         """Whether an attempt's error says the disk is full while a volume is under the release
         threshold, which arms the hold. Any other failure is counted as usual."""
-        if not self._low() or not is_disk_full(error, lambda: self._free() < ENTER_BELOW):
+        if seen_short(error) is None and (
+            not self._low() or not is_disk_full(error, lambda: self._free() < ENTER_BELOW)
+        ):
             return False
         self.failed()
         return True

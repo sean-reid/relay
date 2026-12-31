@@ -21,6 +21,7 @@ from relay_controller.crashes import (
     DiskFullError,
     crash_detail,
     host_disk_full,
+    unattributed,
 )
 from relay_controller.defaults import take_defaults
 from relay_controller.deps_types import DependencyError, DependencyOutageError, Prepare, refused
@@ -669,7 +670,8 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
         detail = f"{DISK_FULL_CHECKS}: {error}"
         if not spent(attempt):
             self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail)
-        if record.disk_holds >= MAX_DISK_HOLDS:
+        counted = not unattributed(error)
+        if counted and record.disk_holds >= MAX_DISK_HOLDS:
             self._retry_infrastructure(record.model_copy(update={"blocker": detail}), detail)
             return None
         self._move(
@@ -677,7 +679,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
             TaskState.READY,
             f"waiting: {detail}",
             blocker=detail,
-            disk_holds=record.disk_holds + 1,
+            disk_holds=record.disk_holds + counted,
         )
         return DiskFullError(detail)
 

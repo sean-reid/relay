@@ -17,13 +17,15 @@ from relay_controller.sandbox_memory import MEMORY_KILLED, MemoryLimit
 class Finished:
     """How a container ended: `status` is None when the timeout killed it; `image` is the
     content id of the image it was created from, when docker reported one. `overfilled` says why
-    it was over its scratch limit, and `crowded` that the disk ran short under it."""
+    it was over its scratch limit, and `crowded` that the disk ran short under it, `unattributed`
+    when no running container's writes explain that."""
 
     status: int | None
     oom_killed: bool = False
     image: str | None = None
     overfilled: str = ""
     crowded: str = ""
+    unattributed: bool = False
     limit: MemoryLimit | None = None
 
     def killed(self) -> str:

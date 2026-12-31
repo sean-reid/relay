@@ -17,6 +17,12 @@ from relay_cli import config as env_file
 from relay_controller.candidate_scan import CandidateScan
 from relay_controller.container import available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
+from relay_controller.crashes import (
+    DISK_FULL_ATTEMPT,
+    DISK_SHORT_ATTEMPT,
+    seen_short,
+    unattributed,
+)
 from relay_controller.deps import prepare_for
 from relay_controller.environments import (
     Sandboxes,
@@ -265,10 +271,17 @@ def hold_store(
 
 
 class _MonthWatch:
-    """Notes that funds refused an attempt, so the run stops after it: `closed` hears of the
-    month's limit, `held` of funds that attempts beside this one hold."""
+    """Notes what stops the run after an attempt: `closed` hears of the month's limit, `held` of
+    funds that attempts beside this one hold, and `short` of a disk that ran short under one."""
 
-    def __init__(self, inner: Worker, closed: list[str], held: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        inner: Worker,
+        closed: list[str],
+        held: list[str] | None = None,
+        short: list[str] | None = None,
+    ) -> None:
+        self._short = [] if short is None else short
         self._inner = inner
         self._closed = closed
         self._held = [] if held is None else held
@@ -288,6 +301,12 @@ class _MonthWatch:
         except FundsHeldError as error:
             self._held.append(str(error))
             raise
+        except OSError as error:
+            if seen_short(error) is None:
+                raise
+            said = DISK_SHORT_ATTEMPT if unattributed(error) else DISK_FULL_ATTEMPT
+            self._short.append(said)
+            raise AttemptHeldError(said) from error
 
     def work(self, assignment: Assignment) -> TaskResult:
         with self._watched():
@@ -385,6 +404,7 @@ def work_run(
             raise RefusedError(str(error)) from error
         closed: list[str] = []
         crowded: list[str] = []
+        short: list[str] = []
         with contextlib.ExitStack() as serve:
             if script is not None:
 
@@ -412,7 +432,7 @@ def work_run(
                         month_ends_attempt=True,
                         month_closed=lambda month: closed.append(month_closed_message(month)),
                     )
-                    return _MonthWatch(sdk, closed, crowded)
+                    return _MonthWatch(sdk, closed, crowded, short)
 
             result = carry(
                 records,
@@ -426,10 +446,12 @@ def work_run(
                 candidate_scan=candidate_scan,
                 evidence=evidence,
                 control=control,
-                pace=lambda _: bool(closed or crowded),
+                pace=lambda _: bool(closed or crowded or short),
                 bundles=bundles,
                 notes=notes,
             )
+        if short:
+            warn(f"{short[0]}; nothing new starts, so free space and run again")
         if closed:
             warn(
                 f"{closed[0]} (the limit is ${month_limit_usd}); nothing new starts, and a task it cut short is not failed"

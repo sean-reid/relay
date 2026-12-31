@@ -2,6 +2,8 @@
 
 import contextlib
 import errno
+import re
+import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -15,22 +17,32 @@ from loop_cycles import cycles, mid_machine, mid_submitter, notices
 from loop_harness import Machine, states
 from scripted import ScriptedSandbox
 
+from relay_controller import container, sandbox_memory, scratch_watch
 from relay_controller.checks import LOCAL
-from relay_controller.container import SetupError
+from relay_controller.container import DockerSandbox, SetupError
 from relay_controller.container_checks import ContainerRunner
-from relay_controller.crashes import DiskFullError, is_disk_full
+from relay_controller.container_start import Finished
+from relay_controller.crashes import (
+    DISK_FULL_ATTEMPT,
+    DISK_SHORT_ATTEMPT,
+    DiskFullError,
+    is_disk_full,
+    unattributed,
+)
 from relay_controller.deps_types import DependencyOutageError
 from relay_controller.dockerio import SandboxError
 from relay_controller.environments import Sandboxes
 from relay_controller.holds import Hold
 from relay_controller.notices import Notice
-from relay_controller.worker import HOST_STOPPED
+from relay_controller.scratch_watch import DiskShortError
+from relay_controller.worker import HOST_STOPPED, AttemptHeldError
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, RunState
 from relay_gateway.fake_provider import FakeUpstream
 from relay_store.local import LocalStore
 from relay_worker import loop_main
 from relay_worker.disk_hold import DISK_DETAIL, DISK_REASON, RECHECK, TELL_AGAIN, DiskHold
+from relay_worker.run import _MonthWatch
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 DOCKER_FULL = "docker build failed: failed to solve: no space left on device"
@@ -489,3 +501,61 @@ def test_a_task_that_fills_the_disk_every_time_is_held_three_times_then_counted(
     (task,) = [t for t in store.tasks(run_id) if t.task_id == "api"]
     assert task.disk_holds == 3
     assert task.infrastructure_retries >= 1
+
+
+def test_a_session_stopped_by_a_short_disk_is_held_and_not_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install(monkeypatch, tmp_path / "data", Disk(FULL, everywhere=True))
+    monkeypatch.setattr(sandbox_memory, "MEMINFO", tmp_path / "no-meminfo")
+    monkeypatch.setattr(scratch_watch, "DISK_RESERVE", 2 << 40)
+    monkeypatch.setattr(scratch_watch, "_spared_until", 0.0)
+    killed = threading.Event()
+
+    def docker(*args: str, check: bool = True, timeout: float | None = 120) -> str:
+        if args[0] == "kill":
+            killed.set()
+        return str(64 << 30) if args[0] == "info" else "[]"
+
+    def start(name: str, timeout: float, log: Path, limit: int, **kept: Any) -> Finished:
+        assert killed.wait(30)
+        return Finished(137)
+
+    monkeypatch.setattr(container, "docker", docker)
+    monkeypatch.setattr(container, "start", start)
+    tree, out = tmp_path / "tree", tmp_path / "out"
+    tree.mkdir()
+    out.mkdir()
+    with pytest.raises(OSError, match="no space left on device") as caught:
+        DockerSandbox("image").run(
+            ["agent"],
+            tree,
+            env={},
+            files={},
+            out=out,
+            gateway_port=None,
+            timeout_seconds=60,
+            log=tmp_path / "log",
+        )
+    assert unattributed(caught.value)
+    # The space came back with the container's files, and the hold is armed all the same.
+    hold = DiskHold(Heard(), Volume(ROOM), lambda line: None)
+    assert hold.attempt_failed(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("unknown", "said"), [(True, DISK_SHORT_ATTEMPT), (False, DISK_FULL_ATTEMPT)]
+)
+def test_relay_run_holds_an_attempt_the_disk_ran_short_under_and_starts_nothing_new(
+    unknown: bool, said: str
+) -> None:
+    class Short:
+        isolated = True
+
+        def work(self, assignment: Any) -> Any:
+            raise DiskShortError("no space left on device", unknown)
+
+    short: list[str] = []
+    with pytest.raises(AttemptHeldError, match=re.escape(said)):
+        _MonthWatch(Short(), [], short=short).work(None)  # type: ignore[arg-type]
+    assert short == [said]

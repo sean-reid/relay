@@ -3,7 +3,6 @@
 import contextlib
 import copy
 import dataclasses
-import errno
 import functools
 import os
 import re
@@ -39,8 +38,8 @@ from relay_controller.sandbox_labels import label_options
 from relay_controller.sandbox_memory import MEMORY_KILLED, MemoryLimit, limit_now, shown
 from relay_controller.sandbox_net import Gateway, bind_address, gateway
 from relay_controller.sandbox_tree import Limits, RefusedError
-from relay_controller.sandbox_usage import note, sampling
-from relay_controller.scratch_watch import ScratchWatch, Watched, watching
+from relay_controller.sandbox_usage import candidates, note, sampling
+from relay_controller.scratch_watch import DiskShortError, ScratchWatch, Watched, watching
 from relay_domain.acceptance import UNMOUNTABLE
 
 __all__ = [
@@ -146,7 +145,7 @@ def _held(finished: Finished) -> Finished:
     """`finished`, unless the disk ran short under it: that is this machine's full disk, raised
     as the write that would have failed."""
     if finished.crowded:
-        raise OSError(errno.ENOSPC, f"no space left on device: {finished.crowded}")
+        raise DiskShortError(f"no space left on device: {finished.crowded}", finished.unattributed)
     return finished
 
 
@@ -549,13 +548,19 @@ class DockerSandbox:
             writable = [(m.source.resolve(), m.target) for m in mounts if m.writable]
             watch = ScratchWatch(writable, self._limits, watched) if writable else None
             kill = functools.partial(docker, "kill", name, check=False)
-            with self._sampled(name), watching(watch, kill):
-                finished = start(name, timeout_seconds, log, self._max_log, **kept)
+            with self._sampled(name) as found:
+                if watch is not None and found:
+                    watch.follow(candidates(found))
+                with watching(watch, kill):
+                    finished = start(name, timeout_seconds, log, self._max_log, **kept)
             if not isinstance(finished, Finished):
                 return finished
             if watch is not None:
                 finished = dataclasses.replace(
-                    finished, overfilled=watch.overfilled, crowded=watch.crowded
+                    finished,
+                    overfilled=watch.overfilled,
+                    crowded=watch.crowded,
+                    unattributed=watch.unattributed,
                 )
             return dataclasses.replace(finished, limit=limit)
         except BaseException as error:
@@ -565,19 +570,19 @@ class DockerSandbox:
             remove("rm", "--force", "--volumes", name, after=failure, creating=creating, run=docker)
 
     @contextlib.contextmanager
-    def _sampled(self, name: str) -> Iterator[None]:
+    def _sampled(self, name: str) -> Iterator[str]:
         """Read the container's cgroup while it runs, if docker names the container's id, and
-        note what was read however the run ends."""
+        note what was read however the run ends. Yields that id, or nothing."""
         try:
             found = docker("inspect", "--format", "{{.Id}}", name, timeout=10).strip()
         except SandboxError:
             found = ""
         if not re.fullmatch(r"[0-9a-f]{64}", found):
-            yield
+            yield ""
             return
         with sampling(found) as sampler:
             try:
-                yield
+                yield found
             finally:
                 note(sampler.usage)
 

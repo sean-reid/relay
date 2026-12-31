@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from relay_controller.sandbox_tree import Limits, open_up
@@ -26,6 +26,9 @@ INTERVAL_SECONDS = 0.5
 WALK_SHARE = 4
 # Time for a stopped container's scratch to be removed before the full disk stops another.
 GRACE_SECONDS = 10.0
+# A test may close a directory to itself for a moment; one closed this long hides what it holds.
+UNREAD_SECONDS = 30.0
+PROC = Path("/proc")
 UNMEASURED = "it left a directory that cannot be read, so its size cannot be measured"
 UNREADABLE = frozenset({errno.EACCES, errno.EPERM, errno.ENAMETOOLONG})
 
@@ -57,13 +60,13 @@ def _identity(directory: str) -> str:
 
 
 def measure(root: Path, max_bytes: int = sys.maxsize, max_entries: int = sys.maxsize) -> Measured:
-    """The bytes (the larger of apparent and allocated size) of the regular files under `root`,
-    each file once however many names it has, and the entries there, counted only until either
-    limit is passed. No link is followed. `unread` names the directories the host was not
-    allowed to look into."""
+    """The bytes the regular files under `root` take on the disk and the entries there, counted
+    only until either limit is passed. A file or directory is counted once, however many names it
+    has or takes on while the walk goes on. No link is followed. `unread` names the directories
+    the host was not allowed to look into."""
     size, count = 0, 0
     unread: set[str] = set()
-    linked: set[tuple[int, int]] = set()
+    seen: set[tuple[int, int]] = set()
     pending = [os.fspath(root)]
     while pending and size <= max_bytes and count <= max_entries:
         directory = pending.pop()
@@ -74,6 +77,10 @@ def measure(root: Path, max_bytes: int = sys.maxsize, max_entries: int = sys.max
                 unread.add(_identity(directory))
             continue
         try:
+            here = os.fstat(opened)
+            if (here.st_dev, here.st_ino) in seen:
+                continue
+            seen.add((here.st_dev, here.st_ino))
             with os.scandir(opened) as entries:
                 for entry in entries:
                     count += 1
@@ -83,14 +90,11 @@ def measure(root: Path, max_bytes: int = sys.maxsize, max_entries: int = sys.max
                         if error.errno in UNREADABLE:
                             unread.add(_identity(directory))
                         continue
-                    if stat.S_ISREG(info.st_mode):
-                        if info.st_nlink > 1:
-                            if (info.st_dev, info.st_ino) in linked:
-                                continue
-                            linked.add((info.st_dev, info.st_ino))
-                        size += max(info.st_size, info.st_blocks * 512)
-                    elif stat.S_ISDIR(info.st_mode):
+                    if stat.S_ISDIR(info.st_mode):
                         pending.append(os.path.join(directory, entry.name))
+                    elif stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) not in seen:
+                        seen.add((info.st_dev, info.st_ino))
+                        size += info.st_blocks * 512
                     if size > max_bytes or count > max_entries:
                         break
         except OSError:
@@ -100,14 +104,51 @@ def measure(root: Path, max_bytes: int = sys.maxsize, max_entries: int = sys.max
     return Measured(size, count, frozenset(unread))
 
 
+def unlinked(cgroup: Path, targets: Sequence[str], most: int) -> dict[str, int]:
+    """The bytes on disk of the deleted files a container's processes still hold open, by the
+    mount at `targets` they were in. No walk sees them. At most `most` descriptors are read.
+    A process that is not dumpable, and a file that is only mapped, are not seen."""
+    found: dict[str, int] = dict.fromkeys(targets, 0)
+    try:
+        processes = (cgroup / "cgroup.procs").read_text().split()
+    except OSError:
+        return found
+    seen: set[tuple[int, int]] = set()
+    for process in processes:
+        with contextlib.suppress(OSError), os.scandir(PROC / process / "fd") as descriptors:
+            for descriptor in descriptors:
+                most -= 1
+                if most < 0:
+                    return found
+                with contextlib.suppress(OSError):
+                    info = os.stat(descriptor.path)
+                    if info.st_nlink or not stat.S_ISREG(info.st_mode):
+                        continue
+                    name = os.readlink(descriptor.path)
+                    target = next((t for t in targets if name.startswith(f"{t}/")), None)
+                    if target is not None and (info.st_dev, info.st_ino) not in seen:
+                        seen.add((info.st_dev, info.st_ino))
+                        found[target] += info.st_blocks * 512
+    return found
+
+
+class DiskShortError(OSError):
+    """The disk ran short under a running container. `unattributed` says that what the running
+    containers were seen to write does not explain it, so no task may be counted for it."""
+
+    def __init__(self, message: str, unattributed: bool = False) -> None:
+        super().__init__(errno.ENOSPC, message)
+        self.unattributed = unattributed
+
+
 @dataclass(frozen=True)
 class Watched:
     """How a step's own containers are watched where the default does not fit: `caps` is all a
     mount may hold, by its source, in place of what it may add to what it started with."""
 
     caps: Mapping[Path, Limits]
-    reserve: int = DISK_RESERVE
-    interval: float = INTERVAL_SECONDS
+    reserve: int = field(default_factory=lambda: DISK_RESERVE)
+    interval: float = field(default_factory=lambda: INTERVAL_SECONDS)
 
 
 @dataclass
@@ -116,11 +157,21 @@ class _Mounted:
     target: str
     limit: Limits
     start: Measured
+    # Bytes there before the container ran that `start` leaves to the limit.
+    already: int = 0
+
+
+def _volume(path: Path) -> int:
+    try:
+        return path.stat().st_dev
+    except OSError:
+        return 0
 
 
 class ScratchWatch:
     """The writable mounts of one container. `overfilled` says why the container is over its own
-    limit, `crowded` that the disk ran short while it had grown the most; both start empty."""
+    limit, `crowded` that the disk ran short and it is to stop for that; both start empty, and
+    `unattributed` goes with `crowded` when nothing the containers wrote explains it."""
 
     def __init__(
         self,
@@ -132,18 +183,35 @@ class ScratchWatch:
         self.interval = watched.interval
         self.overfilled = ""
         self.crowded = ""
+        self.unattributed = False
         self.grown = 0
         self._reserve = watched.reserve
         self._mounts = [
-            _Mounted(source, target, cap, Measured(0, 0, frozenset()))
+            _Mounted(source, target, cap, Measured(0, 0, frozenset()), measure(source).size)
             if (cap := watched.caps.get(source)) is not None
             else _Mounted(source, target, allowance(limits), measure(source))
             for source, target in mounts
         ]
-        self._unread: frozenset[str] = frozenset()
+        self._cgroups: Sequence[Path] = ()
+        self._unread: dict[str, float] = {}
         self._due = 0.0
-        self._free = self._room()
+        self.started = time.monotonic()
+        self.walked_at = 0.0
+        self.volume = _volume(self._mounts[0].source)
+        self.free_at_start = self._free = self._room()
         self._headroom = min(each.limit.max_bytes for each in self._mounts)
+
+    def follow(self, cgroups: Sequence[Path]) -> None:
+        """Where the container's cgroup may be, for the files its processes hold open."""
+        self._cgroups = cgroups
+
+    def _hidden(self) -> dict[str, int]:
+        targets = [each.target for each in self._mounts]
+        most = max(each.limit.max_entries for each in self._mounts)
+        for cgroup in self._cgroups:
+            if cgroup.is_dir():
+                return unlinked(cgroup, targets, most)
+        return {}
 
     def _room(self) -> int:
         found = [sys.maxsize]
@@ -156,12 +224,13 @@ class ScratchWatch:
         """Measure every mount: why one is over its limit, or nothing, and what was unread."""
         grown, headroom, why = 0, sys.maxsize, ""
         unread: set[str] = set()
+        hidden = self._hidden()
         for each in self._mounts:
             most = each.start.size + each.limit.max_bytes
             found = measure(each.source, most, each.start.entries + each.limit.max_entries)
-            added = found.size - each.start.size
+            added = found.size - each.start.size + hidden.get(each.target, 0)
             entries = found.entries - each.start.entries
-            grown += max(added, 0)
+            grown += max(added - each.already, 0)
             headroom = min(headroom, each.limit.max_bytes - added)
             unread |= found.unread - each.start.unread
             if added > each.limit.max_bytes:
@@ -183,18 +252,26 @@ class ScratchWatch:
             return True
         now = time.monotonic()
         free = self._room()
+        short = free < self._reserve
         # A drop in free space larger than the room left does not wait for the next walk.
-        if now >= self._due or self._free - free > self._headroom:
+        if short or now >= self._due or self._free - free > self._headroom:
             why, unread = self._walk()
-            took = time.monotonic() - now
-            self._due, self._free = now + WALK_SHARE * took, free
-            if not why and unread & self._unread:
+            if why:
+                # A tree that changes under a walk can mislead one, so a second has to agree.
+                why, unread = self._walk()
+            self.walked_at = now
+            done = time.monotonic()
+            self._due, self._free = done + WALK_SHARE * (done - now), free
+            self._unread = {name: self._unread.get(name, done) for name in unread}
+            if not why and any(done - since >= UNREAD_SECONDS for since in self._unread.values()):
                 why = UNMEASURED
-            self._unread = unread
             if why:
                 self.overfilled = why
                 return True
-        if free < self._reserve and _first_to_go(self):
+        if not short:
+            _room_again(self)
+        elif (verdict := _short(self, free, now)) is not None:
+            self.unattributed = verdict
             self.crowded = f"the disk had under {self._reserve >> 20} MiB free"
             return True
         return False
@@ -218,18 +295,36 @@ class ScratchWatch:
 
 _lock = threading.Lock()
 _running: set[ScratchWatch] = set()
+_short_since: dict[int, float] = {}
 _spared_until = 0.0
 
 
-def _first_to_go(watch: ScratchWatch) -> bool:
-    """Whether no running container of this process has grown more, and none was just stopped."""
+def _room_again(watch: ScratchWatch) -> None:
+    with _lock:
+        _short_since.pop(watch.volume, None)
+
+
+def _short(watch: ScratchWatch, free: int, now: float) -> bool | None:
+    """What a disk under its reserve means for `watch`, which walked at `now`: None to run on,
+    False to stop as the container on its volume that grew the most, True to stop because what
+    the containers there were seen to write does not account for the space that went."""
     global _spared_until
     with _lock:
-        now = time.monotonic()
-        if now < _spared_until or any(other.grown > watch.grown for other in _running):
-            return False
+        since = _short_since.setdefault(watch.volume, now)
+        running = {each for each in _running | {watch} if each.volume == watch.volume}
+        # A figure from before the shortage may miss the very writes that caused it.
+        if now < _spared_until or any(
+            each.started < since and each.walked_at < since for each in running
+        ):
+            return None
+        explained = sum(each.grown for each in running)
+        first = min(running, key=lambda each: each.started).free_at_start
+        if first < watch._reserve or not 0 < first - free <= 2 * explained:
+            return True
+        if any(other.grown > watch.grown for other in running):
+            return None
         _spared_until = now + GRACE_SECONDS
-        return True
+        return False
 
 
 @contextlib.contextmanager

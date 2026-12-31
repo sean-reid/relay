@@ -1,15 +1,20 @@
 """A container past its scratch limit fails its own task on every path that starts one."""
 
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from disk_support import Disk
 from disk_support import install as install_disk
+from host_cut_support import Cut, plain
+from kept_support import scene
 from lean_support import lean
 from scratch_support import MIB, Engine, write
 from scratch_support import engine as engine
+from slice_support import GOOD as SLICE
+from slice_support import altered
 
-from relay_controller import prove_lean, scratch_watch
+from relay_controller import deps_build, prove_lean, scratch_watch, vet_main
 from relay_controller.check_result import SCRATCH_OVER, Executed, Fault, is_sandbox_failure
 from relay_controller.container import (
     DockerSandbox,
@@ -21,16 +26,21 @@ from relay_controller.container import (
     SetupOverfilledError,
 )
 from relay_controller.container_checks import ContainerRunner
-from relay_controller.crashes import DiskFullError, is_outage
+from relay_controller.container_start import Finished
+from relay_controller.crashes import MAX_DISK_HOLDS, DiskFullError, is_outage, unattributed
+from relay_controller.deps_python import PYTHON
+from relay_controller.deps_types import DependencyError, Step
 from relay_controller.environments import Sandboxes
 from relay_controller.lean_container import LeanContainers
-from relay_controller.lean_steps import Plan, shared_steps
+from relay_controller.lean_steps import Ended, Plan, shared_steps
 from relay_controller.prove_classify import Kind, classify
 from relay_controller.sandbox_tree import Limits
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
+from relay_domain.states import TaskState
 from relay_domain.tasks import CheckRecord
 
 GOOD = "export=ok\nkind=ok\nstatement=ok\ndeclarations=ok\naxioms=ok\nkernel=ok\n"
+SCRIPT = altered(api=(SLICE.tasks["api"][0],) * (MAX_DISK_HOLDS + 2))
 REACHED = "it wrote over 2 MiB to {} (3 MiB reached)"
 
 
@@ -226,6 +236,18 @@ def test_a_lean_step_past_the_limit_is_a_failure_that_says_so(
             assert found[check_id].detail == f"the verification was {SCRATCH_OVER}: {said}"
 
 
+def test_a_statement_evaluation_past_the_limit_says_so(engine: Engine, tmp_path: Path) -> None:
+    engine.behaviour = lambda mounts, argv: write(mounts["/work"], 3 * MIB)
+
+    class One(Sandboxes):
+        def get(self, name: str) -> DockerSandbox:
+            return sandbox()
+
+    step = vet_main._evaluator(One())(proof(tmp_path)[0], "theorem t : True := by sorry\n").step
+    assert step.ended is Ended.FAILED
+    assert step.detail == f"{SCRATCH_OVER}: {REACHED.format('/work')}"
+
+
 def _record(item: CheckDefinition, done: Executed) -> CheckRecord:
     return CheckRecord(
         check_id=item.id,
@@ -237,3 +259,55 @@ def _record(item: CheckDefinition, done: Executed) -> CheckRecord:
         exit_status=done.status,
         detail=done.detail,
     )
+
+
+def install_step(engine: Engine, tmp_path: Path) -> tuple[Finished, str]:
+    out = tmp_path / "out"
+    out.mkdir()
+    builder = deps_build.Builder(sandbox(), PYTHON)
+    return builder._run(
+        "the install",
+        Step(("install",)),
+        [Mount(out, "/relay/out", True)],
+        "none",
+        60,
+        limits=(out, MIB, 10),
+    )
+
+
+def test_an_install_that_ended_over_its_cap_is_left_to_the_check_that_names_it(
+    engine: Engine, tmp_path: Path
+) -> None:
+    engine.behaviour = lambda mounts, argv: write(mounts["/relay/out"], 3 * MIB)
+    finished, _ = install_step(engine, tmp_path)
+    assert finished.status == 0
+    assert finished.overfilled
+
+
+def test_an_install_killed_over_its_cap_says_why(engine: Engine, tmp_path: Path) -> None:
+    engine.behaviour = lambda mounts, argv: write(mounts["/relay/out"], 3 * MIB)
+    engine.stays = True
+    with pytest.raises(DependencyError, match="the install was stopped: it wrote over 1 MiB"):
+        install_step(engine, tmp_path)
+
+
+def test_the_engine_fixture_takes_the_disk_reserve_away(engine: Engine, tmp_path: Path) -> None:
+    assert scratch_watch.Watched({}).reserve == 0
+
+
+def test_a_disk_short_for_no_known_reason_never_counts_against_the_task(
+    engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_disk(monkeypatch, tmp_path / "data", Disk(0.001, everywhere=True))
+    monkeypatch.setattr(scratch_watch, "DISK_RESERVE", 2 << 30)
+    monkeypatch.setattr(scratch_watch, "_spared_until", 0.0)
+    engine.stays = True
+    run = scene(tmp_path, retries=0)
+    runner = ContainerRunner(Sandboxes(sandbox()))
+    for _ in range(MAX_DISK_HOLDS + 2):
+        run.clock.wait(timedelta(hours=1))
+        with pytest.raises(DiskFullError) as caught:
+            run.carry(SCRIPT, plain(Cut()), runner=runner, enduring=True)
+        assert unattributed(caught.value)
+    task = run.task()
+    assert (task.state, task.disk_holds, task.infrastructure_retries) == (TaskState.READY, 0, 0)

@@ -19,6 +19,8 @@ from relay_controller.container import (
 from relay_controller.deps_types import Installed
 from relay_controller.dockerio import IMAGES, docker
 from relay_controller.sandbox_memory import MemoryUnreadableError, limit_now, shown
+from relay_controller.sandbox_tree import Limits
+from relay_controller.scratch_watch import allowance
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.manifest import RunManifest
 
@@ -28,11 +30,17 @@ BASE_ARG = "BASE_IMAGE"
 
 def tree_limits(max_bytes: int) -> str:
     """The sentence that tells a worker how much it may add to the tree."""
-    amount = f"{max_bytes >> 30} GB" if max_bytes % (1 << 30) == 0 else f"{max_bytes >> 20} MB"
+    running = allowance(Limits(max_bytes, MAX_ENTRIES))
     return (
-        f" Adding more than {amount} or {MAX_ENTRIES:,} entries to the tree throws the whole "
-        "attempt away."
+        f" Adding more than {_amount(max_bytes)} or {MAX_ENTRIES:,} entries to the tree throws "
+        "the whole attempt away. A container that adds more than "
+        f"{_amount(running.max_bytes)} of disk or {running.max_entries:,} files and directories "
+        "to the tree while it runs is stopped."
     )
+
+
+def _amount(size: int) -> str:
+    return f"{size >> 30} GB" if size % (1 << 30) == 0 else f"{size >> 20} MB"
 
 
 class UnknownEnvironmentError(ValueError):
