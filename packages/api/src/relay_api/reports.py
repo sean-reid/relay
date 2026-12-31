@@ -170,6 +170,7 @@ def detail(
     estimate: dict[str, Any] | None = None,
     hints: list[dict[str, Any]] | None = None,
     breaker: dict[str, Any] | None = None,
+    live: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run detail: the report's parts, the publish request, the control, and the questions.
 
@@ -177,7 +178,7 @@ def detail(
     when the run carries tasks from an earlier one, and `estimate` only when the deployment shows
     pass chances and the run was submitted with one. `carry_damaged` is there, true, when the run
     has a carry record that cannot be read. `breaker` is there only when the run has a breaker
-    budget and a record of what the step found.
+    budget and a record of what the step found, and `live` only while a running attempt has one.
 
     A control that cannot be read is null and flagged in `control_damaged`; `damaged` names
     questions only.
@@ -190,6 +191,7 @@ def detail(
         **({} if carry[0] is None else {"carry": carry[0]}),
         **({"carry_damaged": True} if carry[1] else {}),
         **({} if breaker is None else {"breaker": breaker}),
+        **({"live": live} if live else {}),
         "publish_request": None if request is None else request.model_dump(mode="json"),
         "control": None
         if control is None

@@ -9,6 +9,7 @@ from relay_api.breaker_view import breaker_view
 from relay_api.deps import Services, Stores
 from relay_api.errors import LOG, ApiError
 from relay_api.estimate_view import estimate_of
+from relay_api.live_view import live_view
 from relay_api.reports import (
     build_report,
     carry_view,
@@ -134,6 +135,7 @@ def _detail(stores: Services, run: RunRecord) -> dict[str, Any]:
         estimate_of(stores, run) if stores.pass_chance is not None else None,
         run_hints(stores, known),
         breaker_view(stores, data),
+        live_view(stores, data),
     )
 
 
