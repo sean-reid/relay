@@ -284,7 +284,7 @@ class Reviewing(Questioning):
             self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail, verdict)
         changes: dict[str, object] = {"blocker": detail}
         if not full_disk:
-            changes["disk_holds"] = changes["short_holds"] = 0
+            changes["disk_holds"] = 0
         self._retry_infrastructure(record.model_copy(update=changes), detail)
 
     def _reject_review(
