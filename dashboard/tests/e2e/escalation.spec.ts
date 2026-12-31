@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { seedEscalation, type Escalated, type Seeded } from "./backend.ts";
-import { expect, expectAccessible, shot, signIn, test } from "./helpers.ts";
+import { expect, expectAccessible, openDetails, shot, signIn, test } from "./helpers.ts";
 
 let ids: Seeded & Escalated;
 
@@ -24,23 +24,26 @@ test("a task accepted on the dearer policy shows the policy it ran under and the
 }, info) => {
   await signIn(page, `/runs/${ids.escalated}`);
   const state = page.getByRole("region", { name: "State" });
-  await expect(state).toContainText("Gross ceiling $14.00, pool included");
-  await expect(state.locator('[data-key="pool"]')).toHaveText(
-    "Escalation pool $8.00: $1.75 committed, $6.25 free. Another escalation needs $4.00.",
+  await expect(state.locator('[data-key="say-spent"]')).toHaveText(
+    /^Spent \$\d+\.\d{2} of the \$14\.00 budget/,
+  );
+  for (const fold of ["run", "api"]) await openDetails(page, fold);
+  await expect(page.locator('[data-key="pool"]')).toHaveText(
+    "Set aside for stronger models: $8.00, $1.75 used or reserved, $6.25 free. Moving another task up needs $4.00.",
   );
 
   const api = task(page, "api");
-  await expect(api).toContainText("code · standard-code@1, escalated to top-code@1");
+  await expect(api).toContainText("code · standard-code@1, moved up to top-code@1");
   await expect(api).toContainText("Attempt 1 · sonnet · medium");
-  await expect(api).toContainText("Attempt 2 · escalated to top-code@1 · opus · high");
-  await expect(task(page, "cli")).not.toContainText("escalated");
+  await expect(api).toContainText("Attempt 2 · moved up to top-code@1 · opus · high");
+  await expect(task(page, "cli")).not.toContainText("moved up");
   await expect(task(page, "cli")).toContainText("standard-code@1");
   await expectNoSidewaysScroll(page);
   await shot(page, info, "escalation-run");
   await expectAccessible(page);
 
   await page.emulateMedia({ colorScheme: "dark" });
-  await expect(api).toContainText("Attempt 2 · escalated to top-code@1");
+  await expect(api).toContainText("Attempt 2 · moved up to top-code@1");
   await shot(page, info, "escalation-run-dark");
   await expectAccessible(page);
   await page.emulateMedia({ colorScheme: "light" });
@@ -50,14 +53,15 @@ test("a run whose pool is spent shows it and the task that could not escalate @l
   page,
 }, info) => {
   await signIn(page, `/runs/${ids.poolSpent}`);
+  for (const fold of ["run", "api"]) await openDetails(page, fold);
   await expect(page.locator('[data-key="pool"]')).toHaveText(
-    "Escalation pool $6.00: $3.50 committed, $2.50 free. Another escalation needs $4.00.",
+    "Set aside for stronger models: $6.00, $3.50 used or reserved, $2.50 free. Moving another task up needs $4.00.",
   );
-  await expect(task(page, "api")).toContainText("standard-code@1, escalated to top-code@1");
+  await expect(task(page, "api")).toContainText("standard-code@1, moved up to top-code@1");
   const cli = task(page, "cli");
   await expect(cli).toContainText("failed");
   await expect(cli).toContainText("the escalation pool is spent");
-  await expect(cli).not.toContainText("escalated to");
+  await expect(cli).not.toContainText("moved up to");
   await expectNoSidewaysScroll(page);
   await shot(page, info, "escalation-pool-spent");
   await expectAccessible(page);

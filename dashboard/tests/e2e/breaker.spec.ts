@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import { seedBreaker, type Breaking, type Seeded } from "./backend.ts";
-import { expect, expectAccessible, shot, signIn, test } from "./helpers.ts";
+import { expect, expectAccessible, openDetails, shot, signIn, test } from "./helpers.ts";
 
 let ids: Seeded & Breaking;
 
@@ -8,7 +8,8 @@ test.beforeEach(async () => {
   ids = await seedBreaker();
 });
 
-const heading = (page: Page): Locator => page.getByRole("heading", { name: "Breaker", level: 2 });
+const heading = (page: Page): Locator =>
+  page.getByRole("heading", { name: "Tried to break it", level: 2 });
 const probes = (page: Page): Locator => page.locator('[data-key^="breaker-probe:"]');
 
 async function expectNoSidewaysScroll(page: Page): Promise<void> {
@@ -22,16 +23,19 @@ test("a run carried to a candidate shows the controller's record between the can
   page,
 }, info) => {
   await signIn(page, `/runs/${ids.carried}`);
+  await openDetails(page, "run");
   await expect(heading(page)).toBeVisible();
   const headings = await page.getByRole("heading", { level: 2 }).allTextContents();
   const names = headings.map((name) => name.trim().toLowerCase());
-  expect(names.indexOf("candidate")).toBeGreaterThan(-1);
-  expect(names.indexOf("breaker")).toBe(names.indexOf("candidate") + 1);
-  expect(names.indexOf("history")).toBe(names.indexOf("breaker") + 1);
-  await expect(page.locator('[data-key="breaker"]')).toContainText("with 2 probes. It finished.");
+  expect(names.indexOf("combined change")).toBeGreaterThan(-1);
+  expect(names.indexOf("tried to break it")).toBe(names.indexOf("combined change") + 1);
+  expect(names.indexOf("history")).toBe(names.indexOf("tried to break it") + 1);
+  await expect(page.locator('[data-key="breaker"]')).toContainText(
+    "the combined change 2 times. It finished.",
+  );
   await expect(probes(page)).toHaveCount(1);
   await expect(probes(page).first()).toContainText("claimed, not confirmed");
-  await expect(page.locator('[data-key="breaker-nothing"]')).toHaveText("1 probe found nothing.");
+  await expect(page.locator('[data-key="breaker-nothing"]')).toHaveText("1 try found nothing.");
   await expectNoSidewaysScroll(page);
   await shot(page, info, "breaker-carried", true);
 });
@@ -40,9 +44,13 @@ test("a run the breaker tried shows confirmed breaks first, then the claims, and
   page,
 }, info) => {
   await signIn(page, `/runs/${ids.found}`);
+  await expect(page.locator('[data-key="say-breaks"]')).toHaveText(
+    "Trying to break the result found 1 confirmed problem, listed under Details.",
+  );
+  await openDetails(page, "run");
   await expect(heading(page)).toBeVisible();
   const opening = page.locator('[data-key="breaker"]');
-  await expect(opening).toContainText("A model tried to break the combined result with 7 probes.");
+  await expect(opening).toContainText("A model tried to break the combined change 7 times.");
   await expect(opening).toContainText("It finished. It cost up to $0.41.");
   await expect(opening).toContainText("never block a publish");
 
@@ -56,7 +64,7 @@ test("a run the breaker tried shows confirmed breaks first, then the claims, and
   await expect(probes(page).nth(1)).not.toContainText("special_cased");
   await expect(probes(page).nth(2)).toContainText("claimed, not confirmed");
   await expect(probes(page).nth(2)).toContainText("It did not fail when run a second time.");
-  await expect(page.locator('[data-key="breaker-nothing"]')).toHaveText("2 probes found nothing.");
+  await expect(page.locator('[data-key="breaker-nothing"]')).toHaveText("2 tries found nothing.");
   await expect(page.getByText("make lint")).toHaveCount(0);
 
   const held = probes(page).filter({ hasText: "Weakened assertion" });
@@ -91,8 +99,9 @@ test("a breaker that ran out of budget or did not finish says so @layout", async
   page,
 }, info) => {
   await signIn(page, `/runs/${ids.capped}`);
+  await openDetails(page, "run");
   await expect(page.locator('[data-key="breaker"]')).toContainText(
-    "reported no probes. Its budget ran out before it finished. It cost $1.20.",
+    "reported no tries. Its budget ran out before it finished. It cost $1.20.",
   );
   await expect(probes(page)).toHaveCount(0);
   await expect(page.locator('[data-key="breaker-nothing"]')).toHaveCount(0);
@@ -100,8 +109,9 @@ test("a breaker that ran out of budget or did not finish says so @layout", async
   await shot(page, info, "breaker-capped", true);
 
   await page.goto(`/runs/${ids.unfinished}`);
+  await openDetails(page, "run");
   await expect(page.locator('[data-key="breaker"]')).toContainText(
-    "with 1 probe. It did not finish.",
+    "the combined change once. It did not finish.",
   );
   await expect(probes(page)).toHaveCount(1);
   await expect(probes(page).first()).toContainText("claimed, not confirmed");
@@ -112,13 +122,15 @@ test("a run with no record has no section, and a damaged record gives one line @
   page,
 }, info) => {
   await signIn(page, `/runs/${ids.waiting}`);
+  await openDetails(page, "run");
   await expect(page.getByRole("heading", { name: "History", level: 2 })).toBeVisible();
   await expect(heading(page)).toHaveCount(0);
 
   await page.goto(`/runs/${ids.damaged}`);
+  await openDetails(page, "run");
   await expect(heading(page)).toBeVisible();
   await expect(page.locator('[data-key="breaker-damaged"]')).toContainText(
-    "breaker findings could not be read",
+    "trying to break this run's result could not be read",
   );
   await expect(probes(page)).toHaveCount(0);
   await expectNoSidewaysScroll(page);

@@ -110,6 +110,12 @@ export async function pollRun(page: Page, id: string): Promise<void> {
   }
 }
 
+/** Opens a collapsed Details of the run page, by the task's id or "run" for the run's own. */
+export async function openDetails(page: Page, of: string): Promise<void> {
+  const key = of === "run" ? "fold:run" : `fold:task:${of}`;
+  await page.locator(`summary[data-key="${key}"]`).click();
+}
+
 /** The bearer token the page sends to the API, read off its first request. */
 export async function bearerOf(page: Page, apiUrl: string): Promise<string> {
   const request = await page.waitForRequest(

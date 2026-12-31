@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { seedAdvice, type Advised, type Seeded } from "./backend.ts";
-import { expect, expectAccessible, shot, signIn, test } from "./helpers.ts";
+import { expect, expectAccessible, openDetails, shot, signIn, test } from "./helpers.ts";
 
 let ids: Seeded & Advised;
 
@@ -23,8 +23,8 @@ test("a run submitted with an estimate shows each task's chance of passing and c
   page,
 }, info) => {
   await signIn(page, `/runs/${ids.advised}`);
-  const state = page.getByRole("region", { name: "State" });
-  await expect(state.locator('[data-key="estimate-source"]')).toHaveText(
+  for (const fold of ["run", "api", "cli", "guide"]) await openDetails(page, fold);
+  await expect(page.locator('[data-key="estimate-source"]')).toHaveText(
     /^Chances of passing are estimates from jev-1\.14\.0, asked \d{4}-\d{2}-\d{2}\. They are not measured\.$/,
   );
   await expect(task(page, "api").locator('[data-key="estimate:api"]')).toHaveText(
@@ -37,7 +37,7 @@ test("a run submitted with an estimate shows each task's chance of passing and c
     "no cost history (0 of 5 past tasks)",
   );
   await expectNoSidewaysScroll(page);
-  await shot(page, info, "advice-run");
+  await shot(page, info, "advice-run", true);
   await expectAccessible(page);
 
   await page.emulateMedia({ colorScheme: "dark" });
@@ -51,6 +51,7 @@ test("a run whose routing service said nothing shows why and no chance @layout",
   page,
 }, info) => {
   await signIn(page, `/runs/${ids.unadvised}`);
+  for (const fold of ["run", "api"]) await openDetails(page, fold);
   await expect(page.locator('[data-key="estimate-source"]')).toHaveText(
     "No chance of passing: not asked: the repository is not on the list.",
   );

@@ -620,15 +620,34 @@ a.slot .m {
   border-radius: 8px;
 }
 
-.checks {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
+.say {
+  overflow-wrap: anywhere;
 }
 
-.count {
-  flex: none;
-  white-space: nowrap;
+.fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  color: var(--accent);
+  cursor: pointer;
+  list-style: none;
+}
+
+.fold > summary::before {
+  content: "▸";
+}
+
+.fold[open] > summary::before {
+  content: "▾";
+}
+
+.fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.fold > * + * {
+  margin-top: 4px;
 }
 
 .blocker {
