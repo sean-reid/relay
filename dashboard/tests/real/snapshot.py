@@ -6,7 +6,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 MAX_AGE = timedelta(minutes=10)
-UNSNAPSHOTTED = frozenset({"long", "long-large"})
+# `live` is aged against the clock in seconds, so it is built at each asking.
+UNSNAPSHOTTED = frozenset({"long", "long-large", "live"})
 
 
 @dataclass

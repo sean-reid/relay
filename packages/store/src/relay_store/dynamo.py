@@ -3,7 +3,7 @@
 Keys, all strings in `pk` and `sk`:
 
     RUN#<run id>      RUN, TASK#<task>, ATTEMPT#<task>#<number>, CANDIDATE, PUBLISH, SUMMARY,
-                      ADVICE, QUESTION#<id>, HINT#<id>, EVENT#<sequence>
+                      ADVICE, QUESTION#<id>, HINT#<id>, LIVE#<task>, EVENT#<sequence>
     KEY#<sha256 key>  CLAIM
 
 The RUN item also holds `gsi1pk` and `gsi1sk`, which place it in the index `gsi1` that lists runs
@@ -23,6 +23,7 @@ from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, Event
 from relay_domain.hints import Hint
 from relay_domain.manifest import RunManifest
+from relay_domain.progress import LiveStatus
 from relay_domain.publishing import PublishRequest
 from relay_domain.questions import Question
 from relay_domain.runs import RunRecord, queue
@@ -35,6 +36,7 @@ from relay_store import (
     dynamo_breaker,
     dynamo_hints,
     dynamo_listing,
+    dynamo_live,
     dynamo_questions,
     dynamo_requests,
     dynamo_summary,
@@ -375,6 +377,15 @@ class DynamoRecords:
     ) -> Question:
         return dynamo_questions.answer(self, question, answer, actor, at)
 
+    def save_live(self, status: LiveStatus) -> None:
+        dynamo_live.save(self, status)
+
+    def live(self, run_id: str) -> tuple[LiveStatus, ...]:
+        return self.hints_and_live(run_id)[1]
+
+    def hints_and_live(self, run_id: str) -> tuple[tuple[Hint, ...], tuple[LiveStatus, ...]]:
+        return dynamo_live.with_hints(self, run_id)
+
     def save_advice(self, advice: AdviceRecord) -> bool:
         return dynamo_advice.save(self, advice)
 
@@ -441,17 +452,25 @@ class DynamoRecords:
             raise UnknownRunError(f"no run {run_id}")
         return load_record(RunRecord, item["record"]["S"], f"the record of run {run_id}")
 
-    def _query(self, run_id: str, prefix: str, deadline: float) -> Iterator[Item]:
+    def _query(
+        self, run_id: str, prefix: str, deadline: float, *, through: str | None = None
+    ) -> Iterator[Item]:
+        """The run's items whose sort key starts with `prefix`. With `through`, every item from
+        `prefix` to the last that starts with `through`."""
         if self._get(_run_pk(run_id), "RUN", deadline) is None:
             raise UnknownRunError(f"no run {run_id}")
+        matching, values = "begins_with(#sk, :prefix)", {":prefix": _s(prefix)}
+        if through is not None:
+            matching = "#sk BETWEEN :prefix AND :through"
+            values[":through"] = _s(f"{through}\uffff")
         start: Item | None = None
         while True:
             page: dict[str, Any] = {
                 "TableName": self.table_name,
                 "ConsistentRead": True,
-                "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
+                "KeyConditionExpression": f"#pk = :pk AND {matching}",
                 "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-                "ExpressionAttributeValues": {":pk": _s(_run_pk(run_id)), ":prefix": _s(prefix)},
+                "ExpressionAttributeValues": {":pk": _s(_run_pk(run_id)), **values},
             }
             if self.page_size:
                 page["Limit"] = self.page_size

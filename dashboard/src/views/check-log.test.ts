@@ -76,6 +76,7 @@ function detail(checks: CheckRecord[], state: string, updated: string): RunDetai
     breaker_damaged: false,
     damaged: [],
     hints: [],
+    live: [],
   };
 }
 

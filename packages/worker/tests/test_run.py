@@ -7,6 +7,7 @@ import signal
 import threading
 import types
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -834,3 +835,37 @@ def test_the_summary_counts_evidence_that_lives_in_the_evidence_store_not_in_scr
         for attempt in task["attempts"]
     ]
     assert saved.settled_usd == sum(costs, Decimal(0)) == Decimal("0.0125")
+
+
+def test_work_run_writes_the_live_status_to_the_store(
+    ready: None,
+    gateway: Serving,
+    store: LocalStore,
+    submit_one: Callable[..., str],
+    assignment: Assignment,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    def carried(*args: Any, **kwargs: Any) -> RunRecord:
+        worker = args[4](Workspace(tmp_path / "workspace", T0))
+        worker.work(replace(assignment, run_id=args[3]))
+        record: RunRecord = store.run(args[3])
+        return record
+
+    @contextlib.contextmanager
+    def serve(**kwargs: Any) -> Iterator[Serving]:
+        yield gateway
+
+    monkeypatch.setattr("relay_worker.run.build_image", lambda *a: "image")
+    monkeypatch.setattr(
+        "relay_worker.run.make_sandboxes",
+        lambda labels: Sandboxes(ScriptedSandbox(writes())),
+    )
+    monkeypatch.setattr("relay_worker.run.carry", carried)
+    monkeypatch.setattr("relay_worker.run.serving", serve)
+    monkeypatch.setattr(
+        "relay_worker.run.prior_spend", lambda *a, **k: types.SimpleNamespace(seed=lambda g: None)
+    )
+    run_id = submit_one()
+    work_run(*seam(store), run_id, evidence=file_evidence(store), month_limit_usd=LIMIT)
+    assert [status.task_id for status in store.live(run_id)] == [assignment.task.id]

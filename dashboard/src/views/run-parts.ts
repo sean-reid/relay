@@ -140,6 +140,8 @@ export interface TaskContext {
   hints?: Child;
   /** What an attempt's failed checks wrote, listed under the attempt. */
   output?: (attempt: AttemptRecord) => Child[];
+  /** What the task's running attempt is doing. */
+  live?: string | null;
 }
 
 function carriedLines(task: RunTask, carry: RunCarry | null): Child[] {
@@ -285,6 +287,8 @@ export function taskCard(
       h("h3", { class: "t" }, task.id),
       h("div", { class: "pills" }, ...badges(task, context)),
     ),
+    context.live != null &&
+      h("p", { class: "m wrap", "data-key": `live:${task.id}` }, context.live),
     after !== "" && unstarted(task) && h("p", { class: "m" }, `Starts after ${after}.`),
     carried && h("p", { class: "m" }, "Reused from an earlier run."),
     reopened !== null && h("p", { class: "m reopened" }, `Run again: ${reopened}`),
