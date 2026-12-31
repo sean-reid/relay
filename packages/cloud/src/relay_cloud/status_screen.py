@@ -10,9 +10,10 @@ from relay_cloud import dns_check
 from relay_cloud.status_read import ImageBuildFailed, Machine, Notice, Ran, SignedOut, Unread
 from relay_cloud.status_read import when as when_of
 from relay_cloud.worker_size import describe
+from relay_domain.commandline import from_checkout
 
 LABEL = 12
-SIGN_IN = "`uv run agentctl login`"
+SIGN_IN = f"`{from_checkout('login')}`"
 REASONS = {
     "idle": "it had no work",
     "month": "this month's spend limit is reached",
@@ -187,7 +188,7 @@ def worker_line(facts: Facts) -> Line:
     return Line("Worker", text, bad or machine_bad or signed_out)
 
 
-UPDATE = "Run `uv run relay-cloud update`."
+UPDATE = f"Run `{from_checkout('cloud update')}`."
 LABELS = {
     "api": "API",
     "broker": "token function",
@@ -322,7 +323,7 @@ def dashboard_line(facts: Facts) -> Line:
         return Line(line.label, [f"https://{facts.domain}/", *line.text[1:], *record], line.problem)
     if facts.domain and not facts.domain_live:
         waiting = (
-            f"Waiting for the certificate for {facts.domain}. Run `uv run relay-cloud up` "
+            f"Waiting for the certificate for {facts.domain}. Run `{from_checkout('cloud up')}` "
             "to carry on."
         )
         return Line(line.label, [*line.text, waiting], True)
@@ -399,7 +400,7 @@ def app_line(facts: Facts) -> Line:
         return Line(
             "GitHub App",
             [
-                "No GitHub App is stored. Until one is, relay can't open pull requests by itself. Run `uv run relay-cloud up` to set one up."
+                f"No GitHub App is stored. Until one is, relay can't open pull requests by itself. Run `{from_checkout('cloud up')}` to set one up."
             ],
             True,
         )

@@ -117,7 +117,7 @@ def test_the_record_names_the_failed_check_its_command_and_its_image(opening: Op
     assert "git ls-files -z | tar" in record
     assert "$PWD" not in record
     assert "does not mount the installed dependencies" in record
-    assert f"agentctl attempt open {opening.run_id} api 1 --run-check api-has-reach" in record
+    assert f"relay attempt open {opening.run_id} api 1 --run-check api-has-reach" in record
     assert (opening.directory / ".relay-attempt" / "logs" / "api-has-reach.log").is_file()
     assert "not kept" not in record
     assert git(opening.directory, "status", "--porcelain") == ""

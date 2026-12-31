@@ -126,7 +126,7 @@ def test_without_outputs_it_says_the_command_to_run_and_changes_nothing(applied:
     assert done.code == 1
     text = " ".join(done.output.split())
     assert (
-        "terraform -chdir=PATH_TO_YOUR_STACK output -json relay | uv run relay-cloud finish "
+        "terraform -chdir=PATH_TO_YOUR_STACK output -json relay | uv run relay cloud finish "
         "--outputs - --profile stand-in --region us-west-2"
     ) in text
     assert "never run Terraform or OpenTofu myself" in text

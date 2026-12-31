@@ -12,6 +12,7 @@ from typing import Any
 
 from relay_domain.acceptance import CheckOutcome
 from relay_domain.breaker import BreakerRecord, probe_text
+from relay_domain.commandline import relay_command
 from relay_domain.conventional import (
     MAX_SUBJECT,
     choose,
@@ -280,9 +281,7 @@ def _probes(data: dict[str, Any]) -> list[str]:
     if found is None or found.get("damaged"):
         return []
     record = BreakerRecord.model_validate(found)
-    pointer = (
-        f"{record.cost_text} Each probe is in `agentctl report {data['run']['run_id']}`.".strip()
-    )
+    pointer = f"{record.cost_text} Each probe is in `{relay_command('report')} {data['run']['run_id']}`.".strip()
     ends = {"capped": "its budget ran out first", "unfinished": "it did not finish"}
     if not record.probes:
         why = ends.get(record.ended, "it reported nothing")
@@ -374,5 +373,5 @@ def body(
     blocks.append(list(evidence))
     blocks.append(_probes(data))
     run_id = data["run"]["run_id"]
-    blocks.append([f"The full record is in `agentctl report {run_id}`."])
+    blocks.append([f"The full record is in `{relay_command('report')} {run_id}`."])
     return "\n\n".join("\n".join(block) for block in blocks if block) + "\n"

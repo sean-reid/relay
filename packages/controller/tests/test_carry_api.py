@@ -130,7 +130,7 @@ def test_a_login_the_api_does_not_accept_says_to_log_in_and_is_not_an_unknown_ru
         configure(monkeypatch, idp, url, tmp_path / "auth", "not-a-token")
         done = prepare_from(directory, repo, earlier)
     assert done.exit_code == 1
-    assert "run agentctl login" in done.output
+    assert "run relay login" in done.output
     assert "problem:" not in done.output
 
 

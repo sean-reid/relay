@@ -38,8 +38,9 @@ from relay_cloud.standin import StandIn
 from relay_cloud.status import REMOVAL
 from relay_cloud.status_screen import dollars
 from relay_cloud.target import region_for
+from relay_domain.commandline import from_checkout, relay_command
 
-AGAIN = "uv run relay-cloud limit --month-usd"
+AGAIN = f"{from_checkout('cloud limit')} --month-usd"
 FLAG = "--allow-below-spent"
 
 
@@ -105,7 +106,7 @@ def _of_state(seen: install.Install) -> Target:
     if not function or not api_url or commits.unfinished(seen.connection, {"api": function}):
         raise CloudError(
             "`up` did not finish this install, so there is no API to set. I changed nothing. "
-            "Run `uv run relay-cloud up` first."
+            f"Run `{from_checkout('cloud up')}` first."
         )
     places = Places(seen.connection, function, seen.bucket.name, stored)
     has_worker = stored.worker_enabled or bool(
@@ -137,7 +138,7 @@ def _of_stack(seen: install.Install, base: Path) -> Target:
     if record is None:
         raise CloudError(
             f"The prefix {seen.prefix} in account {seen.account} is claimed by `module`, which "
-            "has not recorded its answers. Run `uv run relay-cloud module` again. I changed nothing."
+            f"has not recorded its answers. Run `{from_checkout('cloud module')}` again. I changed nothing."
         )
     api_url = _api_address(seen.connection, f"{seen.prefix}-api")
     places = Places(seen.connection, f"{seen.prefix}-api", seen.bucket.name, record)
@@ -157,7 +158,7 @@ def _spend(target: Target, environ: Mapping[str, str], stand_in: StandIn | None)
     api = status_read.sign_in(target.sign_in, environ, stand_in)
     found = status_read.budget(status_read.ask(api, "/budget", status_read.Budget()))
     if isinstance(found, status_read.SignedOut):
-        return f"{found.reason}; sign in with `uv run agentctl login`"
+        return f"{found.reason}; sign in with `{from_checkout('login')}`"
     if isinstance(found, status_read.Unread):
         return found.why
     return Spend(
@@ -213,7 +214,7 @@ def _current_screen(target: Target, values: Mapping[str, Value], spend: Spend | 
     if not target.has_worker:
         out += [
             "",
-            "This install has no worker machine. A `relay-worker` you run yourself takes "
+            f"This install has no worker machine. A `{relay_command('loop')}` you start yourself takes "
             "--month-limit-usd.",
         ]
     return "\n".join(out)
@@ -361,7 +362,7 @@ def refuse_figure(figure: str) -> None:
     if Decimal(figure) <= 0:
         raise CloudError(
             f"--month-usd {figure} is not above zero, and the worker's loop can't start with it. "
-            "To stop runs, use `uv run agentctl pause --all`, and `uv run agentctl resume --all` "
+            f"To stop runs, use `{from_checkout('pause')} --all`, and `{from_checkout('resume')} --all` "
             "to go on. I changed nothing."
         )
 
@@ -413,7 +414,7 @@ def _limit(
         raise CloudError(
             "I found no parameter that holds the worker's limit, so the install is not all "
             "there. I changed nothing. "
-            + ("Apply your stack." if by_stack else "Run `uv run relay-cloud up` first.")
+            + ("Apply your stack." if by_stack else f"Run `{from_checkout('cloud up')}` first.")
         )
     _refuse_below_spent(
         Decimal(figure), spend, enforced, options.allow_below_spent, figure, target.has_worker

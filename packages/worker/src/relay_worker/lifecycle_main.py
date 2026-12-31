@@ -1,4 +1,4 @@
-"""`relay-worker lifecycle beat`: say in the store that the loop on this machine is alive."""
+"""`relay dev lifecycle beat`: say in the store that the loop on this machine is alive."""
 
 import sys
 from collections.abc import Callable

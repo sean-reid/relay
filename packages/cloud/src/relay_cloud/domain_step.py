@@ -17,6 +17,7 @@ from relay_cloud.prompts import say
 from relay_cloud.run import Run
 from relay_cloud.settings import Settings
 from relay_cloud.supervise import HALF_MADE
+from relay_domain.commandline import from_checkout
 
 FLAG = "--dashboard-domain"
 WAIT_SECONDS = 30 * 60
@@ -303,7 +304,7 @@ def _apply(
 
 
 def apply_naming_the_host(
-    run: Run, runner: Any, plan: Path, rerun: str = "uv run relay-cloud up"
+    run: Run, runner: Any, plan: Path, rerun: str = from_checkout("cloud up")
 ) -> None:
     """Applies the plan. When CloudFront refuses the host name because its DNS record points at
     another distribution, says which record to change."""

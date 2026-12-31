@@ -56,8 +56,9 @@ from relay_cloud.steps import (
     _stop,
     _stopped,
 )
+from relay_domain.commandline import from_checkout
 
-COMMAND = "uv run relay-cloud finish"
+COMMAND = from_checkout("cloud finish")
 
 
 @dataclass(frozen=True)
@@ -172,7 +173,7 @@ def _record(s3: Any, name: str, target: tuple[str, str, str]) -> Record:
     if record is None:
         raise CloudError(
             f"There is no record from `module` for the prefix {target[2]} in account {target[0]}, "
-            f"region {target[1]}. Run `uv run relay-cloud module` first, with the same profile, "
+            f"region {target[1]}. Run `{from_checkout('cloud module')}` first, with the same profile, "
             "region and --name-prefix. I changed nothing."
         )
     return record
@@ -246,7 +247,7 @@ def _finish_run(
         raise CloudError(
             f"There is no state bucket for the prefix {prefix} in account {who.account}, "
             f"region {connection.region}, so `module` has not been run here. Run "
-            "`uv run relay-cloud module` first. I changed nothing."
+            f"`{from_checkout('cloud module')}` first. I changed nothing."
         )
     bucket.require_safe(state)
     record = _record(s3, name, target)

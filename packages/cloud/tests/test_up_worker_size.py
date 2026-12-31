@@ -76,6 +76,6 @@ def test_both_flags_on_a_first_install_are_planned_stored_and_kept_by_a_later_ru
     refused = run_with_yes(sandbox, [*ARGS, "--worker-instance-type", "m7g.large"])
     assert refused.code == 1, clean(refused.output)[-3000:]
     assert "already a r7g.large with a 100 GB data volume" in refused.output
-    assert "`uv run relay-cloud update --worker-instance-type m7g.large`" in refused.output
+    assert "`uv run relay cloud update --worker-instance-type m7g.large`" in refused.output
     assert moto.writes()[mark:] == []
     assert machine(moto) == made

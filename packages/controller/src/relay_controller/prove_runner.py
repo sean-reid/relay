@@ -135,14 +135,14 @@ def runner_in(
         )
     sandboxes = container_sandboxes(sandbox_labels(scratch))
     for name in names:
-        print(f"relay-controller: preparing the {name} image", file=sys.stderr, flush=True)
+        print(f"relay: preparing the {name} image", file=sys.stderr, flush=True)
         sandboxes.get(name)
     unbuilt = None
     for name in optional:
-        print(f"relay-controller: preparing the {name} image", file=sys.stderr, flush=True)
+        print(f"relay: preparing the {name} image", file=sys.stderr, flush=True)
         try:
             sandboxes.get(name)
         except (SandboxError, UnknownEnvironmentError, OSError) as error:
-            print(f"relay-controller: the {name} image is not available: {error}", file=sys.stderr)
+            print(f"relay: the {name} image is not available: {error}", file=sys.stderr)
             unbuilt = unbuilt or str(error)
     return ContainerRunner(sandboxes) if unbuilt is None else UnbuiltLean(sandboxes, unbuilt)

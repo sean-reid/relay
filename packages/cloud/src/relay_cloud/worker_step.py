@@ -15,6 +15,7 @@ from relay_cloud.run import Run
 from relay_cloud.settings import Settings
 from relay_cloud.standin import StandIn
 from relay_cloud.states import worker_of
+from relay_domain.commandline import from_checkout
 
 
 @dataclass(frozen=True)
@@ -84,7 +85,7 @@ def _refuse_resize(made: Worker, given: worker_size.Given, kind: str, size: int)
         raise CloudError(
             f"The worker is already a {made.instance_type} with a {made.data_volume_gb} GB data "
             f"volume, and `up` leaves its machine alone. I changed nothing. To resize it, run "
-            f"`uv run relay-cloud update {' '.join(asked)}`."
+            f"`{from_checkout('cloud update')} {' '.join(asked)}`."
         )
 
 
@@ -94,7 +95,7 @@ def say_kept(chosen: Chosen) -> None:
         say(
             f"Worker: it keeps release {chosen.worker.release[:12]}; this checkout is at "
             f"{chosen.head[:12]}. `up` leaves its machine, "
-            "disks and release alone. To move it to this commit, run `uv run relay-cloud update`."
+            f"disks and release alone. To move it to this commit, run `{from_checkout('cloud update')}`."
         )
 
 

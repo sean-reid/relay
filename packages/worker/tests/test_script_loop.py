@@ -110,5 +110,5 @@ def test_a_second_worker_on_the_store_is_refused_while_a_scripted_one_holds_it(
 ) -> None:
     with machine.store.scratch.worker_lock().open("ab") as file:
         fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with pytest.raises(RefusedError, match="another relay-worker is already working"):
+        with pytest.raises(RefusedError, match="another worker is already working"):
             scripted(machine)

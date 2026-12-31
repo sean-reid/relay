@@ -11,8 +11,9 @@ from relay_cli.tokenstore import FileStore
 from relay_cloud import envfile
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
+from relay_domain.commandline import from_checkout
 
-LOGIN = "uv run agentctl login"
+LOGIN = from_checkout("login")
 
 
 def signed_in(run: Run, outputs: Mapping[str, Any]) -> bool:

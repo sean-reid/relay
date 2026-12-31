@@ -111,7 +111,7 @@ export interface AttemptRecord {
   review?: AttemptReview | null;
   checks: CheckRecord[];
   evidence?: AttemptEvidence | null;
-  /** Set when the attempt's commit was kept, so `agentctl attempt open` can check it out. */
+  /** Set when the attempt's commit was kept, so `relay attempt open` can check it out. */
   bundle?: { name: string; size: number; sha256: string };
 }
 

@@ -76,7 +76,7 @@ def test_a_cancel_that_lands_in_the_window_stops_the_down_and_the_install_is_not
     assert "The removal was cancelled while I was working, so I stopped. I changed nothing." in (
         done.output
     )
-    assert "Run `uv run relay-cloud down` again to see what it shows now." in done.output
+    assert "Run `uv run relay cloud down` again to see what it shows now." in done.output
     assert shared.marker().cancelled_at  # type: ignore[union-attr]
     untouched(shared)
 

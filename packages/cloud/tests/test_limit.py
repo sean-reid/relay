@@ -195,7 +195,7 @@ def test_signed_out_it_raises_the_limit_and_will_not_lower_it_blind(installed: I
     lowered = limit(installed, FLAG, "2")
     assert lowered.code == 1
     assert "I couldn't read this month's spend" in lowered.output
-    assert "uv run agentctl login" in lowered.output
+    assert "uv run relay login" in lowered.output
     assert installed.moto.writes() == []
 
     raised = limit(installed, FLAG, "60")
@@ -237,7 +237,7 @@ def test_a_partial_failure_names_what_has_the_old_figure_and_a_rerun_finishes(
     assert "lambda:UpdateFunctionConfiguration" in out
     assert "The API and dashboard (relay-api) is still $5." in out
     assert "The worker (/relay/config/month_limit_usd) is still" not in out
-    again_line = "uv run relay-cloud limit --month-usd 60 --profile stand-in --region us-west-2"
+    again_line = "uv run relay cloud limit --month-usd 60 --profile stand-in --region us-west-2"
     assert f"Run `{again_line}` again." in out
     assert held_at(installed) == ("60", "5", "60")
 

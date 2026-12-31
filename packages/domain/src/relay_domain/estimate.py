@@ -1,4 +1,4 @@
-"""The estimate `agentctl estimate` keeps: what comparable past tasks cost, beside each task's budget."""
+"""The estimate `relay estimate` keeps: what comparable past tasks cost, beside each task's budget."""
 
 from collections.abc import Sequence
 from datetime import date
@@ -8,6 +8,7 @@ from typing import Any, Literal, Self
 from pydantic import Field, model_validator
 
 from relay_domain.base import Contract
+from relay_domain.commandline import relay_command
 from relay_domain.events import UtcDatetime
 from relay_domain.hashing import manifest_hash
 from relay_domain.identifiers import CommitId, Sha256, Slug
@@ -22,7 +23,7 @@ ESTIMATE_MAX_BYTES = 128 * 1024
 MIN_HISTORY = 5
 ASK_RUNS = 25
 ASK_BRIEF_CHARS = 24_004
-AGAIN = "run agentctl estimate and agentctl prepare again"
+AGAIN = f"run {relay_command('estimate')} and {relay_command('prepare')} again"
 NANO = Decimal(1).scaleb(-9)
 
 

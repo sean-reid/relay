@@ -1,4 +1,4 @@
-"""`relay-controller grade REPOSITORY`: show whether the tests a change adds mean anything."""
+"""`relay grade REPOSITORY`: show whether the tests a change adds mean anything."""
 
 import argparse
 import sys

@@ -57,7 +57,7 @@ def test_up_does_not_say_nothing_to_change_when_the_api_runs_another_commit(
     assert done.code == 1, done.output[-3000:]
     assert "Nothing to change" not in done.output
     assert "API runs another commit than" in done.output
-    assert "Run `uv run relay-cloud update` to bring every part to it." in done.output
+    assert "Run `uv run relay cloud update` to bring every part to it." in done.output
     assert moto.writes()[mark:] == []
     moto.client("lambda").update_alias(FunctionName=API, Name="live", FunctionVersion=before)
     again = run_with_yes(installed.sandbox, UP_ARGS)

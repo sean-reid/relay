@@ -1,4 +1,4 @@
-"""What `relay-controller grade` found about the tests a change adds, as a table and as JSON."""
+"""What `relay grade` found about the tests a change adds, as a table and as JSON."""
 
 import json
 import re

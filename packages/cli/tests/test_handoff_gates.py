@@ -110,7 +110,7 @@ def test_review_says_an_unproven_record_did_not_prove_the_handoff(
     assert lines[start + 1].startswith("  unproven: check cli-present passes")
     assert not any(line.startswith("  strength:") for line in lines[start : start + 3])
     assert "  strength: weak, " in output
-    assert f"agentctl submit {unproven} --allow-unproven" in output
+    assert f"relay submit {unproven} --allow-unproven" in output
     document = json.loads(agentctl("review", str(unproven), "--json")[1])
     assert document["status"] == "unproven"
     assert document["exit_code"] == 1
@@ -228,7 +228,7 @@ def test_the_printed_submit_command_is_accepted_as_printed(
     flags = document["agreeing"]["submit_flags"]
     assert flags == ["--approve-ceiling", "27.20", "--allow-unproven"]
     output = agentctl("review", str(unproven))[1]
-    assert f"agentctl submit {unproven} --approve-ceiling 27.20 --allow-unproven" in output
+    assert f"relay submit {unproven} --approve-ceiling 27.20 --allow-unproven" in output
     store = tmp_path / "store"
     assert agentctl("submit", str(unproven), "--store", str(store), *flags)[0] == 0
 
@@ -299,7 +299,7 @@ def test_a_new_run_from_a_changed_directory_is_refused_and_says_to_prepare(
     assert code == 1
     flat = squashed(output)
     assert "the directory changed since prepare: run.yaml changed since prepare" in flat
-    assert f"run agentctl prepare {prepared} --repo REPO again" in flat
+    assert f"run relay prepare {prepared} --repo REPO again" in flat
     assert queued(store) == []
 
 
@@ -597,7 +597,7 @@ def test_init_resolves_a_relative_repo_and_prints_the_full_prepare_command(
     monkeypatch.chdir(third)
     code, output = agentctl("init", "../spec/spec.yaml", "--out", "../out", "--repo", "../project")
     assert code == 0, output
-    assert f"next: agentctl prepare {third}/../out --repo {third}/../project" in output
+    assert f"next: relay prepare {third}/../out --repo {third}/../project" in output
     code, output = agentctl("prepare", "../out", "--repo", "../project")
     assert code == 0, output
 
@@ -606,12 +606,12 @@ def test_hints_name_the_repo_flag(prepared: Path, repo: Repo, tmp_path: Path) ->
     (prepared / "acceptance.json").write_text("{}")
     code, output = agentctl("review", str(prepared))
     assert code == 2
-    assert f"run agentctl prepare {prepared} --repo REPO and review again" in output
+    assert f"run relay prepare {prepared} --repo REPO and review again" in output
     code, output = agentctl("review", str(prepared), "--repo", str(repo.root))
     assert f"--repo {repo.root} and review again" in output
     code, output = agentctl("submit", str(prepared), "--store", str(tmp_path / "s"))
     assert code == 1
-    assert f"run agentctl prepare {prepared} --repo REPO again" in output
+    assert f"run relay prepare {prepared} --repo REPO again" in output
 
 
 def test_a_proof_for_another_state_says_to_prepare_with_repo(
@@ -624,7 +624,7 @@ def test_a_proof_for_another_state_says_to_prepare_with_repo(
     proof.write_text(json.dumps(document))
     code, output = agentctl("scope", str(prepared), "--proof", str(proof))
     assert code == 1
-    assert f"run agentctl prepare {prepared} --repo REPO, then prove" in squashed(output)
+    assert f"run relay prepare {prepared} --repo REPO, then prove" in squashed(output)
 
 
 def test_the_prover_names_the_repo_flag_when_the_handoff_is_not_prepared(
@@ -632,7 +632,7 @@ def test_the_prover_names_the_repo_flag_when_the_handoff_is_not_prepared(
 ) -> None:
     (prepared / "stray.txt").write_text("x")
     assert controller(["prove", str(prepared), "--runner", "local"]) == 2
-    assert f"run agentctl prepare {prepared.resolve()} --repo REPO" in capsys.readouterr().err
+    assert f"run relay prepare {prepared.resolve()} --repo REPO" in capsys.readouterr().err
 
 
 # the screen shows what the owner agrees to
@@ -657,7 +657,7 @@ def test_the_screen_lists_commands_protection_brief_and_where_a_submit_goes(
     output = agentctl("review", str(prepared), "--store", str(store))[1]
     assert "a submit from this shell goes to the local store at" in output
     assert str(store) in output
-    assert f"agentctl submit {prepared} --store {store}" in output
+    assert f"relay submit {prepared} --store {store}" in output
 
 
 @pytest.mark.parametrize(
@@ -691,7 +691,7 @@ def test_the_screen_never_prints_userinfo_query_or_fragment_of_the_url(
 def test_a_plain_api_url_is_repeated_in_the_printed_command(prepared: Path) -> None:
     url = "https://api.example.invalid/v1"
     output = agentctl("review", str(prepared), "--api-url", url)[1]
-    assert f"agentctl submit {prepared} --api-url {url}" in output
+    assert f"relay submit {prepared} --api-url {url}" in output
     assert "comes from this shell's settings" not in output
 
 
@@ -769,7 +769,7 @@ def test_review_over_the_line_needs_approval_and_exits_one(
     code, output = agentctl("review", str(prepared))
     assert code == 1
     assert "the ceiling is over the approval line; submit needs --approve-ceiling" in output
-    assert f"agentctl submit {prepared} --approve-ceiling 27.20" in output
+    assert f"relay submit {prepared} --approve-ceiling 27.20" in output
     document = json.loads(agentctl("review", str(prepared), "--json")[1])
     assert document["status"] == "needs_approval"
     assert document["exit_code"] == 1

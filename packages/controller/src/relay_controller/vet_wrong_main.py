@@ -1,4 +1,4 @@
-"""The part of `relay-controller vet` behind `--wrong-implementations`: a cheap model writes
+"""The part of `relay vet` behind `--wrong-implementations`: a cheap model writes
 wrong implementations of each code task, and every check of the task runs on each."""
 
 import argparse
@@ -153,7 +153,7 @@ def tried(
         )
         try:
             for task in wanted:
-                say(f"relay-controller: writing wrong implementations of task {task.id}")
+                say(f"relay: writing wrong implementations of task {task.id}")
                 result = attack.task(task.id)
                 if isinstance(result, Skipped):
                     say(f"task {task.id}: wrong implementations skipped: {result.reason}")

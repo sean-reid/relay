@@ -9,6 +9,7 @@ from relay_cloud.hourly_limit import DEFAULT, change
 from relay_cloud.plans import Plan, moves_text
 from relay_cloud.survey import Function, Site, Survey
 from relay_cloud.worker_size import Resize, resize_rows
+from relay_domain.commandline import from_checkout
 
 WIDTH = 20
 
@@ -173,7 +174,7 @@ def _address(facts: Facts) -> list[str]:
         return [f"The dashboard is served on your own host name, https://{host}/."]
     return [
         f"The dashboard's host name {host} is waiting for its certificate, so the dashboard is "
-        "still on its CloudFront address. Run `uv run relay-cloud up` to carry on with it."
+        f"still on its CloudFront address. Run `{from_checkout('cloud up')}` to carry on with it."
     ]
 
 
@@ -216,7 +217,7 @@ def _function_line(item: Function, head: str) -> str:
 def _machine_lines(survey: Survey, head: str) -> list[str]:
     machine = survey.machine
     if machine.absent:
-        return [_row("Worker", "none; `uv run relay-cloud up` adds one")]
+        return [_row("Worker", f"none; `{from_checkout('cloud up')}` adds one")]
     if machine.next_start != head:
         lines = [
             _row(
@@ -276,15 +277,15 @@ def _name(item: Function) -> str:
 def _failure(item: Function) -> str:
     return (
         f"The {_name(item)} runs this commit but fails its check: {item.problem}. Its logs are "
-        f"in /aws/lambda/{item.name}. Run `uv run relay-cloud update` again when a fix is on "
-        "main, or check out an earlier commit and run `uv run relay-cloud update --allow-older`."
+        f"in /aws/lambda/{item.name}. Run `{from_checkout('cloud update')}` again when a fix is on "
+        f"main, or check out an earlier commit and run `{from_checkout('cloud update')} --allow-older`."
     )
 
 
 def _unchecked(item: Function) -> str:
     return (
         f"The {_name(item)} could not be checked: {item.unasked}. Run "
-        "`uv run relay-cloud update` again to check it again."
+        f"`{from_checkout('cloud update')}` again to check it again."
     )
 
 
@@ -301,7 +302,7 @@ def readback(survey: Survey, head: str) -> list[str]:
     if late:
         lines.append(
             f"{_count(len(late), 'part')} behind {head[:12]}: {', '.join(late)}. Run "
-            "`uv run relay-cloud update` again."
+            f"`{from_checkout('cloud update')}` again."
         )
     lines += [_failure(item) for item in broken]
     lines += [_unchecked(item) for item in unchecked(survey)]

@@ -12,6 +12,7 @@ from relay_cloud.module_record import Record
 from relay_cloud.prices import Worker
 from relay_cloud.release import REPOSITORY
 from relay_cloud.run import platform_values
+from relay_domain.commandline import relay_command
 
 FINISH_OUTPUTS = (
     "api_url",
@@ -176,7 +177,7 @@ module "relay" {{
 }}
 
 output "relay" {{
-  description = "What `relay-cloud finish` reads."
+  description = "What `{relay_command("cloud finish")}` reads."
   value = {{
 {outputs}
   }}

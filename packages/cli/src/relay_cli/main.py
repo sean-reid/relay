@@ -1,4 +1,4 @@
-"""agentctl: prepare, submit, and follow unattended runs."""
+"""relay: prepare, submit, and follow unattended runs."""
 
 import getpass
 import json
@@ -45,6 +45,7 @@ from relay_cli.scope import read_handoff
 from relay_cli.scope import scope as scope_handoff
 from relay_cli.submit import GateError, SubmitError
 from relay_cli.submit import submit as submit_bundle
+from relay_domain.commandline import relay_command
 from relay_domain.estimate import ASK_RUNS, SpentHistory
 from relay_domain.events import Actor, ActorKind, StaleVersionError
 from relay_domain.loading import explain
@@ -150,7 +151,7 @@ def init_handoff(
     pull_title and pull_description are optional and give the pull request its title and its
     first paragraph. The title is one line, a Conventional Commit subject, at most 72
     characters. The description is at most 500 characters once its whitespace is collapsed.
-    Neither may hold a credential. agentctl review shows both as the pull request will have
+    Neither may hold a credential. relay review shows both as the pull request will have
     them; without them the pull request names the tasks.
 
     source says where the work came from: a GitHub issue (a URL or OWNER/NAME#N) or a paper
@@ -170,7 +171,7 @@ def init_handoff(
     beside the escalation pool; unset, it is $0.40 for each task.
 
     carry maps a task to the earlier task it replaces, new name first (carry: {console: cli}), for
-    agentctl prepare --from-run: a task is paired with the earlier one of the same id unless this
+    relay prepare --from-run: a task is paired with the earlier one of the same id unless this
     names another.
 
     A documentation task with a document block (path, sections, word bounds, optionally a claims
@@ -413,7 +414,7 @@ def prepare(
 def scope(
     path: Annotated[Path, typer.Argument(help="Handoff directory that prepare made ready.")],
     proof: Annotated[
-        Path, typer.Option(help="Output of relay-controller prove --json for this handoff.")
+        Path, typer.Option(help=f"Output of {relay_command('prove')} --json for this handoff.")
     ],
     chosen_by: Annotated[
         list[str] | None,
@@ -428,7 +429,7 @@ def scope(
 ) -> None:
     """Record how the handoff was scoped, as attachments/scoping.json. Nothing is sent anywhere.
 
-    The proof must describe the handoff as it is now. Run agentctl prepare DIR --repo REPO
+    The proof must describe the handoff as it is now. Run relay prepare DIR --repo REPO
     again afterwards, so the bundle lists the record.
     """
     path, proof = absolute(path), absolute(proof)
@@ -473,7 +474,7 @@ def estimate(
     history, and review says so. Nothing is sent and no model is called, unless --advice sends
     the manifest and brief to the API, which asks its routing service for the chance each task
     has of an accepted result and keeps the answer for repeat asks. That needs the API, not
-    --store, a deployment that turns it on, and a repository on its routing list. Run agentctl
+    --store, a deployment that turns it on, and a repository on its routing list. Run relay
     prepare DIR --repo REPO again afterwards, so the bundle lists the file.
     """
     path = absolute(path)
@@ -594,7 +595,7 @@ def submit(
     approve_ceiling: Annotated[
         str | None,
         typer.Option(
-            help="The gross ceiling, as agentctl review prints it, e.g. 27.20. Required when it is "
+            help=f"The gross ceiling, as {relay_command('review')} prints it, e.g. 27.20. Required when it is "
             "over the $25 approval line, and checked against it whenever given."
         ),
     ] = None,
@@ -923,4 +924,4 @@ def runs(
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from None
     if cursor is not None:
-        typer.echo(f"more: agentctl runs --before {cursor}")
+        typer.echo(f"more: {relay_command('runs')} --before {cursor}")
