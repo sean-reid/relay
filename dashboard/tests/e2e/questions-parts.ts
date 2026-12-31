@@ -3,7 +3,7 @@ import type { Locator, Page, Request, TestInfo } from "@playwright/test";
 import { urls } from "./backend.ts";
 import { expect, expectAccessible, shot } from "./helpers.ts";
 
-export const SENT = "Answer recorded. The run continues when the controller next works it.";
+export const SENT = "Answer recorded. The run continues when relay next works it.";
 export const DROPPED = "Answer recorded. The task will be failed when the run is next worked.";
 export const BROKEN = "The store did not answer in time; try again.";
 

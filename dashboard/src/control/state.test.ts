@@ -218,7 +218,7 @@ describe("the store switch", () => {
 
   it("words the month banner with the UTC month of the hold", () => {
     expect(monthLine("2026-11-15T10:00:00Z", IN_NOVEMBER)).toBe(
-      "The model spending limit for November 2026 is reached. No run starts new work until next month, or until the loop is started again with a larger limit. Finished work is still published.",
+      "The model spending limit for November 2026 is reached. No run starts new work until next month, or until relay is started again with a larger limit. Finished work is still published.",
     );
     expect(holdLine({ kind: "month", since: "2026-11-15T10:00:00Z" }, IN_NOVEMBER)).toBe(
       monthLine("2026-11-15T10:00:00Z", IN_NOVEMBER),
@@ -230,7 +230,7 @@ describe("the store switch", () => {
   it("stops promising next month once the month has turned", () => {
     const since = "2026-11-28T10:00:00Z";
     expect(monthLine(since, Date.parse("2026-12-01T00:00:00Z"))).toBe(
-      "The model spending limit for November 2026 was reached and the month has turned. The loop lifts this pause on its next check if the limit funds a request, and otherwise keeps it until the loop is started again with a larger limit. Finished work is still published.",
+      "The model spending limit for November 2026 was reached and the month has turned. Relay lifts this pause on its next check if the limit funds a request, and otherwise keeps it until relay is started again with a larger limit. Finished work is still published.",
     );
     expect(monthLine(since, Date.parse("2026-11-30T23:59:59Z"))).toContain("until next month");
     const later = Date.parse("2027-01-02T00:00:00Z");
@@ -239,7 +239,7 @@ describe("the store switch", () => {
 
   it("drops the month from the banner when the time does not parse", () => {
     const words =
-      "The model spending limit is reached. No run starts new work until next month, or until the loop is started again with a larger limit. Finished work is still published.";
+      "The model spending limit is reached. No run starts new work until next month, or until relay is started again with a larger limit. Finished work is still published.";
     expect(monthName("not a time")).toBeNull();
     expect(monthLine("not a time", IN_NOVEMBER)).toBe(words);
     expect(monthLine("", IN_NOVEMBER)).toBe(words);

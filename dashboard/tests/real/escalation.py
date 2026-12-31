@@ -130,6 +130,8 @@ def seed(seeder: Seeder) -> dict[str, str]:
     tasks = {t.task_id: t for t in records.tasks(spent.run_id)}
     assert (tasks["api"].state, tasks["api"].rung) == (TaskState.ACCEPTED, 1), tasks["api"]
     assert (tasks["cli"].state, tasks["cli"].rung) == (TaskState.FAILED, 0), tasks["cli"]
-    assert "the escalation pool is spent" in tasks["cli"].blocker, tasks["cli"].blocker
+    assert "the money set aside for stronger models is used up" in tasks["cli"].blocker, tasks[
+        "cli"
+    ].blocker
     assert partly.run_id != spent.run_id
     return {"escalated": partly.run_id, "poolSpent": spent.run_id}

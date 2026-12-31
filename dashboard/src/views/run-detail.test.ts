@@ -212,7 +212,9 @@ function damaged(over: Partial<DamagedRun["unreadable"]> = {}): DamagedRun {
 describe("the run page of a damaged run", () => {
   it("says the record can't be read, with the run id and no Cancel", async () => {
     const run = await open("running", damaged());
-    expect(run.node(key("unreadable"))?.textContent).toBe("Relay can't read this run's record.");
+    expect(run.node(key("unreadable"))?.textContent).toBe(
+      "Relay can't read the saved state of this run.",
+    );
     expect(run.node(key("run-id"))?.textContent).toBe("Run 0194f5a0-0000-7000-8000-000000000001");
     expect(run.node(key("advice"))?.textContent).toContain("can't cancel");
     expect(run.has(key("cancel-run"))).toBe(false);
@@ -226,7 +228,9 @@ describe("the run page of a damaged run", () => {
       "running",
       damaged({ part: "manifest", state: "running", cancel: true }),
     );
-    expect(run.node(key("unreadable"))?.textContent).toBe("Relay can't read this run's manifest.");
+    expect(run.node(key("unreadable"))?.textContent).toBe(
+      "Relay can't read the handoff saved for this run.",
+    );
     expect(run.node(key("stored-state"))?.textContent).toBe("Stored state: running");
     expect(run.has(key("cancel-run"))).toBe(true);
     expect(run.has(key("pause"))).toBe(false);
@@ -268,9 +272,9 @@ describe("a damaged run whose records can't be read", () => {
   it("says why it can't be cancelled", async () => {
     const run = await open("running", damaged({ part: "records", state: "running" }));
     expect(run.node(key("unreadable"))?.textContent).toBe(
-      "Relay can't read some of this run's records.",
+      "Relay can't read some of what is saved for this run.",
     );
-    expect(run.node(key("advice"))?.textContent).toContain("task and attempt records");
+    expect(run.node(key("advice"))?.textContent).toContain("this run's tasks and attempts");
     expect(run.has(key("cancel-run"))).toBe(false);
     run.dispose();
   });

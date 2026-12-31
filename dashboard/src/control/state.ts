@@ -116,9 +116,9 @@ export function monthName(stamp: string): string | null {
 export function monthLine(since: string, now: number): string {
   const month = monthName(since);
   if (month !== null && monthName(new Date(now).toISOString()) !== month) {
-    return `The model spending limit for ${month} was reached and the month has turned. The loop lifts this pause on its next check if the limit funds a request, and otherwise keeps it until the loop is started again with a larger limit. Finished work is still published.`;
+    return `The model spending limit for ${month} was reached and the month has turned. Relay lifts this pause on its next check if the limit funds a request, and otherwise keeps it until relay is started again with a larger limit. Finished work is still published.`;
   }
-  return `The model spending limit${month === null ? "" : ` for ${month}`} is reached. No run starts new work until next month, or until the loop is started again with a larger limit. Finished work is still published.`;
+  return `The model spending limit${month === null ? "" : ` for ${month}`} is reached. No run starts new work until next month, or until relay is started again with a larger limit. Finished work is still published.`;
 }
 
 /** The banner sentence for a held store, or null when nothing is held. */

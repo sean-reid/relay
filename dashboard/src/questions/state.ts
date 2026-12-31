@@ -229,7 +229,7 @@ export function sentLine(drops: boolean, cancels = false): string {
   if (cancels) return "Answer recorded. The run will be cancelled when it is next worked.";
   return drops
     ? "Answer recorded. The task will be failed when the run is next worked."
-    : "Answer recorded. The run continues when the controller next works it.";
+    : "Answer recorded. The run continues when relay next works it.";
 }
 
 /** The line that says which choice is taken when the owner does not answer, and when. */

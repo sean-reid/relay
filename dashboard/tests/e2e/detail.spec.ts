@@ -332,9 +332,9 @@ test("a run whose record can't be read says so, with no error and no Cancel @lay
   expect((await answered).status()).toBe(200);
 
   const state = page.getByRole("region", { name: "State" });
-  await expect(state).toContainText("Relay can't read this run's record.");
+  await expect(state).toContainText("Relay can't read the saved state of this run.");
   await expect(state).toContainText(`Run ${failed}`);
-  await expect(state).toContainText("Relay can't cancel a run without reading its record.");
+  await expect(state).toContainText("Relay can't cancel a run without reading its saved state.");
   await expect(page.getByRole("button", { name: "Cancel run" })).toHaveCount(0);
   await expect(page.locator(".notice")).toHaveCount(0);
   await expect(page.locator(".banner")).toHaveCount(0);
@@ -350,7 +350,7 @@ test("a run whose manifest can't be read shows what is known and cancels @layout
 
   await expect(page.getByRole("heading", { name: "manifest-damaged", level: 1 })).toBeVisible();
   const state = page.getByRole("region", { name: "State" });
-  await expect(state).toContainText("Relay can't read this run's manifest.");
+  await expect(state).toContainText("Relay can't read the handoff saved for this run.");
   await expect(state).toContainText("Stored state: running");
   await expect(state).toContainText("$6.00 run budget");
   await openDetails(page, "run");
