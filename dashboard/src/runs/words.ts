@@ -1,6 +1,7 @@
 /** Each term the run page doesn't use outside Details, and the words it says instead. */
 export const VOCABULARY: Readonly<Record<string, string>> = {
   "gross ceiling": "budget",
+  ceiling: "budget",
   "escalation pool": "money set aside for stronger models",
   escalated: "moved to a stronger model",
   escalation: "move to a stronger model",
@@ -19,6 +20,8 @@ export const VOCABULARY: Readonly<Record<string, string>> = {
   reopened: "run again",
   evidence: "record of what was done",
   controller: "relay",
+  loop: "relay",
+  manifest: "handoff",
   pending: "waiting",
   rejected: "did not pass",
   fenced: "set aside",
