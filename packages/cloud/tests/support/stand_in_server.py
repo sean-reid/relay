@@ -881,7 +881,8 @@ def _end_with_the_parent() -> None:
 
 
 def _report_the_port(path: str) -> None:
-    """Writes the bound port to `path` once the server listens. moto builds URLs from MOTO_PORT."""
+    """Writes the bound port to `path` once the server listens, and puts it in MOTO_PORT, where
+    moto looks for its own port and where main() leaves the 0 it was given."""
     announce = BaseWSGIServer.log_startup
 
     def log_startup(server: BaseWSGIServer) -> None:

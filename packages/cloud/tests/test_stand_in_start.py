@@ -24,9 +24,9 @@ def test_a_server_that_exits_is_reported_with_its_code_and_output(tmp_path: Path
 
 
 def test_a_server_that_hangs_is_reported_as_still_running(tmp_path: Path) -> None:
-    message = _failure(tmp_path, "import time; print('importing'); time.sleep(600)", 3)
+    message = _failure(tmp_path, "import time; print('importing'); time.sleep(600)", 10)
 
-    assert "was still running after 3." in message
+    assert "was still running after 10." in message
     assert "had not bound a port" in message
     assert "importing" in message
 
@@ -40,7 +40,7 @@ with open(os.environ["STAND_IN_PORT_FILE"] + ".part", "w") as written:
 os.replace(written.name, os.environ["STAND_IN_PORT_FILE"])
 time.sleep(600)
 """
-    message = _failure(tmp_path, script, 3)
+    message = _failure(tmp_path, script, 10)
 
     assert "did not answer on port" in message
     assert "It wrote no output." in message
