@@ -3,7 +3,7 @@
 Keys, all strings in `pk` and `sk`:
 
     RUN#<run id>      RUN, TASK#<task>, ATTEMPT#<task>#<number>, CANDIDATE, PUBLISH, SUMMARY,
-                      ADVICE, QUESTION#<id>, HINT#<id>, EVENT#<sequence>
+                      ADVICE, QUESTION#<id>, HINT#<id>, LIVE#<task>, EVENT#<sequence>
     KEY#<sha256 key>  CLAIM
 
 The RUN item also holds `gsi1pk` and `gsi1sk`, which place it in the index `gsi1` that lists runs
@@ -23,6 +23,7 @@ from relay_domain.bundle import BundleIndex
 from relay_domain.events import Actor, Event
 from relay_domain.hints import Hint
 from relay_domain.manifest import RunManifest
+from relay_domain.progress import LiveStatus
 from relay_domain.publishing import PublishRequest
 from relay_domain.questions import Question
 from relay_domain.runs import RunRecord, queue
@@ -35,6 +36,7 @@ from relay_store import (
     dynamo_breaker,
     dynamo_hints,
     dynamo_listing,
+    dynamo_live,
     dynamo_questions,
     dynamo_requests,
     dynamo_summary,
@@ -375,6 +377,12 @@ class DynamoRecords:
     ) -> Question:
         return dynamo_questions.answer(self, question, answer, actor, at)
 
+    def save_live(self, status: LiveStatus) -> None:
+        dynamo_live.save(self, status)
+
+    def live(self, run_id: str) -> tuple[LiveStatus, ...]:
+        return dynamo_live.listing(self, run_id)
+
     def save_advice(self, advice: AdviceRecord) -> bool:
         return dynamo_advice.save(self, advice)
 
@@ -441,8 +449,11 @@ class DynamoRecords:
             raise UnknownRunError(f"no run {run_id}")
         return load_record(RunRecord, item["record"]["S"], f"the record of run {run_id}")
 
-    def _query(self, run_id: str, prefix: str, deadline: float) -> Iterator[Item]:
-        if self._get(_run_pk(run_id), "RUN", deadline) is None:
+    def _query(
+        self, run_id: str, prefix: str, deadline: float, *, known: bool = False
+    ) -> Iterator[Item]:
+        """With `known`, the caller has read the run and its existence is not read again."""
+        if not known and self._get(_run_pk(run_id), "RUN", deadline) is None:
             raise UnknownRunError(f"no run {run_id}")
         start: Item | None = None
         while True:

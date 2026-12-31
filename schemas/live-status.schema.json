@@ -1,0 +1,91 @@
+{
+  "$defs": {
+    "LiveStep": {
+      "enum": [
+        "working",
+        "planning",
+        "reviewing",
+        "finished"
+      ],
+      "title": "LiveStep",
+      "type": "string"
+    }
+  },
+  "description": "The latest word on a task's attempt, replaced in place and left `finished` when it ends.",
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "title": "At",
+      "type": "string"
+    },
+    "attempt": {
+      "minimum": 1,
+      "title": "Attempt",
+      "type": "integer"
+    },
+    "calling": {
+      "default": false,
+      "title": "Calling",
+      "type": "boolean"
+    },
+    "last_request_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Last Request At"
+    },
+    "requests": {
+      "minimum": 0,
+      "title": "Requests",
+      "type": "integer"
+    },
+    "run_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{7,}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "spent_nanos": {
+      "minimum": 0,
+      "title": "Spent Nanos",
+      "type": "integer"
+    },
+    "started_at": {
+      "format": "date-time",
+      "title": "Started At",
+      "type": "string"
+    },
+    "step": {
+      "$ref": "#/$defs/LiveStep"
+    },
+    "task_id": {
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "title": "Task Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "run_id",
+    "task_id",
+    "attempt",
+    "step",
+    "started_at",
+    "at",
+    "requests",
+    "spent_nanos"
+  ],
+  "title": "LiveStatus",
+  "type": "object"
+}

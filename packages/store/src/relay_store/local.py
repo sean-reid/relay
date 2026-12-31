@@ -34,6 +34,7 @@ from relay_domain.events import Actor, Event
 from relay_domain.hashing import canonical_json
 from relay_domain.hints import Hint
 from relay_domain.manifest import RunManifest
+from relay_domain.progress import LiveStatus
 from relay_domain.publishing import PublishRequest
 from relay_domain.questions import Question
 from relay_domain.runs import RunRecord, queue
@@ -46,6 +47,7 @@ from relay_store import (
     local_asks,
     local_breaker,
     local_hints,
+    local_live,
     local_questions,
 )
 from relay_store.claims import RUN_ID, Claim, conflict_message
@@ -401,6 +403,12 @@ class LocalStore:
             if moved is not None:
                 local_hints.write(directory, moved)
         return moved
+
+    def save_live(self, status: LiveStatus) -> None:
+        local_live.write(self._run_directory(status.run_id), status)
+
+    def live(self, run_id: str) -> tuple[LiveStatus, ...]:
+        return local_live.scan(self._run_directory(run_id))
 
     def save_advice(self, advice: AdviceRecord) -> bool:
         with self._locked(advice.run_id):

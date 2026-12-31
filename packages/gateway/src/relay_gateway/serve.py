@@ -10,7 +10,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import anthropic
 import uvicorn
@@ -81,6 +81,14 @@ class Spent(Contract):
     tokens_per_minute: int | None = None
     rate_limits: dict[str, str] = Field(default_factory=dict)
     rate_limit_waits: int = 0
+
+
+class Progress(NamedTuple):
+    """An attempt's admitted requests, its settled nanodollars, and whether one is in flight."""
+
+    requests: int
+    nanos: int
+    calling: bool
 
 
 @dataclass(frozen=True)
@@ -166,6 +174,15 @@ class Serving:
         a fault, `denied` for a 403, `limited` for a spend limit, `billing` when it said the balance is too low, `answered` when it was neither, None
         when the attempt got none."""
         return self.gateway.last_outcomes.get(attempt_scope)
+
+    def progress(self, binding: AttemptBinding) -> Progress:
+        """The books an attempt still running can be read for from another thread."""
+        scope = binding.attempt_scope
+        return Progress(
+            requests=self.gateway.tally.get(scope, {}).get("admitted", 0),
+            nanos=self.ledger.allowance(scope).settled,
+            calling=bool(self.ledger.in_flight(scope)),
+        )
 
     def spent(self, binding: AttemptBinding) -> Spent:
         scope = binding.attempt_scope
