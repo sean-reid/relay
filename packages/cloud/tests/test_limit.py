@@ -381,7 +381,12 @@ def test_in_your_own_stack_it_sets_the_worker_and_the_record_and_names_the_block
     ssm = moto.client("ssm")
     served = moto.client("lambda").get_function_configuration(FunctionName=API, Qualifier="live")
 
-    done = run_with_yes(sandbox, [*READ_ARGS, FLAG, "60"], command="limit")
+    unreadable = moto.control / "environment-error"
+    unreadable.touch()
+    try:
+        done = run_with_yes(sandbox, [*READ_ARGS, FLAG, "60"], command="limit")
+    finally:
+        unreadable.unlink()
     out = clean(done.output)
     assert done.code == 0, out[-4000:]
     assert 'Set month_limit_usd = "60" in your block and apply it.' in out.split("Type yes")[0]

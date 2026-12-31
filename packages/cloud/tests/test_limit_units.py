@@ -180,3 +180,21 @@ def test_a_parameter_the_profile_may_not_write_names_the_permission() -> None:
 def test_another_refusal_of_the_parameter_gives_no_permission_hint() -> None:
     said = parameter_refusal("ThrottlingException")
     assert said.endswith("(ThrottlingException).")
+
+
+@pytest.mark.parametrize(
+    ("code", "ending"),
+    [
+        ("AccessDeniedException", "needs lambda:GetFunctionConfiguration on it."),
+        ("ServiceException", "(ServiceException)."),
+    ],
+)
+def test_a_refused_read_names_the_permission_only_when_it_is_one(code: str, ending: str) -> None:
+    class Refuses(Lambda):
+        def get_function_configuration(self, **_: Any) -> dict[str, Any]:
+            error: Any = {"Error": {"Code": code, "Message": ""}}
+            raise ClientError(error, "GetFunctionConfiguration")
+
+    with pytest.raises(CloudError) as raised:
+        places(Refuses({})).api_settings()
+    assert str(raised.value).endswith(ending)
