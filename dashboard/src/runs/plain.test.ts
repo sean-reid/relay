@@ -33,6 +33,7 @@ function detail(state: RunState, extra: Partial<RunDetail> = {}): RunDetail {
     breaker_damaged: false,
     damaged: [],
     hints: [],
+    live: [],
     ...extra,
   };
 }

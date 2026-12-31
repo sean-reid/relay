@@ -40,6 +40,7 @@ function detail(state: RunState, request: Partial<PublishRequest> | null): RunDe
     breaker_damaged: false,
     damaged: [],
     hints: [],
+    live: [],
     control: null,
     control_damaged: false,
     publish_request:

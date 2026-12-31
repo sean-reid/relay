@@ -120,6 +120,7 @@ const DETAIL: RunDetail = {
   breaker_damaged: false,
   damaged: [],
   hints: [],
+  live: [],
 };
 
 /** The text a reader sees with every Details section collapsed. */

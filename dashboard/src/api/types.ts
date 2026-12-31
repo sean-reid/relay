@@ -278,6 +278,24 @@ export interface RunDetail {
   questions: Question[];
   damaged: DamagedQuestion[];
   hints: Hint[];
+  /** Empty unless an attempt under way has said something. */
+  live: LiveAttempt[];
+}
+
+/** What the worker last said about a task's running attempt. */
+export interface LiveAttempt {
+  task_id: string;
+  attempt: number;
+  step: "working" | "planning" | "reviewing";
+  started_at: string;
+  /** When the worker wrote this. */
+  at: string;
+  last_request_at: string | null;
+  /** True while a model call is in flight. */
+  calling: boolean;
+  spent_usd: string;
+  /** True when the worker has said nothing for longer than it should. */
+  stale: boolean;
 }
 
 /** The fields of a run that the pause, resume and cancel controls read. */
