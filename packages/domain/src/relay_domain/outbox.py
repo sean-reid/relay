@@ -11,6 +11,7 @@ from relay_domain.base import Contract
 from relay_domain.events import UtcDatetime
 
 KEY_PATTERN = r"^[a-z]+(/[A-Za-z0-9][A-Za-z0-9-]*)+$"
+ABOUT_RUN_SUFFIX = "-combined"
 ERROR_PATTERN = r"^[A-Za-z][A-Za-z0-9_]{0,63}$"
 
 

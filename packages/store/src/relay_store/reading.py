@@ -72,7 +72,14 @@ def workability(records: Records, run: RunRecord) -> Workability:
         records.tasks(run.run_id),
         records.questions(run.run_id),
         records.damaged_questions(run.run_id),
+        cut_question(records, run.run_id),
     )
+
+
+def cut_question(records: Records, run_id: str) -> str | None:
+    """The question the run's candidate waits on after too many cut checks, if any."""
+    candidate = records.candidate(run_id)
+    return None if candidate is None else candidate.cut_question
 
 
 def workable(records: Records, run_id: str) -> bool:

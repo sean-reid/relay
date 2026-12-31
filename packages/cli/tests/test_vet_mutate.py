@@ -86,7 +86,7 @@ def test_a_check_with_a_known_hole_gives_a_survivor_and_closing_the_hole_removes
     assert (survivor.file, survivor.rule) == ("src/clamp.py", UPPER_RULE)
     assert "+    return max(low, min(value, high + 1))" in (survivor.patch or "")
     assert not survivor.patch_cut
-    assert found.model == "claude-opus-5-5"
+    assert found.model == "claude-opus-5-6"
     assert found.spent_usd == Decimal("0.10")
     assert len(model.asked) == 1
     text = screen(out, repo)
@@ -115,7 +115,7 @@ def test_a_second_run_on_one_handoff_leaves_the_first_runs_survivors_in_its_reco
         assert vet(out, root, "--mutate-model", "claude-sonnet-5-5") == 0
     (kept,) = VettingRecord.model_validate_json(first.read_text()).mutated
     (latest,) = recorded(out).survivors
-    assert kept.model == "claude-opus-5-5"
+    assert kept.model == "claude-opus-5-6"
     assert "high + 1" in (kept.survivors[0].patch or "")
     assert "high + 2" in (latest.patch or "")
     assert not list(tmp_path.glob("*.vet-mutate"))

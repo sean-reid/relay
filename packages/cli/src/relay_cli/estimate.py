@@ -40,23 +40,27 @@ class Estimated:
     tasks: tuple[EstimatedTask, ...] = ()
 
 
+def _history_key(route_policy: str) -> str:
+    return tier_of(route_policy).partition("@")[0]
+
+
 def estimate_tasks(
     manifest: RunManifest, history: SpentHistory, chances: PassChanceReply | None = None
 ) -> tuple[EstimatedTask, ...]:
     """Each task beside the spend of past tasks of its tier and kind, when there are enough, and
     the chance of an accepted result on the policy it will run under, when one was asked."""
     asked = (
-        {(item.task_id, item.policy): item.probability for item in chances.estimates}
+        {(item.task_id, tier_of(item.policy)): item.probability for item in chances.estimates}
         if chances
         else {}
     )
     past: dict[tuple[str, TaskKind], list[Decimal]] = defaultdict(list)
     for row in history.items:
-        past[tier_of(row.route_policy), row.kind].append(row.spent_usd)
+        past[_history_key(row.route_policy), row.kind].append(row.spent_usd)
     found = []
     for task in manifest.tasks:
         tier = tier_of(task.route_policy)
-        spent = past[tier, task.kind]
+        spent = past[_history_key(task.route_policy), task.kind]
         low = high = None
         if len(spent) >= MIN_HISTORY:
             low, high = (min(each, task.model_budget_usd) for each in spread(spent))
@@ -69,7 +73,7 @@ def estimate_tasks(
                 history=len(spent),
                 low_usd=low,
                 high_usd=high,
-                pass_chance=asked.get((task.id, task.route_policy)),
+                pass_chance=asked.get((task.id, tier)),
             )
         )
     return tuple(found)
