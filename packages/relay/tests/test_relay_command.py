@@ -82,7 +82,9 @@ OLD = {
     "relay-worker": "relay_worker.main:main",
     "relay-schema": "relay_domain.schema:main",
 }
-GROUPS = {"attempt", "cloud", "cloud notify", "dev", "notify"}
+GROUPS = {"attempt", "cloud", "cloud notify", "dev", "notify", "skill"}
+# Commands that only relay has.
+ONLY = {"skill install", "skill path"}
 SPEC = {
     "brief": "brief.md",
     "requirements": [{"id": "names-usage", "text": "The README says how to use it."}],
@@ -223,7 +225,7 @@ def test_every_command_of_the_old_names_is_under_relay(env: dict[str, str], tmp_
 
 
 def test_every_command_under_relay_has_an_old_name_here() -> None:
-    assert set(tree()) - GROUPS == set(PAIRS)
+    assert set(tree()) - GROUPS - ONLY == set(PAIRS)
 
 
 @pytest.mark.parametrize(("new", "old"), PAIRS.items())

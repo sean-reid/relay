@@ -10,6 +10,7 @@ from typing import Annotated, Any
 
 import typer
 
+from relay_cli import skill
 from relay_cli.attempt_command import attempts
 from relay_cli.carry import CarryFrom
 from relay_cli.config import ENV_FILE_FLAG_META_KEY, ENV_FILE_META_KEY
@@ -95,6 +96,9 @@ def root_options(
 ) -> None:
     context.meta[ENV_FILE_META_KEY] = env_file
     context.meta[ENV_FILE_FLAG_META_KEY] = flagged(context, "env_file")
+    if context.invoked_subcommand != "skill":
+        for warning in skill.stale(Path.cwd(), Path.home()):
+            typer.echo(warning, err=True)
 
 
 app.add_typer(attempts, name="attempt")
