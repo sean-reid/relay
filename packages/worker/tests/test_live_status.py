@@ -1,0 +1,173 @@
+"""The live record of an attempt: when it is written, and how it ends."""
+
+import logging
+import threading
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from scripted import ScriptedSandbox, writes
+
+from relay_controller.scripted import WorkerCrashError
+from relay_controller.worker import Assignment
+from relay_domain.progress import REPEAT_EVERY, WRITE_EVERY, LiveStatus, LiveStep
+from relay_gateway.serve import Progress
+from relay_worker import SdkWorker
+from relay_worker.live import LiveWatch, watching
+
+START = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+EVERY = WRITE_EVERY.total_seconds()
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.seconds = 0.0
+        self.found = Progress(requests=0, nanos=0, calling=False)
+        self.saved: list[LiveStatus] = []
+
+    def watch(self, save: Callable[[LiveStatus], None] | None = None) -> LiveWatch:
+        return LiveWatch(
+            save or self.saved.append,
+            lambda: self.found,
+            run_id="run-0001",
+            task_id="api",
+            attempt=1,
+            step=LiveStep.WORKING,
+            clock=lambda: START + timedelta(seconds=self.seconds),
+            monotonic=lambda: self.seconds,
+        )
+
+
+def test_a_change_is_written_at_most_once_an_interval() -> None:
+    clock = Clock()
+    watch = clock.watch()
+    for second in range(int(EVERY) * 3):
+        clock.seconds = second
+        clock.found = Progress(requests=second, nanos=second, calling=False)
+        watch.tick()
+    assert [status.requests for status in clock.saved] == [0, EVERY, EVERY * 2]
+
+
+def test_nothing_new_is_not_written_until_it_is_time_to_say_so_again() -> None:
+    clock = Clock()
+    watch = clock.watch()
+    repeat = int(REPEAT_EVERY.total_seconds())
+    for second in range(repeat * 2 + 1):
+        clock.seconds = second
+        watch.tick()
+    assert [status.at for status in clock.saved] == [
+        START,
+        START + REPEAT_EVERY,
+        START + REPEAT_EVERY * 2,
+    ]
+
+
+def test_the_last_request_is_when_a_call_was_seen_to_start_or_end() -> None:
+    clock = Clock()
+    watch = clock.watch()
+    watch.tick()
+    for second, found in (
+        (20, Progress(requests=1, nanos=0, calling=True)),
+        (40, Progress(requests=1, nanos=0, calling=True)),
+        (60, Progress(requests=1, nanos=7, calling=False)),
+        (80, Progress(requests=1, nanos=7, calling=False)),
+    ):
+        clock.seconds, clock.found = second, found
+        watch.tick()
+    at = [
+        None if status.last_request_at is None else (status.last_request_at - START).seconds
+        for status in clock.saved
+    ]
+    assert at == [None, 20, 20, 60]
+    assert [status.calling for status in clock.saved] == [False, True, True, False]
+
+
+def test_a_store_that_fails_is_logged_once_and_asked_again_no_sooner(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = Clock()
+    asked: list[float] = []
+
+    def refuse(status: LiveStatus) -> None:
+        asked.append(clock.seconds)
+        raise OSError("a path that must not be logged")
+
+    watch = clock.watch(refuse)
+    with caplog.at_level(logging.WARNING, "relay_worker"):
+        for second in range(int(REPEAT_EVERY.total_seconds()) * 2):
+            clock.seconds = second
+            clock.found = Progress(requests=second, nanos=0, calling=False)
+            watch.tick()
+        watch.finish()
+    assert len(asked) <= int(REPEAT_EVERY.total_seconds()) * 2 / EVERY + 1
+    assert [record.getMessage() for record in caplog.records] == [
+        "the live status was not written: OSError"
+    ]
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError, KeyboardInterrupt])
+def test_the_thread_writes_finished_and_ends_however_the_block_does(
+    error: type[BaseException] | None,
+) -> None:
+    clock = Clock()
+    try:
+        with watching(clock.watch(), sample_seconds=0.01):
+            if error is not None:
+                raise error
+    except (RuntimeError, KeyboardInterrupt):
+        pass
+    assert clock.saved[-1].step is LiveStep.FINISHED
+    assert not [thread for thread in threading.enumerate() if thread.name == "live-status"]
+
+
+def _steps(saved: list[LiveStatus]) -> list[LiveStep]:
+    return [status.step for status in saved]
+
+
+def test_an_attempt_says_it_is_working_and_then_that_it_finished(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    saved: list[LiveStatus] = []
+    make_worker(ScriptedSandbox(writes()), live=saved.append).work(assignment)
+    assert _steps(saved) == [LiveStep.WORKING, LiveStep.FINISHED]
+    assert (saved[0].run_id, saved[0].task_id, saved[0].attempt) == (
+        assignment.run_id,
+        assignment.task.id,
+        assignment.number,
+    )
+
+
+@pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt])
+def test_an_attempt_cut_short_leaves_finished(
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    error: type[BaseException],
+) -> None:
+    saved: list[LiveStatus] = []
+
+    def break_off(tree: Path, out: Path) -> int | None:
+        raise error("cut")
+
+    with pytest.raises(error):
+        make_worker(ScriptedSandbox(break_off), live=saved.append).work(assignment)
+    assert _steps(saved)[-1] is LiveStep.FINISHED
+
+
+def test_an_attempt_that_crashes_leaves_finished(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    saved: list[LiveStatus] = []
+    with pytest.raises(WorkerCrashError):
+        make_worker(ScriptedSandbox(lambda tree, out: 1), live=saved.append).work(assignment)
+    assert _steps(saved)[-1] is LiveStep.FINISHED
+
+
+def test_a_store_that_cannot_be_written_does_not_fail_the_attempt(
+    make_worker: Callable[..., SdkWorker], assignment: Assignment
+) -> None:
+    def refuse(status: LiveStatus) -> None:
+        raise OSError("no room")
+
+    result = make_worker(ScriptedSandbox(writes()), live=refuse).work(assignment)
+    assert result.candidate_commit is not None

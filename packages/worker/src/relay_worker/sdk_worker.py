@@ -7,7 +7,7 @@ import signal
 import tempfile
 import threading
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -38,6 +38,7 @@ from relay_domain.escalation import NO_ESCALATION
 from relay_domain.manifest import BREAKER_TASK, Budget, Execution, Task, TaskKind
 from relay_domain.money import format_usd, from_nanos, to_nanos
 from relay_domain.pricing import PriceCatalog, UnknownModelError
+from relay_domain.progress import LiveStatus, LiveStep
 from relay_domain.results import ResultStatus, TaskResult
 from relay_domain.review import ReviewVerdict
 from relay_domain.routes import DEFAULT_ROUTES, Route, known_policies
@@ -56,6 +57,7 @@ from relay_store.evidence import (
 )
 from relay_worker.agent_files import _breaker, _plan, _report, _review, _session
 from relay_worker.attempt_time import attempt_seconds
+from relay_worker.live import LiveWatch, watching
 from relay_worker.models import (
     EFFORTS,
     AssignmentFile,
@@ -217,7 +219,9 @@ class SdkWorker:
         month_ends_attempt: bool = False,
         month_closed: Callable[[str], object] = lambda month: None,
         host_stopped: Callable[[], bool] = lambda: False,
+        live: Callable[[LiveStatus], None] | None = None,
     ) -> None:
+        self._live = live
         self._host_stopped = host_stopped
         self._month = month
         self._month_closed = month_closed
@@ -341,21 +345,42 @@ class SdkWorker:
             marker = self._write(assignment, route, stem, facts)
             self._hand_off(assignment, marker, facts, PROVISIONAL_SECONDS)
         token = self._gateway.issue(binding, limits, self._timeout_ttl())
-        report: Report | SplitPlan | BreakerReport | ReviewVerdict | None = None
-        failure: Exception | None = None
-        try:
-            report = self._run(assignment, route, token, facts, planning, breaking, reviewing)
-        except Exception as error:
-            if self._host_stopped():
-                self._interrupted(assignment, route, stem, binding, facts, error)
+        step = (
+            LiveStep.REVIEWING if reviewing else LiveStep.PLANNING if planning else LiveStep.WORKING
+        )
+        with self._watched(assignment, binding, step):
+            report: Report | SplitPlan | BreakerReport | ReviewVerdict | None = None
+            failure: Exception | None = None
+            try:
+                report = self._run(assignment, route, token, facts, planning, breaking, reviewing)
+            except Exception as error:
+                if self._host_stopped():
+                    self._interrupted(assignment, route, stem, binding, facts, error)
+                    raise
+                failure = error
+                facts["detail"] = _crash_detail(error)
+            except BaseException:
+                self._interrupted(assignment, route, stem, binding, facts)
                 raise
-            failure = error
-            facts["detail"] = _crash_detail(error)
-        except BaseException:
-            self._interrupted(assignment, route, stem, binding, facts)
-            raise
-        with _signals_held(redeliver=True):
-            return self._finish(assignment, route, stem, binding, facts, report, failure)
+            with _signals_held(redeliver=True):
+                return self._finish(assignment, route, stem, binding, facts, report, failure)
+
+    def _watched(
+        self, assignment: Assignment, binding: AttemptBinding, step: LiveStep
+    ) -> AbstractContextManager[None]:
+        """The breaker is no task of the run, so nothing shows it."""
+        if self._live is None or assignment.task.id == BREAKER_TASK:
+            return nullcontext()
+        watch = LiveWatch(
+            self._live,
+            lambda: self._gateway.progress(binding),
+            run_id=assignment.run_id,
+            task_id=assignment.task.id,
+            attempt=assignment.number,
+            step=step,
+            clock=self._clock,
+        )
+        return watching(watch)
 
     def _interrupted(
         self,

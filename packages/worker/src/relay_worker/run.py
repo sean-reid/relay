@@ -411,6 +411,7 @@ def work_run(
                         month=month,
                         month_ends_attempt=True,
                         month_closed=lambda month: closed.append(month_closed_message(month)),
+                        live=records.save_live,
                     )
                     return _MonthWatch(sdk, closed, crowded)
 
