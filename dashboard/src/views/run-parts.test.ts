@@ -40,13 +40,13 @@ describe("attemptWho", () => {
     ]);
   });
 
-  it("says it escalated when the record has no policy", () => {
-    expect(attemptWho({ ...attempt(null, ""), rung: 1 })).toEqual(["Attempt 1", "escalated"]);
+  it("says it moved to a stronger model when the record has no policy", () => {
+    expect(attemptWho({ ...attempt(null, ""), rung: 1 })).toEqual(["Attempt 1", "stronger model"]);
   });
 
   it("names the policy an escalated attempt ran under", () => {
     const found = { ...attempt(null, ""), rung: 1, route_policy: "top-code@1" };
-    expect(attemptWho(found)).toEqual(["Attempt 1", "escalated to top-code@1"]);
+    expect(attemptWho(found)).toEqual(["Attempt 1", "moved up to top-code@1"]);
   });
 });
 

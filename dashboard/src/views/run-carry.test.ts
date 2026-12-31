@@ -102,24 +102,24 @@ describe("a run that carries tasks", () => {
       ),
     );
     const text = screen.textContent;
-    expect(text).toContain("carried");
-    expect(text).toContain("Carried from run 0194f5a0, attempt api-1");
+    expect(text).toContain("reused");
+    expect(text).toContain("Reused from run 0194f5a0, attempt api-1");
     expect(text).toContain("$0.01 was spent there, not counted here.");
-    expect(text).toContain("reopened");
-    expect(text).toContain("Reopened: check guide-covers-api changed");
-    expect(text).toContain("They are tried when it starts");
+    expect(text).toContain("run again");
+    expect(text).toContain("Run again: check guide-covers-api changed");
+    expect(text).toContain("It is tried when the run starts");
   });
 
   it("says so in a banner when the carry record could not be read", async () => {
     const screen = await shown(detail([task("api", "accepted")], null, true));
-    expect(screen.textContent).toContain("carry record could not be read");
+    expect(screen.textContent).toContain("reused from an earlier run could not be read");
   });
 
   it("says nothing of carrying for a run without the block", async () => {
     const text = (await shown(detail([task("api", "accepted")], null))).textContent;
-    expect(text).not.toContain("Carried");
-    expect(text).not.toContain("Reopened");
-    expect(text).not.toContain("tried when it starts");
+    expect(text).not.toContain("Reused");
+    expect(text).not.toContain("Run again");
+    expect(text).not.toContain("tried when the run starts");
   });
 });
 

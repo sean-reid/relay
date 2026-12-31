@@ -1,14 +1,26 @@
+const NANOS = 1_000_000_000n;
+
+function toNanos(amount: string): bigint | null {
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(amount);
+  if (match === null) return null;
+  return BigInt(match[1] ?? "0") * NANOS + BigInt((match[2] ?? "").padEnd(9, "0").slice(0, 9));
+}
+
+/** The sum of decimal-string amounts; one that isn't a number counts as nothing. */
+export function sumUsd(amounts: readonly string[]): string {
+  const total = amounts.reduce((sum, amount) => sum + (toNanos(amount) ?? 0n), 0n);
+  return `${total / NANOS}.${(total % NANOS).toString().padStart(9, "0")}`;
+}
+
 /**
  * A decimal-string amount in USD to `places`, rounded half up, thousands grouped, and "<$0.01"
  * (at two places) for a non-zero amount that would round to nothing.
  */
 function dollars(amount: string, places: number): string {
-  const match = /^(\d+)(?:\.(\d+))?$/.exec(amount);
-  if (match === null) return amount;
-  const nanos =
-    BigInt(match[1] ?? "0") * 1_000_000_000n + BigInt((match[2] ?? "").padEnd(9, "0").slice(0, 9));
+  const nanos = toNanos(amount);
+  if (nanos === null) return amount;
   const scale = 10n ** BigInt(places);
-  const step = 1_000_000_000n / scale;
+  const step = NANOS / scale;
   const units = (nanos + step / 2n) / step;
   if (units === 0n && nanos !== 0n) return `<$0.${"1".padStart(places, "0")}`;
   const whole = (units / scale).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");

@@ -20,7 +20,7 @@ export interface ControlPanel {
 }
 
 export const DAMAGED_LINE =
-  "This run's last request cannot be read. The controller holds the run until it can.";
+  "This run's last request cannot be read. Relay holds the run until it can.";
 
 function status(text: string, key = "control-status"): HTMLElement {
   return h("p", { class: "t", "data-key": key, tabindex: "-1" }, text);

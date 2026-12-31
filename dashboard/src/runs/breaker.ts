@@ -1,7 +1,8 @@
 import type { BreakerFinding, BreakerProbe, RunBreaker } from "../api/types.ts";
 import { formatMoney } from "../format.ts";
 
-export const DAMAGED_LINE = "This run's breaker findings could not be read, so they are not shown.";
+export const DAMAGED_LINE =
+  "What was found by trying to break this run's result could not be read, so it is not shown.";
 export const ADVICE_LINE = "The findings are advice. They never block a publish.";
 export const COMMAND_HELD = "Command not shown.";
 export const DETAIL_HELD = "Explanation not shown.";
@@ -38,14 +39,14 @@ export function standing(probe: BreakerProbe): { label: string; note: string | n
   return { label: "claimed, not confirmed", note };
 }
 
-const noun = (count: number, word: string): string => `${count} ${word}${count === 1 ? "" : "s"}`;
+const times = (count: number): string => (count === 1 ? "once" : `${count} times`);
 
-/** "A model tried to break the combined result with 3 probes. It finished. It cost up to $0.31." */
+/** "A model tried to break the combined change 3 times. It finished. It cost up to $0.31." */
 export function openingText(record: RunBreaker): string {
   const tried =
     record.probes.length === 0
-      ? "A model tried to break the combined result and reported no probes."
-      : `A model tried to break the combined result with ${noun(record.probes.length, "probe")}.`;
+      ? "A model tried to break the combined change and reported no tries."
+      : `A model tried to break the combined change ${times(record.probes.length)}.`;
   const ended = {
     finished: "It finished.",
     capped: "Its budget ran out before it finished.",
@@ -58,9 +59,9 @@ export function openingText(record: RunBreaker): string {
   return `${tried} ${ended}${cost}`;
 }
 
-/** "3 probes found nothing.", or null when none did. */
+/** "3 tries found nothing.", or null when none did. */
 export function nothingText(record: RunBreaker): string | null {
   const count = record.probes.filter(foundNothing).length;
   if (count === 0) return null;
-  return `${noun(count, "probe")} found nothing.`;
+  return `${count === 1 ? "1 try" : `${count} tries`} found nothing.`;
 }
