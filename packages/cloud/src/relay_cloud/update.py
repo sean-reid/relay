@@ -73,10 +73,21 @@ class Options:
     advice_repository: tuple[str, ...] = ()
     clear_advice_repositories: bool = False
     github_hourly_limit: str | None = None
+    advice_all_repositories: bool | None = None
+    no_advice_repository: tuple[str, ...] = ()
+    clear_no_advice_repositories: bool = False
+    advice_daily_limit: str | None = None
 
     @property
     def advice_given(self) -> advice.Given:
-        return advice.given(list(self.advice_repository), self.clear_advice_repositories)
+        return advice.given(
+            list(self.advice_repository),
+            self.clear_advice_repositories,
+            self.advice_all_repositories,
+            list(self.no_advice_repository),
+            self.clear_no_advice_repositories,
+            self.advice_daily_limit,
+        )
 
     @property
     def size_given(self) -> worker_size.Given:
@@ -104,6 +115,8 @@ class Basis:
     token_limit: int = hourly_limit.DEFAULT
     advice_deployed: list[str] = field(default_factory=list)
     token_limit_deployed: int = hourly_limit.DEFAULT
+    advice_scope: advice.Scope = advice.UNSET
+    advice_scope_deployed: advice.Scope = advice.UNSET
 
 
 STACK_FUNCTIONS = {
@@ -146,6 +159,8 @@ def _of_state(
         stored.broker_hourly_limit,
         states.deployed_advice(seen.state, stored.advice_repositories),
         states.deployed_limit(seen.state, stored.broker_hourly_limit),
+        stored.advice_scope,
+        states.deployed_scope(seen.state, stored.advice_scope),
     )
 
 
@@ -645,13 +660,13 @@ def _store_size(
 def _store_answers(
     connection: Connection, run: Run, stored: settings.Settings
 ) -> settings.Settings:
-    """The advice list and the token limit go into the stored answers before the apply, so a run
+    """The advice settings and the token limit go into the stored answers before the apply, so a run
     that fails partway and is repeated without the flag applies them again."""
     wanted = replace(
         stored,
         advice_repositories=list(run.advice_repositories),
         broker_hourly_limit=run.hourly_limit,
-    )
+    ).with_scope(run.advice_scope)
     if wanted != stored:
         settings.write(connection.client("s3"), run.bucket, wanted)
     return wanted
@@ -910,8 +925,10 @@ def _update(
         )
     if by_stack and options.advice_given.any:
         raise CloudError(
-            "This install is looked after by your own stack, so its advice repositories are set "
-            "in your block as routing_repositories. Edit it there and apply it. I changed nothing."
+            "This install is looked after by your own stack, so its advice settings are set in "
+            "your block as routing_repositories, routing_all_repositories, "
+            "routing_excluded_repositories and routing_daily_limit. Edit them there and apply "
+            "it. I changed nothing."
         )
     if by_stack and options.github_hourly_limit is not None:
         raise CloudError(
@@ -964,6 +981,7 @@ def _update(
         basis.dashboard_domain_live,
         tuple(listed),
         hourly,
+        advice.settle_scope(options.advice_given, basis.advice_scope),
     )
     say("Building and planning. This changes nothing in AWS.")
     reuse = bool(stand_in and stand_in.reuse_build)
@@ -1009,6 +1027,8 @@ def _update(
         tuple(listed),
         basis.token_limit_deployed,
         hourly,
+        basis.advice_scope_deployed,
+        run.advice_scope,
     )
     if not update_screen.changes(facts):
         if seen.settings is not None and not basis.stack:

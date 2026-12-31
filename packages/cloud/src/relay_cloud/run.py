@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from relay_cloud.advice import DEFAULT_DAILY_LIMIT, UNSET, Scope
 from relay_cloud.aws import Connection
 from relay_cloud.identity import Identity
 from relay_cloud.layout import Layout
@@ -33,6 +34,7 @@ def platform_values(
     dashboard_domain_live: bool = False,
     advice_repositories: tuple[str, ...] = (),
     hourly_limit: int = DEFAULT_HOURLY_LIMIT,
+    advice_scope: Scope = UNSET,
 ) -> dict[str, Any]:
     """The inputs of the platform, which `up` hands to infra/platform and `module` prints."""
     values: dict[str, Any] = {
@@ -54,6 +56,12 @@ def platform_values(
         }
     if advice_repositories:
         values["routing_repositories"] = list(advice_repositories)
+    if advice_scope.all_repositories:
+        values["routing_all_repositories"] = True
+    if advice_scope.excluded:
+        values["routing_excluded_repositories"] = list(advice_scope.excluded)
+    if advice_scope.daily_limit != DEFAULT_DAILY_LIMIT:
+        values["routing_daily_limit"] = advice_scope.daily_limit
     if worker is not None:
         if hourly_limit != DEFAULT_HOURLY_LIMIT:
             values["broker_hourly_limit"] = hourly_limit
@@ -85,6 +93,7 @@ class Run:
     dashboard_domain_live: bool = False
     advice_repositories: tuple[str, ...] = ()
     hourly_limit: int = DEFAULT_HOURLY_LIMIT
+    advice_scope: Scope = UNSET
 
     @property
     def env_tag(self) -> str:
@@ -128,6 +137,7 @@ class Run:
             dashboard_domain_live=self.dashboard_domain_live,
             advice_repositories=self.advice_repositories,
             hourly_limit=self.hourly_limit,
+            advice_scope=self.advice_scope,
         )
 
     def bootstrap_variables(self) -> dict[str, Any]:

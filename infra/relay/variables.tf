@@ -335,8 +335,36 @@ variable "routing_repositories" {
   }
 }
 
+variable "routing_all_repositories" {
+  description = "Send the runs of every repository to the classification service for advice, less the ones on routing_excluded_repositories. Off by default, and an empty routing_repositories never turns it on."
+  type        = bool
+  default     = false
+}
+
+variable "routing_excluded_repositories" {
+  description = "Repositories, each owner/name, that are never sent to the classification service, even when listed in routing_repositories or routing_all_repositories is on."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for name in var.routing_excluded_repositories : can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", name))])
+    error_message = "Each excluded repository must be owner/name."
+  }
+}
+
+variable "routing_daily_limit" {
+  description = "How many runs of one owner are sent to the classification service a UTC day. A run past it is stored as having no advice. It guards against a runaway loop."
+  type        = number
+  default     = 500
+
+  validation {
+    condition     = var.routing_daily_limit >= 0 && floor(var.routing_daily_limit) == var.routing_daily_limit
+    error_message = "The daily limit must be a whole number, zero or more."
+  }
+}
+
 variable "pass_chance_enabled" {
-  description = "Whether the API answers POST /advice/estimate and shows a run's estimate on its view, which send a handoff's manifest and brief to the classification service for the chance each task has of passing. Off by default. It reads the same key parameter and repository list as routing_repositories, so a repository that is not listed is still never asked."
+  description = "Whether the API answers POST /advice/estimate and shows a run's estimate on its view, which send a handoff's manifest and brief to the classification service for the chance each task has of passing. Off by default. It reads the same key parameter and repository list as routing_repositories, so a repository the install does not ask about is still never sent."
   type        = bool
   default     = false
 }

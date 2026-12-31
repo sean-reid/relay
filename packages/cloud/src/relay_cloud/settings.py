@@ -2,11 +2,12 @@
 laptop) starts from them. It holds no secret."""
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from relay_cloud.advice import DEFAULT_DAILY_LIMIT, Scope
 from relay_cloud.errors import CloudError
 
 KEY = "settings/platform.json"
@@ -32,8 +33,25 @@ class Settings:
     worker_data_volume_gb: int = 0
     advice_repositories: list[str] = field(default_factory=list)
     broker_hourly_limit: int = DEFAULT_HOURLY_LIMIT
+    advice_all_repositories: bool = False
+    advice_excluded: list[str] = field(default_factory=list)
+    advice_daily_limit: int = DEFAULT_DAILY_LIMIT
     created_by: str = MARKER
     format: int = 1
+
+    @property
+    def advice_scope(self) -> Scope:
+        return Scope(
+            self.advice_all_repositories, tuple(self.advice_excluded), self.advice_daily_limit
+        )
+
+    def with_scope(self, scope: Scope) -> "Settings":
+        return replace(
+            self,
+            advice_all_repositories=scope.all_repositories,
+            advice_excluded=list(scope.excluded),
+            advice_daily_limit=scope.daily_limit,
+        )
 
 
 def get_json(s3: Any, bucket: str, key: str, account: str) -> Any | None:
@@ -116,6 +134,13 @@ def write(s3: Any, bucket: str, settings: Settings) -> None:
     document = asdict(settings)
     if settings.broker_hourly_limit == DEFAULT_HOURLY_LIMIT:
         del document["broker_hourly_limit"]
+    for name, unset in (
+        ("advice_all_repositories", False),
+        ("advice_excluded", []),
+        ("advice_daily_limit", DEFAULT_DAILY_LIMIT),
+    ):
+        if document[name] == unset:
+            del document[name]
     put_json(s3, bucket, KEY, settings.account, document)
 
 

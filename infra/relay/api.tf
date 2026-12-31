@@ -50,6 +50,9 @@ resource "aws_lambda_function" "api" {
       },
       var.month_limit_usd == null ? {} : { RELAY_MONTH_LIMIT_USD = var.month_limit_usd },
       var.worker_enabled ? { RELAY_LIFECYCLE_FUNCTION = local.lifecycle_name } : {},
+      var.routing_all_repositories ? { RELAY_ROUTING_ALL_REPOSITORIES = "1" } : {},
+      length(var.routing_excluded_repositories) == 0 ? {} : { RELAY_ROUTING_EXCLUDED_REPOSITORIES = join(",", var.routing_excluded_repositories) },
+      var.routing_daily_limit == 500 ? {} : { RELAY_ROUTING_DAILY_LIMIT = tostring(var.routing_daily_limit) },
       var.pass_chance_enabled ? { RELAY_PASS_CHANCE = "1", RELAY_PASS_CHANCE_DAILY_LIMIT = tostring(var.pass_chance_daily_limit) } : {},
     )
   }

@@ -54,3 +54,23 @@ def test_the_list_is_shown_planned_stored_applied_kept_and_cleared(
     assert "routing_repositories" not in variables(sandbox)
     assert stored(moto)["advice_repositories"] == []
     assert applied(moto) == ""
+
+
+def test_a_first_install_for_every_repository_says_so_and_keeps_it(
+    world: tuple[Moto, Sandbox],
+) -> None:
+    moto, sandbox = world
+    flags = ["--advice-all-repositories", "--no-advice-repository", "octo-org/private"]
+    done = run_with_yes(sandbox, [*ARGS, *flags])
+    out = clean(done.output)
+    assert done.code == 0, out[-4000:]
+    screen = out.split("Type yes to go ahead")[0]
+    assert "Advice is recorded for every repository, except octo-org/private." in screen
+    assert variables(sandbox)["routing_all_repositories"] is True
+    assert variables(sandbox)["routing_excluded_repositories"] == ["octo-org/private"]
+    assert stored(moto)["advice_all_repositories"] is True
+
+    again = run_with_yes(sandbox, ARGS)
+    assert again.code == 0, clean(again.output)[-3000:]
+    assert "Nothing to change: relay is already set up at" in again.output
+    assert variables(sandbox)["routing_all_repositories"] is True
