@@ -45,6 +45,9 @@ async function seeded<T>(scenario: string): Promise<T> {
 }
 
 /** One run in each state the Runs screen groups. */
+/** A running run with three tasks under way: one just heard from, one silent, one gone quiet. */
+export const seedLive = async (): Promise<string> => (await seeded<{ live: string }>("live")).live;
+
 export const seedDefault = (): Promise<Seeded> => seeded<Seeded>("default");
 
 /** The default runs and 60 more that merged, so the list needs a second page. */

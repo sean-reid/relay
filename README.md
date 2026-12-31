@@ -25,7 +25,7 @@ You need [uv](https://docs.astral.sh/uv/), Docker, git, a GitHub remote, an SSH 
 
 <!-- x-release-please-start-version -->
 ```sh
-v=0.14.0
+v=0.15.0
 uv tool install --python 3.12 "https://github.com/sean-reid/relay/releases/download/v$v/relay_app-$v-py3-none-any.whl"
 relay skill install
 ```

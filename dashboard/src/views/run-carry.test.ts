@@ -57,6 +57,7 @@ function detail(tasks: RunTask[], carry: RunDetail["carry"], damaged = false): R
     breaker_damaged: false,
     damaged: [],
     hints: [],
+    live: [],
   };
 }
 

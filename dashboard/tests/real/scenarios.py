@@ -8,6 +8,7 @@ import carrying
 import checked
 import escalation
 import hinted
+import live_status
 import question_controls
 import sample
 from seed import Seeder
@@ -52,6 +53,7 @@ def build(seeder: Seeder, name: str) -> dict[str, Any]:
         seeder.damaged()
     ids |= question_controls.seed(seeder, name)
     ids |= hinted.seed(seeder, name)
+    ids |= live_status.seed(seeder, name)
     ids |= checked.seed(seeder, name)
     if name == "sample":
         ids = sample.seed(seeder)

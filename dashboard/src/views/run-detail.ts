@@ -23,6 +23,7 @@ import {
 import { DAMAGED_LINE, taskRows, type TaskRow } from "../runs/carry.ts";
 import { whatHappened } from "../runs/failure.ts";
 import { groupOf, pillFor } from "../runs/group.ts";
+import { liveLine } from "../runs/live.ts";
 import { here } from "../router.ts";
 import { checkLogs, type CheckLogs } from "./check-log.ts";
 import { pageHeader, pill } from "./chrome.ts";
@@ -88,6 +89,7 @@ function taskRow(
   hints: { draftOf: (taskId: string) => HintDraft; hooks: HintHooks },
   logs: CheckLogs,
   fold: Fold,
+  current: boolean,
 ): HTMLElement {
   const { carry, estimate, escalation: pool, questions } = detail;
   const card = (each: RunTask, extra: Partial<TaskContext> = {}): HTMLElement =>
@@ -112,6 +114,7 @@ function taskRow(
           hints.hooks,
         ),
         output: (attempt) => logs.lines(each.id, attempt),
+        live: current ? liveLine(each, detail.live, now) : null,
         ...extra,
       },
     );
@@ -408,7 +411,16 @@ export function runDetailScreen(ctx: Ctx, id: string): Screen {
       h("h2", { class: "sec" }, "Tasks"),
       ...(detail.tasks.length > 0
         ? taskRows(detail.tasks).map((row) =>
-            taskRow(detail as RunDetail, row, now, { draftOf, hooks: hintHooks }, logs, fold),
+            taskRow(
+              detail as RunDetail,
+              row,
+              now,
+              { draftOf, hooks: hintHooks },
+              logs,
+              fold,
+              // A copy kept through a failed poll says nothing about what is happening now.
+              error === null && groupOf(run.state) !== "finished",
+            ),
           )
         : [h("p", { class: "muted pad" }, "No tasks are recorded for this run.")]),
       ...otherQuestions(detail, now),

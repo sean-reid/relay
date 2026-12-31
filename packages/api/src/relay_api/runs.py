@@ -9,13 +9,14 @@ from relay_api.breaker_view import breaker_view
 from relay_api.deps import Services, Stores
 from relay_api.errors import LOG, ApiError
 from relay_api.estimate_view import estimate_of
+from relay_api.live_view import live_view
 from relay_api.reports import (
     build_report,
     carry_view,
     detail,
     held_control,
     render_report,
-    run_hints,
+    run_hints_and_live,
     run_questions,
     unreadable_detail,
 )
@@ -125,6 +126,7 @@ def _unreadable(
 def _detail(stores: Services, run: RunRecord) -> dict[str, Any]:
     known = run.run_id
     data = build_report(stores, known, brief=True)
+    hints, live = run_hints_and_live(stores, known)
     return detail(
         data,
         stores.records.publish_request(known),
@@ -132,8 +134,9 @@ def _detail(stores: Services, run: RunRecord) -> dict[str, Any]:
         *held_control(stores, known),
         carry_view(stores, data),
         estimate_of(stores, run) if stores.pass_chance is not None else None,
-        run_hints(stores, known),
+        hints,
         breaker_view(stores, data),
+        live_view(data, live),
     )
 
 

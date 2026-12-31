@@ -16,6 +16,7 @@ from relay_domain.events import Actor, Event
 from relay_domain.hints import Hint
 from relay_domain.identifiers import RUN_ID_PATTERN
 from relay_domain.manifest import RunManifest
+from relay_domain.progress import LiveStatus
 from relay_domain.publishing import PublishRequest
 from relay_domain.questions import Question
 from relay_domain.runs import RunRecord
@@ -191,6 +192,18 @@ class Records(Protocol):
         Returns None and changes nothing if it was delivered already, so of two callers that
         deliver the same hint one gets it. Raises UnknownHintError if there is none.
         """
+        ...
+
+    def save_live(self, status: LiveStatus) -> None:
+        """Replace what is held about the task's running attempt. The run is not checked."""
+        ...
+
+    def hints_and_live(self, run_id: str) -> tuple[tuple[Hint, ...], tuple[LiveStatus, ...]]:
+        """What `hints` and `live` give, read together."""
+        ...
+
+    def live(self, run_id: str) -> tuple[LiveStatus, ...]:
+        """The run's live records that load, finished ones too, by task."""
         ...
 
     def save_advice(self, advice: AdviceRecord) -> bool:
