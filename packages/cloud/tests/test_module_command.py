@@ -250,6 +250,35 @@ def test_the_block_plans_in_a_stack_with_no_providers_or_with_its_own(
     assert made_here["aws_lambda_function.api"]["s3_object_version"] in made.block
 
 
+def test_a_zero_recorded_before_anything_is_applied_says_how_to_start_over(made: Made) -> None:
+    s3 = made.moto.client("s3")
+    good = record_of(made.moto)
+    zero = json.dumps({**good, "month_limit_usd": "0"}).encode()
+    try:
+        s3.put_object(Bucket=BUCKET, Key=module_record.KEY, Body=zero)
+        before = objects(made.moto)
+        unflagged = ARGS[: ARGS.index("--month-limit-usd")]
+        done = run_without_terminal(made.sandbox, unflagged, command="module")
+        said = " ".join(done.output.split())
+        assert done.code == 1, said[-4000:]
+        assert "The month limit stored in the state bucket is '0'" in said
+        assert "To start over, delete settings/module.json" in said
+        assert objects(made.moto) == before
+    finally:
+        s3.put_object(Bucket=BUCKET, Key=module_record.KEY, Body=json.dumps(good).encode())
+
+
+def test_the_block_does_not_plan_with_a_worker_limit_of_zero(made: Made, tmp_path: Path) -> None:
+    block, changed = re.subn(
+        r'(worker_month_limit_usd\s*=\s*)"[^"]*"', r'\1"0.00"', uncomment_providers(made.block)
+    )
+    assert changed == 1
+    with pytest.raises(AssertionError) as refused:
+        plan_block(made, tmp_path, "tofu", block, "", ("us_east_1",))
+    said = " ".join(str(refused.value).replace("│", " ").split())
+    assert "worker_month_limit_usd must be above zero" in said
+
+
 def test_a_default_provider_in_another_region_is_refused_before_anything_is_made(
     made: Made, tmp_path: Path
 ) -> None:
