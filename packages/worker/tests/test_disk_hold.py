@@ -588,6 +588,10 @@ def test_a_short_disk_is_told_once_even_when_the_room_came_back(run: RunRecord) 
     assert len(heard.notices) == 2
 
 
+class Unpaced(BaseException):
+    """The run went on starting attempts on a short disk."""
+
+
 def test_relay_run_starts_no_second_task_once_the_disk_ran_short(
     store: LocalStore, gateway: Serving, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -605,7 +609,7 @@ def test_relay_run_starts_no_second_task_once_the_disk_ran_short(
     def short(self: SdkWorker, assignment: Any) -> Any:
         worked.append(assignment.task.id)
         if len(worked) > 3:
-            raise KeyboardInterrupt
+            raise Unpaced
         raise DiskShortError("no space left on device", unattributed=True)
 
     @contextlib.contextmanager
