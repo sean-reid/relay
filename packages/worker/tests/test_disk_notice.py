@@ -26,7 +26,8 @@ ROOM = 0.5
 FULL = 0.01
 TITLE = "The worker's disk is nearly full"
 BODY = (
-    "Relay paused work until a fifth of the disk is free. Free space on the worker. On AWS, "
+    "Relay stopped work because the disk ran short, and holds it while under a fifth is free. "
+    "Free space on the worker. On AWS, "
     "grow its disk from your relay checkout: uv run relay cloud update --worker-volume-gb N."
 )
 
