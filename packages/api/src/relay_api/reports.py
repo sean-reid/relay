@@ -8,6 +8,7 @@ from relay_domain.carry import CARRY_FILE, CarryRecord
 from relay_domain.control import RunControl, pending
 from relay_domain.loading import load_json
 from relay_domain.money import format_usd
+from relay_domain.progress import LiveStatus
 from relay_domain.publishing import PublishRequest
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
@@ -55,9 +56,12 @@ def run_questions(stores: Services, run_id: str) -> dict[str, Any]:
     }
 
 
-def run_hints(stores: Services, run_id: str) -> list[dict[str, Any]]:
-    """The run's hints, delivered or not, oldest first."""
-    return [hint.model_dump(mode="json") for hint in stores.records.hints(run_id)]
+def run_hints_and_live(
+    stores: Services, run_id: str
+) -> tuple[list[dict[str, Any]], tuple[LiveStatus, ...]]:
+    """The run's hints, delivered or not, oldest first, and its live records, in one read."""
+    hints, live = stores.records.hints_and_live(run_id)
+    return [hint.model_dump(mode="json") for hint in hints], live
 
 
 def held_control(stores: Services, run_id: str) -> tuple[RunControl | None, bool]:

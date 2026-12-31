@@ -381,7 +381,10 @@ class DynamoRecords:
         dynamo_live.save(self, status)
 
     def live(self, run_id: str) -> tuple[LiveStatus, ...]:
-        return dynamo_live.listing(self, run_id)
+        return self.hints_and_live(run_id)[1]
+
+    def hints_and_live(self, run_id: str) -> tuple[tuple[Hint, ...], tuple[LiveStatus, ...]]:
+        return dynamo_live.with_hints(self, run_id)
 
     def save_advice(self, advice: AdviceRecord) -> bool:
         return dynamo_advice.save(self, advice)
@@ -450,19 +453,24 @@ class DynamoRecords:
         return load_record(RunRecord, item["record"]["S"], f"the record of run {run_id}")
 
     def _query(
-        self, run_id: str, prefix: str, deadline: float, *, known: bool = False
+        self, run_id: str, prefix: str, deadline: float, *, through: str | None = None
     ) -> Iterator[Item]:
-        """With `known`, the caller has read the run and its existence is not read again."""
-        if not known and self._get(_run_pk(run_id), "RUN", deadline) is None:
+        """The run's items whose sort key starts with `prefix`. With `through`, every item from
+        `prefix` to the last that starts with `through`."""
+        if self._get(_run_pk(run_id), "RUN", deadline) is None:
             raise UnknownRunError(f"no run {run_id}")
+        matching, values = "begins_with(#sk, :prefix)", {":prefix": _s(prefix)}
+        if through is not None:
+            matching = "#sk BETWEEN :prefix AND :through"
+            values[":through"] = _s(f"{through}\uffff")
         start: Item | None = None
         while True:
             page: dict[str, Any] = {
                 "TableName": self.table_name,
                 "ConsistentRead": True,
-                "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :prefix)",
+                "KeyConditionExpression": f"#pk = :pk AND {matching}",
                 "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
-                "ExpressionAttributeValues": {":pk": _s(_run_pk(run_id)), ":prefix": _s(prefix)},
+                "ExpressionAttributeValues": {":pk": _s(_run_pk(run_id)), **values},
             }
             if self.page_size:
                 page["Limit"] = self.page_size

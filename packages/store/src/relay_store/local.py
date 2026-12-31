@@ -408,7 +408,10 @@ class LocalStore:
         local_live.write(self._run_directory(status.run_id), status)
 
     def live(self, run_id: str) -> tuple[LiveStatus, ...]:
-        return local_live.scan(self._run_directory(run_id))
+        return self.hints_and_live(run_id)[1]
+
+    def hints_and_live(self, run_id: str) -> tuple[tuple[Hint, ...], tuple[LiveStatus, ...]]:
+        return self.hints(run_id), local_live.scan(self._run_directory(run_id))
 
     def save_advice(self, advice: AdviceRecord) -> bool:
         with self._locked(advice.run_id):

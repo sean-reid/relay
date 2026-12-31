@@ -5,9 +5,11 @@ from datetime import timedelta
 import pytest
 
 from bundle_fixture import Bundle
-from records_fixture import T0, make_attempt, make_task, submit_run
+from records_fixture import OWNER, T0, make_attempt, make_task, submit_run
+from relay_domain.hints import Hint
 from relay_domain.progress import LiveStatus, LiveStep
 from relay_store.dynamo import DynamoRecords
+from relay_store.errors import UnknownRunError
 from relay_store.local import LocalStore
 from relay_store.records import Records
 
@@ -85,6 +87,28 @@ def test_a_record_that_does_not_load_is_left_out(records: Records, run_id: str) 
     assert records.live(run_id) == (make(run_id),)
 
 
-def test_a_run_nobody_wrote_about_has_none(records: Records) -> None:
-    if isinstance(records, DynamoRecords):
-        assert records.live(UNKNOWN) == ()
+def test_hints_and_live_records_read_together_are_each_what_they_are_alone(
+    records: Records, run_id: str
+) -> None:
+    hint = Hint(
+        schema_version="1.0",
+        hint_id="h-000000000001",
+        run_id=run_id,
+        task_id="api",
+        text="look at the lexer",
+        given_by=OWNER,
+        given_at=T0,
+    )
+    records.give_hint(hint)
+    records.save_live(make(run_id))
+    records.save_live(make(run_id, "zz-last"))
+    assert records.hints_and_live(run_id) == (
+        (hint,),
+        (make(run_id), make(run_id, "zz-last")),
+    )
+    assert records.hints(run_id) == (hint,)
+
+
+def test_a_run_that_does_not_exist_is_refused(records: Records) -> None:
+    with pytest.raises(UnknownRunError):
+        records.live(UNKNOWN)

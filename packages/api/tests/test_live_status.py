@@ -218,13 +218,12 @@ def counted(cloud: Backend, idp: FakeIdp, run_id: str) -> Iterator[Callable[[], 
         yield calls
 
 
-def test_the_status_costs_one_query_and_only_while_an_attempt_runs(
+def test_the_status_costs_no_call_of_its_own(
     cloud: Backend, idp: FakeIdp, running: AttemptRecord
 ) -> None:
     watch(cloud.records.client, "dynamodb")  # type: ignore[attr-defined]
-    cloud.records.save_live(status(running))
     with counted(cloud, idp, running.run_id) as calls:
-        working = calls()
-        move(cloud.records, running, AttemptState.SUBMITTED)
-        idle = calls()
-    assert working == idle + 1
+        silent = calls()
+        cloud.records.save_live(status(running))
+        said = calls()
+    assert said == silent

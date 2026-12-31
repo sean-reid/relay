@@ -198,6 +198,10 @@ class Records(Protocol):
         """Replace what is held about the task's running attempt. The run is not checked."""
         ...
 
+    def hints_and_live(self, run_id: str) -> tuple[tuple[Hint, ...], tuple[LiveStatus, ...]]:
+        """What `hints` and `live` give, read together."""
+        ...
+
     def live(self, run_id: str) -> tuple[LiveStatus, ...]:
         """The run's live records that load, finished ones too, by task."""
         ...
