@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[3]
 SENTENCE_MODULES = ("relay_controller.sentences",)
 # Sentences named in modules that also hold other strings.
 NAMED = {
+    "relay_cli.main": ("DAMAGED_PARTS",),
     "relay_controller.control": ("PAUSED", "RESUMED", "CANCEL_BLOCKER", "CANCEL_ATTEMPT"),
     "relay_controller.enduring": ("NOTICE_REASON", "REPEATED_REASON", "CRASHING_REASON"),
     "relay_controller.local": ("ACCEPTED",),

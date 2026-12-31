@@ -203,7 +203,7 @@ class _Landing:
         assert record.head is not None
         milestone = _named(self.text, record.milestone_id)
         branch = milestone_branch(self.run.run_id, record.milestone_id)
-        commit = self.local(record.head, "the milestone head")
+        commit = self.local(record.head, "the latest commit of the milestone")
         if self.head(branch) != commit:
             push_plain(self.repo, self.remote, commit, branch, self.env)
         return self.open_milestone(record, branch, milestone)
@@ -286,7 +286,7 @@ def _named(text: stacktext.LandingText, milestone_id: str) -> stacktext.Mileston
     for milestone in text.milestones:
         if milestone.id == milestone_id:
             return milestone
-    raise RefusedError(f"the manifest names no milestone {milestone_id}")
+    raise RefusedError(f"the handoff names no milestone {milestone_id}")
 
 
 def _moment(stamp: str | None) -> datetime | None:

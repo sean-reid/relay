@@ -13,6 +13,7 @@ from typing import Literal
 from relay_controller.check_result import Executed
 from relay_controller.environments import note_of
 from relay_controller.scripted import ModelDeniedError, OutageError
+from relay_controller.sentences import BREAK_WAITING
 from relay_controller.session import RetryError, Session
 from relay_controller.worker import Assignment, AttemptHeldError, Breaker, BreakerCappedError
 from relay_controller.workspace import Workspace
@@ -49,7 +50,6 @@ GOAL = (
 )
 MONTH_CLOSED = "month_closed"
 HELD_OUT = "held out, so its files and text are not shown"
-WAITING = "the breaker could not run yet"
 Ended = Literal["finished", "capped", "unfinished"]
 
 
@@ -132,7 +132,7 @@ class Breaking(Session):
         except BreakerCappedError:
             ended = "capped"
         except (AttemptHeldError, OutageError, ModelDeniedError) as error:
-            raise RetryError(str(error), WAITING) from error
+            raise RetryError(str(error), BREAK_WAITING) from error
         except Exception as error:
             ended = "unfinished"
             self._say(f"the breaker did not finish: {type(error).__name__}")

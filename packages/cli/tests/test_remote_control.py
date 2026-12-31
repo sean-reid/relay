@@ -46,7 +46,7 @@ def test_pause_resume_and_cancel_are_recorded_through_the_api_by_prefix(
     resumed = cli("resume", identifier)
     assert resumed.output.splitlines() == [
         f"resume recorded for run {identifier}",
-        "the run needs no change, so the controller has nothing to apply",
+        "the run needs no change, so relay has nothing to apply",
     ]
     cancelled = cli("cancel", identifier, "--yes")
     assert cancelled.output.splitlines()[0] == f"cancel recorded for run {identifier}"

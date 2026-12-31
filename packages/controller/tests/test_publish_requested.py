@@ -266,7 +266,7 @@ def test_a_missing_workspace_commit_says_what_is_wrong_without_the_path(
     request = machine.store.publish_request(broken.run_id)
     assert request is not None
     assert request.problem is not None
-    assert request.problem.startswith("This machine does not hold the candidate")
+    assert request.problem.startswith("This machine does not hold the combined change")
     assert "/" not in request.problem.replace("relay/", "")
 
 

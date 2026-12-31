@@ -68,4 +68,4 @@ def test_a_run_without_milestones_goes_past_the_check(tmp_path: Path) -> None:
     store, run_id = publishing(tmp_path, milestones=False)
     with pytest.raises(PublishError) as raised:
         attempt(store, run_id, tmp_path)
-    assert str(raised.value) == f"run {run_id} has no candidate"
+    assert str(raised.value) == f"run {run_id} has no combined change"

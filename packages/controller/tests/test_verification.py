@@ -211,7 +211,7 @@ def test_a_candidate_git_cannot_export_is_turned_down_as_a_semantic_failure(
     attempts = store.attempts(run_id, "cli")
     assert [attempt.state for attempt in attempts] == [AttemptState.REJECTED] * 2
     assert all(attempt.failure_category is FailureCategory.SEMANTIC for attempt in attempts)
-    assert attempts[0].detail.startswith("git could not process the candidate: ")
+    assert attempts[0].detail.startswith("git could not process the change: ")
     (task,) = [task for task in store.tasks(run_id) if task.task_id == "cli"]
     assert (task.semantic_attempts, task.infrastructure_retries) == (2, 0)
 

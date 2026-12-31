@@ -97,7 +97,7 @@ def test_only_runs_that_reach_publishing_after_the_first_start_are_published(sho
     assert asked.requested_by == AUTOMATIC
     (finished,) = completions(shop, new)
     assert finished.actor == AUTOMATIC
-    assert "the controller published it" in finished.rationale
+    assert "relay published it" in finished.rationale
 
     shop.records.request_publish(shop.records.run(old), OWNER, shop.wall())
     shop.until(done(shop, old))

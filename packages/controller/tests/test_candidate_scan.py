@@ -735,7 +735,7 @@ def test_a_git_failure_in_the_diff_stream_refuses_the_candidate_and_spends_an_at
     carry(*seam(store), run_id, scripted(), clock, candidate_scan=CandidateScan((str(program),)))
     first, *_ = api_attempts(store, run_id)
     assert first.failure_category is FailureCategory.SEMANTIC
-    assert first.detail.startswith("git could not process the candidate: git rev-parse failed")
+    assert first.detail.startswith("git could not process the change: git rev-parse failed")
     [task] = [t for t in store.tasks(run_id) if t.task_id == "api"]
     assert (task.semantic_attempts, task.infrastructure_retries) == (2, 0)
 

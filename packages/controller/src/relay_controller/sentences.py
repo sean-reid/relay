@@ -150,6 +150,7 @@ def budget_lifted(names: str, approved: object, now: object) -> str:
 
 
 # Runs the loop holds or gives up on.
+BREAK_WAITING = "trying to break the result could not start yet"
 DAMAGED_STORE = "the pause switch cannot be read, so relay holds every run"
 DAMAGED = "the owner's request for this run cannot be read, so relay holds the run"
 STEP_REASON = "this run keeps failing inside relay"

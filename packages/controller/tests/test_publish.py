@@ -578,7 +578,7 @@ def test_a_run_with_no_candidate_never_reaches_github(ready: Published, github: 
     (ready.store.root / "runs" / ready.run_id / CANDIDATE_FILE).unlink()
     result = _as_app(ready)
     assert result.exit_code == 1
-    assert "has no candidate" in result.output
+    assert "has no combined change" in result.output
     assert github.requests == []
 
 
@@ -590,7 +590,7 @@ def test_a_candidate_missing_from_the_workspace_never_reaches_github(
     _git(workspace.parent, "init", "--quiet", "--bare", str(workspace))
     result = _as_app(ready)
     assert result.exit_code == 1
-    assert "does not hold the candidate" in result.output
+    assert "does not hold the combined change" in result.output
     assert github.requests == []
     assert ready.remote_branch() == ""
 

@@ -17,9 +17,9 @@ from relay_cli.main import app
 @pytest.mark.parametrize(
     ("part", "said"),
     [
-        ("record", "its record cannot be read"),
-        ("manifest", "its manifest cannot be read; its stored state is queued"),
-        ("records", "some of its records cannot be read; its stored state is queued"),
+        ("record", "its saved state cannot be read"),
+        ("manifest", "its saved handoff cannot be read; its stored state is queued"),
+        ("records", "some of what is saved for it cannot be read; its stored state is queued"),
     ],
 )
 def test_status_says_a_run_is_damaged_instead_of_failing_on_its_answer(

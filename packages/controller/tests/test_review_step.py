@@ -547,7 +547,7 @@ def test_a_candidate_that_git_cannot_export_opens_no_review_attempt(
     first, *_rest = attempts(store, run_id)
     assert first.review is None
     assert first.state is AttemptState.REJECTED
-    assert "git could not process the candidate" in first.detail
+    assert "git could not process the change" in first.detail
     assert states(store, run_id)["api"] is TaskState.ACCEPTED
 
 

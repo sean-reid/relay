@@ -248,8 +248,8 @@ def answer(
 
     With an API URL set and no --store, the answer goes to the API, which wakes the worker.
 
-    Otherwise it is stored in the file store, and the run goes on when you run the controller
-    or worker on it again.
+    Otherwise it is stored in the file store, and the run goes on when you run relay
+    on it again.
     """
     client = client_for(context, store, api_url, auth_dir)
     if client is None:

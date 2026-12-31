@@ -858,14 +858,17 @@ def _report(
         raise typer.Exit(2) from None
 
 
+DAMAGED_PARTS = {
+    "record": "its saved state cannot be read",
+    "manifest": "its saved handoff cannot be read",
+    "records": "some of what is saved for it cannot be read",
+}
+
+
 def _damaged_line(found: dict[str, Any]) -> str:
     """What `status` says of a run the API answers for as damaged."""
     part, state = found["unreadable"]["part"], found["unreadable"]["state"]
-    unread = {
-        "record": "its record cannot be read",
-        "manifest": "its manifest cannot be read",
-        "records": "some of its records cannot be read",
-    }.get(part, "part of it cannot be read")
+    unread = DAMAGED_PARTS.get(part, "part of it cannot be read")
     stored = "" if state is None else f"; its stored state is {state}"
     return f"run {found['run']['run_id']} is damaged: {unread}{stored}"
 

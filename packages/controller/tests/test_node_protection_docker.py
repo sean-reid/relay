@@ -218,7 +218,7 @@ NAMED = {
     "src/lib.ts": PLAIN_LIB,
     "src/lib-test.ts": PLAIN_TEST.replace("{source}", "./lib.ts"),
 }
-DISCARDED = "node_modules/.bin/vitest is a path the sandbox discards, so no candidate may commit it"
+DISCARDED = "node_modules/.bin/vitest is a path the sandbox discards, so no change may commit it"
 
 CASES: dict[str, Case] = {
     "a committed snapshot rewritten to the wrong output": Case(

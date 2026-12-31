@@ -94,7 +94,7 @@ def test_resume_and_cancel_say_what_they_recorded(backend: Backend, prepared: Pa
     resumed = cli(backend, "resume", run_id)
     assert resumed.output.splitlines() == [
         f"resume recorded for run {run_id}",
-        "the run needs no change, so the controller has nothing to apply",
+        "the run needs no change, so relay has nothing to apply",
     ]
     go(backend, run_id, RunState.PAUSED)
     resumed_again = cli(backend, "resume", run_id)

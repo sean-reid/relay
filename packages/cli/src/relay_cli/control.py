@@ -179,7 +179,7 @@ def _record(
         return
     typer.echo(f"{verb} recorded for run {view['run_id']}")
     if not view["pending"]:
-        typer.echo("the run needs no change, so the controller has nothing to apply")
+        typer.echo("the run needs no change, so relay has nothing to apply")
         return
     after = "; the attempt in progress, if any, finishes first" if wanted is Wanted.PAUSED else ""
     typer.echo(f"relay applies it at its next step{after}; {STAYS[wanted]}")
