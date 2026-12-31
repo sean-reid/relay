@@ -12,18 +12,25 @@ from relay_store.history import RUNS_READ_MAX, spent_history
 
 router = APIRouter()
 Runs = Annotated[int, Query(ge=1, le=RUNS_READ_MAX)]
+Repository = Annotated[str | None, Query(max_length=200)]
 
 
 @router.get("/history/spend")
-def spend(stores: Stores, runs: Runs = RUNS_READ_MAX) -> dict[str, Any]:
+def spend(
+    stores: Stores, runs: Runs = RUNS_READ_MAX, repository: Repository = None
+) -> dict[str, Any]:
     """Settled spend of each accepted or failed task of the newest `runs` runs, over every
     attempt, filed under the route policy its manifest gave it.
 
     A run whose records or evidence cannot be read is left out, and so is every run not reached
-    when the request's time is spent; `runs_read` counts the runs that were read.
+    when the request's time is spent; `runs_read` counts the runs that were read. With
+    `repository`, `advice_sends` says whether a submit for it goes to the classification service.
     """
     history = spent_history(stores.records, stores.inputs, stores.evidence, runs, each=fan_out)
-    return history.model_dump(mode="json")
+    if repository is None:
+        return history.model_dump(mode="json", exclude={"advice_sends"})
+    sends = stores.advisor is not None and stores.advisor.sends(repository)
+    return history.model_copy(update={"advice_sends": sends}).model_dump(mode="json")
 
 
 @router.get("/runs/{run_id}/carry-basis")

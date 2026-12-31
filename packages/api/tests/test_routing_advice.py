@@ -297,7 +297,9 @@ def test_the_worker_is_nudged_before_the_advice_is_asked(
 
 
 class Exploding(Advisor):
-    def advise(self, run_id: str, repository: str, load: Any) -> AdviceRecord:
+    def advise(
+        self, run_id: str, repository: str, load: Any, take: Any = None
+    ) -> AdviceRecord:
         raise RuntimeError("the advice path broke")
 
 
@@ -322,7 +324,7 @@ def test_a_nudge_that_has_fired_stays_fired_when_the_service_is_slow(
     assert calls == [1]
 
 
-def test_a_request_with_too_little_budget_left_asks_and_stores_nothing(
+def test_a_request_with_too_little_budget_left_asks_nothing_and_stores_why(
     tmp_path: Path, idp: FakeIdp, bundle: Bundle, jev: FakeJev
 ) -> None:
     client, _ = ssm(KEY)
@@ -334,7 +336,7 @@ def test_a_request_with_too_little_budget_left_asks_and_stores_nothing(
     ):
         response = post_run(api, idp, bundle.store_in(store))
         assert_a_normal_submit(response, store)
-        assert store.advice(response.json()["run"]["run_id"]) is None
+        assert stored(store, response).reason is NoAdvice.NO_TIME
     assert jev.requests == []
     assert calls == [1]
 

@@ -148,7 +148,7 @@ class PassChance:
         records: Records,
     ) -> PassChanceReply:
         repository = manifest.source.repository
-        if not self._advisor.listed(repository):
+        if self._advisor.refusal(repository) is not None:
             return PassChanceReply.of(self._ask(manifest, brief))
         left = remaining()
         if left is not None and left < ASK_SECONDS:

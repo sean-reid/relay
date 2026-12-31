@@ -21,11 +21,16 @@ from botocore.config import Config
 
 from relay_api import aws
 from relay_domain.advice import AdviceRecord, AdviceUsage, NoAdvice
+from relay_domain.identifiers import check_repository
 from relay_domain.manifest import RunManifest
 from relay_routing.wording import WORDING_VERSION
 
 KEY_PARAMETER = "RELAY_ROUTING_KEY_PARAMETER"
 REPOSITORIES = "RELAY_ROUTING_REPOSITORIES"
+ALL_REPOSITORIES = "RELAY_ROUTING_ALL_REPOSITORIES"
+EXCLUDED = "RELAY_ROUTING_EXCLUDED_REPOSITORIES"
+DAILY_LIMIT = "RELAY_ROUTING_DAILY_LIMIT"
+DEFAULT_DAILY_LIMIT = 500
 ASK_SECONDS = 4.0
 WRITE_SECONDS = 2.0
 MIN_REMAINING_SECONDS = ASK_SECONDS + WRITE_SECONDS
@@ -35,6 +40,7 @@ _SSM = Config(connect_timeout=1, read_timeout=1.5, retries={"total_max_attempts"
 _QUIET = ("botocore", "botocore.parsers", "botocore.endpoint", "botocore.client", "boto3")
 
 type Load = Callable[[], tuple[RunManifest, bytes]]
+type Take = Callable[[], bool]
 
 
 class BriefError(Exception):
@@ -78,11 +84,22 @@ def _prime(client: _Client) -> None:
         pass
 
 
+def _on(environ: Mapping[str, str]) -> bool:
+    return environ.get(ALL_REPOSITORIES, "").strip().lower() in ("1", "true")
+
+
+def _names(environ: Mapping[str, str], variable: str) -> frozenset[str]:
+    return frozenset(
+        name.strip().lower() for name in environ.get(variable, "").split(",") if name.strip()
+    )
+
+
 def warm(environ: Mapping[str, str]) -> None:
-    """Import the advice client and build the SSM client, for an environment that lists
-    repositories and names the key parameter. Makes no request and reads no key. Raises nothing:
+    """Import the advice client and build the SSM client, for an environment that asks for any
+    repository and names the key parameter. Makes no request and reads no key. Raises nothing:
     what fails here is tried again when the advisor is built and when it is asked."""
-    if not environ.get(REPOSITORIES, "").strip() or not environ.get(KEY_PARAMETER, "").strip():
+    wanted = _on(environ) or environ.get(REPOSITORIES, "").strip()
+    if not wanted or not environ.get(KEY_PARAMETER, "").strip():
         return
     for build in (lambda: _prime(_load_client()), ssm_client):
         try:
@@ -174,30 +191,57 @@ class Advisor:
         *,
         base_url: str | None = None,
         ask_seconds: float = ASK_SECONDS,
+        all_repositories: bool = False,
+        excluded: frozenset[str] = frozenset(),
+        daily_limit: int = DEFAULT_DAILY_LIMIT,
     ) -> None:
         self._repositories = repositories
+        self._all = all_repositories
+        self._excluded = excluded
+        self.daily_limit = daily_limit
         self._key = key
         self._base_url = base_url
         self._ask_seconds = ask_seconds
         self._client: _Client | None = None
         self._load_lock = threading.Lock()
-        if repositories and key is not None:
+        if (repositories or all_repositories) and key is not None:
             with contextlib.suppress(Exception):
                 self._client = _load_client()
 
     def __repr__(self) -> str:
         return "Advisor()"
 
-    def listed(self, repository: str) -> bool:
-        return repository.lower() in self._repositories
-
-    def advise(self, run_id: str, repository: str, load: Load) -> AdviceRecord:
-        """The record for a run just queued. Asks only for a repository on the list; reading,
-        asking and answering take at most `ask_seconds` in all, with one attempt and no retry."""
-        if not self.listed(repository):
-            return _none(run_id, NoAdvice.NOT_LISTED)
+    def refusal(self, repository: str) -> NoAdvice | None:
+        """Why the repository is never asked about, or None when it is. An opt-out wins over the
+        list and over all repositories."""
+        name = repository.lower()
+        if name in self._excluded:
+            return NoAdvice.OPTED_OUT
+        if name in self._repositories:
+            return None
+        if not self._all:
+            return NoAdvice.NOT_LISTED
         try:
-            return _within(self._ask_seconds, lambda: self._ask(run_id, load))
+            check_repository(repository)
+        except ValueError:
+            return NoAdvice.UNIDENTIFIED
+        return None
+
+    def sends(self, repository: str) -> bool:
+        """Whether a submit for the repository sends its brief to the service."""
+        return self._key is not None and self.daily_limit > 0 and self.refusal(repository) is None
+
+    def advise(
+        self, run_id: str, repository: str, load: Load, take: Take | None = None
+    ) -> AdviceRecord:
+        """The record for a run just queued. Asks only for a repository `refusal` lets through,
+        and only when `take`, called just before the request, counts it. Reading, asking and
+        answering take at most `ask_seconds` in all, with one attempt and no retry."""
+        refused = self.refusal(repository)
+        if refused is not None:
+            return _none(run_id, refused)
+        try:
+            return _within(self._ask_seconds, lambda: self._ask(run_id, load, take))
         except TimeoutError:
             return _none(run_id, NoAdvice.DEADLINE)
         except BriefError:
@@ -213,7 +257,7 @@ class Advisor:
                 self._client = _load_client()
             return self._client
 
-    def _ask(self, run_id: str, load: Load) -> AdviceRecord:
+    def _ask(self, run_id: str, load: Load, take: Take | None) -> AdviceRecord:
         key = None if self._key is None else self._key.get()
         if key is None:
             return _none(run_id, NoAdvice.NO_KEY)
@@ -238,6 +282,8 @@ class Advisor:
             return _none(run_id, NoAdvice.NO_KEY)
         try:
             with client:
+                if take is not None and not take():
+                    return _none(run_id, NoAdvice.LIMIT, **unasked)
                 advice = client.ask(prompt.state, prompt.questions)
         except jev.JevRequestError as error:
             if error.status in CREDENTIAL_STATUSES and self._key is not None:
@@ -265,6 +311,10 @@ class Advisor:
         )
 
 
+def no_advice(run_id: str, reason: NoAdvice) -> AdviceRecord:
+    return _none(run_id, reason)
+
+
 def _none(run_id: str, reason: NoAdvice, **fields: Any) -> AdviceRecord:
     return AdviceRecord(
         schema_version="1.0",
@@ -278,10 +328,17 @@ def _none(run_id: str, reason: NoAdvice, **fields: Any) -> AdviceRecord:
 
 def make_advisor(environ: Mapping[str, str], client: Any = None) -> Advisor:
     """The advisor the environment describes: the repositories on RELAY_ROUTING_REPOSITORIES,
-    comma separated, and the key at the SSM parameter RELAY_ROUTING_KEY_PARAMETER. Without a
-    parameter name every listed run is stored as having no key."""
-    listed = frozenset(
-        name.strip().lower() for name in environ.get(REPOSITORIES, "").split(",") if name.strip()
-    )
+    or every repository when RELAY_ROUTING_ALL_REPOSITORIES is 1 or true, less the ones on
+    RELAY_ROUTING_EXCLUDED_REPOSITORIES, both lists comma separated, at most
+    RELAY_ROUTING_DAILY_LIMIT asks an owner a UTC day, 500 when unset or not a whole number,
+    and the key at the SSM parameter RELAY_ROUTING_KEY_PARAMETER. Without a parameter name every
+    run that would be asked about is stored as having no key."""
     parameter = environ.get(KEY_PARAMETER, "").strip()
-    return Advisor(listed, KeySource(parameter, client) if parameter else None)
+    limit = environ.get(DAILY_LIMIT, "").strip()
+    return Advisor(
+        _names(environ, REPOSITORIES),
+        KeySource(parameter, client) if parameter else None,
+        all_repositories=_on(environ),
+        excluded=_names(environ, EXCLUDED),
+        daily_limit=int(limit) if limit.isdecimal() else DEFAULT_DAILY_LIMIT,
+    )
