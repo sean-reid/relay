@@ -384,7 +384,6 @@ test("a running task says what its attempt is doing, and keeps the fold and focu
   await expect(line("cli")).toHaveText(
     /^Working · [67] min · no model call for [45] min · \$0\.42 so far$/,
   );
-  await expect(line("guide")).toHaveText(/^No update for [345] min\.$/);
   await shot(page, info, "run-live", true);
 
   await openDetails(page, "api");
@@ -401,4 +400,16 @@ test("a running task says what its attempt is doing, and keeps the fold and focu
   );
   expect(overflow).toBeLessThanOrEqual(0);
   await expectAccessible(page);
+});
+
+test("a task whose worker stopped writing says how long ago that was, and nothing else @layout", async ({
+  page,
+}, info) => {
+  const run = await seedLive();
+  await signIn(page, `/runs/${run}`);
+  const line = page.locator('[data-key="live:guide"]');
+
+  await expect(line).toHaveText(/^No update for [345] min\.$/);
+  await line.scrollIntoViewIfNeeded();
+  await shot(page, info, "run-live-stale");
 });
