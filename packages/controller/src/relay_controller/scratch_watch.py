@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from relay_controller import sandbox_usage
 from relay_controller.sandbox_tree import Limits, open_up
 
 LOG = logging.getLogger("relay.scratch")
@@ -29,6 +30,8 @@ GRACE_SECONDS = 10.0
 # A test may close a directory to itself for a moment; one closed this long hides what it holds.
 UNREAD_SECONDS = 30.0
 PROC = Path("/proc")
+# A container whose cgroup is not there this long after it started is in a layout relay misses.
+CGROUP_SECONDS = 10.0
 UNMEASURED = "it left a directory that cannot be read, so its size cannot be measured"
 UNREADABLE = frozenset({errno.EACCES, errno.EPERM, errno.ENAMETOOLONG})
 
@@ -115,7 +118,7 @@ def unlinked(cgroup: Path, targets: Sequence[str], most: int) -> dict[str, int]:
         return found
     seen: set[tuple[int, int]] = set()
     for process in processes:
-        with contextlib.suppress(OSError), os.scandir(PROC / process / "fd") as descriptors:
+        with contextlib.suppress(OSError), _descriptors(process) as descriptors:
             for descriptor in descriptors:
                 most -= 1
                 if most < 0:
@@ -130,6 +133,34 @@ def unlinked(cgroup: Path, targets: Sequence[str], most: int) -> dict[str, int]:
                         seen.add((info.st_dev, info.st_ino))
                         found[target] += info.st_blocks * 512
     return found
+
+
+_warned = False
+
+
+def _unseen(why: str) -> None:
+    """Say once that deleted files held open cannot be counted on this machine."""
+    global _warned
+    if not _warned:
+        _warned = True
+        print(
+            f"relay: deleted files a container holds open are not counted: {why}", file=sys.stderr
+        )
+
+
+@contextlib.contextmanager
+def _descriptors(process: str) -> Iterator[Iterator[os.DirEntry[str]]]:
+    try:
+        opened = os.scandir(PROC / process / "fd")
+    except PermissionError:
+        _unseen("its processes' descriptors cannot be read")
+        raise
+    with opened as found:
+        yield found
+
+
+def _cgroup_v2() -> bool:
+    return (sandbox_usage.CGROUP_ROOT / "cgroup.controllers").exists()
 
 
 class DiskShortError(OSError):
@@ -193,6 +224,7 @@ class ScratchWatch:
             for source, target in mounts
         ]
         self._cgroups: Sequence[Path] = ()
+        self._found = False
         self._unread: dict[str, float] = {}
         self._due = 0.0
         self.started = time.monotonic()
@@ -205,12 +237,16 @@ class ScratchWatch:
         """Where the container's cgroup may be, for the files its processes hold open."""
         self._cgroups = cgroups
 
-    def _hidden(self) -> dict[str, int]:
+    def _hidden(self, running: bool) -> dict[str, int]:
         targets = [each.target for each in self._mounts]
         most = max(each.limit.max_entries for each in self._mounts)
         for cgroup in self._cgroups:
             if cgroup.is_dir():
+                self._found = True
                 return unlinked(cgroup, targets, most)
+        late = time.monotonic() - self.started > CGROUP_SECONDS
+        if running and late and not self._found and _cgroup_v2():
+            _unseen("no cgroup was found for a running container")
         return {}
 
     def _room(self) -> int:
@@ -220,11 +256,11 @@ class ScratchWatch:
                 found.append(shutil.disk_usage(each.source).free)
         return min(found)
 
-    def _walk(self) -> tuple[str, frozenset[str]]:
+    def _walk(self, running: bool = True) -> tuple[str, frozenset[str]]:
         """Measure every mount: why one is over its limit, or nothing, and what was unread."""
         grown, headroom, why = 0, sys.maxsize, ""
         unread: set[str] = set()
-        hidden = self._hidden()
+        hidden = self._hidden(running)
         for each in self._mounts:
             most = each.start.size + each.limit.max_bytes
             found = measure(each.source, most, each.start.entries + each.limit.max_entries)
@@ -281,13 +317,13 @@ class ScratchWatch:
         between two polls ends the same way as one caught while it ran."""
         if self.overfilled or self.crowded:
             return
-        why, unread = self._walk()
+        why, unread = self._walk(running=False)
         if not why and unread:
             # Nothing runs in the folders now, so their owner may open them and look.
             for each in self._mounts:
                 with contextlib.suppress(OSError):
                     open_up(each.source)
-            why, unread = self._walk()
+            why, unread = self._walk(running=False)
             if not why and unread:
                 why = UNMEASURED
         self.overfilled = why
@@ -318,10 +354,13 @@ def _short(watch: ScratchWatch, free: int, now: float) -> bool | None:
         ):
             return None
         explained = sum(each.grown for each in running)
-        first = min(running, key=lambda each: each.started).free_at_start
-        if first < watch._reserve or not 0 < first - free <= 2 * explained:
+        # Measured from when the biggest writer started, so what caches and finished work took
+        # before then does not excuse it.
+        biggest = max(running, key=lambda each: (each.grown, each.started))
+        start = biggest.free_at_start
+        if start < watch._reserve or not 0 < start - free <= 2 * explained:
             return True
-        if any(other.grown > watch.grown for other in running):
+        if watch.grown < biggest.grown:
             return None
         _spared_until = now + GRACE_SECONDS
         return False

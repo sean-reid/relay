@@ -41,6 +41,7 @@ from relay_controller.deps_types import (
 from relay_controller.dockerio import SandboxError, docker
 from relay_controller.environments import Sandboxes
 from relay_controller.sandbox_memory import MEMORY_KILLED
+from relay_controller.scratch_watch import DiskShortError
 
 __all__ = ["Dependencies", "DependencyError", "DependencyOutageError", "Installed"]
 
@@ -324,7 +325,8 @@ class Dependencies:
                 raise DependencyError(self._given_up(str(error), count)) from error
             raise
         except DependencyOutageError as error:
-            error.hosts = ecosystem.hosts
+            if not isinstance(error.__cause__, DiskShortError):
+                error.hosts = ecosystem.hosts
             raise
         except DependencyError as error:
             note = (

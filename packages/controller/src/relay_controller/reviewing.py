@@ -5,7 +5,14 @@ from collections.abc import Sequence
 
 from relay_controller.breaking import changed_text, patch_text
 from relay_controller.closing import VERIFIER
-from relay_controller.crashes import CRASHED, DISK_FULL_ATTEMPT, MAX_DISK_HOLDS, crash_detail
+from relay_controller.crashes import (
+    CRASHED,
+    DISK_FULL_ATTEMPT,
+    DISK_SHORT_ATTEMPT,
+    MAX_DISK_HOLDS,
+    crash_detail,
+    too_often_short,
+)
 from relay_controller.environments import note_of
 from relay_controller.kept import SETTLED, unchecked
 from relay_controller.lean_reuse import stamped
@@ -234,12 +241,17 @@ class Reviewing(Questioning):
             self._retry_review(record, attempt, detail, verdict, full_disk=True)
             return
         self._end_review(started, AttemptState.CANCELLED, str(error))
+        short = record.short_holds + (str(error) == DISK_SHORT_ATTEMPT)
+        if stopped := too_often_short(short):
+            self._block_kept(record, stopped)
+            return
         self._move(
             record,
             TaskState.READY,
             f"waiting: {error}",
             blocker=str(error),
             disk_holds=record.disk_holds + full,
+            short_holds=short,
         )
 
     def _out_of_review_budget(
@@ -272,7 +284,7 @@ class Reviewing(Questioning):
             self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail, verdict)
         changes: dict[str, object] = {"blocker": detail}
         if not full_disk:
-            changes["disk_holds"] = 0
+            changes["disk_holds"] = changes["short_holds"] = 0
         self._retry_infrastructure(record.model_copy(update=changes), detail)
 
     def _reject_review(
@@ -289,7 +301,9 @@ class Reviewing(Questioning):
             if spent(attempt):
                 self._out_of_budget(record, attempt, detail)
             else:
-                self._move(record, TaskState.READY, f"retrying: {detail}", disk_holds=0)
+                self._move(
+                    record, TaskState.READY, f"retrying: {detail}", disk_holds=0, short_holds=0
+                )
             return
         if not any(question.pending for question in held):
             listed = "\n".join(f"- {finding_text(item)}" for item in found.findings)
@@ -314,7 +328,7 @@ class Reviewing(Questioning):
                 ]
             )
         blocker = f"the review rejected it {count} times"
-        self._move(record, TaskState.BLOCKED, blocker, blocker=blocker, disk_holds=0)
+        self._move(record, TaskState.BLOCKED, blocker, blocker=blocker, disk_holds=0, short_holds=0)
 
     def _owner_accepted(self, task_id: str, attempt: AttemptRecord) -> bool:
         """Whether the owner answered the question about this candidate with the choice that

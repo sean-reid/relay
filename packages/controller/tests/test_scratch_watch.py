@@ -8,10 +8,11 @@ import time
 from collections import namedtuple
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from relay_controller import scratch_watch
+from relay_controller import sandbox_usage, scratch_watch
 from relay_controller.sandbox_tree import Limits
 from relay_controller.scratch_watch import (
     MAX_FILES,
@@ -266,7 +267,7 @@ def test_a_disk_that_fell_by_more_than_was_seen_written_picks_no_victim(
 def test_no_verdict_is_given_on_a_figure_from_before_the_shortage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    free = [9 * MIB]
+    free = [12 * MIB]
     first, second = two_writers(tmp_path, monkeypatch, free)
     scratch_watch._running.update((first, second))
     try:
@@ -287,10 +288,73 @@ def test_a_disk_already_short_when_the_container_started_is_nobodys(
     monkeypatch.setattr(scratch_watch, "_spared_until", 0.0)
     monkeypatch.setattr(scratch_watch, "_short_since", {})
     watched = watch(tmp_path, size=100 * MIB, reserve=2 * MIB)
-    (tmp_path / "a").write_bytes(b"x" * 4096)
+    (tmp_path / "a").write_bytes(b"x" * MIB)
     free[0] = MIB // 2
     assert watched.check()
     assert watched.unattributed
+
+
+def test_space_taken_before_the_biggest_writer_started_does_not_excuse_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    free = [100 * MIB]
+    disk(monkeypatch, free)
+    monkeypatch.setattr(scratch_watch, "_spared_until", 0.0)
+    monkeypatch.setattr(scratch_watch, "_short_since", {})
+    old, hog = tmp_path / "old", tmp_path / "hog"
+    old.mkdir()
+    hog.mkdir()
+    first = watch(old, size=100 * MIB, reserve=2 * MIB)
+    free[0] = 20 * MIB
+    second = watch(hog, size=100 * MIB, reserve=2 * MIB)
+    (hog / "big").write_bytes(b"x" * (15 * MIB))
+    first._walk()
+    second._walk()
+    scratch_watch._running.update((first, second))
+    try:
+        free[0] = MIB
+        assert not first.check()
+        assert second.check()
+    finally:
+        scratch_watch._running.difference_update((first, second))
+    assert not second.unattributed
+
+
+def test_a_missing_cgroup_is_said_once_on_a_host_that_has_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "cgroup"
+    root.mkdir()
+    (root / "cgroup.controllers").touch()
+    monkeypatch.setattr(sandbox_usage, "CGROUP_ROOT", root)
+    monkeypatch.setattr(scratch_watch, "CGROUP_SECONDS", 0.0)
+    monkeypatch.setattr(scratch_watch, "_warned", False)
+    folder = tmp_path / "work"
+    folder.mkdir()
+    for _ in range(2):
+        watched = watch(folder)
+        watched.follow([root / "missing"])
+        watched.check()
+        watched.finish()
+    said = capsys.readouterr().err
+    assert said.count("are not counted: no cgroup was found") == 1
+
+
+def test_descriptors_that_may_not_be_read_are_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "cgroup.procs").write_text("7\n")
+    monkeypatch.setattr(scratch_watch, "_warned", False)
+    real = os.scandir
+
+    def refused(path: Any) -> Any:
+        if str(path).endswith("fd"):
+            raise PermissionError
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", refused)
+    assert unlinked(tmp_path, ["/work"], 10) == {"/work": 0}
+    assert "descriptors cannot be read" in capsys.readouterr().err
 
 
 def test_what_a_capped_mount_already_held_is_not_its_growth(tmp_path: Path) -> None:

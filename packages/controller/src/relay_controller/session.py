@@ -432,6 +432,7 @@ class Session:
             "head": merged.head,
             "integrated": (*current.integrated, step),
             "base_cuts": 0,
+            "short_holds": 0,
             "cut_question": None,
         }
         self.records.save_candidate(current.model_copy(update=update))
@@ -449,7 +450,7 @@ class Session:
         return base
 
     def _block(self, record: TaskRecord, detail: str) -> None:
-        record = record.model_copy(update={"disk_holds": 0})
+        record = record.model_copy(update={"disk_holds": 0, "short_holds": 0})
         self._move(record, TaskState.BLOCKED, detail, blocker=detail)
 
     def _reject(
@@ -570,7 +571,7 @@ class Session:
         with no readable final record, or any amount held, means part of the budget may be held
         for an attempt that was cut off, which no model spend used: the task fails instead.
         """
-        record = record.model_copy(update={"disk_holds": 0, "base_cuts": 0})
+        record = record.model_copy(update={"disk_holds": 0, "short_holds": 0, "base_cuts": 0})
         scope = self.tally.refusal_scope(attempt)
         budget = budget_words(scope) or "the model budget"
         own = scope in (
@@ -648,7 +649,7 @@ class Session:
         return f"{detail}; the model budget ran out: {budget} has a limit of {limit} USD"
 
     def _turn_down(self, record: TaskRecord, attempt: AttemptRecord, error: GitError) -> None:
-        record = record.model_copy(update={"disk_holds": 0, "base_cuts": 0})
+        record = record.model_copy(update={"disk_holds": 0, "short_holds": 0, "base_cuts": 0})
         detail = self._ran_out(attempt, f"git could not process the candidate: {error}")
         self._reject(attempt, FailureCategory.SEMANTIC, detail)
         self._retry_or_stop(record, attempt, detail)
@@ -662,7 +663,7 @@ class Session:
             self._retry_semantic(record, detail)
 
     def _accept_task(self, record: TaskRecord, candidate: str) -> None:
-        record = record.model_copy(update={"disk_holds": 0})
+        record = record.model_copy(update={"disk_holds": 0, "short_holds": 0})
         if record.state is TaskState.RUNNING:
             record = self._move(record, TaskState.VERIFYING, "a candidate was produced")
         kept = keep_bundle(

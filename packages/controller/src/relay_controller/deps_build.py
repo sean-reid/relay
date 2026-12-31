@@ -32,6 +32,7 @@ from relay_controller.scratch_watch import (
     DISK_RESERVE,
     MAX_FILES,
     MAX_INSTALLED_BYTES,
+    DiskShortError,
     Watched,
 )
 
@@ -103,7 +104,9 @@ class Builder:
         if finished.overfilled and finished.status != 0:
             raise DependencyError(f"{phase} was stopped: {finished.overfilled}")
         if finished.crowded and finished.status != 0:
-            raise DependencyOutageError(f"{phase} was stopped: {finished.crowded}")
+            raise DependencyOutageError(f"{phase} was stopped: {finished.crowded}") from (
+                DiskShortError(finished.crowded, finished.unattributed)
+            )
         if finished.status is None:
             raise DependencyTimeoutError(
                 f"{phase} timed out after {seconds:g} seconds", network=phase == "the fetch"
@@ -133,6 +136,10 @@ class Builder:
                 limits=(out, EXPORT_BYTES, EXPORT_ENTRIES),
             )
             produced = out / "requirements.txt"
+            size = produced.stat().st_size if produced.is_file() else 0
+            if finished.overfilled or size > EXPORT_BYTES:
+                why = finished.overfilled or f"the list is over {EXPORT_BYTES >> 20} MiB"
+                raise DependencyError(f"{self._what} could not be read: {why}")
             if finished.status != 0 or not produced.is_file():
                 tail = " | ".join(text.strip().splitlines()[-6:])
                 raise DependencyError(f"{self._what} could not be read: {tail}")

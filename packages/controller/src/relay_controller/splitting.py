@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from relay_controller import feedback
-from relay_controller.crashes import crash_detail
+from relay_controller.crashes import DISK_SHORT_ATTEMPT, crash_detail, too_often_short
 from relay_controller.environments import note_of
 from relay_controller.notices import Notice
 from relay_controller.questioning import Questioning
@@ -182,6 +182,9 @@ class Splitting(Questioning):
                 failure_category=FailureCategory.INFRASTRUCTURE,
                 detail=str(error),
             )
+            if stopped := too_often_short(self._held_plans(task.id)):
+                self._block(record, stopped)
+                return
             self.held_plan = True
             return
         except Exception as error:
@@ -199,6 +202,16 @@ class Splitting(Questioning):
             self.workspace.remove(tree)
         attempt = self._move(attempt, AttemptState.SUBMITTED, "the plan arrived", plan=plan)
         self._judge_plan(record, task, attempt, plan)
+
+    def _held_plans(self, task_id: str) -> int:
+        """How many planning attempts in a row, up to the latest, a short disk nothing accounts
+        for held."""
+        held = 0
+        for attempt in reversed(self.records.attempts(self.run_id, task_id)):
+            if attempt.detail != DISK_SHORT_ATTEMPT:
+                break
+            held += 1
+        return held
 
     def _judge_plan(
         self,

@@ -96,6 +96,7 @@ class TaskRecord(Contract):
     semantic_attempts: int = Field(default=0, ge=0)
     infrastructure_retries: int = Field(default=0, ge=0)
     disk_holds: int = Field(default=0, ge=0)
+    short_holds: int = Field(default=0, ge=0)
     base_cuts: int = Field(default=0, ge=0)
     lease: Lease | None = None
     accepted_commit: CommitId | None = None
@@ -110,13 +111,13 @@ class TaskRecord(Contract):
 
     @model_serializer(mode="wrap")
     def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """A record with no kept bundle, origin, join, reopen reason, disk hold or base cut serializes as before those
-        fields existed."""
+        """A record with no kept bundle, origin, join, reopen reason, disk or short hold, or base cut
+        serializes as before those fields existed."""
         data: dict[str, Any] = handler(self)
         for name in ("bundle", "carried", "joined_by", "allowed_plan", "reopened"):
             if data.get(name) is None:
                 data.pop(name, None)
-        for name in ("disk_holds", "base_cuts"):
+        for name in ("disk_holds", "short_holds", "base_cuts"):
             if not data.get(name):
                 data.pop(name, None)
         return data
@@ -179,7 +180,8 @@ class CandidateRecord(Contract):
     """The run branch: what was integrated into it, in order, and the checks on the result.
 
     `base_cuts` counts the judgements in a row in which a snapshot check was cut short.
-    `cut_question` is the question the run waits on once there were too many."""
+    `short_holds` counts its checks in a row that were stopped for a short disk no task accounts
+    for. `cut_question` is the question the run waits on once either count was too high."""
 
     schema_version: Literal["1.0"]
     run_id: RunId
@@ -188,14 +190,16 @@ class CandidateRecord(Contract):
     integrated: tuple[Integration, ...] = ()
     checks: tuple[CheckRecord, ...] = ()
     base_cuts: int = Field(default=0, ge=0)
+    short_holds: int = Field(default=0, ge=0)
     cut_question: QuestionId | None = None
 
     @model_serializer(mode="wrap")
     def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         """A record with no cut serializes as before these fields existed."""
         data: dict[str, Any] = handler(self)
-        if not data.get("base_cuts"):
-            data.pop("base_cuts", None)
+        for name in ("base_cuts", "short_holds"):
+            if not data.get(name):
+                data.pop(name, None)
         if data.get("cut_question") is None:
             data.pop("cut_question", None)
         return data

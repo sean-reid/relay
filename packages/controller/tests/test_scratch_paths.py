@@ -1,5 +1,6 @@
 """A container past its scratch limit fails its own task on every path that starts one."""
 
+import os
 from datetime import timedelta
 from pathlib import Path
 
@@ -14,7 +15,14 @@ from scratch_support import engine as engine
 from slice_support import GOOD as SLICE
 from slice_support import altered
 
-from relay_controller import deps_build, prove_lean, scratch_watch, vet_main
+from relay_controller import (
+    container,
+    deps_build,
+    prove_lean,
+    sandbox_usage,
+    scratch_watch,
+    vet_main,
+)
 from relay_controller.check_result import SCRATCH_OVER, Executed, Fault, is_sandbox_failure
 from relay_controller.container import (
     DockerSandbox,
@@ -29,11 +37,12 @@ from relay_controller.container_checks import ContainerRunner
 from relay_controller.container_start import Finished
 from relay_controller.crashes import MAX_DISK_HOLDS, DiskFullError, is_outage, unattributed
 from relay_controller.deps_python import PYTHON
-from relay_controller.deps_types import DependencyError, Step
+from relay_controller.deps_types import Chosen, DependencyError, DependencyOutageError, Step
 from relay_controller.environments import Sandboxes
 from relay_controller.lean_container import LeanContainers
 from relay_controller.lean_steps import Ended, Plan, shared_steps
 from relay_controller.prove_classify import Kind, classify
+from relay_controller.sandbox_cpu import CGROUP_PARENT
 from relay_controller.sandbox_tree import Limits
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.states import TaskState
@@ -311,3 +320,76 @@ def test_a_disk_short_for_no_known_reason_never_counts_against_the_task(
         assert unattributed(caught.value)
     task = run.task()
     assert (task.state, task.disk_holds, task.infrastructure_retries) == (TaskState.READY, 0, 0)
+
+
+def test_a_launched_container_is_followed_to_its_cgroup(
+    engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = "a" * 64
+    cgroup = tmp_path / "cgroup" / "system.slice" / f"docker-{found}.scope"
+    cgroup.mkdir(parents=True)
+    (cgroup / "cgroup.procs").write_text("7\n")
+    descriptors = tmp_path / "proc" / "7" / "fd"
+    descriptors.mkdir(parents=True)
+    monkeypatch.delenv(CGROUP_PARENT, raising=False)
+    monkeypatch.setattr(sandbox_usage, "CGROUP_ROOT", tmp_path / "cgroup")
+    monkeypatch.setattr(scratch_watch, "PROC", tmp_path / "proc")
+    monkeypatch.setattr(os, "readlink", lambda path, **kwargs: "/work/gone (deleted)")
+
+    class Named(Engine):
+        def __call__(self, *args: str, check: bool = True, timeout: float | None = 120) -> str:
+            if args[:3] == ("inspect", "--format", "{{.Id}}"):
+                return found
+            return super().__call__(*args, check=check, timeout=timeout)
+
+    named = Named()
+    monkeypatch.setattr(container, "docker", named)
+    monkeypatch.setattr(container, "start", named.start)
+    held = os.open(tmp_path / "gone", os.O_RDWR | os.O_CREAT)
+    try:
+        os.write(held, b"x" * (3 * MIB))
+        (tmp_path / "gone").unlink()
+        (descriptors / "3").symlink_to(f"/dev/fd/{held}")
+        named.stays = True
+        finished = sandbox().run_in_place(
+            ["fill"], tree_at(tmp_path), env={}, timeout_seconds=60, log=tmp_path / "log"
+        )
+    finally:
+        os.close(held)
+    assert finished.overfilled == REACHED.format("/work")
+
+
+@pytest.mark.parametrize("unknown", [True, False])
+def test_a_dependency_step_on_a_short_disk_keeps_the_finding(
+    engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unknown: bool
+) -> None:
+    def crowded(*args: object, **kwargs: object) -> Finished:
+        return Finished(137, crowded="the disk had under 1 MiB free", unattributed=unknown)
+
+    monkeypatch.setattr(DockerSandbox, "run_step", crowded)
+    with pytest.raises(DependencyOutageError) as caught:
+        install_step(engine, tmp_path)
+    assert unattributed(caught.value) is unknown
+
+
+@pytest.mark.parametrize(
+    ("size", "over", "said"),
+    [
+        (deps_build.EXPORT_BYTES + 1, "", "the list is over 64 MiB"),
+        (10, "it wrote over 64 MiB", "it wrote over 64 MiB"),
+    ],
+)
+def test_an_exported_list_over_its_cap_is_not_read(
+    monkeypatch: pytest.MonkeyPatch, size: int, over: str, said: str
+) -> None:
+    def exported(self: object, phase: str, step: object, mounts: list[Mount], *args: object,
+                 **kwargs: object) -> tuple[Finished, str]:  # fmt: skip
+        with (mounts[0].source / "requirements.txt").open("wb") as handle:
+            handle.truncate(size)
+        return Finished(0, overfilled=over), ""
+
+    monkeypatch.setattr(deps_build.Builder, "_run", exported)
+    builder = deps_build.Builder(sandbox(), PYTHON)
+    chosen = Chosen("uv.lock", export=Step(("export",)))
+    with pytest.raises(DependencyError, match=said):
+        builder.resolved(chosen)

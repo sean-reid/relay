@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from relay_controller import sandbox_tree
+from relay_controller import sandbox_tree, sandbox_usage
 from relay_controller.container_start import (
     IMAGE_ID,
     SCRATCH_OVER,
@@ -550,7 +550,7 @@ class DockerSandbox:
             kill = functools.partial(docker, "kill", name, check=False)
             with self._sampled(name) as found:
                 if watch is not None and found:
-                    watch.follow(candidates(found))
+                    watch.follow(candidates(found, sandbox_usage.CGROUP_ROOT))
                 with watching(watch, kill):
                     finished = start(name, timeout_seconds, log, self._max_log, **kept)
             if not isinstance(finished, Finished):

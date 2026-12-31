@@ -12,6 +12,7 @@ from relay_domain.runs import RunRecord
 from relay_worker.hold_lock import synchronized
 
 DISK_REASON = "the worker's disk is full, so runs wait until space is freed"
+SHORT_REASON = "the worker's disk ran short, so containers were stopped"
 DISK_DETAIL = DISK_FULL_ATTEMPT
 RECHECK = timedelta(minutes=1)
 TELL_AGAIN = timedelta(hours=6)
@@ -25,7 +26,8 @@ class DiskHold:
 
     `free` is the smallest free share among the volumes that can fill. It is read at each carry,
     so a worker that restarted while the disk was full holds again before an attempt starts. The
-    owner hears when the hold begins and again every six hours while it lasts.
+    owner hears when the hold begins and again every six hours while it lasts. A container
+    stopped for a short disk is told of even when its removal has already freed the space.
     """
 
     def __init__(self, notifier: Notifier, free: Free, say: Callable[[str], None]) -> None:
@@ -34,6 +36,8 @@ class DiskHold:
         self._say = say
         self._full = False
         self._told: datetime | None = None
+        self._short = False
+        self._short_told: datetime | None = None
         self._lock = threading.RLock()
 
     @synchronized
@@ -48,9 +52,9 @@ class DiskHold:
     def attempt_failed(self, error: Exception) -> bool:
         """Whether an attempt's error says the disk is full while a volume is under the release
         threshold, which arms the hold. Any other failure is counted as usual."""
-        if seen_short(error) is None and (
-            not self._low() or not is_disk_full(error, lambda: self._free() < ENTER_BELOW)
-        ):
+        if seen_short(error) is not None:
+            self._short = True
+        elif not self._low() or not is_disk_full(error, lambda: self._free() < ENTER_BELOW):
             return False
         self.failed()
         return True
@@ -66,6 +70,11 @@ class DiskHold:
 
     @synchronized
     def __call__(self, run: RunRecord, now: datetime) -> Hold | None:
+        if self._short:
+            self._short = False
+            if self._short_told is None or now - self._short_told >= TELL_AGAIN:
+                self._short_told = now
+                self._tell(run, SHORT_REASON, now)
         if not self._full and self._free() < ENTER_BELOW:
             self._full = True
         if not self._full:
@@ -76,9 +85,12 @@ class DiskHold:
             return None
         if self._told is None or now - self._told >= TELL_AGAIN:
             self._told = now
-            self._say(f"loop: {DISK_REASON}")
-            try:
-                self._notifier.notify(Notice(run.run_id, "", DISK_REASON, 1, now))
-            except Exception as error:
-                self._say(f"loop: the notice was not delivered ({type(error).__name__})")
+            self._tell(run, DISK_REASON, now)
         return Hold(DISK_REASON, now + RECHECK)
+
+    def _tell(self, run: RunRecord, reason: str, now: datetime) -> None:
+        self._say(f"loop: {reason}")
+        try:
+            self._notifier.notify(Notice(run.run_id, "", reason, 1, now))
+        except Exception as error:
+            self._say(f"loop: the notice was not delivered ({type(error).__name__})")

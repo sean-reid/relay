@@ -17,10 +17,13 @@ from relay_controller.crashes import (
     CRASHED,
     DISK_FULL_ATTEMPT,
     DISK_FULL_CHECKS,
+    DISK_SHORT_ATTEMPT,
     MAX_DISK_HOLDS,
     DiskFullError,
     crash_detail,
     host_disk_full,
+    seen_short,
+    too_often_short,
     unattributed,
 )
 from relay_controller.defaults import take_defaults
@@ -226,6 +229,8 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
                 return self.record
             if isinstance(error, DependencyError):
                 return self._move_run(RunState.FAILED, refused(error))
+            if seen_short(error) is not None:
+                raise DiskFullError(f"dependencies could not be fetched: {error}") from error
             raise RetryError(
                 f"dependencies could not be fetched: {error}", error.notice()
             ) from error
@@ -480,6 +485,8 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
                 self._after_crash(record, detail)
                 return
             held = record.disk_holds + (str(error) == DISK_FULL_ATTEMPT)
+            short = record.short_holds + (str(error) == DISK_SHORT_ATTEMPT)
+            stopped = too_often_short(short)
             self._move(
                 attempt,
                 AttemptState.CANCELLED,
@@ -487,8 +494,16 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
                 failure_category=FailureCategory.INFRASTRUCTURE,
                 detail=str(error),
             )
+            if stopped:
+                self._block(record, stopped)
+                return
             self._move(
-                record, TaskState.READY, f"waiting: {error}", disk_holds=held, blocker=str(error)
+                record,
+                TaskState.READY,
+                f"waiting: {error}",
+                disk_holds=held,
+                short_holds=short,
+                blocker=str(error),
             )
             return
         except Exception as error:
@@ -664,13 +679,18 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
         self, record: TaskRecord, attempt: AttemptRecord, error: Exception
     ) -> DiskFullError | None:
         """The checks could not run for want of disk space: the task goes back to ready with
-        nothing counted, a kept candidate stays open to be checked again, and the step ends.
+        nothing counted, a kept candidate stays open to be checked again, and the step ends. A
+        short disk nothing accounts for is bounded apart: too many in a row block the task.
         After MAX_DISK_HOLDS holds in a row with no verdict between, the next counts as an
         infrastructure retry and returns None, so a task that fills the disk itself still ends."""
         detail = f"{DISK_FULL_CHECKS}: {error}"
         if not spent(attempt):
             self._reject(attempt, FailureCategory.INFRASTRUCTURE, detail)
         counted = not unattributed(error)
+        short = record.short_holds + (not counted)
+        if stopped := too_often_short(short):
+            (self._block_kept if spent(attempt) else self._block)(record, stopped)
+            return None
         if counted and record.disk_holds >= MAX_DISK_HOLDS:
             self._retry_infrastructure(record.model_copy(update={"blocker": detail}), detail)
             return None
@@ -680,6 +700,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
             f"waiting: {detail}",
             blocker=detail,
             disk_holds=record.disk_holds + counted,
+            short_holds=short,
         )
         return DiskFullError(detail)
 
@@ -693,7 +714,7 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
             update={"base_cuts": record.base_cuts + 1 if verdict.base_cut else 0}
         )
         if verdict.refuted or (verdict.passed and not self._task(record.task_id).change):
-            record = record.model_copy(update={"disk_holds": 0})
+            record = record.model_copy(update={"disk_holds": 0, "short_holds": 0})
         if verdict.refuted:
             detail = self._ran_out(attempt, verdict.summary)
             self._reject(attempt, FailureCategory.SEMANTIC, detail, verdict)

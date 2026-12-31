@@ -1,12 +1,15 @@
 """A full disk holds the store with a notice, costs no retry, and ends when space returns."""
 
 import contextlib
+import copy
 import errno
 import re
 import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,7 +19,9 @@ from drain_support import removal as removal
 from loop_cycles import cycles, mid_machine, mid_submitter, notices
 from loop_harness import Machine, states
 from scripted import ScriptedSandbox
+from slice_support import init_repo, submit_local_slice
 
+from bundle_fixture import file_evidence, seam
 from relay_controller import container, sandbox_memory, scratch_watch
 from relay_controller.checks import LOCAL
 from relay_controller.container import DockerSandbox, SetupError
@@ -39,10 +44,18 @@ from relay_controller.worker import HOST_STOPPED, AttemptHeldError
 from relay_domain.runs import RunRecord
 from relay_domain.states import AttemptState, FailureCategory, RunState
 from relay_gateway.fake_provider import FakeUpstream
+from relay_gateway.serve import Serving
 from relay_store.local import LocalStore
-from relay_worker import loop_main
-from relay_worker.disk_hold import DISK_DETAIL, DISK_REASON, RECHECK, TELL_AGAIN, DiskHold
-from relay_worker.run import _MonthWatch
+from relay_worker import SdkWorker, loop_main
+from relay_worker.disk_hold import (
+    DISK_DETAIL,
+    DISK_REASON,
+    RECHECK,
+    SHORT_REASON,
+    TELL_AGAIN,
+    DiskHold,
+)
+from relay_worker.run import _MonthWatch, work_run
 
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 DOCKER_FULL = "docker build failed: failed to solve: no space left on device"
@@ -559,3 +572,55 @@ def test_relay_run_holds_an_attempt_the_disk_ran_short_under_and_starts_nothing_
     with pytest.raises(AttemptHeldError, match=re.escape(said)):
         _MonthWatch(Short(), [], short=short).work(None)  # type: ignore[arg-type]
     assert short == [said]
+
+
+def test_a_short_disk_is_told_once_even_when_the_room_came_back(run: RunRecord) -> None:
+    heard = Heard()
+    hold = DiskHold(heard, Volume(ROOM), lambda line: None)
+    error = DiskShortError("no space left on device", unattributed=True)
+    for minute in range(3):
+        assert hold.attempt_failed(error)
+        assert hold(run, T0 + timedelta(minutes=minute)) is None
+    assert [notice.reason for notice in heard.notices] == [SHORT_REASON]
+    assert (heard.notices[0].run_id, heard.notices[0].task_id) == (run.run_id, "")
+    assert hold.attempt_failed(error)
+    hold(run, T0 + TELL_AGAIN)
+    assert len(heard.notices) == 2
+
+
+def test_relay_run_starts_no_second_task_once_the_disk_ran_short(
+    store: LocalStore, gateway: Serving, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def two_tasks(manifest: dict[str, Any]) -> None:
+        first = manifest["tasks"][0]
+        manifest["tasks"] = [first, {**copy.deepcopy(first), "id": "api-again"}]
+
+    def one_check(checks: dict[str, Any]) -> None:
+        checks["checks"] = checks["checks"][:1]
+
+    repo = init_repo(tmp_path / "two")
+    run_id = submit_local_slice(repo, store, two_tasks, one_check, at=datetime.now(UTC))
+    worked: list[str] = []
+
+    def short(self: SdkWorker, assignment: Any) -> Any:
+        worked.append(assignment.task.id)
+        if len(worked) > 3:
+            raise KeyboardInterrupt
+        raise DiskShortError("no space left on device", unattributed=True)
+
+    @contextlib.contextmanager
+    def serving(**options: Any) -> Iterator[Serving]:
+        yield gateway
+
+    monkeypatch.setenv("RELAY_PROVIDER_API_KEY", "sk-ant-provider-secret-for-tests")
+    monkeypatch.setattr(SdkWorker, "work", short)
+    monkeypatch.setattr("relay_worker.run.available", lambda: True)
+    monkeypatch.setattr("relay_worker.run.bind_address", lambda: "172.17.0.1")
+    monkeypatch.setattr("relay_worker.run.build_image", lambda *a: "image")
+    monkeypatch.setattr("relay_worker.run.serving", serving)
+    monkeypatch.setattr(
+        "relay_worker.run.prior_spend", lambda *a, **k: SimpleNamespace(seed=lambda gateway: None)
+    )
+    work_run(*seam(store), run_id, evidence=file_evidence(store), month_limit_usd=Decimal("50"))
+    assert worked == ["api"]
+    assert store.attempts(run_id, "api-again") == ()
