@@ -1,6 +1,6 @@
 """The version and bounds of the advice questions, which import nothing from the client."""
 
-WORDING_VERSION = "1"
+WORDING_VERSION = "2"
 MAX_BRIEF_CHARS = 6000
 MAX_BRIEF_BYTES = 4 * MAX_BRIEF_CHARS + 4
 MAX_GOAL_CHARS = 1500
