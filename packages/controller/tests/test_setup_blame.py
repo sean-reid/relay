@@ -168,7 +168,7 @@ def test_the_unattended_loop_keeps_its_retry_path_for_a_setup_that_fails_at_comb
         step = step.model_copy(update={"write": {**step.write, "package.json": "{}\n"}})
     run_id = submit_slice(manifest=everything_writable)
     sandbox = SetupFails(SetupError(FAILED_SETUP), after=COMBINED_AFTER)
-    with pytest.raises(ControllerError, match="the controller will try again"):
+    with pytest.raises(ControllerError, match="relay will try again"):
         carry(
             *seam(store),
             run_id,
