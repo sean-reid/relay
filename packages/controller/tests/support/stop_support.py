@@ -43,11 +43,15 @@ def wait_for_exit(
 ) -> int:
     """The exit status of `process`, or a failure that prints its log, its thread stacks and the
     session's containers when it is still running after `seconds`."""
+    where = log or _logs.get(process.pid)
     try:
-        return process.wait(seconds)
+        code = process.wait(seconds)
     except subprocess.TimeoutExpired:
         pass
-    where = log or _logs.get(process.pid)
+    else:
+        if code < 0 and where is not None:
+            print(where.read_text(encoding="utf-8", errors="replace"))
+        return code
     stacks = "(no log to put them beside)"
     if where is not None:
         with_stacks = stacks_path(where)
