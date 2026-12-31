@@ -178,8 +178,9 @@ class Serving:
     def progress(self, binding: AttemptBinding) -> Progress:
         """The books an attempt still running can be read for from another thread."""
         scope = binding.attempt_scope
+        counts = self.gateway.tally.get(scope)
         return Progress(
-            requests=self.gateway.tally.get(scope, {}).get("admitted", 0),
+            requests=0 if counts is None else counts["admitted"],
             nanos=self.ledger.allowance(scope).settled,
             calling=bool(self.ledger.in_flight(scope)),
         )
