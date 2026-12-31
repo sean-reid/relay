@@ -409,6 +409,8 @@ def _function_configuration(self: LambdaFunction, on_create: bool = False) -> di
         "LogFormat": "Text",
         "LogGroup": f"/aws/lambda/{self.function_name}",
     }
+    if os.path.exists(os.path.join(CONTROL or "", "environment-error")):
+        config["Environment"] = {"Error": {"ErrorCode": "KMSAccessDeniedException"}}
     return config
 
 

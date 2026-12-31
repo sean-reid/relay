@@ -421,6 +421,10 @@ def _limit(
     )
     root = checkout.find()
     if not by_stack:
+        try:
+            target.places.api_settings()
+        except CloudError as error:
+            raise CloudError(f"{error} I changed nothing.") from None
         republish.require_sound(connection, target.places.function)
     say(_plan_screen(target, figure, spend))
     if not prompts.confirm():

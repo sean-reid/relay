@@ -280,6 +280,30 @@ def put(i: Installed, key: str, document: dict[str, object]) -> None:
     i.moto.client("s3").put_object(Bucket=STATE_BUCKET, Key=key, Body=json.dumps(document))
 
 
+def test_a_bad_figure_is_refused_before_aws_is_asked_anything(installed: Installed) -> None:
+    args = ["--profile", "no-such-profile", "--region", "us-west-2", f"{FLAG}=0"]
+    done = run_without_terminal(installed.sandbox, args, command="limit")
+    assert done.code == 1
+    assert "is not above zero" in done.output, done.output[-4000:]
+
+
+def test_variables_lambda_cannot_give_stop_it_before_any_write(installed: Installed) -> None:
+    control = installed.moto.control / "environment-error"
+    control.touch()
+    try:
+        done = limit(installed, FLAG, "60")
+    finally:
+        control.unlink()
+    said = " ".join(clean(done.output).split())
+    assert done.code == 1, said[-4000:]
+    assert "KMSAccessDeniedException" in said
+    assert "Open the function in the Lambda console" in said
+    assert "I changed nothing." in said
+    assert "Type yes" not in said
+    assert installed.moto.writes() == []
+    assert held_at(installed) == ("5", "5", "5")
+
+
 def test_an_answer_stored_while_it_waited_is_kept(installed: Installed) -> None:
     def change() -> None:
         put(
@@ -357,7 +381,12 @@ def test_in_your_own_stack_it_sets_the_worker_and_the_record_and_names_the_block
     ssm = moto.client("ssm")
     served = moto.client("lambda").get_function_configuration(FunctionName=API, Qualifier="live")
 
-    done = run_with_yes(sandbox, [*READ_ARGS, FLAG, "60"], command="limit")
+    unreadable = moto.control / "environment-error"
+    unreadable.touch()
+    try:
+        done = run_with_yes(sandbox, [*READ_ARGS, FLAG, "60"], command="limit")
+    finally:
+        unreadable.unlink()
     out = clean(done.output)
     assert done.code == 0, out[-4000:]
     assert 'Set month_limit_usd = "60" in your block and apply it.' in out.split("Type yes")[0]
