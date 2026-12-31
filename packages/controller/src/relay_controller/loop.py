@@ -99,6 +99,7 @@ def run_loop(
     slot_ceiling: Callable[[], int] | None = None,
     on_interrupt: Callable[[], object] | None = None,
     interrupt_seconds: float = 30.0,
+    disk_short_since: Callable[[], datetime | None] = lambda: None,
 ) -> int:
     """Work the store's live runs until `stop()` is true, or for one cycle with `once`.
 
@@ -121,7 +122,8 @@ def run_loop(
     With `idle` the loop returns `IDLE` once it has had nothing to do for as long as `idle` says,
     after `idle.flush` and a heartbeat marked stopped for idleness and `idle.record`; when that
     record cannot be written it returns `NOT_RECORDED` instead. `on_beat` hears every heartbeat
-    the loop writes.
+    the loop writes. `disk_short_since` says when the caller's short-disk episode in force began,
+    which the phone is told of.
     """
     if not 0 < interval < float("inf"):
         raise ControllerError("the interval must be more than zero seconds")
@@ -157,6 +159,7 @@ def run_loop(
             ),
             monotonic,
             max_concurrent == 1,
+            disk_short_since,
         )
         idling = None if idle is None or once else Idling(idle, monotonic, say)
         try:
@@ -231,6 +234,7 @@ class _Loop:
         admission: Admission,
         monotonic: Callable[[], float],
         serial: bool,
+        disk_short_since: Callable[[], datetime | None],
     ) -> None:
         self.serial = serial
         self.admission = admission
@@ -279,6 +283,7 @@ class _Loop:
             lambda: self.owner.paused,
             self.viewer,
             self.damage,
+            disk_short_since,
         )
         self.idle: dict[str, tuple[datetime, datetime, tuple[object, ...]]] = {}
         self.damaged: set[str] = set()

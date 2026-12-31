@@ -5,6 +5,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from relay_controller.crashes import DISK_FULL_ATTEMPT, is_disk_full, seen_short
+from relay_controller.disk_episode import DiskEpisode
 from relay_controller.holds import Hold
 from relay_controller.host_room import ENTER_BELOW, FREE_AGAIN
 from relay_controller.notices import Notice, Notifier
@@ -28,9 +29,17 @@ class DiskHold:
     so a worker that restarted while the disk was full holds again before an attempt starts. The
     owner hears when the hold begins and again every six hours while it lasts. A container
     stopped for a short disk is told of even when its removal has already freed the space.
+    `episode` hears of a hold, and of a stop that no container accounts for.
     """
 
-    def __init__(self, notifier: Notifier, free: Free, say: Callable[[str], None]) -> None:
+    def __init__(
+        self,
+        notifier: Notifier,
+        free: Free,
+        say: Callable[[str], None],
+        episode: DiskEpisode | None = None,
+    ) -> None:
+        self._episode = episode
         self._notifier = notifier
         self._free = free
         self._say = say
@@ -52,11 +61,14 @@ class DiskHold:
     def attempt_failed(self, error: Exception) -> bool:
         """Whether an attempt's error says the disk is full while a volume is under the release
         threshold, which arms the hold. Any other failure is counted as usual."""
-        if seen_short(error) is not None:
+        short = seen_short(error)
+        if short is not None:
             self._short = True
         elif not self._low() or not is_disk_full(error, lambda: self._free() < ENTER_BELOW):
             return False
         self.failed()
+        if short is None or short.unattributed:
+            self._stopped()
         return True
 
     @synchronized
@@ -83,10 +95,25 @@ class DiskHold:
             self._full = False
             self._say("loop: the worker's disk has room again")
             return None
+        self._stopped()
         if self._told is None or now - self._told >= TELL_AGAIN:
             self._told = now
             self._tell(run, DISK_REASON, now)
         return Hold(DISK_REASON, now + RECHECK)
+
+    @synchronized
+    def tick(self) -> None:
+        """Between cycles: tell the episode in force whether the disk has room."""
+        if self._episode is None or self._episode.began() is None:
+            return
+        if self._low():
+            self._episode.low()
+        else:
+            self._episode.room()
+
+    def _stopped(self) -> None:
+        if self._episode is not None:
+            self._episode.short()
 
     def _tell(self, run: RunRecord, reason: str, now: datetime) -> None:
         self._say(f"loop: {reason}")

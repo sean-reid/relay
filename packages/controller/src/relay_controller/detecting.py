@@ -22,6 +22,7 @@ from relay_controller.messages import (
     compose,
     damaged_key,
     defaulted_key,
+    disk_key,
     late_key,
     month_key,
     parked_key,
@@ -373,6 +374,16 @@ def parked(
             )
         ]
     )
+
+
+def disk_short(began: datetime | None, cutover: datetime) -> Found:
+    """Work stopped for a short disk, in the episode that began at `began`.
+
+    Silent when no episode is in force.
+    """
+    if began is None or began < cutover:
+        return Found()
+    return _found([lambda: compose(Kind.DISK_SHORT, disk_key(began), at=began)])
 
 
 def month_limit(began: datetime | None, cutover: datetime) -> Found:

@@ -20,6 +20,7 @@ from relay_controller.messages import (
     compose,
     damaged_key,
     defaulted_key,
+    disk_key,
     join_link,
     late_key,
     loop_key,
@@ -185,6 +186,16 @@ CASES: list[tuple[Kind, Key, dict[str, Any], str, str, str | None, bool]] = [
         "/",
         True,
     ),
+    (
+        Kind.DISK_SHORT,
+        disk_key(WHEN),
+        {},
+        "The worker's disk is nearly full",
+        "Relay paused work until a fifth of the disk is free. Free space on the worker. On AWS, "
+        "grow its disk from your relay checkout: uv run relay cloud update --worker-volume-gb N.",
+        "/",
+        True,
+    ),
 ]
 
 PARKED_CASES = [
@@ -304,13 +315,14 @@ def test_a_finished_notice_says_the_state_in_words(state: RunState) -> None:
     assert message.key == f"run/{RUN}/{state.value.replace('_', '-')}"
 
 
-def test_every_kind_has_a_form_and_the_urgent_table_names_the_five() -> None:
+def test_every_kind_has_a_form_and_the_urgent_table_names_the_six() -> None:
     assert {form.kind for form in FORMS} == set(Kind)
     assert {kind for kind, urgent in URGENT.items() if urgent} == {
         Kind.QUESTION,
         Kind.RUN_FAILED,
         Kind.PUBLISH_STUCK,
         Kind.MONTH_LIMIT,
+        Kind.DISK_SHORT,
         Kind.LOOP_STOPPED,
     }
 

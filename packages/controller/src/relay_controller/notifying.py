@@ -41,6 +41,7 @@ class Telling:
         paused: Callable[[], bool],
         viewer: Viewer,
         damage: Damage,
+        disk_short_since: Callable[[], datetime | None],
     ) -> None:
         self._backend = backend
         self._state = state
@@ -49,6 +50,7 @@ class Telling:
         self._paused = paused
         self._viewer = viewer
         self._damage = damage
+        self._disk_short_since = disk_short_since
         self._sender = (
             None if channel is None else Sender(backend.outbox, channel, notifier, clock, say)
         )
@@ -118,12 +120,13 @@ class Telling:
             self._add("step", run_id, lambda: self._steps(run, cutover))
 
     def send(self) -> None:
-        """Send what this cycle found, and the month's hold as it stands now.
+        """Send what this cycle found, and the month's and the disk's holds as they stand now.
 
-        The hold is read here because the worker sets it during a visit, after the listing.
+        The holds are read here because the worker sets them during a visit, after the listing.
         """
         if self._looking():
             self._add("month", "store", self._month)
+            self._add("disk", "store", self._disk)
         if self._sender is not None and self._cutover is not None:
             self._sender.send(list(self._due.values()))
 
@@ -170,6 +173,9 @@ class Telling:
         control = read_store(self._backend.control)
         began = None if control is None else month_hold_began(control)
         return detecting.month_limit(began, self._at())
+
+    def _disk(self) -> Iterable[Message]:
+        return detecting.disk_short(self._disk_short_since(), self._at())
 
     def _looking(self) -> bool:
         return self._sender is not None and self._cutover is not None and not self._paused()
