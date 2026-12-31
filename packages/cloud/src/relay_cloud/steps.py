@@ -19,6 +19,7 @@ from relay_cloud import (
     github_step,
     hourly_limit,
     identity,
+    limit_places,
     login,
     next_steps,
     plans,
@@ -33,6 +34,7 @@ from relay_cloud import (
     stack_owner,
     states,
     tools,
+    worker_screen,
     worker_size,
     worker_step,
 )
@@ -331,15 +333,42 @@ def _answers(options: Options, stored: Any) -> tuple[str, str]:
         "an email address",
         given=options.email or (stored.owner_email if stored else None),
     )
+    given = options.month_limit_usd
+    if given is not None:
+        prompts.refuse_month_limit(given, "--month-limit-usd")
+    elif stored:
+        given = stored.month_limit_usd
+        prompts.refuse_stored_month_limit(
+            given,
+            worker_screen.limit_command(options.name_prefix),
+            f" If `{from_checkout('cloud up')}` never finished this install, give it --month-limit-usd instead.",
+        )
     limit = prompts.ask(
         "Monthly limit on model spend, in USD",
         "--month-limit-usd",
-        prompts.MONEY,
-        "a number such as 5 or 12.50",
-        given=options.month_limit_usd or (stored.month_limit_usd if stored else None),
+        lambda figure: prompts.month_limit_problem(figure) is None,
+        "an amount above zero such as 5 or 12.50",
+        given=given,
         default=prompts.DEFAULT_MONTH_LIMIT,
     )
     return email, limit
+
+
+def _refuse_worker_parameter(connection: Connection, prefix: str) -> None:
+    """An apply leaves the parameter as it is, so no flag of this command can fix it."""
+    held = limit_places.read_worker(connection)
+    if not isinstance(held, str):
+        return
+    problem = prompts.month_limit_problem(held)
+    if problem is None:
+        return
+    raise CloudError(
+        f"The worker's limit in {limit_places.PARAMETER} is {held!r}, which is {problem}, and the "
+        "worker's loop can't start with it. I changed nothing. Run "
+        f"`{worker_screen.limit_command(prefix)}` with an amount above zero. If "
+        f"`{from_checkout('cloud up')}` never finished this install, set the parameter in the "
+        "Parameter Store console first."
+    )
 
 
 def _cancelled_removal(s3: Any, name: str, account: str, exists: bool) -> removal.Held | None:
@@ -413,6 +442,8 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     worker_size.validate(options.size_given)
     advice.validate(options.advice_given)
     hourly_limit.parse(options.github_hourly_limit)
+    if options.month_limit_usd is not None:
+        prompts.refuse_month_limit(options.month_limit_usd, "--month-limit-usd")
     environ = without_variable(given, options.provider_key_env)
     plain = without_aws(environ)
     tools.require(plain)
@@ -440,6 +471,8 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     target = (who.account, connection.region, prefix)
     existing.refuse_if_not_ours(found, stored, platform_state, target)
     email, limit = _answers(options, stored)
+    if stored is not None and stored.worker_enabled:
+        _refuse_worker_parameter(connection, prefix)
     domain, live = domain_step.settle(options.dashboard_domain, stored, platform_state)
     was = stored.advice_repositories if stored else []
     listed = advice.settle(options.advice_given, was)

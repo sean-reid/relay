@@ -2,20 +2,24 @@
 function it can't change, and how other screens name it."""
 
 import argparse
-import contextlib
+import io
+import sys
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import sample_record
 from botocore.exceptions import ClientError
 
 from aws_sandbox import REGION
-from relay_cloud import worker_screen
+from relay_cloud import module_step, prompts, steps, worker_screen
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
-from relay_cloud.limit import refuse_figure
 from relay_cloud.limit_places import Places, Unreadable
 from relay_cloud.plans import Plan
-from relay_cloud.prompts import MONEY
+from relay_cloud.prompts import MONEY, month_limit_problem, refuse_month_limit
 from relay_worker.main import _options
 
 FIGURES = [
@@ -46,22 +50,74 @@ def the_loop_takes(figure: str) -> bool:
     return True
 
 
-def the_command_takes(figure: str) -> bool:
-    with contextlib.suppress(CloudError):
-        refuse_figure(figure)
-        return True
-    return False
-
-
 @pytest.mark.parametrize("figure", FIGURES)
-def test_the_command_takes_an_amount_only_when_the_loop_does(figure: str) -> None:
-    assert the_command_takes(figure) == (bool(MONEY.match(figure)) and the_loop_takes(figure))
+def test_the_commands_take_an_amount_only_when_the_loop_does(figure: str) -> None:
+    takes = month_limit_problem(figure) is None
+    assert takes == (bool(MONEY.match(figure)) and the_loop_takes(figure))
 
 
 @pytest.mark.parametrize("figure", ["0", "0.00"])
 def test_zero_says_how_to_stop_runs(figure: str) -> None:
     with pytest.raises(CloudError, match="uv run relay pause --all"):
-        refuse_figure(figure)
+        refuse_month_limit(figure, "--month-usd")
+
+
+@pytest.mark.parametrize("figure", ["0", "0.00"])
+def test_up_refuses_a_zero_flag_before_it_looks_at_anything(figure: str, tmp_path: Path) -> None:
+    with pytest.raises(CloudError, match=f"--month-limit-usd {figure} is not above zero"):
+        steps.up(steps.Options(month_limit_usd=figure), environ={}, base=tmp_path)
+
+
+@pytest.mark.parametrize("figure", ["0", "0.00"])
+def test_module_refuses_a_zero_flag_before_it_looks_at_anything(
+    figure: str, tmp_path: Path
+) -> None:
+    options = module_step.ModuleOptions(month_limit_usd=figure)
+    with pytest.raises(CloudError, match=f"--month-limit-usd {figure} is not above zero"):
+        module_step.module(options, environ={}, base=tmp_path)
+
+
+def test_the_question_is_asked_again_after_a_zero(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(prompts, "interactive", lambda: True)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("0\n7\n"))
+    assert steps._answers(steps.Options(email="owner@example.com"), None)[1] == "7"
+    assert "That is not valid: an amount above zero" in capsys.readouterr().out
+
+
+def stored(figure: str) -> Any:
+    return SimpleNamespace(owner_email="owner@example.com", month_limit_usd=figure)
+
+
+@pytest.mark.parametrize("figure", ["0", "0.00"])
+def test_a_stored_zero_names_the_command_that_changes_it(figure: str) -> None:
+    with pytest.raises(CloudError) as raised:
+        steps._answers(steps.Options(name_prefix="mine"), stored(figure))
+    said = str(raised.value)
+    assert "uv run relay cloud limit --month-usd USD --name-prefix mine" in said
+
+
+def test_a_flag_replaces_a_stored_zero() -> None:
+    assert steps._answers(steps.Options(month_limit_usd="7"), stored("0"))[1] == "7"
+
+
+@pytest.mark.parametrize(
+    ("applied", "says"),
+    [
+        (True, "uv run relay cloud limit --month-usd USD"),
+        (False, "To start over, delete settings/module.json"),
+    ],
+)
+def test_module_says_what_to_do_about_a_recorded_zero(applied: bool, says: str) -> None:
+    held = replace(sample_record.record(), month_limit_usd="0")
+    with pytest.raises(CloudError, match=says):
+        module_step._refuse_recorded_limit(held, applied)
+
+
+def test_an_empty_flag_does_not_fall_back_to_what_is_stored() -> None:
+    with pytest.raises(CloudError, match="--month-limit-usd '' is not valid"):
+        steps._answers(steps.Options(month_limit_usd=""), stored("5"))
 
 
 class Lambda:

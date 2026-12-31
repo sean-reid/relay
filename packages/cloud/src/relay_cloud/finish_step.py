@@ -31,6 +31,7 @@ from relay_cloud import (
     signals,
     stack_owner,
     tools,
+    worker_screen,
     worker_step,
 )
 from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
@@ -251,6 +252,7 @@ def _finish_run(
         )
     bucket.require_safe(state)
     record = _record(s3, name, target)
+    prompts.refuse_stored_month_limit(record.month_limit_usd, worker_screen.limit_command(prefix))
     head = release.head(root, plain)
     if head != record.release:
         raise CloudError(

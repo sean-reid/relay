@@ -137,6 +137,24 @@ def _same_answers(options: ModuleOptions, record: Record, found: existing.Found)
             )
 
 
+def _refuse_recorded_limit(record: Record, applied: bool) -> None:
+    """`limit` needs an applied stack, so before that the way out is to start over."""
+    if applied:
+        command = worker_screen.limit_command(record.name_prefix)
+        prompts.refuse_stored_month_limit(
+            record.month_limit_usd,
+            command,
+            " If your stack's apply has not finished, set month_limit_usd and "
+            "worker_month_limit_usd above zero in your block and apply it.",
+        )
+    elif prompts.month_limit_problem(record.month_limit_usd) is not None:
+        raise CloudError(
+            f"The month limit stored in the state bucket is {record.month_limit_usd!r}, and the "
+            "worker's loop can't start with it. I changed nothing. "
+            f"{module_record.start_over(record.state_bucket)}"
+        )
+
+
 def _megabytes(path: Path) -> str:
     return f"{path.stat().st_size / 1048576:.1f} MB"
 
@@ -229,6 +247,8 @@ def _module(
     options: ModuleOptions, stand_in: StandIn | None, given: Mapping[str, str], base: Path
 ) -> int:
     refuse_endpoint_variables(given)
+    if options.month_limit_usd is not None:
+        prompts.refuse_month_limit(options.month_limit_usd, "--month-limit-usd")
     if options.out is not None:
         if options.out.exists():
             raise CloudError(f"{options.out} already exists, and I never overwrite a file.")
@@ -263,6 +283,7 @@ def _module(
     _require_new(found, record, target)
     if record is not None:
         _same_answers(options, record, found)
+        _refuse_recorded_limit(record, bool(found.owned()))
         email, limit = record.owner_email, record.month_limit_usd
         held = Worker(record.release, record.zone, record.instance_type, record.data_volume_gb)
         chosen = worker_step.Chosen(held, False, record.release)

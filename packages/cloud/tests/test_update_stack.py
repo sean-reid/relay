@@ -102,6 +102,48 @@ def has_settings_file(moto: Moto) -> bool:
     return True
 
 
+def test_a_recorded_zero_is_refused_and_nothing_is_written(
+    older: tuple[Installed, Applied],
+) -> None:
+    installed, applied = older
+    s3 = installed.moto.client("s3")
+    at = {"Bucket": STATE_BUCKET, "Key": "settings/module.json"}
+    good = s3.get_object(**at)["Body"].read()
+    s3.put_object(**at, Body=json.dumps({**json.loads(good), "month_limit_usd": "0"}).encode())
+    mark = len(installed.moto.writes())
+    try:
+        done = update(installed, "--outputs", str(applied.outputs))
+        written = installed.moto.writes()[mark:]
+    finally:
+        s3.put_object(**at, Body=good)
+    said = " ".join(done.output.split())
+    assert done.code == 1, said[-3000:]
+    assert "The month limit stored in the state bucket is '0'" in said
+    assert "uv run relay cloud limit --month-usd USD" in said
+    assert "Type yes" not in said
+    assert written == []
+
+
+def test_finish_refuses_a_recorded_zero_and_writes_nothing(
+    older: tuple[Installed, Applied],
+) -> None:
+    installed, applied = older
+    s3 = installed.moto.client("s3")
+    at = {"Bucket": STATE_BUCKET, "Key": "settings/module.json"}
+    good = s3.get_object(**at)["Body"].read()
+    s3.put_object(**at, Body=json.dumps({**json.loads(good), "month_limit_usd": "0"}).encode())
+    mark = len(installed.moto.writes())
+    try:
+        done = run_without_terminal(applied.sandbox, finish_args(applied.outputs), command="finish")
+        written = installed.moto.writes()[mark:]
+    finally:
+        s3.put_object(**at, Body=good)
+    said = " ".join(done.output.split())
+    assert done.code == 1, said[-3000:]
+    assert "uv run relay cloud limit --month-usd USD" in said
+    assert written == []
+
+
 def test_outputs_of_another_prefix_are_refused_and_nothing_is_written(
     older: tuple[Installed, Applied], tmp_path: Path
 ) -> None:
