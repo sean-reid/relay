@@ -78,7 +78,7 @@ def test_each_attempt_is_checked_as_a_worker_proof_is_and_read_as_a_statement_fi
     assert off.proof.detail == "the model found no proof"
     assert off.spent_usd == Decimal("0.03")
     assigned = next(a for a in scripted.assignments if a.task.id == "off-by-one-negation")
-    assert assigned.route_policy == "small-code@1"
+    assert assigned.route_policy == "small-code@2"
     assert assigned.task.model_budget_usd == Decimal("0.10")
 
     assert vacuous.reading == "proved"

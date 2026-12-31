@@ -253,7 +253,7 @@ def test_a_route_the_catalog_refuses_is_refused_before_anything_is_built(
     before = untouched(store, run_id)
     status = main(["run", run_id, "--store", str(store.root), "--month-limit-usd", "5", *flags])
     assert status == 2
-    assert "standard-code@1" in capsys.readouterr().err
+    assert "standard-code@2" in capsys.readouterr().err
     assert untouched(store, run_id) == before
 
 

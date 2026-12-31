@@ -263,7 +263,7 @@ def test_the_breaker_is_shown_the_changed_files_the_checks_and_the_diff(tmp_path
     )
     (given,) = kept[0].given
     assert given.task.id == "breaker"
-    assert given.route_policy == "small-code@1"
+    assert given.route_policy == "small-code@2"
     assert "Files changed: cli/main.txt, src/api.txt" in given.showing
     assert "- api-has-reach: grep -q reach src/api.txt" in given.showing
     assert "+reach(start) lists every state reachable from start" in given.showing

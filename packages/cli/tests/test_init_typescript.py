@@ -10,6 +10,7 @@ import pytest
 import yaml
 from node_handoff import SPEC, node_repo, write_spec
 from node_support import HELD_OUT
+from policy_fixture import on_current_policies
 from pydantic import TypeAdapter
 from test_init import manifest_of
 from typer.testing import CliRunner
@@ -54,7 +55,7 @@ def test_a_typescript_spec_gives_the_golden_manifests_and_prepare_accepts_it(
     made = initialize(spec_in(tmp_path), out, node.root)
     assert made.problems == []
     assert prepare(out, node.root).ready
-    wanted = load_yaml((GOLDEN / "run.yaml").read_text())
+    wanted = on_current_policies(load_yaml((GOLDEN / "run.yaml").read_text()))
     got = load_yaml((out / "run.yaml").read_text())
     assert got["source"] == wanted["source"] | {"commit": node.git("rev-parse", "HEAD")}
     assert {k: v for k, v in got.items() if k != "source"} == {

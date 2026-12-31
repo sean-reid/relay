@@ -3,6 +3,7 @@
 import hashlib
 import json
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -12,8 +13,11 @@ from spend_history_fixture import finish
 from test_review import make, prepare, slice_repo
 from typer.testing import CliRunner
 
+from relay_cli.estimate import estimate_tasks
 from relay_cli.main import app
-from relay_domain.estimate import ESTIMATE_FILE
+from relay_cli.prepare import Prepared, load_manifest
+from relay_domain.advice import AdviceUsage, PassChanceReply, TierEstimate
+from relay_domain.estimate import ESTIMATE_FILE, SpentHistory, SpentRow
 from relay_domain.states import TaskState
 from relay_store.backend import file_backend
 from repo_fixture import Repo
@@ -205,3 +209,48 @@ def test_failed_tasks_count_and_cancelled_ones_and_unreadable_costs_do_not(
     found = estimates(prepared, repo, store)
     assert found["api"]["history"] == 5
     assert (found["api"]["low_usd"], found["api"]["high_usd"]) == ("0.10", "0.90")
+
+
+def test_a_chance_asked_about_a_tier_is_found_for_a_task_on_an_earlier_version_of_it(
+    prepared: Path,
+) -> None:
+    manifest = load_manifest(prepared / "run.yaml", Prepared(prepared))
+    assert manifest is not None
+    assert manifest.tasks[0].route_policy == "standard-code@1"
+    chances = PassChanceReply(
+        wording_version="1",
+        asked_at=datetime(2026, 12, 1, tzinfo=UTC),
+        model="jev",
+        usage=AdviceUsage(
+            input_tokens=1, output_tokens=1, cost_nanos=1, latency_seconds=0.1, attempts=1
+        ),
+        estimates=(
+            TierEstimate(task_id=manifest.tasks[0].id, policy="standard-code@2", probability=0.8),
+        ),
+    )
+    found = estimate_tasks(manifest, SpentHistory(runs_read=0, items=()), chances)
+    assert found[0].pass_chance == 0.8
+
+
+def test_documentation_spend_on_an_earlier_version_is_history_for_a_newer_one(
+    prepared: Path,
+) -> None:
+    manifest = load_manifest(prepared / "run.yaml", Prepared(prepared))
+    assert manifest is not None
+    docs = next(task for task in manifest.tasks if task.route_policy == "grounded-writing@1")
+    newer = docs.model_copy(update={"route_policy": "grounded-writing@2"})
+    rows = tuple(
+        SpentRow(
+            run_id=f"run-{number}",
+            task_id=docs.id,
+            kind=docs.kind,
+            route_policy="grounded-writing@1",
+            spent_usd=Decimal("0.10"),
+        )
+        for number in range(5)
+    )
+    (*_, found) = estimate_tasks(
+        manifest.model_copy(update={"tasks": (newer,)}),
+        SpentHistory(runs_read=5, items=rows),
+    )
+    assert (found.history, found.low_usd) == (5, Decimal("0.10"))

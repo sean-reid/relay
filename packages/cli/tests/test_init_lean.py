@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from policy_fixture import on_current_policies
 from test_init import manifest_of, run_init, task, write_spec
 from test_init import origin as origin
 
@@ -69,7 +70,7 @@ def test_a_spec_that_states_the_lean_fixture_gives_its_manifests(
     (task_made,) = made["tasks"]
     task_made["acceptance_checks"] = [ids[name] for name in task_made["acceptance_checks"]]
     for key in ("project_id", "brief", "context", "policy", "tasks", "acceptance"):
-        assert made[key] == fixture[key], key
+        assert made[key] == on_current_policies(fixture)[key], key
     head = origin.git("rev-parse", "HEAD")
     assert made["source"] == fixture["source"] | {"repository": "acme/project", "commit": head}
     assert made["budget"] == {
@@ -103,7 +104,7 @@ def test_a_proof_task_needs_only_its_file_and_theorem(origin: Repo, tmp_path: Pa
     assert made.environment == "lean@4.36.0"
     assert made.writable_paths == (PROOF,)
     assert made.trusted_target == "trusted/EvenAdd.lean"
-    assert made.route_policy == "small-code@1"
+    assert made.route_policy == "small-code@2"
     assert (
         made.goal
         == f"Replace the sorry in {PROOF} with a proof of even_add_even, leaving the statement as given."
@@ -163,7 +164,7 @@ def test_the_derived_checks_carry_the_hash_the_timeouts_and_the_environment(
     assert {checks[f"even-add-{n}"]["environment"] for n in ("builds", "axioms", "kernel")} == {
         "lean@4.36.0"
     }
-    assert manifest_of(out).tasks[0].route_policy == "top-code@1"
+    assert manifest_of(out).tasks[0].route_policy == "top-code@2"
     assert str(manifest_of(out).budget.model_usd) == "14.40"
 
 

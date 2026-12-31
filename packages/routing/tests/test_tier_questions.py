@@ -55,7 +55,7 @@ def test_one_yes_no_question_per_task_and_code_tier() -> None:
     assert len(ids) == len(set(ids)) == 3 * len(asked)
     assert {question.type for question in prompt.questions} == {"noul"}
     assert [tier.policy for tier in CODE_TIERS] == [SMALL_CODE, STANDARD_CODE, TOP_CODE]
-    assert WORDING_VERSION == "1"
+    assert WORDING_VERSION == "2"
 
 
 def test_the_wording_of_one_question_is_frozen() -> None:
@@ -63,7 +63,7 @@ def test_the_wording_of_one_question_is_frozen() -> None:
     manifest = manifest_of(bundle)
     prompt = prompt_for("Build it.", manifest)
     first = prompt.questions[0]
-    assert first.id == "rust-implementation/small-code@1"
+    assert first.id == "rust-implementation/small-code@2"
     assert first.instructions == (
         "Task rust-implementation is described in the text. Suppose the smallest and cheapest "
         "model does it alone, with at most 60 turns and $4.00 of model spending. Will it "

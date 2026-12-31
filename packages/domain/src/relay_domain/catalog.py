@@ -5,7 +5,7 @@ from importlib import resources
 from relay_domain.loading import load_json
 from relay_domain.pricing import PriceCatalog
 
-CURRENT = "2026-11-25"
+CURRENT = "2026-12-30"
 
 
 def load_catalog(version: str = CURRENT) -> PriceCatalog:
