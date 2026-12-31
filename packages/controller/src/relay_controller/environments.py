@@ -33,9 +33,8 @@ def tree_limits(max_bytes: int) -> str:
     running = allowance(Limits(max_bytes, MAX_ENTRIES))
     return (
         f" Adding more than {_amount(max_bytes)} or {MAX_ENTRIES:,} entries to the tree throws "
-        "the whole attempt away. A container that adds more than "
-        f"{_amount(running.max_bytes)} of disk or {running.max_entries:,} files and directories "
-        "to the tree while it runs is stopped."
+        "the whole attempt away. Mid-run: "
+        f"{_amount(running.max_bytes)}/{running.max_entries:,} files."
     )
 
 
