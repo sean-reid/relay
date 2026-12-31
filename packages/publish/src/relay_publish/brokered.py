@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from relay_domain.commandline import from_checkout
+from relay_domain.commandline import in_checkout
 from relay_publish.publish import PublishError, RefusedError
 from relay_publish.tokens import REFRESH_MARGIN_SECONDS, _expiry
 from relay_store.clients import lambda_client
@@ -59,7 +59,7 @@ def lambda_invoker(function: str) -> Invoke:
     return invoke
 
 
-COMMAND = from_checkout("cloud up")
+COMMAND = in_checkout("cloud up")
 NO_APP = (
     f"No GitHub App is set up, so this run can't be published. Run `{COMMAND}` to set one up, "
     "or store its id and key in /relay/secrets/github-app-id and /relay/secrets/github-app-key. "

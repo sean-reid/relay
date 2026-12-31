@@ -12,6 +12,7 @@ from pathlib import Path
 
 from relay_controller.idling import IDLE, IdleExit, Sleeping
 from relay_controller.parking import unparked_work
+from relay_domain.installed import version_of
 from relay_domain.lifecycle import RELEASE_PATTERN, HostUpdate, Sleep
 from relay_store.backend import Backend
 from relay_store.evidence import EvidenceStore, FileEvidence
@@ -43,7 +44,7 @@ def release_of(environ: Mapping[str, str], prefix: Path | None = None) -> str:
         (Path(sys.prefix) if prefix is None else prefix).resolve().parent.name,
     ]
     with contextlib.suppress(metadata.PackageNotFoundError):
-        candidates.append(metadata.version("relay-worker"))
+        candidates.append(version_of("relay-worker"))
     return next((name for name in candidates if re.fullmatch(RELEASE_PATTERN, name)), NO_RELEASE)
 
 

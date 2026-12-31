@@ -74,6 +74,17 @@ jobs:
       - run: uv run relay-schema export --check schemas
       - run: uv run relay-schema validate fixtures/handoffs/finite-model-demo/run.yaml
 
+  wheel:
+    needs: changes
+    if: needs.changes.outputs.python == 'true' || needs.changes.outputs.pages == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: python3 scripts/build_dist.py --out dist
+      - run: scripts/smoke_install.sh dist/*.whl
+
   tests:
     name: tests (${{ matrix.shard }})
     needs: changes

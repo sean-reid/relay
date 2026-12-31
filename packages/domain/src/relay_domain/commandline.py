@@ -2,6 +2,8 @@
 
 import argparse
 
+from relay_domain import installed
+
 
 def parse(
     parser: argparse.ArgumentParser,
@@ -25,6 +27,11 @@ def relay_command(words: str) -> str:
     return f"{PROGRAM} {words}"
 
 
-def from_checkout(words: str) -> str:
-    """The same, as typed in a relay checkout, where relay is not on the PATH."""
+def in_checkout(words: str) -> str:
+    """The same, as typed in a relay checkout, for a command that only runs from one."""
     return f"uv run {relay_command(words)}"
+
+
+def from_checkout(words: str) -> str:
+    """The same, as typed where this relay runs: a wheel puts relay on the PATH, a checkout does not."""
+    return relay_command(words) if installed.from_wheel() else in_checkout(words)
