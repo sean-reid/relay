@@ -10,8 +10,10 @@ from relay_domain.manifest import RunManifest
 from relay_domain.money import format_usd, from_nanos
 from relay_domain.routes import (
     GROUNDED_WRITING,
+    GROUNDED_WRITING_1,
     SMALL_CODE,
     STANDARD_CODE,
+    STANDARD_CODE_1,
     TOP_CODE,
 )
 
@@ -62,7 +64,7 @@ def test_the_reference_handoff_and_its_escalation_are_funded(run_data: dict[str,
 
 @pytest.mark.parametrize(
     ("task_id", "policy"),
-    [("rust-implementation", STANDARD_CODE), ("documentation", GROUNDED_WRITING)],
+    [("rust-implementation", STANDARD_CODE_1), ("documentation", GROUNDED_WRITING_1)],
 )
 def test_a_task_budget_must_pay_for_one_request_on_its_route(
     run_data: dict[str, Any], task_id: str, policy: str

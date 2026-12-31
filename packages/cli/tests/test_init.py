@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 import yaml
+from policy_fixture import on_current_policies
 from typer.testing import CliRunner
 
 from relay_cli.init import (
@@ -151,7 +152,7 @@ def test_a_spec_that_states_the_local_slice_gives_its_manifests(
 
     made = load_yaml((out / "run.yaml").read_text())
     for key in ("project_id", "brief", "context", "policy", "tasks", "acceptance"):
-        assert made[key] == fixture[key], key
+        assert made[key] == on_current_policies(fixture)[key], key
     assert made["source"]["target_branch"] == fixture["source"]["target_branch"]
     assert made["execution"]["deadline_hours"] == fixture["execution"]["deadline_hours"]
     assert AcceptanceManifest.model_validate(
@@ -592,7 +593,7 @@ tasks:
   writable_paths:
   - a/**
   model_budget_usd: '3.00'
-  route_policy: standard-code@1
+  route_policy: standard-code@2
   acceptance_checks:
   - has-reach
 - id: b
@@ -604,7 +605,7 @@ tasks:
   writable_paths:
   - b/**
   model_budget_usd: '1.00'
-  route_policy: grounded-writing@1
+  route_policy: grounded-writing@2
   acceptance_checks:
   - has-reach
 acceptance:

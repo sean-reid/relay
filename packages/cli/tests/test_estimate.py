@@ -16,7 +16,7 @@ from typer.testing import CliRunner
 from relay_cli.estimate import estimate_tasks
 from relay_cli.main import app
 from relay_cli.prepare import Prepared, load_manifest
-from relay_domain.advice import PassChanceReply, TierEstimate
+from relay_domain.advice import AdviceUsage, PassChanceReply, TierEstimate
 from relay_domain.estimate import ESTIMATE_FILE, SpentHistory, SpentRow
 from relay_domain.states import TaskState
 from relay_store.backend import file_backend
@@ -221,6 +221,9 @@ def test_a_chance_asked_about_a_tier_is_found_for_a_task_on_an_earlier_version_o
         wording_version="1",
         asked_at=datetime(2026, 12, 1, tzinfo=UTC),
         model="jev",
+        usage=AdviceUsage(
+            input_tokens=1, output_tokens=1, cost_nanos=1, latency_seconds=0.1, attempts=1
+        ),
         estimates=(
             TierEstimate(task_id=manifest.tasks[0].id, policy="standard-code@2", probability=0.8),
         ),
