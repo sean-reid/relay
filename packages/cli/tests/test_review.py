@@ -123,7 +123,7 @@ def test_a_prepared_handoff_prints_every_section_in_order(prepared: Path, repo: 
     assert f"agentctl submit {prepared}" in output
     assert "3 weak or unproven tasks" in output
     assert "gross ceiling $6.00, not over the $25 approval line" in output
-    assert "if this repository is on the advice list" in output.lower()
+    assert "advice, when recorded, does not change the tier" in output.lower()
     assert fits(output, prepared)
     assert "\x1b" not in output
     assert tree_digest(prepared) == before

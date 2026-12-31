@@ -122,8 +122,10 @@ def estimate(
         tasks=result.tasks,
         advice=advice,
         advice_note=None if chances is None else chances.reason_text,
+        advice_sends=history.advice_sends,
     )
-    data = (record.model_dump_json(indent=2) + "\n").encode()
+    unsaid = {"advice_sends"} if record.advice_sends is None else None
+    data = (record.model_dump_json(indent=2, exclude=unsaid) + "\n").encode()
     if len(data) > ESTIMATE_MAX_BYTES:
         result.problems.append(f"the estimate is {len(data)} bytes, over {ESTIMATE_MAX_BYTES}")
         return result

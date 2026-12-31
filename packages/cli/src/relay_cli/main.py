@@ -41,6 +41,7 @@ from relay_cli.remote_questions import request_publish
 from relay_cli.remote_submit import submit as remote_submit
 from relay_cli.review import build as build_review
 from relay_cli.review_text import render as render_review
+from relay_cli.scope import read_handoff
 from relay_cli.scope import scope as scope_handoff
 from relay_cli.submit import GateError, SubmitError
 from relay_cli.submit import submit as submit_bundle
@@ -487,7 +488,7 @@ def estimate(
         raise typer.Exit(2)
     ask = None if not advice or client is None else asker(client)
     try:
-        history = _spent(client, store)
+        history = _spent(client, store, _repository(path))
         result = estimate_handoff(path, history, datetime.now(UTC).date(), ask)
     except (StoreError, OSError) as error:
         typer.echo(str(error), err=True)
@@ -501,10 +502,16 @@ def estimate(
     typer.echo(f"wrote {result.path}; {next_step(path)}")
 
 
-def _spent(client: ApiClient | None, store: Path | None) -> SpentHistory:
+def _repository(path: Path) -> str | None:
+    """The repository run.yaml names, or None when it cannot be read, which `estimate` reports."""
+    manifest = read_handoff(path)[0]
+    return None if manifest is None else manifest.source.repository
+
+
+def _spent(client: ApiClient | None, store: Path | None, repository: str | None) -> SpentHistory:
     if client is not None:
         with refused():
-            return spend_history(client, ASK_RUNS)
+            return spend_history(client, ASK_RUNS, repository)
     backend = _open(store)
     return spent_history(backend.records, backend.inputs, backend.evidence, ASK_RUNS)
 

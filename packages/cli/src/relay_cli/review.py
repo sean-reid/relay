@@ -51,7 +51,13 @@ from relay_domain.carry import CARRY_FILE, CarryRecord
 from relay_domain.estimate import ESTIMATE_FILE, EstimateRecord, estimate_data
 from relay_domain.handoff_notes import NOTES_FILE, AttachedNotes, protect
 from relay_domain.loading import explain, load_json
-from relay_domain.manifest import Escalation, RunManifest, Task, publishes_automatically
+from relay_domain.manifest import (
+    Escalation,
+    RunManifest,
+    Task,
+    TaskKind,
+    publishes_automatically,
+)
 from relay_domain.money import format_usd
 from relay_domain.proof import SCOPING_FILE, TIERS, ScopedTask, Strength
 from relay_domain.routes import CODE_TIERS, can_escalate
@@ -67,10 +73,7 @@ from relay_store.verify import input_problems
 SCHEMA_VERSION = "1.0"
 PREFLIGHT_FILE = "preflight.json"
 UNPROVEN = (Strength.WEAK.value, Strength.UNPROVEN.value)
-ADVICE = (
-    "if this repository is on the advice list, routing advice is recorded at submit "
-    "and does not change the tier"
-)
+ADVICE = "routing advice, when recorded, does not change the tier"
 PROVE_STEPS = (
     "relay-controller prove {dir} --json > proof.json",
     "agentctl scope {dir} --proof proof.json",
@@ -341,6 +344,22 @@ def _estimate(record: EstimateRecord | None, state: dict[str, Any]) -> dict[str,
             "tasks": [],
         }
     return {**state, **estimate_data(record)}
+
+
+def _sent_to_service(
+    manifest: RunManifest,
+    destination: dict[str, Any] | None,
+    estimate: EstimateRecord | None,
+) -> bool | None:
+    """Whether a submit sends this handoff to the classification service, None when the install's
+    settings are not known here. A local store and a run of documentation alone send nothing."""
+    if destination is not None and destination["kind"] != "api":
+        return False
+    if all(task.kind is TaskKind.DOCUMENTATION for task in manifest.tasks):
+        return False
+    if destination is None or estimate is None:
+        return None
+    return estimate.advice_sends
 
 
 def _spent(amount: Decimal | None) -> str | None:
@@ -719,6 +738,7 @@ def _screen(
     carried = tuple(item.id for item in taken.every_carried()) if taken else ()
     shares = taken.shares() if taken else {}
     money = _money(manifest, _estimate(likely, state), carried, shares)
+    sent = _sent_to_service(manifest, destination, likely)
     mode = manifest.policy.publication
     sandbox = manifest.policy.sandbox_deployment_profile
     settle = [
@@ -784,8 +804,9 @@ def _screen(
             "problems": [shown(item) for item in missing_branch],
             "warnings": [shown(item) for item in warnings],
         },
-        "advice": ADVICE,
+        "advice": None if sent is False else ADVICE,
         "agreeing": {
+            "sent_to_service": sent,
             "tasks": len(tasks),
             "tiers": sorted({t["tier"]["name"] if t["tier"] else t["route_policy"] for t in tasks}),
             "tiers_chosen_by": _choices(tasks),
