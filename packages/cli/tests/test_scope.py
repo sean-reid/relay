@@ -170,7 +170,7 @@ def test_the_record_holds_the_scoping_and_nothing_of_the_checks(
         "api",
         "code",
         "standard",
-        "standard-code@1",
+        "standard-code@2",
     )
     assert (api["model_budget_usd"], api["chosen_by"], api["strength"]) == (
         "2.50",

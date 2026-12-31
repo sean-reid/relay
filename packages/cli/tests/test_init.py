@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 import yaml
+from policy_fixture import on_current_policies
 from typer.testing import CliRunner
 
 from relay_cli.init import (
@@ -151,7 +152,7 @@ def test_a_spec_that_states_the_local_slice_gives_its_manifests(
 
     made = load_yaml((out / "run.yaml").read_text())
     for key in ("project_id", "brief", "context", "policy", "tasks", "acceptance"):
-        assert made[key] == fixture[key], key
+        assert made[key] == on_current_policies(fixture)[key], key
     assert made["source"]["target_branch"] == fixture["source"]["target_branch"]
     assert made["execution"]["deadline_hours"] == fixture["execution"]["deadline_hours"]
     assert AcceptanceManifest.model_validate(
@@ -206,14 +207,14 @@ def test_a_stated_task_budget_replaces_the_tier_default(origin: Repo, tmp_path: 
 @pytest.mark.parametrize(
     ("kind", "tier", "policy", "env"),
     [
-        (TaskKind.CODE, Tier.SMALL, "small-code@1", "shell@project"),
-        (TaskKind.CODE, Tier.STANDARD, "standard-code@1", "shell@project"),
-        (TaskKind.CODE, Tier.TOP, "top-code@1", "shell@project"),
-        (TaskKind.LEAN_PROOF, Tier.SMALL, "small-code@1", "lean@4.36.0"),
-        (TaskKind.LEAN_PROOF, Tier.STANDARD, "standard-code@1", "lean@4.36.0"),
-        (TaskKind.LEAN_PROOF, Tier.TOP, "top-code@1", "lean@4.36.0"),
-        (TaskKind.DOCUMENTATION, Tier.SMALL, "grounded-writing@1", "shell@project"),
-        (TaskKind.DOCUMENTATION, Tier.TOP, "grounded-writing@1", "shell@project"),
+        (TaskKind.CODE, Tier.SMALL, "small-code@2", "shell@project"),
+        (TaskKind.CODE, Tier.STANDARD, "standard-code@2", "shell@project"),
+        (TaskKind.CODE, Tier.TOP, "top-code@2", "shell@project"),
+        (TaskKind.LEAN_PROOF, Tier.SMALL, "small-code@2", "lean@4.36.0"),
+        (TaskKind.LEAN_PROOF, Tier.STANDARD, "standard-code@2", "lean@4.36.0"),
+        (TaskKind.LEAN_PROOF, Tier.TOP, "top-code@2", "lean@4.36.0"),
+        (TaskKind.DOCUMENTATION, Tier.SMALL, "grounded-writing@2", "shell@project"),
+        (TaskKind.DOCUMENTATION, Tier.TOP, "grounded-writing@2", "shell@project"),
     ],
 )
 def test_a_tier_and_kind_choose_the_route_policy_and_environment(
@@ -231,9 +232,9 @@ def test_the_written_tasks_carry_their_route_policies(origin: Repo, tmp_path: Pa
     out, result = run_init(tmp_path, origin, tasks=tasks)
     assert result.problems == []
     assert [t.route_policy for t in manifest_of(out).tasks] == [
-        "standard-code@1",
-        "grounded-writing@1",
-        "top-code@1",
+        "standard-code@2",
+        "grounded-writing@2",
+        "top-code@2",
     ]
     assert manifest_of(out).execution.max_parallel_tasks == 1
 
@@ -592,7 +593,7 @@ tasks:
   writable_paths:
   - a/**
   model_budget_usd: '3.00'
-  route_policy: standard-code@1
+  route_policy: standard-code@2
   acceptance_checks:
   - has-reach
 - id: b
@@ -604,7 +605,7 @@ tasks:
   writable_paths:
   - b/**
   model_budget_usd: '1.00'
-  route_policy: grounded-writing@1
+  route_policy: grounded-writing@2
   acceptance_checks:
   - has-reach
 acceptance:
