@@ -253,6 +253,11 @@ resource "aws_ssm_parameter" "worker_hand_edited" {
 
   lifecycle {
     ignore_changes = [value]
+
+    precondition {
+      condition     = each.key != "/relay/config/month_limit_usd" || can(regex("[1-9]", each.value))
+      error_message = "worker_month_limit_usd must be above zero, or the worker's loop can't start. Set it above zero in your block, even if the parameter already holds another figure."
+    }
   }
 }
 

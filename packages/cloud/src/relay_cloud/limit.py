@@ -353,27 +353,13 @@ def _again(options: LimitOptions, figure: str) -> str:
     return " ".join(words)
 
 
-def refuse_figure(figure: str) -> None:
-    """A figure the worker's loop can't start with must never reach the parameter."""
-    if not prompts.MONEY.match(figure):
-        raise CloudError(
-            f"--month-usd {figure!r} is not valid: an amount in dollars such as 60 or 12.50."
-        )
-    if Decimal(figure) <= 0:
-        raise CloudError(
-            f"--month-usd {figure} is not above zero, and the worker's loop can't start with it. "
-            f"To stop runs, use `{from_checkout('pause')} --all`, and `{from_checkout('resume')} --all` "
-            "to go on. I changed nothing."
-        )
-
-
 def _limit(
     options: LimitOptions, stand_in: StandIn | None, environ: Mapping[str, str], base: Path
 ) -> int:
     refuse_endpoint_variables(environ)
     figure = options.month_usd
     if figure is not None:
-        refuse_figure(figure)
+        prompts.refuse_month_limit(figure, "--month-usd")
     prefix = prompts.ask(
         "Name prefix",
         "--name-prefix",

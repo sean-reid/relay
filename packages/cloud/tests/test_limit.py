@@ -213,6 +213,51 @@ def test_a_bad_figure_is_refused(installed: Installed, figure: str) -> None:
     assert installed.moto.writes() == []
 
 
+def store_as_an_older_up_could(i: Installed, figure: str) -> None:
+    s3 = i.moto.client("s3")
+    at = {"Bucket": STATE_BUCKET, "Key": "settings/platform.json"}
+    found = json.loads(s3.get_object(**at)["Body"].read())
+    s3.put_object(**at, Body=json.dumps({**found, "month_limit_usd": figure}).encode())
+    i.moto.client("ssm").put_parameter(
+        Name="/relay/config/month_limit_usd", Value=figure, Type="String", Overwrite=True
+    )
+
+
+@pytest.mark.parametrize("command", ["up", "update"])
+def test_a_stored_zero_stops_the_run_and_limit_sets_it_right(
+    installed: Installed, command: str
+) -> None:
+    store_as_an_older_up_could(installed, "0")
+    installed.moto.forget_calls()
+    refused = run_without_terminal(installed.sandbox, READ_ARGS, command=command)
+    said = " ".join(clean(refused.output).split())
+    assert refused.code == 1, said[-4000:]
+    assert "The month limit stored in the state bucket is '0'" in said
+    assert "uv run relay cloud limit --month-usd USD" in said
+    assert installed.moto.writes() == []
+
+    if command == "up":
+        flagged = run_without_terminal(
+            installed.sandbox, [*READ_ARGS, "--month-limit-usd", "7"], command=command
+        )
+        said = " ".join(clean(flagged.output).split())
+        assert flagged.code == 1, said[-4000:]
+        assert "The worker's limit in /relay/config/month_limit_usd is '0'" in said
+        assert installed.moto.writes() == []
+
+    done = limit(installed, FLAG, "60")
+    assert done.code == 0, clean(done.output)[-4000:]
+    assert held_at(installed) == ("60", "60", "60")
+
+
+def test_down_still_runs_on_an_install_with_a_stored_zero(installed: Installed) -> None:
+    store_as_an_older_up_could(installed, "0")
+    done = run_without_terminal(installed.sandbox, READ_ARGS, command="down")
+    said = " ".join(clean(done.output).split())
+    assert "month limit" not in said.lower(), said[-4000:]
+    assert "There is no terminal to answer in. Pass --confirm-account" in said, said[-4000:]
+
+
 def test_a_worker_parameter_the_profile_cannot_write_leaves_everything_alone(
     installed: Installed,
 ) -> None:

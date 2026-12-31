@@ -51,6 +51,18 @@ def _why(error: Exception) -> str:
     return type(error).__name__
 
 
+def read_worker(connection: Connection) -> Value:
+    try:
+        found = connection.client("ssm").get_parameter(Name=PARAMETER)
+        return str(found["Parameter"]["Value"])
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == "ParameterNotFound":
+            return None
+        return Unreadable(_why(error))
+    except (BotoCoreError, KeyError) as error:
+        return Unreadable(_why(error))
+
+
 @dataclass(frozen=True)
 class Places:
     connection: Connection
@@ -71,15 +83,7 @@ class Places:
         return f"The stored answers ({key})"
 
     def worker(self) -> Value:
-        try:
-            found = self.connection.client("ssm").get_parameter(Name=PARAMETER)
-            return str(found["Parameter"]["Value"])
-        except ClientError as error:
-            if error.response.get("Error", {}).get("Code") == "ParameterNotFound":
-                return None
-            return Unreadable(_why(error))
-        except (BotoCoreError, KeyError) as error:
-            return Unreadable(_why(error))
+        return read_worker(self.connection)
 
     def api(self) -> Value:
         """What the live alias serves, which is not the function's latest setting until that is

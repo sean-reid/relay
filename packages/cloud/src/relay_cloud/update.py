@@ -40,6 +40,7 @@ from relay_cloud import (
     tools,
     update_screen,
     worker_release,
+    worker_screen,
     worker_size,
 )
 from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
@@ -939,6 +940,7 @@ def _update(
         if by_stack
         else _of_state(seen, connection, ssm, head, options.size_given)
     )
+    prompts.refuse_stored_month_limit(basis.month_limit, worker_screen.limit_command(prefix))
     hourly_limit.require_token_function(basis.worker, options.github_hourly_limit)
     names, inventory = basis.names, basis.inventory
     records = commits.recorded(connection, seen.bucket.name, seen.account, names)

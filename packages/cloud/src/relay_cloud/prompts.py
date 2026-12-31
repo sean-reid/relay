@@ -5,8 +5,10 @@ import re
 import sys
 import unicodedata
 from collections.abc import Callable
+from decimal import Decimal
 
 from relay_cloud.errors import CloudError
+from relay_domain.commandline import from_checkout
 
 EMAIL = re.compile("^[^@\\s\ud800-\udfff]+@[^@\\s\ud800-\udfff]+\\.[^@\\s\ud800-\udfff]+\\Z")
 MONEY = re.compile(r"^[0-9]{1,9}([.][0-9]{1,9})?\Z")
@@ -53,18 +55,53 @@ def interactive() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
+def month_limit_problem(figure: str) -> str | None:
+    """Why the worker's loop can't start with this month limit, or None when it can."""
+    if not MONEY.match(figure):
+        return "not an amount in dollars such as 60 or 12.50"
+    if Decimal(figure) <= 0:
+        return "not above zero"
+    return None
+
+
+def refuse_month_limit(figure: str, flag: str) -> None:
+    problem = month_limit_problem(figure)
+    if problem is None:
+        return
+    if not MONEY.match(figure):
+        raise CloudError(f"{flag} {figure!r} is not valid: it is {problem}. I changed nothing.")
+    raise CloudError(
+        f"{flag} {figure} is {problem}, and the worker's loop can't start with it. "
+        f"To stop runs, use `{from_checkout('pause')} --all`, and `{from_checkout('resume')} --all` "
+        "to go on. I changed nothing."
+    )
+
+
+def refuse_stored_month_limit(figure: str, command: str, otherwise: str = "") -> None:
+    """The same check for a figure read back from the state bucket, which has no flag to fix."""
+    problem = month_limit_problem(figure)
+    if problem is None:
+        return
+    raise CloudError(
+        f"The month limit stored in the state bucket is {figure!r}, which is {problem}, and the "
+        "worker's loop can't start with it. I changed nothing. "
+        f"Run `{command}` with an amount above zero.{otherwise}"
+    )
+
+
 def ask(
     label: str,
     flag: str,
-    pattern: re.Pattern[str],
+    pattern: re.Pattern[str] | Callable[[str], object],
     problem: str,
     *,
     given: str | None,
     default: str | None = None,
     read: Callable[[str], str] = input,
 ) -> str:
+    matches = pattern.match if isinstance(pattern, re.Pattern) else pattern
     if given is not None:
-        if not pattern.match(given):
+        if not matches(given):
             raise CloudError(f"{flag} {given!r} is not valid: {problem}.")
         return given
     if not interactive():
@@ -74,7 +111,7 @@ def ask(
     suffix = f" [{default}]" if default else ""
     while True:
         answer = read(f"{label}{suffix}: ").strip() or (default or "")
-        if pattern.match(answer):
+        if matches(answer):
             return answer
         say(f"  That is not valid: {problem}.")
 
