@@ -40,6 +40,7 @@ class Kind(StrEnum):
     PUBLISH_LATE = "publish_late"
     TASK_INFRASTRUCTURE = "task_infrastructure"
     MONTH_LIMIT = "month_limit"
+    DISK_SHORT = "disk_short"
     LOOP_TROUBLE = "loop_trouble"
     LOOP_STOPPED = "loop_stopped"
 
@@ -96,6 +97,10 @@ def task_key(run_id: Ident, task_id: Ident, threshold: int) -> Key:
 
 def month_key(month: date) -> Key:
     return Key(f"month/{month:%Y-%m}")
+
+
+def disk_key(began: datetime) -> Key:
+    return Key(f"disk/{_seconds(began)}")
 
 
 def step_key(run_id: Ident, count: int) -> Key:
@@ -292,6 +297,16 @@ FORMS = (
         True,
     ),
     Form(
+        Kind.DISK_SHORT,
+        "disk",
+        "The worker's disk is nearly full",
+        "Relay stopped work because the disk ran short, and holds it while under a fifth is free. "
+        "Free space on the worker. On AWS, "
+        f"grow its disk from your relay checkout: {in_checkout('cloud update')} "
+        "--worker-volume-gb N.",
+        True,
+    ),
+    Form(
         Kind.LOOP_TROUBLE,
         "step",
         "Relay is stuck on a run in {project}",
@@ -473,7 +488,7 @@ def _names(
             return run == run_id
         case "parked" | "newer" | "unread" | "kept" | "newerkept" | "control", [run, _]:
             return run == run_id
-        case "loop", [_]:
+        case "loop" | "disk", [_]:
             return True
     return False
 
@@ -514,7 +529,7 @@ def _link(kind: Kind, run_id: Ident | None, question_id: Ident | None) -> str | 
             return question_link(run_id, question_id)
         case Kind.MONTH_LIMIT:
             return BUDGET_LINK
-        case Kind.LOOP_STOPPED:
+        case Kind.LOOP_STOPPED | Kind.DISK_SHORT:
             return LOOP_LINK
         case _ if run_id is not None:
             return run_link(run_id)

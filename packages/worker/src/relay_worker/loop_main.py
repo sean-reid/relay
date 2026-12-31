@@ -17,6 +17,7 @@ from relay_controller.checks import CheckRunner
 from relay_controller.container import SandboxError, available, bind_address, build_image
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.deps import prepare_for
+from relay_controller.disk_episode import DiskEpisode
 from relay_controller.environments import Sandboxes, container_sandboxes, names_in
 from relay_controller.heartbeat_limits import START_LIMIT
 from relay_controller.host_room import free_fraction, room_paths
@@ -262,6 +263,7 @@ def work_loop(
     With a `channel` the owner's phone is told what needs them, as the controller's loop does.
     Runs wait, with a notice, while Docker is away, while the provider is away or refuses the
     key, and while the month's limit is reached, which pauses the store until the next month.
+    A short disk holds them too, and the phone hears once of each episode of it.
     With `exit_when_idle`, a worker whose release parameter (`read_release`, asked at most every five
     minutes) names another release than `running` stops carrying, finishes the attempts in
     progress and exits idle so the boot flow installs it, unless this boot's code update failed or
@@ -362,7 +364,13 @@ def work_loop(
                 if script is not None
                 else ProviderHold(notifier, provider_probe(api_base), warn)
             )
-            disk_hold = DiskHold(notifier, lambda: free_fraction(*room_paths(scratch.root)), warn)
+            disk_episode = DiskEpisode(scratch.root, clock)
+            disk_hold = DiskHold(
+                notifier,
+                lambda: free_fraction(*room_paths(scratch.root)),
+                warn,
+                disk_episode,
+            )
             holds: list[BeforeCarry] = [month_hold, disk_hold, docker_hold]
             if provider_hold is not None:
                 holds.insert(2, provider_hold)
@@ -422,6 +430,7 @@ def work_loop(
                 if store_lock.check(now):
                     return True
                 month_hold.tick(now)
+                disk_hold.tick()
                 sweeper(now)
                 if gateway.died:
                     stopped.set()
@@ -480,6 +489,7 @@ def work_loop(
                     channel=channel,
                     before_carry=first_hold(*holds),
                     on_step_error=disk_hold.step_failed,
+                    disk_short_since=disk_episode.began,
                     max_concurrent=max_concurrent,
                     slot_ceiling=lambda: ceiling.value,
                     on_interrupt=cut_and_remove,
