@@ -285,7 +285,7 @@ def test_review_names_only_the_tasks_that_can_move_up(origin: Repo, tmp_path: Pa
     _code, output = agentctl("review", str(out), "--repo", str(origin.root))
     flat = re.sub(r"\s+", " ", output)
     assert "starts: task a on the small tier may move to the standard tier." in flat, output
-    assert output.count("then 2 on standard-code@1") == 1, output
+    assert output.count("then 2 on standard-code@2") == 1, output
 
 
 def test_review_of_a_spec_without_escalation_says_nothing_of_moving_up(

@@ -193,7 +193,7 @@ def test_the_example_goes_from_init_to_a_queued_run(work: Path) -> None:
         outputs.append(run(command + (" --runner local" if "prove" in command else "")))
     made = RunManifest.model_validate(load_yaml((work / "handoff" / "run.yaml").read_text()))
     assert made.execution.escalation is not None
-    assert made.execution.escalation.to == "standard-code@1"
+    assert made.execution.escalation.to == "standard-code@2"
     assert made.budget.escalation_model_usd == Decimal("6.00")
     screen = " ".join(outputs[-1].split())
     moves = "tasks parser, cli on the small tier may move to the standard tier"
