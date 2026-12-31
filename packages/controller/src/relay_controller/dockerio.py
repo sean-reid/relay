@@ -8,16 +8,14 @@ import subprocess
 import time
 from collections.abc import Callable, Mapping
 from enum import Enum
-from importlib import resources
 from pathlib import Path
+
+from relay_domain.installed import packed
 
 
 def images_dir() -> Path:
     """The Dockerfiles: inside the package in a wheel, at the repository root in a checkout."""
-    packed = resources.files("relay_controller") / "_images"
-    if isinstance(packed, Path) and packed.is_dir():
-        return packed
-    return Path(__file__).resolve().parents[4] / "images"
+    return packed("relay_controller", "_images") or Path(__file__).resolve().parents[4] / "images"
 
 
 IMAGES = images_dir()

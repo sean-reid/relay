@@ -80,7 +80,12 @@ relay prepare handoff --repo repo
 relay submit handoff --store "$work/store" | tee submitted
 run="$(awk '/^run /{print $2}' submitted)"
 relay dev simulate "$run" --script script.json --store "$work/store"
-relay status "$run" --store "$work/store"
+relay status "$run" --store "$work/store" | tee status
+grep -q "next: relay publish" status
+if grep -q "uv run" status; then
+  echo "an installed relay told its owner to use uv run" >&2
+  exit 1
+fi
 
 if relay cloud status >refused 2>&1; then
   echo "relay cloud ran without a checkout" >&2

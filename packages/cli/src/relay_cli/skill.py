@@ -3,13 +3,12 @@
 import os
 import shutil
 import tempfile
-from importlib import resources
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
-from relay_domain.installed import version_of
+from relay_domain.installed import packed, version_of
 
 NAME = "handoff"
 # Names the relay version that wrote a copy. A folder without it is somebody else's.
@@ -21,10 +20,10 @@ app = typer.Typer(no_args_is_help=True, help="Install the handoff skill for your
 
 def skill_dir() -> Path:
     """The skill: inside the package in a wheel, at the repository root in a checkout."""
-    packed = resources.files("relay_cli") / "_skills" / NAME
-    if isinstance(packed, Path) and packed.is_dir():
-        return packed
-    return Path(__file__).resolve().parents[4] / "skills" / NAME
+    return (
+        packed("relay_cli", "_skills", NAME)
+        or Path(__file__).resolve().parents[4] / "skills" / NAME
+    )
 
 
 class InstallError(Exception):

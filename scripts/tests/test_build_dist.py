@@ -136,6 +136,17 @@ def test_an_image_has_one_tag_from_a_checkout_and_from_a_wheel(unpacked: Path) -
     assert tags == {name: spec.tag for name, spec in ENVIRONMENTS.items()}
 
 
+def test_hints_from_a_wheel_name_the_command_alone(unpacked: Path) -> None:
+    done = from_wheel(
+        unpacked,
+        "from relay_domain.commandline import from_checkout\n"
+        "from relay_publish.brokered import COMMAND\n"
+        "print(from_checkout('publish'), COMMAND, sep='|')",
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "relay publish|uv run relay cloud up"
+
+
 def test_the_skill_comes_from_the_wheel(unpacked: Path) -> None:
     done = from_wheel(unpacked, "from relay_cli.skill import skill_dir\nprint(skill_dir())")
     assert done.returncode == 0, done.stderr
