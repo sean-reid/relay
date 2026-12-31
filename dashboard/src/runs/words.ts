@@ -53,6 +53,13 @@ export function attemptWord(state: string): string {
   );
 }
 
+export function stepWord(step: string): string {
+  return word(
+    { working: "Working", planning: "Planning the split", reviewing: "Reviewing the change" },
+    step,
+  );
+}
+
 export function checkWord(outcome: string): string {
   return word({ inconclusive: "unclear", environment_error: "could not run" }, outcome);
 }

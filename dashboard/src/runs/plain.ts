@@ -81,15 +81,34 @@ export function stateLine(detail: RunDetail, view: PublishView, held: boolean): 
   return liveLine(detail, asking, held);
 }
 
-/** Settled spend: every finished attempt and the try at breaking the result. */
+const UNDER_WAY = ["claimed", "running"];
+
+/** Each attempt once: what its own record says it cost, else what the worker last said while it is
+ * under way. `stale` when a counted figure has stopped being updated. */
+function attemptSpend({ tasks, live }: RunDetail): { costs: string[]; stale: boolean } {
+  let stale = false;
+  const costs = tasks.flatMap((task) =>
+    task.attempts.map((attempt) => {
+      const recorded = attempt.evidence?.ledger_usd;
+      if (recorded != null) return recorded;
+      if (!UNDER_WAY.includes(attempt.state)) return "0";
+      const said = live.find(
+        (entry) => entry.task_id === task.id && entry.attempt === attempt.number,
+      );
+      if (said?.stale === true) stale = true;
+      return said?.spent_usd ?? "0";
+    }),
+  );
+  return { costs, stale };
+}
+
+/** Settled spend, what attempts under way have spent, and the try at breaking the result. */
 export function spentLine(detail: RunDetail): string {
-  const costs = detail.tasks
-    .flatMap((task) => task.attempts)
-    .filter((attempt) => attempt.state !== "claimed" && attempt.state !== "running")
-    .map((attempt) => attempt.evidence?.ledger_usd ?? "0");
+  const { costs, stale } = attemptSpend(detail);
   const breaker = detail.breaker;
   const spent = formatMoney(sumUsd([...costs, breaker?.spent_usd ?? "0"]));
-  const bound = detail.breaker_damaged ? "at least " : breaker?.spent_up_to ? "up to " : "";
+  const short = stale || detail.breaker_damaged;
+  const bound = short ? "at least " : breaker?.spent_up_to ? "up to " : "";
   const soFar = ended(detail) ? "" : " so far";
   return `Spent ${bound}${spent} of the ${formatMoney(detail.run.budget_total_usd)} budget${soFar}.`;
 }

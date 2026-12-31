@@ -6,6 +6,7 @@ import {
   seedDefault,
   seedEmpty,
   seedGaveUp,
+  seedLive,
   seedLong,
   seedLongLarge,
   type Seeded,
@@ -367,4 +368,52 @@ test("a run whose manifest can't be read shows what is known and cancels @layout
   await expect(state).toContainText(/Cancel requested/);
   await expect(page.locator(".notice")).toHaveCount(0);
   await shot(page, info, "run-detail-damaged-cancelling", true);
+});
+
+test("a running task says what its attempt is doing, and keeps the fold and focus on a poll @layout", async ({
+  page,
+}, info) => {
+  await page.clock.install();
+  const run = await seedLive();
+  await signIn(page, `/runs/${run}`);
+  const line = (task: string) => page.locator(`[data-key="live:${task}"]`);
+
+  await expect(line("api")).toHaveText(
+    /^Working · [67] min · last model call \d+ s ago · \$0\.42 so far$/,
+  );
+  await expect(line("cli")).toHaveText(
+    /^Working · [67] min · no model call for [45] min · \$0\.42 so far$/,
+  );
+  // Three attempts at $0.42 each, one of them no longer being written about.
+  await expect(page.locator('[data-key="say-spent"]')).toHaveText(
+    "Spent at least $1.26 of the $6.00 budget so far.",
+  );
+  await shot(page, info, "run-live", true);
+
+  await openDetails(page, "api");
+  const summary = page.locator('[data-key="fold:task:api"]');
+  await summary.focus();
+  const before = await line("api").textContent();
+  await pollRun(page, run);
+  await expect(line("api")).not.toHaveText(before ?? "");
+  await expect(summary).toBeFocused();
+  await expect(page.locator("details", { has: summary })).toHaveAttribute("open", "");
+
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+  await expectAccessible(page);
+});
+
+test("a task whose worker stopped writing says how long ago that was, and nothing else @layout", async ({
+  page,
+}, info) => {
+  const run = await seedLive();
+  await signIn(page, `/runs/${run}`);
+  const line = page.locator('[data-key="live:guide"]');
+
+  await expect(line).toHaveText(/^No update for [345] min\.$/);
+  await line.scrollIntoViewIfNeeded();
+  await shot(page, info, "run-live-stale");
 });

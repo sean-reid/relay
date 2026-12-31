@@ -21,6 +21,7 @@ import { lenientCarry, lenientSplitFields } from "./validate-carry.ts";
 import { lenientRunEscalation, lenientTaskEscalation } from "./validate-escalation.ts";
 import { lenientRunEstimate } from "./validate-estimate.ts";
 import { lenientHints } from "./validate-hints.ts";
+import { lenientLive } from "./validate-live.ts";
 import { damagedList, lenientQuestions } from "./validate-questions.ts";
 
 export { MalformedError };
@@ -193,6 +194,7 @@ export function runDetail(value: unknown): RunDetail {
     questions: lenientQuestions(body["questions"]),
     damaged: damagedList(body["damaged"]),
     hints: lenientHints(body["hints"]),
+    live: lenientLive(body["live"]),
   } as unknown as RunDetail;
 }
 
