@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.16.0](https://github.com/sean-reid/relay/compare/v0.15.0...v0.16.0) (2026-12-31)
+
+
+### Features
+
+* record routing advice for every repository, with an opt-out and a daily cap ([#644](https://github.com/sean-reid/relay/issues/644)) ([b098d8e](https://github.com/sean-reid/relay/commit/b098d8e2073b79ad525eec5365fa9b0694da0d1b))
+* show what a running task is doing on the run page ([#641](https://github.com/sean-reid/relay/issues/641)) ([6819e66](https://github.com/sean-reid/relay/commit/6819e66492844c2f962007ddbebd757af8e3447a))
+
+
+### Bug Fixes
+
+* **cloud:** check the API function is readable before changing any limit ([#643](https://github.com/sean-reid/relay/issues/643)) ([493df25](https://github.com/sean-reid/relay/commit/493df25716ddb0100f96092747924635b212e226)), refs [#629](https://github.com/sean-reid/relay/issues/629)
+* **cloud:** refuse a month limit the worker can't start with ([#642](https://github.com/sean-reid/relay/issues/642)) ([82ef6e0](https://github.com/sean-reid/relay/commit/82ef6e0792dc69557bf3aec89d1d7b03c327a42d)), refs [#627](https://github.com/sean-reid/relay/issues/627)
+* send the short-disk hold notice to the phone ([#653](https://github.com/sean-reid/relay/issues/653)) ([c4f5617](https://github.com/sean-reid/relay/commit/c4f5617765848b7cc5de96003ae4041d2aaef720))
+* stop a container that fills its scratch space and fail its task ([#637](https://github.com/sean-reid/relay/issues/637)) ([0a41549](https://github.com/sean-reid/relay/commit/0a4154988aae3d2f8748d86f47eaebb5169091bc)), refs [#584](https://github.com/sean-reid/relay/issues/584)
+* **test:** let the cloud stand-in server pick its own port ([#652](https://github.com/sean-reid/relay/issues/652)) ([9c0bc03](https://github.com/sean-reid/relay/commit/9c0bc030f3798e9ef3c71de8a692db75ccf9a36a))
+
 ## [0.15.0](https://github.com/sean-reid/relay/compare/v0.14.0...v0.15.0) (2026-12-31)
 
 
