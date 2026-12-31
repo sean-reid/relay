@@ -35,10 +35,10 @@ module "relay" {
   routing_repositories       = var.routing_repositories
   routing_all_repositories   = var.routing_all_repositories
   routing_daily_limit        = var.routing_daily_limit
-
-  routing_excluded_repositories = var.routing_excluded_repositories
   pass_chance_enabled        = var.pass_chance_enabled
   pass_chance_daily_limit    = var.pass_chance_daily_limit
   broker_repositories        = var.broker_repositories
   broker_hourly_limit        = var.broker_hourly_limit
+
+  routing_excluded_repositories = var.routing_excluded_repositories
 }
