@@ -49,7 +49,7 @@ def sign_in(directory: Path, **fields: Any) -> None:
 
 
 def command_of(output: str) -> list[str]:
-    line = next(line for line in output.splitlines() if " submit " in line and "agentctl" in line)
+    line = next(line for line in output.splitlines() if " submit " in line and "relay" in line)
     return shlex.split(line)[1:]
 
 
@@ -131,7 +131,7 @@ def test_nobody_signed_in_exits_one_and_gives_the_sign_in_command(
     assert code == 1
     found = where(output)
     assert "goes to the cloud API at api.example.invalid but it would stop: not logged in" in found
-    assert "sign in with: agentctl login" in found
+    assert "sign in with: relay login" in found
     data = json.loads(shell("review", str(prepared), "--json", **env)[1])
     assert data["status"] == "cannot_authenticate"
     assert data["exit_code"] == 1
@@ -227,7 +227,7 @@ def test_flags_and_an_api_url_flag_are_all_carried(
     assert printed[2:4] == ["submit", str(prepared)]
     assert printed[4:] == ["--api-url", API + "/v1", "--auth-dir", str(logins)]
     found = where(output)
-    login = f"agentctl --env-file {env_file} login --auth-dir {logins}"
+    login = f"relay --env-file {env_file} login --auth-dir {logins}"
     assert f"sign in with: {login}" in found
 
 

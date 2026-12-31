@@ -141,7 +141,7 @@ def test_an_older_commit_is_refused_without_the_flag_and_goes_with_it(
     text = str(older.value)
     assert f"which is older than {history['c'][:12]}, which the API and worker release runs" in text
     assert "I changed nothing." in text
-    assert "`uv run relay-cloud update --allow-older`" in text
+    assert "`uv run relay cloud update --allow-older`" in text
     assert update._require_forward(root, {}, known, history["b"], True) == (
         (("API", history["c"]), ("worker release", history["c"])),
         (),
@@ -335,7 +335,7 @@ def test_a_part_that_is_behind_is_said_plainly() -> None:
     assert lines[-1] == (
         f"7 parts behind {HEAD[:12]}: token function relay-github-token, lifecycle function "
         "relay-lifecycle, notify function relay-notify, api relay-api, dashboard, worker "
-        "release, settings file. Run `uv run relay-cloud update` again."
+        "release, settings file. Run `uv run relay cloud update` again."
     )
 
 
@@ -365,8 +365,8 @@ def test_a_current_function_that_fails_its_check_says_what_to_do_and_never_run_u
     assert behind(found, HEAD) == []
     assert lines[-1] == (
         "The token function runs this commit but fails its check: it raised an error. Its logs "
-        "are in /aws/lambda/relay-github-token. Run `uv run relay-cloud update` again when a fix "
-        "is on main, or check out an earlier commit and run `uv run relay-cloud update "
+        "are in /aws/lambda/relay-github-token. Run `uv run relay cloud update` again when a fix "
+        "is on main, or check out an earlier commit and run `uv run relay cloud update "
         "--allow-older`."
     )
     assert "aws lambda" not in "\n".join(lines)
@@ -400,7 +400,7 @@ def test_a_part_that_is_behind_never_also_fails_and_one_that_could_not_be_asked_
     )
     assert lines[-1] == (
         "The API could not be checked: I couldn't reach /health (URLError). Run "
-        "`uv run relay-cloud update` again to check it again."
+        "`uv run relay cloud update` again to check it again."
     )
     assert "FAILING" not in "\n".join(lines)
 
@@ -455,12 +455,12 @@ def test_up_says_which_parts_are_from_another_commit_and_what_to_run() -> None:
     assert said == (
         "relay is set up at https://example.test/, but the notify function and API run another "
         f"commit than {HEAD[:12]}, which is the commit this checkout is at. I changed nothing. "
-        "Run `uv run relay-cloud update` to bring every part to it."
+        "Run `uv run relay cloud update` to bring every part to it."
     )
     refused = str(commits.refuse_adding_a_worker(late, HEAD))
     assert "`up` would add the worker" in refused
     assert (
-        "Run `uv run relay-cloud update` first, then run `uv run relay-cloud up` again." in refused
+        "Run `uv run relay cloud update` first, then run `uv run relay cloud up` again." in refused
     )
 
 

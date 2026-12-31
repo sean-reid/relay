@@ -106,7 +106,7 @@ def test_files_changed_since_prepare_are_refused(prepared: Path, store: LocalSto
     assert result.exit_code == 1
     assert "the directory changed since prepare: acceptance.json is missing" in result.output
     assert "the directory changed since prepare: brief.md changed since prepare" in result.output
-    assert f"run agentctl prepare {prepared} --repo REPO again" in result.output
+    assert f"run relay prepare {prepared} --repo REPO again" in result.output
     assert _runs(store) == []
     assert not (store.root / "inputs").exists()
 
@@ -126,7 +126,7 @@ def test_the_upload_refuses_files_changed_since_prepare(
     assert result.exit_code == 1
     assert "problem: acceptance.json was removed after the bundle was prepared" in result.output
     assert "problem: brief.md changed after the bundle was prepared" in result.output
-    assert f"nothing was queued; run agentctl prepare {prepared} --repo REPO again" in result.output
+    assert f"nothing was queued; run relay prepare {prepared} --repo REPO again" in result.output
     assert _runs(store) == []
     assert not (store.root / "inputs").exists()
     assert not any((store.root / "uploads").iterdir())
@@ -181,7 +181,7 @@ def test_status_and_report_read_the_submitted_run(prepared: Path, store: LocalSt
     status = runner.invoke(app, ["status", run_id[:8], *where])
     assert status.exit_code == 0, status.output
     assert status.output.startswith(
-        "0 of 3 tasks done, $0.00 of $20.00, next: uv run relay-worker run "
+        "0 of 3 tasks done, $0.00 of $20.00, next: uv run relay run "
         f"{run_id} --month-limit-usd AMOUNT --store {store.root}\n"
         f"run        {run_id}\nstate      queued (version 1)\n"
     )

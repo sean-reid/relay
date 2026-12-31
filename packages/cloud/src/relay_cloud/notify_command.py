@@ -19,6 +19,7 @@ from relay_cloud.prompts import say
 from relay_cloud.provider_key import VARIABLE, Secret
 from relay_cloud.target import region_for
 from relay_domain import notice, ntfy
+from relay_domain.commandline import from_checkout
 from relay_domain.phone import Notice, UndeliveredError
 from relay_notify.delivery import publish
 
@@ -77,7 +78,7 @@ def _function_sends(connection: Connection, prefix: str) -> None:
             raise CloudError(
                 f"There is no function {function} here, so nothing would read a topic. relay has "
                 "one when it's installed with a worker. Check --name-prefix and --region, or run "
-                "`uv run relay-cloud up`. I changed nothing."
+                f"`{from_checkout('cloud up')}`. I changed nothing."
             ) from None
         raise CloudError(
             f"I couldn't read the settings of {function} ({_code(error)}). I changed nothing."
@@ -86,8 +87,8 @@ def _function_sends(connection: Connection, prefix: str) -> None:
         raise CloudError(f"I couldn't reach Lambda ({_code(error)}). I changed nothing.") from None
     if ntfy_params.SENDS not in found.get("Environment", {}).get("Variables", {}):
         raise CloudError(
-            "This install's notify function can't send to ntfy yet. Run `uv run relay-cloud "
-            "update` first, then this again. I changed nothing."
+            "This install's notify function can't send to ntfy yet. Run "
+            f"`{from_checkout('cloud update')}` first, then this again. I changed nothing."
         )
 
 

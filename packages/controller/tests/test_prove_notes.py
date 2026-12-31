@@ -46,7 +46,7 @@ def test_a_check_that_cannot_run_proposes_one_note(
     )
     assert note.origin.run_id is None
     assert note.text.startswith("Check api-has-reach could not run in shell@project: ")
-    assert f"agentctl notes {REPO} accept {note.id}" in capsys.readouterr().err
+    assert f"relay notes {REPO} accept {note.id}" in capsys.readouterr().err
 
     assert run_prove(directory, store, CONTAINER) == 1
     assert file_backend(store).notes.read(REPO).notes == (note,)

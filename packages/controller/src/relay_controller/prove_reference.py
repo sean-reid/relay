@@ -1,4 +1,4 @@
-"""`relay-controller prove DIR --reference REF`: run every check a worker would run on a task's
+"""`relay prove DIR --reference REF`: run every check a worker would run on a task's
 tree, held-out ones included, on the pinned commit with a known-good solution laid over, and say
 which reject it."""
 
@@ -141,7 +141,7 @@ def prove_reference(
     workspace.import_bundle(handoff.bundle, handoff.commit)
     lines: list[RunLine] = []
     for run in range(1, runs + 1):
-        say(f"relay-controller: run {run} of {runs}")
+        say(f"relay: run {run} of {runs}")
         name, evidence = f"reference-{run}", f"reference/{run}"
         verdicts: dict[str, Verdict] = {}
         records: dict[str, CheckRecord] = {}

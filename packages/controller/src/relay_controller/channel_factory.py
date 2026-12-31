@@ -10,13 +10,14 @@ from relay_controller.fan_out import FanOut
 from relay_controller.messages import join_link
 from relay_controller.ntfy_channel import ntfy_from_environment
 from relay_controller.sns_channel import sns_from_environment
+from relay_domain.commandline import relay_command
 from relay_store import envfile
 
 CHANNEL_HELP = (
     "through every one of Pushover and ntfy that is configured: Pushover when PUSHOVER_API_TOKEN "
     "and PUSHOVER_USER_KEY are set, ntfy when RELAY_NTFY_TOPIC is, with RELAY_NTFY_URL "
     "(default https://ntfy.sh) and RELAY_NTFY_TOKEN. The RELAY_NTFY settings are also read from "
-    "~/.relay/env, or the file RELAY_ENV_FILE names; `agentctl notify ntfy` makes a topic."
+    f"~/.relay/env, or the file RELAY_ENV_FILE names; `{relay_command('notify ntfy')}` makes a topic."
 )
 
 

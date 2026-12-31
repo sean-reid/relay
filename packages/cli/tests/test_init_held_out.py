@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from policy_fixture import on_current_policies
 from test_init import CHECK, manifest_of, run_init, task, write_spec
 from test_init import origin as origin
 from typer.testing import CliRunner
@@ -80,7 +81,7 @@ def test_a_spec_that_states_the_held_out_fixture_gives_its_manifests(
 
     made = load_yaml((out / "run.yaml").read_text())
     for key in ("project_id", "brief", "context", "policy", "tasks", "acceptance"):
-        assert made[key] == fixture[key], key
+        assert made[key] == on_current_policies(fixture)[key], key
     head = origin.git("rev-parse", "HEAD")
     assert made["source"] == fixture["source"] | {"repository": "acme/project", "commit": head}
     assert made["budget"] == {

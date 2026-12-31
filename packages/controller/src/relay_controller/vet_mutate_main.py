@@ -1,4 +1,4 @@
-"""The part of `relay-controller vet` behind `--mutate-reference`: a model proposes single edits to
+"""The part of `relay vet` behind `--mutate-reference`: a model proposes single edits to
 a reference solution of the handoff, and the checks that count run on each."""
 
 import argparse
@@ -263,7 +263,7 @@ class Mutating:
                 if room < task_bytes(max_mutations):
                     left.append(Omitted(task=task.id, reason="the vetting record has no room"))
                     continue
-                say(f"relay-controller: mutating the reference for task {task.id}")
+                say(f"relay: mutating the reference for task {task.id}")
                 result = self._attack.task(task.id)
                 if isinstance(result, MutatedTask):
                     found.append(result)
@@ -348,7 +348,7 @@ def mutating(
             named,
             args.mutate_model,
         )
-        say("relay-controller: running every check on the reference")
+        say("relay: running every check on the reference")
         attack.prepare()
     except BaseException as error:
         remove_ours()

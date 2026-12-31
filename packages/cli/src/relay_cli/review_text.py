@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any
 
 from relay_domain.carry import UNINSTALLED, UNTRIED
+from relay_domain.commandline import PROGRAM, relay_command
 from relay_domain.money import format_usd
 from relay_domain.proof import TIERS
 from relay_domain.text import shown
@@ -192,14 +193,14 @@ def _traced(checks: list[dict[str, Any]]) -> str:
 def _vetting(found: dict[str, Any], directory: str) -> list[str]:
     if found["state"] == "absent":
         return _wrap(
-            f"Not vetted. relay-controller vet {shlex.quote(directory)} traces each requirement "
+            f"Not vetted. {relay_command('vet')} {shlex.quote(directory)} traces each requirement "
             "to the checks that cover it.",
             INDENT,
         )
     if found["state"] == "stale":
         lines = _wrap("The trace describes another handoff, so it is ignored:", INDENT)
         lines += [line for why in found["reasons"] for line in _wrap(why, INDENT * 2)]
-        return lines + _wrap("Not vetted; run relay-controller vet again.", INDENT)
+        return lines + _wrap(f"Not vetted; run {relay_command('vet')} again.", INDENT)
     if not found["requirements_listed"]:
         return _wrap("No requirements listed in the spec, so nothing is traced.", INDENT)
     lines = _wrap(
@@ -452,7 +453,7 @@ def _advice(found: dict[str, Any]) -> list[str]:
 
 def _estimate(found: dict[str, Any]) -> list[str]:
     if found["state"] == "absent":
-        return _wrap("No estimate was made; agentctl estimate DIR records one.", INDENT)
+        return _wrap(f"No estimate was made; {relay_command('estimate')} DIR records one.", INDENT)
     if found["state"] == "stale":
         lines = _wrap("The estimate describes another handoff, so it is ignored:", INDENT)
         return lines + [line for why in found["reasons"] for line in _wrap(why, INDENT * 2)]
@@ -519,7 +520,7 @@ def _signed_in(sign_in: dict[str, Any]) -> str:
 
 
 def _login_command(found: dict[str, Any]) -> str:
-    parts = ["agentctl", *found["root_flags"], "login", *found["auth_dir_flags"]]
+    parts = [PROGRAM, *found["root_flags"], "login", *found["auth_dir_flags"]]
     return shlex.join([shown(part) for part in parts])
 
 
@@ -690,7 +691,7 @@ def _agreeing(
 
 def _prepare(directory: str, repo: str | None) -> str:
     where = shlex.quote(shown(repo)) if repo else "REPO"
-    return f"agentctl prepare {shlex.quote(directory)} --repo {where}"
+    return f"{relay_command('prepare')} {shlex.quote(directory)} --repo {where}"
 
 
 def _not_current(data: dict[str, Any], directory: str) -> str:
@@ -756,7 +757,7 @@ def render(data: dict[str, Any]) -> str:
     lines += _section("ADVICE", _wrap(data["advice"].capitalize() + ".", INDENT))
     flags = shlex.join([shown(item) for item in data["agreeing"]["submit_flags"]])
     root = data["where"]["destination"] or {}
-    first = shlex.join(["agentctl", *(shown(item) for item in root.get("root_flags", []))])
+    first = shlex.join([PROGRAM, *(shown(item) for item in root.get("root_flags", []))])
     command = f"{first} submit {shlex.quote(directory)}" + (f" {flags}" if flags else "")
     lines += _section(
         "YOU ARE AGREEING TO", _agreeing(data["agreeing"], pub, data["proof"], moves, command)

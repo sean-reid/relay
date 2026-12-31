@@ -823,7 +823,7 @@ class SdkWorker:
     def _complain(facts: dict[str, Any], message: str) -> None:
         LOG.warning("%s", message)
         with suppress(OSError), Path(facts["log"]).open("a", encoding="utf-8") as log:
-            log.write(f"relay-worker: {message}\n")
+            log.write(f"relay: {message}\n")
 
 
 @contextmanager

@@ -128,13 +128,11 @@ def test_a_login_that_fails_after_the_report_leaves_the_output_alone(
     def token(*arguments: Any) -> str:
         calls.append(1)
         if len(calls) > 1:
-            raise LoginRequiredError("not logged in; run agentctl login")
+            raise LoginRequiredError("not logged in; run relay login")
         return "token"
 
     monkeypatch.setattr("relay_cli.remote_commands.access_token", token)
     result = runner.invoke(app, ["status", RUN_ID])
     assert result.exit_code == 0, result.output
     assert result.stdout == NORMAL
-    assert (
-        result.stderr.strip() == "the store's pause was not read: not logged in; run agentctl login"
-    )
+    assert result.stderr.strip() == "the store's pause was not read: not logged in; run relay login"

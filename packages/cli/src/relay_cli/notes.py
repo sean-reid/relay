@@ -17,6 +17,7 @@ from relay_cli.options import StoreOption
 from relay_cli.remote import ApiClient, RemoteError
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused
 from relay_domain import notes as rules
+from relay_domain.commandline import relay_command
 from relay_domain.events import Actor, ActorKind
 from relay_domain.identifiers import Repository
 from relay_domain.notes import Note, NoteKind, NoteOrigin, NoteStatus, OriginKind, RepoNotes
@@ -32,10 +33,10 @@ REFUSED_STATUSES = (404, 409, 422)
 READ_SECONDS = 10
 PAST = {"edit": "edited", "accept": "accepted", "drop": "dropped"}
 USAGE = {
-    "add": "agentctl notes REPO add TEXT [--narrow]",
-    "edit": "agentctl notes REPO edit ID TEXT",
-    "accept": "agentctl notes REPO accept ID",
-    "drop": "agentctl notes REPO drop ID",
+    "add": f"{relay_command('notes')} REPO add TEXT [--narrow]",
+    "edit": f"{relay_command('notes')} REPO edit ID TEXT",
+    "accept": f"{relay_command('notes')} REPO accept ID",
+    "drop": f"{relay_command('notes')} REPO drop ID",
 }
 
 

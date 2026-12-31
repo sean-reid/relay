@@ -1,4 +1,4 @@
-"""The proof `relay-controller prove --json` prints and the scoping record `agentctl scope` keeps."""
+"""The proof `relay prove --json` prints and the scoping record `relay scope` keeps."""
 
 import hashlib
 from collections.abc import Sequence
@@ -10,13 +10,14 @@ from pydantic import Field, StringConstraints, field_validator, model_validator
 from relay_domain.acceptance import AcceptanceManifest, CheckAdapter
 from relay_domain.base import Contract, known_version
 from relay_domain.bundle import BundleFile
+from relay_domain.commandline import relay_command
 from relay_domain.hashing import manifest_hash
 from relay_domain.held_out import landings
 from relay_domain.identifiers import CommitId, Sha256, Slug
 from relay_domain.loading import explain, load_json
 from relay_domain.manifest import RunManifest, TaskKind
 from relay_domain.money import Usd
-from relay_domain.routes import SMALL_CODE, STANDARD_CODE, TOP_CODE
+from relay_domain.routes import CODE_RANK
 
 PROOF_SCHEMA_VERSION = "3.0"
 PROOF_CAUTION_VERSION = "3.1"
@@ -32,9 +33,9 @@ TEXT_CHARS = 300
 MAX_TASKS = 200
 MAX_CHECKS_PER_TASK = 50
 MAX_FAKES = 20
-AGAIN = "run relay-controller prove and agentctl scope again"
+AGAIN = f"run {relay_command('prove')} and {relay_command('scope')} again"
 
-TIERS = {SMALL_CODE: "small", STANDARD_CODE: "standard", TOP_CODE: "top"}
+TIERS = {policy: ("small", "standard", "top")[rank] for policy, rank in CODE_RANK.items()}
 
 
 class Strength(StrEnum):
@@ -184,7 +185,7 @@ class ProofTask(Contract):
 
 
 class ProofDocument(Contract):
-    """What `relay-controller prove --json` prints, and `agentctl scope` reads."""
+    """What `relay prove --json` prints, and `relay scope` reads."""
 
     schema_version: Literal["3.0", "3.1", "3.2", "3.3"]
     commit: CommitId

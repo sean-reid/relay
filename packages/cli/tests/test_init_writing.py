@@ -115,7 +115,7 @@ def test_a_document_task_gives_the_relay_doc_checks_in_the_generic_environment(
     (made,) = manifest_of(out).tasks
     assert made.environment == "generic@1"
     assert made.writable_paths == (path, "docs/claims.json")
-    assert made.route_policy == "grounded-writing@1"
+    assert made.route_policy == "grounded-writing@2"
     assert str(made.model_budget_usd) == "1.00"
     assert made.acceptance_checks == tuple(
         f"guide-{n}" for n in ("sections", "words", "links", "claims", "build")
@@ -354,6 +354,6 @@ def test_prepare_does_not_look_for_relay_doc_on_the_host_and_says_what_proving_n
     assert [w for w in warnings if "no-such-program-here" in w and "not on this PATH" in w]
     notes = [w for w in warnings if "generic@1" in w]
     assert notes == [
-        "relay-controller prove --runner local runs checks on this machine, so proving the "
+        "relay prove --runner local runs checks on this machine, so proving the "
         "generic@1 checks that way needs relay-doc, with relay_doc_text.py beside it, and pandoc on this PATH"
     ]

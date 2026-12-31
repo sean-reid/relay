@@ -1,4 +1,4 @@
-"""Settings agentctl and relay-worker read from ~/.relay/env when the environment lacks them."""
+"""Settings relay reads from ~/.relay/env when the environment lacks them."""
 
 import os
 from collections.abc import Mapping

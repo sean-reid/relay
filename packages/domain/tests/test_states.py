@@ -78,6 +78,10 @@ def test_a_changed_head_sends_publishing_back_to_verifying() -> None:
     assert RunState.VERIFYING in RUN_TRANSITIONS[RunState.PUBLISHING]
 
 
+def test_a_combined_check_can_stop_to_ask_the_owner() -> None:
+    assert RunState.NEEDS_INPUT in RUN_TRANSITIONS[RunState.VERIFYING]
+
+
 def test_publishing_can_stop_without_merging() -> None:
     assert {RunState.FAILED, RunState.INCOMPLETE, RunState.PAUSED, RunState.CANCELLED} <= (
         RUN_TRANSITIONS[RunState.PUBLISHING]

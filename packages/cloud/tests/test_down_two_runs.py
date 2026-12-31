@@ -50,7 +50,7 @@ def test_killed_in_three_groups_a_down_is_carried_on_and_two_downs_leave_one_to_
     refused = down(shared, "--cancel")
     assert refused.code == 1, refused.output
     assert "so the removal can no longer be cancelled" in refused.output
-    assert "Run `uv run relay-cloud down` to finish it. I changed nothing." in refused.output
+    assert "Run `uv run relay cloud down` to finish it. I changed nothing." in refused.output
     assert not any(versions(moto, b) for b in buckets.values())
 
     # Two downs after deleting began: the run whose write lands first at each group goes on.
@@ -69,7 +69,7 @@ def test_killed_in_three_groups_a_down_is_carried_on_and_two_downs_leave_one_to_
         "Another run of down wrote the removal marker first, so I stopped, and that run goes on."
         in (done.output)
     )
-    assert "Run `uv run relay-cloud down` again to finish whatever it leaves." in done.output
+    assert "Run `uv run relay cloud down` again to finish whatever it leaves." in done.output
 
     finished = down(shared)
     assert finished.code == 0, finished.output[-3000:]

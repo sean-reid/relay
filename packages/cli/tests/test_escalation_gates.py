@@ -34,7 +34,7 @@ def test_review_needs_approval_for_a_pool_that_takes_the_ceiling_over_the_line(
 ) -> None:
     code, output = agentctl("review", str(over), "--repo", str(repo.root))
     assert code == 1, output
-    assert f"agentctl submit {over} --approve-ceiling 26.00" in output
+    assert f"relay submit {over} --approve-ceiling 26.00" in output
     assert "gross ceiling $26.00, over the $25 approval line" in output
     document = json.loads(agentctl("review", str(over), "--repo", str(repo.root), "--json")[1])
     assert document["status"] == "needs_approval"

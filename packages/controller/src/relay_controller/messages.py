@@ -18,7 +18,8 @@ from enum import StrEnum
 from typing import Self
 from urllib.parse import urlsplit
 
-from relay_domain.outbox import KEY_PATTERN
+from relay_domain.commandline import from_checkout, relay_command
+from relay_domain.outbox import ABOUT_RUN_SUFFIX, KEY_PATTERN
 from relay_domain.states import RunState
 
 MAX_TITLE = 90
@@ -286,8 +287,8 @@ FORMS = (
         "month",
         "The monthly budget is used up",
         "{month} is spent. Runs wait for next month unless you raise it. AWS, from your relay "
-        "checkout: uv run relay-cloud limit --month-usd USD. "
-        "Local: restart relay-worker loop with --month-limit-usd USD.",
+        f"checkout: {from_checkout('cloud limit')} --month-usd USD. "
+        f"Local: restart {relay_command('loop')} with --month-limit-usd USD.",
         True,
     ),
     Form(
@@ -449,7 +450,12 @@ def _names(
     match prefix, parts:
         case "question", [run, attempt]:
             return (
-                run == run_id and question_id is not None and question_id.startswith(f"{attempt}-")
+                run == run_id
+                and question_id is not None
+                and (
+                    question_id.startswith(f"{attempt}-")
+                    or attempt == f"{question_id}{ABOUT_RUN_SUFFIX}"
+                )
             )
         case "defaulted", [run, question]:
             return run == run_id and question == question_id

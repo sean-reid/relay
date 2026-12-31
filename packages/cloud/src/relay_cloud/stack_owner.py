@@ -12,6 +12,7 @@ from typing import Any
 from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_cloud.errors import CloudError
+from relay_domain.commandline import relay_command
 
 KEY = "settings/owner.json"
 UP_SETTINGS = "settings/platform.json"
@@ -81,7 +82,7 @@ def _belongs(s3: Any, bucket: str, account: str, who: str, command: str) -> Clou
         )
     if who == MODULE:
         return CloudError(
-            f"The state bucket {bucket} holds a record from `relay-cloud module`, so this "
+            f"The state bucket {bucket} holds a record from `{relay_command('cloud module')}`, so this "
             "install belongs to your own Terraform or OpenTofu stack. I changed nothing. Change "
             f"it there, or use another --name-prefix for one that `{command}` looks after."
         )

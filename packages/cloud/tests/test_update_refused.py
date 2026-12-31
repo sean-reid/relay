@@ -28,7 +28,7 @@ def installed(restored: Standard) -> Installed:
 
 
 def test_an_install_that_is_not_there_is_refused(installed: Installed) -> None:
-    refused(installed, "Nothing here was set up by relay-cloud up", "--name-prefix", "other")
+    refused(installed, "Nothing here was set up by relay cloud up", "--name-prefix", "other")
 
 
 def test_a_commit_that_is_not_on_main_is_refused_with_nothing_written(installed: Installed) -> None:
@@ -46,7 +46,7 @@ def test_an_unknown_installed_commit_is_refused_until_allowed(installed: Install
     ssm.put_parameter(Name=RELEASE, Value="0" * 40, Type="String", Overwrite=True)
     try:
         done = refused(installed, "which this checkout does not hold")
-        assert "uv run relay-cloud update --allow-older" in done.output
+        assert "uv run relay cloud update --allow-older" in done.output
     finally:
         ssm.put_parameter(Name=RELEASE, Value=installed.base, Type="String", Overwrite=True)
 
@@ -65,7 +65,7 @@ def test_an_older_commit_than_the_installed_one_is_refused_until_allowed(
     try:
         done = refused(installed, "older than", released=released)
         assert f"which is older than {installed.head[:12]}" in done.output
-        assert "uv run relay-cloud update --allow-older" in done.output
+        assert "uv run relay cloud update --allow-older" in done.output
     finally:
         ssm.put_parameter(Name=RELEASE, Value=installed.base, Type="String", Overwrite=True)
 
@@ -89,7 +89,7 @@ def test_settings_that_another_command_wrote_are_refused(installed: Installed) -
         Body=json.dumps(stored | {"created_by": "someone else"}),
     )
     try:
-        refused(installed, "Nothing here was set up by relay-cloud up")
+        refused(installed, "Nothing here was set up by relay cloud up")
     finally:
         s3.put_object(Bucket=STATE_BUCKET, Key="settings/platform.json", Body=json.dumps(stored))
 

@@ -253,7 +253,7 @@ def test_a_route_the_catalog_refuses_is_refused_before_anything_is_built(
     before = untouched(store, run_id)
     status = main(["run", run_id, "--store", str(store.root), "--month-limit-usd", "5", *flags])
     assert status == 2
-    assert "standard-code@1" in capsys.readouterr().err
+    assert "standard-code@2" in capsys.readouterr().err
     assert untouched(store, run_id) == before
 
 
@@ -459,7 +459,7 @@ def test_a_second_invocation_in_the_same_store_is_refused_at_once(
         fcntl.flock(held, fcntl.LOCK_EX)
         status = main(["run", run_id, "--store", str(store.root), "--month-limit-usd", "5"])
     assert status == 2
-    assert f"another relay-worker is already working in {store.root}" in capsys.readouterr().err
+    assert f"another worker is already working in {store.root}" in capsys.readouterr().err
     assert untouched(store, run_id) == before
 
 

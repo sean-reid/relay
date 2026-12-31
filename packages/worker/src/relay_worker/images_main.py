@@ -1,4 +1,4 @@
-"""`relay-worker images build`: build the sandbox images the environments name, where missing."""
+"""`relay images build`: build the sandbox images the environments name, where missing."""
 
 import contextlib
 import sys

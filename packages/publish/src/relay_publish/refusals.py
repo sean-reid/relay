@@ -3,10 +3,11 @@
 import re
 from collections.abc import Callable
 
+from relay_domain.commandline import relay_command
 from relay_domain.stacking import BRANCH_PREFIX
 
 MAX_NAME = 100
-OWNER_PUBLISH = "agentctl publish RUN --as owner"
+OWNER_PUBLISH = f"{relay_command('publish')} RUN --as owner"
 
 _WORKFLOW_TEXT = re.compile(
     r"refusing to allow an? (GitHub App|OAuth App|personal access token) to create or update "

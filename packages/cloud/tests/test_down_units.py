@@ -291,7 +291,7 @@ def test_the_screen_says_what_goes_and_what_stays() -> None:
     assert screen() == "\n".join(
         [
             "Remove relay from AWS account 123456789012 (us-west-2)",
-            "Profile: personal. Name prefix: relay. Set up by relay-cloud on 2026-12-07.",
+            "Profile: personal. Name prefix: relay. Set up by relay cloud up on 2026-12-07.",
             "",
             "This will delete, for good:",
             "  Your history: 41 runs, and 1,208 files (310 MB) in the evidence, inputs and "
@@ -306,7 +306,7 @@ def test_the_screen_says_what_goes_and_what_stays() -> None:
             "Not removed:",
             "  The GitHub App on GitHub, if you made one. relay can't delete it.",
             "  Parameter Store's own key, which AWS keeps for free.",
-            "  Your sign-in on this computer. Run `uv run agentctl logout`.",
+            "  Your sign-in on this computer. Run `uv run relay logout`.",
             "  The plugin cache under ~/.relay/cloud/plugins, which every install here shares.",
             "",
             "This can't be undone.",
@@ -736,14 +736,14 @@ def test_a_bucket_that_refuses_the_delete_condition_still_gets_the_delete(
 def test_the_advice_follows_the_marker() -> None:
     plain = removal.Marker("2026-12-01T00:00:00+00:00", ACCOUNT, "us-west-2", "relay", [])
     assert removal.way_on(plain) == (
-        "Run `uv run relay-cloud down` to finish it, or `uv run relay-cloud down --cancel` to "
+        "Run `uv run relay cloud down` to finish it, or `uv run relay cloud down --cancel` to "
         "cancel it."
     )
     deleting = replace(plain, deleting_since="2026-12-01T00:05:00+00:00")
-    assert removal.way_on(deleting) == "Run `uv run relay-cloud down` to finish it."
-    assert removal.way_on(None) == "Run `uv run relay-cloud down` to finish it."
+    assert removal.way_on(deleting) == "Run `uv run relay cloud down` to finish it."
+    assert removal.way_on(None) == "Run `uv run relay cloud down` to finish it."
     cancelled = replace(plain, cancelled_at="2026-12-01T00:05:00+00:00")
-    assert "Run `uv run relay-cloud up` to put back what it turned off" in removal.way_on(cancelled)
+    assert "Run `uv run relay cloud up` to put back what it turned off" in removal.way_on(cancelled)
 
 
 def test_a_recorded_id_that_is_called_something_else_in_the_account_is_refused(
@@ -892,7 +892,7 @@ def test_the_screen_lists_only_what_the_state_has() -> None:
     )
     assert text.split("Not removed")[0].startswith(
         "Remove relay from AWS account 123456789012 (us-west-2)\nProfile: personal. Name prefix: "
-        "relay. Set up by relay-cloud on 2026-12-07.\n\nThis will delete, for good:\n"
+        "relay. Set up by relay cloud up on 2026-12-07.\n\nThis will delete, for good:\n"
         "  The login (5 users).\n  3 settings.\n  The keys"
     )
 
@@ -1704,11 +1704,11 @@ def test_a_change_after_the_check_says_settings_may_be_off_and_how_to_put_them_b
     message = str(down._changed(s3, "state", ACCOUNT, down.Progress(off=True), "first"))
     assert "I changed nothing" not in message
     assert "may be turned off" in message
-    assert "relay-cloud up" in message
+    assert "relay cloud up" in message
     removal.remove(s3, "state", ACCOUNT, removal.read_held(s3, "state", ACCOUNT))  # type: ignore[arg-type]
     message = str(down._changed(s3, "state", ACCOUNT, down.Progress(off=True), "first"))
     assert "I changed nothing" not in message
-    assert "relay-cloud up" in message
+    assert "relay cloud up" in message
 
 
 def test_a_cancel_during_the_protections_group_is_the_changed_marker_not_a_generic_error(
@@ -1758,7 +1758,7 @@ def test_a_marker_that_is_not_json_names_the_object_to_delete_and_when_that_is_s
     text = str(caught.value)
     assert f"s3://state/{settings.REMOVING_KEY}" in text
     assert "safe when no earlier removal turned anything off or deleted anything" in text
-    assert "relay-cloud up" in text
+    assert "relay cloud up" in text
 
 
 @pytest.mark.parametrize("records", [False, True])
@@ -1835,8 +1835,8 @@ def test_the_way_on_after_a_cancel_in_a_stack_is_to_cancel_once_more() -> None:
         removal.Marker("2026-12-01T00:00:00+00:00", ACCOUNT, "us-west-2", "relay", []),
         cancelled_at="2026-12-01T00:05:00+00:00",
     )
-    assert "relay-cloud up" in removal.way_on(cancelled)
-    assert "`uv run relay-cloud down --cancel` once more" in removal.way_on(cancelled, stack=True)
+    assert "relay cloud up" in removal.way_on(cancelled)
+    assert "`uv run relay cloud down --cancel` once more" in removal.way_on(cancelled, stack=True)
 
 
 def test_the_screen_names_the_ntfy_settings_when_any_is_stored() -> None:

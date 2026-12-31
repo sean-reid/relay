@@ -1,4 +1,4 @@
-"""The files `agentctl init` reads: the spec's directory, and the commit the handoff pins."""
+"""The files `relay init` reads: the spec's directory, and the commit the handoff pins."""
 
 import json
 import os

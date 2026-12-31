@@ -1,6 +1,7 @@
 """The step that checks the run's combined candidate once every task is accepted."""
 
 from relay_controller.breaking import Breaking
+from relay_controller.combined_cuts import CombinedCuts
 from relay_controller.lean_cache import used_by
 from relay_controller.lean_reuse import Reuse, earlier_passes, stamped
 from relay_controller.session import ControllerError
@@ -25,7 +26,7 @@ from relay_store.gitio import GitError
 UNJUDGED = "the combined check could not be run to a verdict, so the controller will try again"
 
 
-class Combining(Breaking):
+class Combining(CombinedCuts, Breaking):
     def _run_definitions(self) -> list[CheckDefinition]:
         definitions: dict[str, CheckDefinition] = {}
         for task in self.manifest.tasks:
@@ -59,6 +60,8 @@ class Combining(Breaking):
             return None
 
     def _combined(self) -> RunRecord:
+        if (held := self._held_for_cuts()) is not None:
+            return held
         if self.record.state is RunState.RUNNING:
             self._move_run(RunState.VERIFYING, "every task was accepted")
         candidate = self._candidate()
@@ -109,7 +112,8 @@ class Combining(Breaking):
                     ),
                 ),
             )
-        self.records.save_candidate(candidate.model_copy(update={"checks": checks}))
+        judged, question = self._counted_cuts(candidate, checks)
+        self.records.save_candidate(judged)
         if all_passed(checks):
             self._break(candidate, definitions)
             return self._move_run(
@@ -117,6 +121,8 @@ class Combining(Breaking):
                 f"the combined candidate {candidate.head} passed every check",
                 ("candidate.json",),
             )
+        if question is not None:
+            return self._ask_about_cuts(question)
         if self.enduring and not Verdict(checks=checks).refuted:
             raise ControllerError(UNJUDGED)
         return self._move_run(

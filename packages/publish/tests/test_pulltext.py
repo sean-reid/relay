@@ -27,7 +27,7 @@ MAX_GOAL = pulltext.MAX_GOAL
 MAX_DETAIL = pulltext.MAX_DETAIL
 GITHUB_LIMIT = 65_536
 MOVED = "`main` has moved from `aaaaaaaaaaaa` to `bbbbbbbbbbbb` since this run started."
-LAST = f"The full record is in `agentctl report {RUN}`.\n"
+LAST = f"The full record is in `relay report {RUN}`.\n"
 ALL_PASSED = "All checks passed on each task and on the combined result."
 
 
@@ -124,7 +124,7 @@ def test_the_owners_title_and_description_make_the_whole_page() -> None:
         "Proves Brooks' theorem in Lean, through 23 supporting lemmas. "
         "No statement was changed.\n\n"
         f"{ALL_PASSED}\n\n"
-        f"The full record is in `agentctl report {RUN}`.\n"
+        f"The full record is in `relay report {RUN}`.\n"
     )
 
 

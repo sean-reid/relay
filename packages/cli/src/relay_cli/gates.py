@@ -10,6 +10,7 @@ from relay_cli.bundle_read import verify
 from relay_cli.options import prepare_command
 from relay_domain.bundle import RUN_FILE, BundleIndex
 from relay_domain.carry import CARRY_FILE, CarryRecord, carry_problems, open_ceiling_usd
+from relay_domain.commandline import relay_command
 from relay_domain.estimate import ESTIMATE_FILE, EstimateRecord, estimate_problems
 from relay_domain.handoff_notes import NOTES_FILE, AttachedNotes, narrow_digest
 from relay_domain.loading import explain, load_json, load_yaml
@@ -149,7 +150,9 @@ def carry_gate(record: CarryRecord | None, from_run: str | None) -> list[str]:
     if from_run is None:
         return []
     held = f"it carries from run {record.from_run}" if record else "it has no carry record"
-    return [f"--from-run {shown(from_run)}: {held}; run agentctl prepare --from-run again"]
+    return [
+        f"--from-run {shown(from_run)}: {held}; run {relay_command('prepare')} --from-run again"
+    ]
 
 
 def _why(check: ScopedCheck) -> str:

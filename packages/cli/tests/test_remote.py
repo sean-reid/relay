@@ -173,7 +173,7 @@ def test_no_login_says_to_log_in_and_exits_without_a_traceback(
     for arguments in (["submit", str(prepared)], ["runs"], ["status", "abcdef12"]):
         result = cli(*arguments)
         assert result.exit_code == 1
-        assert "run agentctl login" in result.output
+        assert "run relay login" in result.output
         assert isinstance(result.exception, SystemExit)
 
 
@@ -183,7 +183,7 @@ def test_an_expired_login_says_to_log_in(
     login(idp, auth_directory, expires_at=time.time() - 10)
     result = cli("runs")
     assert result.exit_code == 1
-    assert "run agentctl login" in result.output
+    assert "run relay login" in result.output
     assert isinstance(result.exception, SystemExit)
 
 
@@ -204,7 +204,7 @@ def test_a_token_from_another_client_is_refused(
     login(idp, auth_directory, token=access_token(idp, client_id="someone-else"))
     result = cli("runs")
     assert result.exit_code == 1
-    assert "run agentctl login" in result.output
+    assert "run relay login" in result.output
 
 
 def test_runs_names_a_run_whose_record_cannot_be_read(
@@ -226,7 +226,7 @@ def test_runs_pages_with_a_cursor_and_filters_by_state(
     first = cli("runs", "--limit", "2")
     lines = first.output.splitlines()
     assert [line.split()[0] for line in lines[:2]] == ids[::-1][:2]
-    assert lines[2].startswith("more: agentctl runs --before ")
+    assert lines[2].startswith("more: relay runs --before ")
     cursor = lines[2].rsplit(" ", 1)[1]
     last = cli("runs", "--limit", "2", "--before", cursor)
     assert [line.split()[0] for line in last.output.splitlines()] == [ids[0]]

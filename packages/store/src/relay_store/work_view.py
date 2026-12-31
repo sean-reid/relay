@@ -24,6 +24,7 @@ from relay_store.control import ControlRecords
 from relay_store.errors import DamagedControlError, StoreError, StoreUnavailableError
 from relay_store.inputs import Inputs
 from relay_store.reading import (
+    cut_question,
     list_runs,
     owes_stop,
     reached_publishing,
@@ -174,7 +175,7 @@ def _workable(records: Records, run: RunRecord) -> tuple[bool, datetime | None]:
     tasks = records.tasks(run.run_id)
     questions = records.questions(run.run_id)
     damaged = records.damaged_questions(run.run_id)
-    found = workability_of(run, tasks, questions, damaged)
+    found = workability_of(run, tasks, questions, damaged, cut_question(records, run.run_id))
     workable = found.workable or unasked_blocked(tasks, questions, damaged)
     return workable, next_default(found.waiting)
 

@@ -1,4 +1,4 @@
-"""`relay-worker images list` and `images prune`: the sandbox images on this machine, and the superseded ones removed."""
+"""`relay images list` and `images prune`: the sandbox images on this machine, and the superseded ones removed."""
 
 import json
 import sys

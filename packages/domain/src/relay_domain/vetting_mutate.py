@@ -1,4 +1,4 @@
-"""What `relay-controller vet --mutate-reference` records: single edits a model proposed to a
+"""What `relay vet --mutate-reference` records: single edits a model proposed to a
 reference solution that passes every check, and which of them the checks that count rejected."""
 
 from typing import Annotated, Any, Literal, Self

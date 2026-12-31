@@ -1,4 +1,4 @@
-"""The worker of `relay-worker --script`: the controller's scripted worker, with an evidence record
+"""The worker of `relay run --script`: the controller's scripted worker, with an evidence record
 that says the attempt spent nothing."""
 
 import logging

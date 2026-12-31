@@ -122,6 +122,31 @@ def test_a_real_session_edits_the_tree_reports_and_is_metered(
     assert (allowance.reserved, allowance.settled) == (0, 2 * each)
 
 
+@pytest.mark.parametrize(
+    ("policy", "model"),
+    [("standard-code@2", "claude-sonnet-5-6"), ("top-code@2", "claude-opus-5-6")],
+)
+def test_a_session_on_a_newer_policy_asks_for_its_model_and_is_priced_at_it(
+    scripted: FakeUpstream,
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    tmp_path: Path,
+    policy: str,
+    model: str,
+) -> None:
+    assignment = replace(assignment, attempt_id=f"api-{model}", route_policy=policy)
+    result = make_worker(LocalSandbox()).work(assignment)
+
+    assert result.status is ResultStatus.CANDIDATE
+    for request in scripted.sent():
+        assert request["body"]["model"] == model
+        assert request["body"]["output_config"]["effort"] == DEFAULT_ROUTES[policy].effort
+        assert request["body"]["thinking"]["type"] == "adaptive"
+    evidence = evidence_of(tmp_path, assignment)
+    each = settled_nanos(normalize(USAGE), load_catalog().price(model))
+    assert (evidence["refused"], evidence["ledger_nanos"]) == (0, 2 * each)
+
+
 def test_a_session_that_ends_blocked_hands_back_its_question_and_the_prompt_carried_the_rules(
     scripted: FakeUpstream,
     make_worker: Callable[..., SdkWorker],

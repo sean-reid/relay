@@ -1,4 +1,4 @@
-"""`relay-worker loop`: one process per store that works every live run until it is stopped."""
+"""`relay loop`: one process per store that works every live run until it is stopped."""
 
 import contextlib
 import os

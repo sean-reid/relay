@@ -13,8 +13,9 @@ from relay_cli.remote import ApiClient, RemoteError
 from relay_cli.remote import resolve as remote_resolve
 from relay_cli.remote_commands import ApiUrlOption, client_for, refused
 from relay_cli.remote_questions import answered, of_run, pending, remote_held
+from relay_domain.commandline import relay_command
 from relay_domain.events import Actor, ActorKind, StaleVersionError
-from relay_domain.questions import Question, QuestionKind, drops, typed_answer
+from relay_domain.questions import Question, QuestionKind, cancels, drops, typed_answer
 from relay_domain.text import shown
 from relay_store import held_view
 from relay_store.answering import Answered, BadAnswerError, checked, find, record
@@ -232,7 +233,9 @@ def questions(
 def answer(
     context: typer.Context,
     run: RunArgument,
-    question: Annotated[str, typer.Argument(help="Question id, as agentctl questions prints it.")],
+    question: Annotated[
+        str, typer.Argument(help=f"Question id, as {relay_command('questions')} prints it.")
+    ],
     text: Annotated[str | None, typer.Argument(help="The answer, 1 to 2000 characters.")] = None,
     choice: Annotated[
         int | None, typer.Option("--choice", help="Number of a listed choice, in place of text.")
@@ -272,7 +275,9 @@ def answer(
         typer.echo(shown(str(error)), err=True)
         raise typer.Exit(2) from None
     typer.echo(f"answered {given.question.question_id}")
-    if given.drops:
+    if cancels(given.question):
+        typer.echo("the run will be cancelled when it is next worked")
+    elif given.drops:
         typer.echo(f"task {given.question.task_id} will be failed when the run is next worked")
     if given.problem:
         typer.echo(f"the run's summary was not refreshed ({given.problem})", err=True)

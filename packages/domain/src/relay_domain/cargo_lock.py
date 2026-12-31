@@ -1,4 +1,4 @@
-"""The rules for a Cargo.lock that the controller and `agentctl init` share: which crates.io packages
+"""The rules for a Cargo.lock that the controller and `relay init` share: which crates.io packages
 it lists, and why relay cannot install them. The text is data; nothing in it becomes an option, a
 path or a shell word."""
 

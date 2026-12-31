@@ -62,7 +62,7 @@ def test_the_owners_title_and_description_reach_the_pull_request_as_approved(
     assert pull["body"] == (
         f"{DESCRIPTION}\n\n"
         "All checks passed on each task and on the combined result.\n\n"
-        f"The full record is in `agentctl report {done.run_id}`.\n"
+        f"The full record is in `relay report {done.run_id}`.\n"
     )
 
 
@@ -77,9 +77,7 @@ def test_without_the_fields_the_pull_request_names_its_tasks_and_the_screen_says
     ]
     pull = publish(tmp_path, github, done)
     assert pull["title"] == "feat: api and cli"
-    assert (
-        pull["body"] == FALLBACK_BODY + f"The full record is in `agentctl report {done.run_id}`.\n"
-    )
+    assert pull["body"] == FALLBACK_BODY + f"The full record is in `relay report {done.run_id}`.\n"
 
 
 def test_a_title_without_a_description_keeps_the_fallback_text(
@@ -92,9 +90,7 @@ def test_a_title_without_a_description_keeps_the_fallback_text(
     ]
     pull = publish(tmp_path, github, done)
     assert pull["title"] == TITLE
-    assert (
-        pull["body"] == FALLBACK_BODY + f"The full record is in `agentctl report {done.run_id}`.\n"
-    )
+    assert pull["body"] == FALLBACK_BODY + f"The full record is in `relay report {done.run_id}`.\n"
 
 
 def test_a_flagged_decision_comes_before_the_owners_description(
@@ -111,7 +107,7 @@ def test_a_flagged_decision_comes_before_the_owners_description(
         "Its reason: The reach lines read better as a table.\n\n"
         f"{DESCRIPTION}\n\n"
         "All checks passed on each task and on the combined result.\n\n"
-        f"The full record is in `agentctl report {done.run_id}`.\n"
+        f"The full record is in `relay report {done.run_id}`.\n"
     )
 
 

@@ -175,7 +175,7 @@ def test_a_stack_cancel_that_stops_between_its_claim_and_its_delete_is_finished_
         environ={},
     )
     assert told == 3
-    assert "`uv run relay-cloud down --cancel` once more" in capsys.readouterr().out
+    assert "`uv run relay cloud down --cancel` once more" in capsys.readouterr().out
 
     idp.update_user_pool(UserPoolId=pool, PoolName="relay-owner")
     assert run_down(moto, tmp_path, cancel=True) == 0

@@ -1,4 +1,4 @@
-"""agentctl notify: set up the phone notices and try them."""
+"""relay notify: set up the phone notices and try them."""
 
 import os
 import shlex
@@ -43,8 +43,8 @@ def ntfy_command(
 
     ntfy is free and needs no account. Anyone who has the topic's name reads its notices, so the
     name is 128 random bits and belongs in no shared place. A new topic is written as the
-    RELAY_NTFY_TOPIC line of the env file (~/.relay/env, mode 600), which relay-worker loop and
-    relay-controller watch read; its other lines stay as they are. With --print the line is
+    RELAY_NTFY_TOPIC line of the env file (~/.relay/env, mode 600), which relay loop and
+    relay dev watch read; its other lines stay as they are. With --print the line is
     printed and no file changes. RELAY_NTFY_URL names another server than https://ntfy.sh, and
     RELAY_NTFY_TOKEN is sent to it as a bearer token.
     """

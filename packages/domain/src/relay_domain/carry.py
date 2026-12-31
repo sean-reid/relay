@@ -16,6 +16,7 @@ from pydantic import (
 from relay_domain.acceptance import AcceptanceManifest
 from relay_domain.base import Contract, known_version
 from relay_domain.bundle import BundleFile
+from relay_domain.commandline import relay_command
 from relay_domain.hashing import manifest_hash
 from relay_domain.identifiers import CommitId, RunId, Sha256, Slug
 from relay_domain.loading import explain, load_json
@@ -29,7 +30,7 @@ CARRY_MAX_BYTES = 1 << 20
 MAX_TASKS = 200
 MAX_SPLITS = 50
 NO_PROTECTED = hashlib.sha256(b"[]").hexdigest()
-AGAIN = "run agentctl prepare --from-run again"
+AGAIN = f"run {relay_command('prepare')} --from-run again"
 UNTRIED = (
     "The carried commits were not tried against this source; that is checked when the run "
     "starts, and a task that doesn't merge runs instead."

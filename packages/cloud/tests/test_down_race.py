@@ -70,7 +70,7 @@ def cancelled_while_held(shared: Installed, action: str, after: str) -> str:
     assert "The removal was cancelled while I was working, so I stopped." in done.output
     assert "I changed nothing" not in done.output
     assert "Some settings may be turned off." in done.output
-    assert "Run `uv run relay-cloud up` to put back what was turned off." in done.output
+    assert "Run `uv run relay cloud up` to put back what was turned off." in done.output
     restored = run_with_yes(shared.sandbox, ARGS)
     if shared.machine_state() == "stopped":
         assert restored.code == 1, restored.output

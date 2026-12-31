@@ -15,12 +15,11 @@ from slice_support import GOOD, OWNER, altered, init_repo, submit_local_slice, w
 from bundle_fixture import seam
 from relay_controller.check_result import Executed, Fault, limit_line
 from relay_controller.checks import LOCAL
-from relay_controller.combine import UNJUDGED
-from relay_controller.local import ControllerError, _Session, carry
+from relay_controller.local import _Session, carry
 from relay_controller.scripted import Step
 from relay_domain.acceptance import CheckDefinition, CheckOutcome
 from relay_domain.results import ResultStatus
-from relay_domain.states import AttemptState, FailureCategory, RunState, TaskState
+from relay_domain.states import AttemptState, FailureCategory, TaskState
 from relay_store.local import LocalStore
 from repo_fixture import Repo
 
@@ -177,35 +176,6 @@ def test_a_cut_is_counted_when_the_controller_stops_between_rejecting_and_retryi
     found = api(store, run_id)
     assert (found.state, found.attempts, found.base_cuts) == (TaskState.BLOCKED, 2, 2)
     assert "cut short 2 times in a row" in found.blocker
-
-
-class CombinedBaseTimesOut:
-    """The local runner, except that the snapshot check's base run of the combined check times
-    out every time."""
-
-    def __init__(self) -> None:
-        self.timeouts = 0
-
-    def execute(self, definition: CheckDefinition, tree: Path, log: Path) -> Executed:
-        combined_base = tree.name.startswith("relay-combined-base-")
-        if definition.expected_diff is None or not combined_base:
-            return LOCAL.execute(definition, tree, log)
-        self.timeouts += 1
-        log.touch()
-        return TIMED_OUT
-
-
-def test_a_base_timeout_at_the_combined_check_retries_without_a_bound(
-    store: LocalStore, repo: Repo
-) -> None:
-    run_id, clock = submitted(repo, store, 0), Ticking()
-    runner = CombinedBaseTimesOut()
-    for _ in range(3):
-        clock.wait(HOUR2)
-        with pytest.raises(ControllerError, match=UNJUDGED):
-            go(store, run_id, clock, altered(api=RIGHT), runner=runner, enduring=True)
-    assert runner.timeouts == 3
-    assert store.run(run_id).state is RunState.VERIFYING
 
 
 def test_a_crash_between_two_cuts_resets_the_count(

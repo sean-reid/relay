@@ -154,7 +154,7 @@ def test_a_break_that_fails_again_is_reproduced_and_comes_first_in_the_body(
     assert first == (
         "A model tried to break the combined result with 2 probes. 1 failed again when run a "
         "second time. 1 finding is the model's claim, which nothing has confirmed. "
-        f"Each probe is in `agentctl report {done.run_id}`."
+        f"Each probe is in `relay report {done.run_id}`."
     )
     assert listed == [
         f'- broke (failed again when run a second time, exit 1): `{FAILS}`: "reach is missing."',
@@ -200,7 +200,7 @@ def test_a_budget_that_ran_out_ends_the_step_and_the_run_still_publishes(
     pull = publish(tmp_path, github, done)
     assert paragraph(pull["body"]) == [
         "A model tried to break the combined result, but its budget ran out first. "
-        f"Each probe is in `agentctl report {done.run_id}`."
+        f"Each probe is in `relay report {done.run_id}`."
     ]
 
 
@@ -263,7 +263,7 @@ def test_the_breaker_is_shown_the_changed_files_the_checks_and_the_diff(tmp_path
     )
     (given,) = kept[0].given
     assert given.task.id == "breaker"
-    assert given.route_policy == "small-code@1"
+    assert given.route_policy == "small-code@2"
     assert "Files changed: cli/main.txt, src/api.txt" in given.showing
     assert "- api-has-reach: grep -q reach src/api.txt" in given.showing
     assert "+reach(start) lists every state reachable from start" in given.showing

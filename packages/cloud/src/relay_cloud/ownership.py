@@ -20,6 +20,7 @@ from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.install import Install
 from relay_cloud.inventory import Inventory, parse
+from relay_domain.commandline import from_checkout, relay_command
 
 CONFIG_TABLE = "/relay/config/table_name"
 CONFIG_INPUTS = "/relay/config/inputs_bucket"
@@ -29,7 +30,7 @@ GONE = existing.MISSING | {"NotFoundException", "NoSuchDistribution", "InvalidIn
 def _nothing(install: Install, why: str) -> CloudError:
     others = f" The account does have {install.found.describe()}." if install.found else ""
     return CloudError(
-        f"Nothing here was set up by relay-cloud up: {why}.{others} "
+        f"Nothing here was set up by {relay_command('cloud up')}: {why}.{others} "
         "I changed nothing. If relay is somewhere else, check --profile, --region and "
         "--name-prefix."
     )
@@ -133,8 +134,8 @@ def verify(install: Install, listed: frozenset[tuple[str, str]] = frozenset()) -
     if install.state is None:
         raise CloudError(
             f"The state bucket {install.bucket.name} is there, but it holds no platform state, so "
-            "relay-cloud up didn't get as far as creating the platform. Run "
-            "`uv run relay-cloud up` to finish it. I changed nothing."
+            f"{relay_command('cloud up')} didn't get as far as creating the platform. Run "
+            f"`{from_checkout('cloud up')}` to finish it. I changed nothing."
         )
     inventory = parse(install.state)
     _state(install, inventory)

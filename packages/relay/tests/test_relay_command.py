@@ -10,20 +10,16 @@ from contextlib import redirect_stdout
 from importlib import import_module
 from importlib.metadata import entry_points
 from pathlib import Path
-from typing import Any
 
 import pytest
 import yaml
+from command_tree import ESCAPES, choices, help_of, tree
 from pushover_server import Reply, serving
-from typer.main import get_command
 from typer.testing import CliRunner
 
-from relay_app.main import app
 from repo_fixture import Repo, isolated_git
 
 BIN = Path(sys.executable).parent
-# CI makes Typer colour its help.
-ESCAPES = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # Each command under relay and what it was called.
 PAIRS = {
     **{
@@ -159,15 +155,6 @@ def same(env: dict[str, str], cwd: Path, new: str, old: str, *args: str) -> tupl
     return under_relay
 
 
-def help_of(path: list[str]) -> str:
-    result = CliRunner().invoke(app, [*path, "--help"], prog_name="relay", env={"COLUMNS": "200"})
-    assert result.exit_code == 0, f"{path}: {result.output}"
-    text = ESCAPES.sub("", result.output)
-    usage = text.strip().splitlines()[0]
-    assert re.match(rf"(?i)usage: {' '.join(['relay', *path])}( |$)", usage), usage
-    return text
-
-
 def old_help_of(command: str) -> str:
     program, *args = command.split()
     module, name = OLD[program].split(":")
@@ -183,33 +170,6 @@ def old_help_of(command: str) -> str:
 
 def below_usage(text: str) -> str:
     return re.split(r"(?i)usage: .*?\n[ \t]*\n", text, maxsplit=1, flags=re.S)[1]
-
-
-def choices(help_text: str) -> list[str]:
-    """The subcommands an argparse help lists."""
-    found = re.search(r"^positional arguments:\n\s+\{([\w,-]+)\}", help_text, re.M)
-    return found.group(1).split(",") if found else []
-
-
-def tree() -> list[str]:
-    """Every command under relay, each one's --help run on the way."""
-    found: list[str] = []
-    root = get_command(app)
-    context = root.context_class(root, info_name="relay")
-
-    def walk(command: Any, path: list[str]) -> None:
-        text = help_of(path)
-        if path:
-            found.append(" ".join(path))
-        if hasattr(command, "list_commands"):
-            for name in command.list_commands(context):
-                walk(command.get_command(context, name), [*path, name])
-        else:
-            for name in choices(text):
-                walk(None, [*path, name])
-
-    walk(root, [])
-    return found
 
 
 def test_every_command_of_the_old_names_is_under_relay(env: dict[str, str], tmp_path: Path) -> None:

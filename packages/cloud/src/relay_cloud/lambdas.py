@@ -37,6 +37,7 @@ from botocore.exceptions import (
 from relay_cloud import republish
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
+from relay_domain.commandline import from_checkout
 
 ALIAS = republish.ALIAS
 CHECK_RUN = "relay-update-check"
@@ -78,7 +79,7 @@ def served(lam: Any, function: str) -> Served:
     except (ClientError, BotoCoreError, KeyError):
         raise CloudError(
             f"I couldn't read which version of {function} its live alias serves. Run "
-            "`uv run relay-cloud update` again to look again."
+            f"`{from_checkout('cloud update')}` again to look again."
         ) from None
 
 
@@ -98,7 +99,7 @@ def served_or_none(lam: Any, function: str) -> Served | None:
         pass
     raise CloudError(
         f"I couldn't read which version of {function} its live alias serves. Run "
-        "`uv run relay-cloud update` again to look again."
+        f"`{from_checkout('cloud update')}` again to look again."
     )
 
 
@@ -298,7 +299,7 @@ def move(
                     f"The live alias of {function} was changed by something else while I was "
                     "moving it. Another update, or a deploy, may be running. I left the alias as "
                     "it is. Wait for the other one to finish, then run "
-                    "`uv run relay-cloud update` again."
+                    f"`{from_checkout('cloud update')}` again."
                 ) from None
             raise MoveFailedError(
                 f"{function} did not take the new package: {_plain(error)}. "

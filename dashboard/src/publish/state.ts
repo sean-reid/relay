@@ -31,7 +31,7 @@ export function publishView(detail: RunDetail): PublishView {
   return { kind: "failed", problem: request.problem, attemptedAt: request.attempted_at };
 }
 
-/** The branch publishing pushes, named from the run id the way `agentctl publish` names it. */
+/** The branch publishing pushes, named from the run id the way `relay publish` names it. */
 export function publishBranch(runId: string): string {
   return `relay/run-${runId.slice(0, 8)}`;
 }
