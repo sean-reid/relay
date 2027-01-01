@@ -99,23 +99,29 @@ def _parse(answer: str, candidates: list[str]) -> list[str] | None:
     return names
 
 
-def named(allow: str, installed: list[str], listed: tuple[str, ...], install_at: str) -> list[str]:
-    """The repositories --github-allow names that the list does not hold yet. One the App is not
-    installed on can't be listed, and then none is."""
+def named(
+    allow: str, installed: list[str], listed: tuple[str, ...], install_at: str, unlisted_from: int
+) -> list[str]:
+    """The repositories --github-allow names that the list does not hold yet, spelled as GitHub
+    spells them. With one the App can't use, none is added. `unlisted_from` is how many of an
+    account's repositories were read when there were more, and 0 otherwise."""
+    canonical = {name.casefold(): name for name in installed}
     names = [part for part in allow.replace(" ", ",").split(",") if part]
-    absent = [name for name in names if name not in installed]
+    absent = [name for name in names if name.casefold() not in canonical]
     if absent:
-        them = "it" if len(absent) == 1 else "them"
+        past = f", or it is past the first {unlisted_from} I read" if unlisted_from else ""
         raise CloudError(
-            f"The App is not installed on {', '.join(absent)}, so I added nothing to relay's list. "
-            f"Install the App on {them} in GitHub's settings ({install_at}), then run `{again()}` "
-            f"with --github-allow again."
+            f"The App can't use {', '.join(absent)}, so I added nothing to relay's list. Either "
+            f"it is not installed there, or the installation is suspended or lacks a permission "
+            f"relay needs{past}. Check it in GitHub's settings ({install_at}), then run "
+            f"`{again()}` with --github-allow again."
         )
-    already = [name for name in names if name in listed]
+    found = list(dict.fromkeys(canonical[name.casefold()] for name in names))
+    already = [name for name in found if name in listed]
     if already:
         are = "is" if len(already) == 1 else "are"
         say(f"{', '.join(already)} {are} already in relay's list.")
-    return [name for name in names if name not in listed]
+    return [name for name in found if name not in listed]
 
 
 def choose(candidates: list[str], request: Request, tools: Tools, *, everything: bool) -> list[str]:

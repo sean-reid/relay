@@ -54,9 +54,11 @@ def finish(
     if not good:
         return Outcome("permissions_missing", info.name, changed=changed)
     installed: list[str] = []
+    unlisted_from = 0
     for item in good:
         names, cut = client.repositories(item.installation_id)
         if cut:
+            unlisted_from = PAGES * PAGE_SIZE
             say(
                 f"The App is installed on more than {PAGES * PAGE_SIZE} repositories on "
                 f"{item.account}. I listed only the first {PAGES * PAGE_SIZE}."
@@ -73,6 +75,7 @@ def finish(
         changed,
         everything=any(item.selection == "all" for item in good),
         install_at=f"{tools.host.web}/apps/{slug or info.slug}/installations/new",
+        unlisted_from=unlisted_from,
     )
 
 
@@ -87,6 +90,7 @@ def _listed(
     *,
     everything: bool,
     install_at: str,
+    unlisted_from: int,
 ) -> Outcome:
     listed = github_list.read(ssm)
     if listed is None:
@@ -99,7 +103,9 @@ def _listed(
     nothing_usable = len(candidates) == len(installed)
     picked: list[str] = []
     if request.allow is not None and request.allow.strip() not in ("all", "none"):
-        picked = github_list.named(request.allow, installed, listed.entries, install_at)
+        picked = github_list.named(
+            request.allow, installed, listed.entries, install_at, unlisted_from
+        )
     elif candidates and (changed or request.allow is not None or nothing_usable):
         picked = github_list.choose(candidates, request, tools, everything=everything)
     if picked:

@@ -125,8 +125,9 @@ def test_an_unlisted_repository_is_named_in_a_plain_message_and_is_not_a_stop() 
         tokens(broker, time).current()
     assert type(raised.value) is PublishError
     assert str(raised.value) == (
-        "Publishing to owner/name is not allowed yet. Install the GitHub App on it, then run "
-        "`relay cloud up --github-allow` with its name. From a clone, put uv run first."
+        "Publishing to owner/name is not allowed yet. Install the App, run "
+        "`relay cloud up --github-allow NAME`, or add it to "
+        "/relay/config/broker_repositories. In clones, uv run."
     )
 
 
@@ -146,7 +147,7 @@ def test_the_recorded_sentence_keeps_the_names_and_fits_with_the_longest_reposit
     recorded = sentence(raised.value)
     assert recorded == str(raised.value)
     assert len(recorded) <= 300
-    assert ("/relay/secrets/github-app-id" in recorded) or ("--github-allow" in recorded)
+    assert ("/relay/secrets/github-app-id" in recorded) or ("/relay/config/" in recorded)
 
 
 def test_a_reason_that_is_not_a_plain_word_is_not_repeated() -> None:

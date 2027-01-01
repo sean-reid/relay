@@ -66,10 +66,12 @@ NO_APP = (
     f"{FROM_CLONE} "
     "Publishing is tried again every hour by itself; Try again does it now."
 )
+# `up` refuses an install in the owner's own stack, which edits the parameter. The whole sentence
+# has 300 characters, 140 of them the longest repository's name.
 NOT_LISTED = (
-    "Publishing to {repository} is not allowed yet. "
-    f"Install the GitHub App on it, then run `{COMMAND} --github-allow` with its name. "
-    f"{FROM_CLONE}"
+    "Publishing to {repository} is not allowed yet. Install the App, run "
+    f"`{COMMAND} --github-allow NAME`, or add it to /relay/config/broker_repositories. "
+    "In clones, uv run."
 )
 
 
