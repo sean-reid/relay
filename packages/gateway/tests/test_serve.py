@@ -538,3 +538,19 @@ def test_a_request_that_never_ends_does_not_keep_its_server_thread(
         client.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
         assert arrived.wait(10)
     assert not thread.is_alive()
+
+
+def test_a_server_too_slow_to_start_leaves_no_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("relay_gateway.serve._START_SECONDS", 0.1)
+
+    async def slow(scope: Any, receive: Any, send: Any) -> None:
+        await receive()
+        await asyncio.sleep(0.5)
+        await send({"type": "lifespan.startup.complete"})
+        await receive()
+        await send({"type": "lifespan.shutdown.complete"})
+
+    before = set(threading.enumerate())
+    with pytest.raises(RuntimeError, match="did not start"), run_app(slow, lifespan="on"):
+        pass
+    assert _server_threads(before) == []

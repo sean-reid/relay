@@ -1,5 +1,6 @@
 """Start the gateway inside the calling process and hand out attempt credentials."""
 
+import logging
 import os
 import socket
 import tempfile
@@ -33,6 +34,7 @@ from relay_gateway.startup_log import expected_startup_silenced
 _START_SECONDS = 30
 _STOP_SECONDS = 10
 _GRACE_SECONDS = 5
+_log = logging.getLogger(__name__)
 
 
 class AttemptRevokedError(Exception):
@@ -227,18 +229,19 @@ def _running(
     )
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
-    deadline = time.monotonic() + _START_SECONDS
-    while not server.started:
-        if not thread.is_alive() or time.monotonic() >= deadline:
-            server.should_exit = True
-            raise RuntimeError(f"the server on {host}:{port} did not start")
-        time.sleep(0.02)
     try:
+        deadline = time.monotonic() + _START_SECONDS
+        while not server.started:
+            if not thread.is_alive() or time.monotonic() >= deadline:
+                raise RuntimeError(f"the server on {host}:{port} did not start")
+            time.sleep(0.02)
         yield port, thread
     finally:
         server.should_exit = True
         # A thread still in its event loop when the interpreter ends takes the process with it.
         thread.join(timeout=_STOP_SECONDS)
+        if thread.is_alive():
+            _log.warning("the server on %s:%s did not stop", host, port)
 
 
 @contextmanager
