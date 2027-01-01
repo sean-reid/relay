@@ -2,7 +2,8 @@
 
 A command that puts literal text in a file is kept as the file it wrote. In every other line a
 URL loses its userinfo, and these are replaced by `[redacted]`: a known token shape, a value
-assigned or passed to a credential's name or to `-p`, `-a` or `-P`, and, in what was typed at a
+assigned or passed to a credential's name or to `-p`, `-a` or `-P` of a program not known to
+take those as anything else, and, in what was typed at a
 shell or searched for, any run of 20 or more characters holding letters and digits that is
 neither a path nor a 40-digit commit id.
 """
@@ -31,6 +32,60 @@ _FIELD = re.compile(rf"""(?i)(["'][\w-]*{_SECRET}[\w-]*["']\s*:\s*)(?:{_QUOTED}|
 _LONG_FLAG = re.compile(rf"(?i)(?<![\w-])(--?[\w-]*{_SECRET}[\w-]*(?:\s*=\s*|\s+)){_VALUE}")
 # The value is attached, or is the next word when that is not a flag of its own.
 _SHORT_FLAG = re.compile(rf"(?<![\w-])(-[paP](?:=|\s+(?!-))?){_VALUE}")
+_EXTRA_HEADER = re.compile(rf"(?i)(extraheader(?:=|\s+)){_VALUE}")
+# An agent runs these all day, and their -p, -a and -P are switches or name files, not passwords.
+_NO_PASSWORD = frozenset(
+    [
+        "mkdir",
+        "ls",
+        "cp",
+        "mv",
+        "rm",
+        "ps",
+        "tar",
+        "rsync",
+        "grep",
+        "rg",
+        "du",
+        "df",
+        "touch",
+        "install",
+        "ln",
+        "cat",
+        "head",
+        "tail",
+        "wc",
+        "find",
+        "tree",
+        "stat",
+        "chmod",
+        "chown",
+        "pytest",
+        "python",
+        "python3",
+        "node",
+        "npm",
+        "pnpm",
+        "yarn",
+        "uv",
+        "pip",
+        "cargo",
+        "go",
+        "make",
+        "git",
+    ]
+)
+# The words after which one of those programs hands the rest of the line to another.
+_HANDS_ON = {
+    "uv": ("run",),
+    "npm": ("exec",),
+    "pnpm": ("exec", "dlx"),
+    "yarn": ("exec", "dlx"),
+    "go": ("run",),
+    "python": ("-m",),
+    "python3": ("-m",),
+    "find": ("-exec", "-execdir"),
+}
 _ASSIGNMENT = re.compile(rf"\b([A-Z_][A-Z0-9_]*|(?i:\w*{_SECRET}\w*))=(?!=){_VALUE}")
 _USER = re.compile(
     r"""(?<!\S)((?:-u|--user)(?:\s+|=)?)"""
@@ -59,6 +114,29 @@ _WORDS = {
 _ANSWER_TOOL = "StructuredOutput"
 
 
+def _reader(line: str, at: int) -> str:
+    """The program that reads the flag at `at`, or "" when that cannot be told."""
+    before = line[:at]
+    if "\\" in before:
+        return ""
+    bare = re.sub(_QUOTED, lambda found: "q" * len(found[0]), before)
+    names = [_program(w) for w in re.split(r"[;&|()]", bare)[-1].split() if "=" not in w]
+    if names[:1] in (["sudo"], ["time"], ["nohup"], ["env"]):
+        names = names[1:]
+    while names and (marks := _HANDS_ON.get(names[0])):
+        handed = next((i for i, word in enumerate(names) if word in marks), None)
+        if handed is None:
+            break
+        names = names[handed + 1 :]
+    # What follows `--` belongs to whatever the program starts.
+    return names[0] if names and "--" not in names else ""
+
+
+def _short_flag(found: re.Match[str]) -> str:
+    kept = _reader(found.string, found.start()) in _NO_PASSWORD
+    return found[0] if kept else f"{found[1]}{REDACTED}"
+
+
 def redact(text: str, hidden: Sequence[str] = ()) -> str:
     """`text` on one line with every credential, assigned value and `hidden` string removed."""
     text = "".join(" " if unicodedata.category(c).startswith("C") else c for c in text)
@@ -66,8 +144,9 @@ def redact(text: str, hidden: Sequence[str] = ()) -> str:
         if secret:
             text = text.replace(secret, REDACTED)
     text = _URL_USER.sub("", _URL_PASSWORD.sub("", text))
-    for pattern in (_FIELD, _HEADER, _USER, _LONG_FLAG, _SHORT_FLAG):
+    for pattern in (_FIELD, _HEADER, _EXTRA_HEADER, _USER, _LONG_FLAG):
         text = pattern.sub(rf"\1{REDACTED}", text)
+    text = _SHORT_FLAG.sub(_short_flag, text)
     text = _ASSIGNMENT.sub(rf"\1={REDACTED}", text)
     text = _PREFIXED.sub(REDACTED, text)
     text = QUERY.sub(rf"\1{REDACTED}", TOKEN.sub(REDACTED, USERINFO.sub("", text)))
