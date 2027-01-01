@@ -49,7 +49,10 @@ resource "aws_lambda_function" "api" {
         RELAY_ROUTING_REPOSITORIES  = join(",", var.routing_repositories)
       },
       var.month_limit_usd == null ? {} : { RELAY_MONTH_LIMIT_USD = var.month_limit_usd },
-      var.worker_enabled ? { RELAY_LIFECYCLE_FUNCTION = local.lifecycle_name } : {},
+      var.worker_enabled ? {
+        RELAY_LIFECYCLE_FUNCTION            = local.lifecycle_name
+        RELAY_BROKER_REPOSITORIES_PARAMETER = aws_ssm_parameter.worker_hand_edited["/relay/config/broker_repositories"].name
+      } : {},
       var.routing_all_repositories ? { RELAY_ROUTING_ALL_REPOSITORIES = "1" } : {},
       length(var.routing_excluded_repositories) == 0 ? {} : { RELAY_ROUTING_EXCLUDED_REPOSITORIES = join(",", var.routing_excluded_repositories) },
       var.routing_daily_limit == 500 ? {} : { RELAY_ROUTING_DAILY_LIMIT = tostring(var.routing_daily_limit) },

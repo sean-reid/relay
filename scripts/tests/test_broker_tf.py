@@ -239,3 +239,34 @@ def test_the_hourly_limit_is_ten_until_the_owner_sets_it_and_is_bounded_in_both_
 def test_the_function_gets_the_hourly_limit_as_text_in_its_environment() -> None:
     function = block("resource", "aws_lambda_function", "broker")
     assert "RELAY_BROKER_HOURLY_LIMIT           = tostring(var.broker_hourly_limit)" in function
+
+
+def test_each_failure_alarm_says_in_words_what_to_check() -> None:
+    for name in ("broker_errors", "broker_refusals"):
+        alarm = block("resource", "aws_cloudwatch_metric_alarm", name)
+        found = re.search(r'alarm_description\s*=\s*"([^"]*)"', alarm)
+        assert found, name
+        text = found[1].replace("${local.broker_name}", "x" * 64)
+        assert len(text) <= 1024
+        assert "run page names the run" in text.lower()
+    refusals = block("resource", "aws_cloudwatch_metric_alarm", "broker_refusals")
+    assert "--github-allow" in refusals
+    assert "haven't allowed yet" in refusals
+
+
+def test_the_api_reads_the_list_and_no_other_parameter_through_this_grant() -> None:
+    policy = block("data", POLICY, "api", ALL)
+    grant = policy[policy.index('dynamic "statement"') :]
+    assert 'actions   = ["ssm:GetParameter"]' in grant
+    assert "resources = [statement.value]" in grant
+    assert (
+        'var.worker_enabled ? [aws_ssm_parameter.worker_hand_edited["/relay/config/broker_repositories"].arn] : []'
+        in grant
+    )
+    assert "*" not in grant
+    assert policy.count("ssm:") == 1
+    api = block("resource", "aws_lambda_function", "api", ALL)
+    assert (
+        'RELAY_BROKER_REPOSITORIES_PARAMETER = aws_ssm_parameter.worker_hand_edited["/relay/config/broker_repositories"].name'
+        in api
+    )

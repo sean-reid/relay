@@ -192,6 +192,7 @@ resource "aws_cloudwatch_metric_alarm" "broker_errors" {
   count = local.worker_count
 
   alarm_name          = "${local.broker_name}-errors"
+  alarm_description   = "The function that hands the relay worker its GitHub tokens crashed or timed out, so a run may be waiting to publish. The run page names the run and shows its publishing problem. Check the function's log group, /aws/lambda/${local.broker_name}."
   namespace           = "AWS/Lambda"
   metric_name         = "Errors"
   dimensions          = { FunctionName = aws_lambda_function.broker[0].function_name }
@@ -224,6 +225,7 @@ resource "aws_cloudwatch_metric_alarm" "broker_refusals" {
   count = local.worker_count
 
   alarm_name          = "${local.broker_name}-suspect-refusals"
+  alarm_description   = "relay refused to hand out a GitHub token for publishing. The usual cause is a run for a repository you haven't allowed yet: install the GitHub App on it, run relay cloud up --github-allow OWNER/NAME (uv run first in a clone; with your own stack, relay cloud finish --github-allow OWNER/NAME), then press Try again. The run page names the run and says why. If you know of no such run, read the reason and run_id in the log group /aws/lambda/${local.broker_name}."
   namespace           = "${var.name_prefix}/GitHubToken"
   metric_name         = "SuspectRefusals"
   statistic           = "Sum"

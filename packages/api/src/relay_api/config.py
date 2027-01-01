@@ -15,6 +15,7 @@ from relay_api.auth import Authenticate
 from relay_api.deps import no_key
 from relay_api.nudge import make_nudge
 from relay_api.pass_chance import make_pass_chance
+from relay_api.publishing import listed_repositories
 from relay_domain.installed import version_of
 from relay_domain.money import Usd
 from relay_store.backend import WORK, open_backend
@@ -95,4 +96,5 @@ def build_app(authenticate: Authenticate, environ: Mapping[str, str] = os.enviro
         answer_key=answer_key(environ),
         pass_chance=make_pass_chance(environ, advisor),
         bundles=backend.bundles,
+        repositories=listed_repositories(environ),
     )
