@@ -28,6 +28,7 @@ from relay_store.records import MIN_PREFIX
 
 APPROVE_FLAG = "--approve-ceiling"
 UNPROVEN_FLAG = "--allow-unproven"
+LATER_FLAG = "--publish-later"
 WHY = {
     "passes": "passes on the pinned commit, so it shows nothing is missing",
     "wrong_reason": "fails, but not for the missing work",

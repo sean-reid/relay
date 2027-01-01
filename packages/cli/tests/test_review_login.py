@@ -162,6 +162,7 @@ def test_paths_with_a_space_round_trip_through_the_printed_command(
     printed = command_of(output)
     assert printed[1] == str(path)
     assert printed[-1] == str(logins)
+    requests.clear()  # review's own question
     assert shell(*printed)[0] == 2
     assert requests == [f"Bearer {TOKEN}"]
 
@@ -175,6 +176,7 @@ def test_the_printed_command_signs_in_from_the_directory_it_names(
         shell("--env-file", str(env_file), "review", str(prepared), "--auth-dir", str(logins))[1]
     )
     wrong = [str(tmp_path / "empty") if item == str(logins) else item for item in printed]
+    requests.clear()
     code, output = shell(*wrong)
     assert code == 1
     assert "not logged in" in output

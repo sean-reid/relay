@@ -2,16 +2,18 @@
 
 import json
 import shlex
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from relay_cli import sentences
 from relay_cli.approval import RUN_APPROVAL_USD, over_line
 from relay_cli.authoring import read_plain
 from relay_cli.bundle_read import plain, read_text, verify
 from relay_cli.gates import (
+    LATER_FLAG,
     carry_gate,
     flags,
     gross_ceiling,
@@ -28,6 +30,7 @@ from relay_cli.prepare import (
     escalation_money,
     manifest_warnings,
 )
+from relay_cli.publishable import Answer
 from relay_cli.repository import branch_findings, repository_problems
 from relay_domain.acceptance import AcceptanceManifest, CheckAdapter, CheckDefinition
 from relay_domain.authoring import (
@@ -597,7 +600,11 @@ def _where(
 
 
 def _build(
-    directory: Path, repo: Path | None, destination: dict[str, Any] | None, from_run: str | None
+    directory: Path,
+    repo: Path | None,
+    destination: dict[str, Any] | None,
+    from_run: str | None,
+    may_publish: Callable[[str], Answer] | None,
 ) -> dict[str, Any]:
     try:
         index_path = plain(directory, INDEX_FILE)
@@ -651,6 +658,7 @@ def _build(
         warnings,
         missing,
         from_run,
+        may_publish,
     )
 
 
@@ -687,6 +695,7 @@ def _screen(
     prepared_warnings: list[str],
     missing_branch: list[str],
     from_run: str | None = None,
+    may_publish: Callable[[str], Answer] | None = None,
 ) -> dict[str, Any]:
     source = SourceRecord.model_validate(load_json(kept[SOURCE_FILE].decode("utf-8")))
     checks_file = manifest.acceptance.checks_manifest
@@ -741,6 +750,15 @@ def _screen(
     money = _money(manifest, _estimate(likely, state), carried, shares)
     sent = _sent_to_service(manifest, destination, likely)
     mode = manifest.policy.publication
+    later = False
+    if may_publish is not None:
+        repository = manifest.source.repository
+        answer = may_publish(repository)
+        later = answer.allowed is False
+        if answer.allowed is None:
+            warnings = [*warnings, sentences.publishing_unchecked(repository)]
+        elif later:
+            warnings = [*warnings, sentences.not_publishable(repository, answer.listed_as)]
     sandbox = manifest.policy.sandbox_deployment_profile
     settle = [
         *(["open_decision"] if open_decisions else []),
@@ -748,11 +766,13 @@ def _screen(
         *(["push_branch"] if missing_branch else []),
         *(["allow_unproven"] if proof["proven"] is False else []),
         *(["authenticate"] if _cannot_authenticate(destination) else []),
+        *(["publish_later"] if later else []),
     ]
     status = "ready"
     for need, name in (
         ("authenticate", "cannot_authenticate"),
         ("push_branch", "no_target_branch"),
+        ("publish_later", "cannot_publish_yet"),
         ("allow_unproven", "unproven"),
         ("approve_ceiling", "needs_approval"),
         ("open_decision", "blocked"),
@@ -819,6 +839,7 @@ def _screen(
             "settle": settle,
             "submit_flags": [
                 *shlex.split(flags(gross_ceiling(manifest, carried, shares), record)),
+                *([LATER_FLAG] if later else []),
                 *(["--from-run", taken.from_run] if taken else []),
                 *(destination or {}).get("flags", []),
             ],
@@ -832,10 +853,11 @@ def build(
     repo: Path | None = None,
     destination: dict[str, Any] | None = None,
     from_run: str | None = None,
+    may_publish: Callable[[str], Answer] | None = None,
 ) -> dict[str, Any]:
     """The whole screen as JSON-ready data; `exit_code` says how the command ends."""
     try:
-        data = _build(directory, repo, destination, from_run)
+        data = _build(directory, repo, destination, from_run, may_publish)
     except Exception as error:
         data = _not_current(directory, [f"review could not read this directory: {explain(error)}"])
     return {"directory": str(directory), "repo": str(repo) if repo else None} | data

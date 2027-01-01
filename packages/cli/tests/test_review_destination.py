@@ -107,6 +107,7 @@ def test_settings_from_the_environment_say_so_and_the_command_needs_them(
     for value in (SETTINGS["RELAY_AUTH_URL"], SETTINGS["RELAY_AUTH_ISSUER"], CLIENT, str(logins)):
         assert value not in output
     printed = command_of(output)
+    requests.clear()  # review's own question
     assert shell(*printed, **env)[0] == 2
     assert requests == [f"Bearer {TOKEN}"]
 
@@ -195,6 +196,7 @@ def test_flags_and_an_env_file_are_carried_as_absolute_paths_and_the_command_run
     )
     assert "needs the same environment" not in output
     printed = command_of(output)
+    requests.clear()
     assert printed == [
         "--env-file",
         str(env_file),

@@ -701,6 +701,11 @@ def _agreeing(
             if proof["proven"] is False
             else []
         ),
+        *(
+            [f"{INDENT}publishing here is not allowed yet; submit needs --publish-later"]
+            if "publish_later" in agree["settle"]
+            else []
+        ),
         "",
         f"{INDENT}{command}",
     ]
