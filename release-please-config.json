@@ -4,7 +4,7 @@
     ".": {
       "release-type": "simple",
       "initial-version": "0.1.0",
-      "extra-files": ["README.md"],
+      "extra-files": ["README.md", "site/index.html"],
       "bump-minor-pre-major": true,
       "bump-patch-for-minor-pre-major": false,
       "changelog-sections": [

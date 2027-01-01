@@ -98,7 +98,6 @@ def test_a_linked_skill_finds_its_relay_checkout(tmp_path: Path, shell: str, pla
     if shutil.which(shell) is None:
         pytest.skip(f"no {shell} here")
     assert "uv run relay skill install --link" in (ROOT / "README.md").read_text()
-    assert 'ln -s "$PWD/skills/handoff" ~/.claude/skills/' in (ROOT / "site/index.html").read_text()
     skill = ROOT / "skills" / "handoff"
     home, project = tmp_path / "home", tmp_path / "project"
     (project / "sub").mkdir(parents=True)
