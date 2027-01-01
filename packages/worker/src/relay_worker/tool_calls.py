@@ -160,7 +160,7 @@ def _command(segment: Segment) -> str:
     if program in _MULTI and rest and rest[0].whole and _SUBCOMMAND.fullmatch(rest[0].text):
         shown.append(rest[0].text)
         rest = rest[1:]
-    paths = []
+    paths: list[str] = []
     for word in rest:
         # What an echo prints is text, however much it looks like a path.
         text = program in ("echo", "printf")
