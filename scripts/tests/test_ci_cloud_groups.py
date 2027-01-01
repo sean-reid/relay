@@ -141,6 +141,11 @@ def test_a_prediction_speeds_up_a_job_that_runs_fewer_files_at_once() -> None:
     assert runner.predicted(long) == pytest.approx(490)
 
 
+def test_a_unit_joins_the_group_it_leaves_ending_soonest_not_the_lightest() -> None:
+    units = [("a", 300), ("b", 200), ("c", 200), ("d", 50)]
+    assert runner.pack(units, 2) == [["a"], ["b", "c", "d"]]
+
+
 def test_a_list_that_cannot_fill_the_groups_or_misses_a_joined_file_is_an_error(
     tmp_path: Path,
 ) -> None:
