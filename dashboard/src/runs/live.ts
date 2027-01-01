@@ -1,6 +1,6 @@
 import type { LiveAttempt, RunTask } from "../api/types.ts";
 import { formatMoney } from "../format.ts";
-import { changedWords, lastHeard, pathWords, stepWord } from "./words.ts";
+import { changedWords, lastHeard, NO_ACTION, NOT_COUNTED, pathWords, stepWord } from "./words.ts";
 
 /** A silence or a single call this long is said outright. */
 export const QUIET_MS = 3 * 60_000;
@@ -44,28 +44,24 @@ export interface LiveActivity {
   paths: string[];
   /** The calls kept, newest first. */
   calls: string[];
-  stale: boolean;
 }
 
 /** What a running task has changed and last done, or null when its record says neither. */
-export function liveActivity(
-  task: RunTask,
-  entries: readonly LiveAttempt[],
-): LiveActivity | null {
+export function liveActivity(task: RunTask, entries: readonly LiveAttempt[]): LiveActivity | null {
   const entry = current(task, entries);
   if (entry === null || entry === "checks") return null;
   const { diff, stale } = entry;
   const calls = (entry.calls ?? []).map((call) => call.text);
-  const rows = [
-    diff === undefined ? undefined : changedWords(diff.files, diff.added, diff.removed),
-    calls[0],
-  ].filter((row): row is string => row !== undefined);
-  if (rows.length === 0) return null;
+  if (diff === undefined && calls.length === 0) return null;
+  const changed =
+    diff === undefined ? NOT_COUNTED : changedWords(diff.files, diff.added, diff.removed);
+  const latest = calls[0] ?? NO_ACTION;
+  // A planner's or a reviewer's files are never counted.
+  const rows = entry.step === "working" ? [changed, latest] : [latest];
   return {
     rows: stale ? rows.map(lastHeard) : rows,
     paths: (diff?.paths ?? []).map((each) => pathWords(each.path, each.added, each.removed)),
     calls,
-    stale,
   };
 }
 

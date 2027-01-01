@@ -16,7 +16,7 @@ import { attemptEscalation, tierText } from "../runs/escalation.ts";
 import { taskEstimateText } from "../runs/estimate.ts";
 import type { Tone } from "../runs/group.ts";
 import { reviewFindings, reviewText, CHANGE_LEVEL } from "../runs/review.ts";
-import { attemptWord, checkWord, taskWord } from "../runs/words.ts";
+import { attemptWord, checkWord, moreWords, NOTHING_MORE, taskWord } from "../runs/words.ts";
 import { runPath } from "../router.ts";
 import { copyOpenButton } from "./attempt-copy.ts";
 import { pill } from "./chrome.ts";
@@ -152,12 +152,14 @@ function activityBlock(task: RunTask, activity: LiveActivity, fold: Fold): HTMLE
   const items = [...activity.paths, ...activity.calls];
   return h(
     "div",
-    { class: activity.stale ? "activity stale" : "activity", "data-key": `activity:${task.id}` },
+    { "data-key": `activity:${task.id}` },
     ...activity.rows.map((row) => h("p", { class: "m one" }, row)),
     fold(
       `activity:${task.id}`,
       moreWords(task.id),
-      h("ul", { class: "kv" }, ...items.map((item) => h("li", { class: "m" }, item))),
+      items.length > 0
+        ? h("ul", { class: "kv" }, ...items.map((item) => h("li", { class: "m" }, item)))
+        : h("p", { class: "m" }, NOTHING_MORE),
     ),
   );
 }

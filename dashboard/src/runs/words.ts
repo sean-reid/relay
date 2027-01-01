@@ -75,6 +75,11 @@ export function pathWords(path: string, added: number | null, removed: number | 
   return added === null || removed === null ? `${path}, binary` : `${path} +${added} −${removed}`;
 }
 
+/** What stands in a row until the worker has something for it. */
+export const NOT_COUNTED = "Changes not counted yet";
+export const NO_ACTION = "No action yet";
+export const NOTHING_MORE = "Nothing more yet.";
+
 /** The fold that holds the files and the earlier calls. */
 export function moreWords(task: string): { summary: string; label: string } {
   return { summary: "More", label: `More about what ${task} is doing` };

@@ -7,7 +7,11 @@ export interface FoldWords {
 }
 
 /** `of` names the task for assistive technology; null is the run's own section. */
-export type Fold = (key: string, of: string | FoldWords | null, ...children: Child[]) => HTMLElement;
+export type Fold = (
+  key: string,
+  of: string | FoldWords | null,
+  ...children: Child[]
+) => HTMLElement;
 
 function words(of: string | FoldWords | null): { summary: string; label: string | undefined } {
   if (of === null) return { summary: "Run details", label: undefined };

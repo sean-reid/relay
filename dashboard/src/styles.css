@@ -634,10 +634,6 @@ a.slot .m {
   text-overflow: ellipsis;
 }
 
-.activity.stale {
-  opacity: 0.6;
-}
-
 .fold > summary {
   display: flex;
   align-items: center;
