@@ -205,7 +205,7 @@
 <section id="money"><h2><span>4</span>Budgets and model tiers</h2>
 <div class="cols"><div>
 <p>Before a request goes out, the gateway holds the most it could cost. If the task, the run or the month can&rsquo;t cover that, the request isn&rsquo;t sent.</p>
-<p>You choose a model tier for each task. If a smaller model fails at a code task, you can let it move up once, paid from a pool you set aside.</p>
+<p>You choose a model tier for each task. If a smaller model fails at a code task, it moves up once, paid from a separate pool, unless you say no.</p>
 </div><aside><p>When the month runs out, work waits for the next month or a higher limit.</p></aside></div>
 <figure id="fig-4">
 <div class="wide"><svg viewBox="0 0 960 246" role="img" aria-label="Before a request the gateway holds the most it could cost against the task&#x27;s budget. After the reply only the real cost is kept and the rest is free again. When a task uses up its attempts or budget on a cheaper model, it can move once to a dearer model paid from a separate pool.">
@@ -343,23 +343,24 @@
 
 <section id="start"><h2><span>8</span>Getting started</h2>
 <div class="cols"><div>
-<p>Design a change with your coding agent, as you normally would. When you&rsquo;re happy with the plan, type:</p>
+<p>You need <a href="https://docs.astral.sh/uv/">uv</a>, Docker, git, the GitHub CLI, an Anthropic API key and an agent that can use skills, such as Claude Code. Install relay, then its skill:</p>
+<!-- x-release-please-start-version -->
+<div class="cmd"><pre tabindex="0"><code>v=0.17.0
+uv tool install --python 3.12 "https://github.com/sean-reid/relay/releases/download/v$v/relay_app-$v-py3-none-any.whl"
+relay skill install</code></pre></div>
+<!-- x-release-please-end -->
+<p>Design a change with your coding agent as usual. When you&rsquo;re happy with the plan, type:</p>
 <div class="cmd say"><pre tabindex="0"><code>/handoff</code></pre></div>
 <p>It splits the plan into tasks, writes the brief and the checks, and shows you what will run and the most it can cost. Nothing is submitted until you say yes.</p>
-<p>To set it up, you need <a href="https://docs.astral.sh/uv/">uv</a>, Docker, a model provider API key and an agent that can use skills, such as Claude Code.</p>
-<div class="cmd"><pre tabindex="0"><code>git clone https://github.com/sean-reid/relay
-cd relay
-uv sync
-mkdir -p ~/.claude/skills
-ln -s "$PWD/skills/handoff" ~/.claude/skills/</code></pre></div>
 <h3>Run it in your own AWS account</h3>
-<div class="cmd"><pre tabindex="0"><code>uv run relay-cloud up</code></pre></div>
-<p>It asks a few questions, shows everything it will create and what that costs, and waits for your yes. When it&rsquo;s done, you have a dashboard, and you can close your laptop while relay works.</p>
-<p><b>Already using Terraform or OpenTofu?</b> Get a module block for your own stack:</p>
-<div class="cmd"><pre tabindex="0"><code>uv run relay-cloud module</code></pre></div>
-<p>Paste it in and apply it as usual, then run <code>uv run relay-cloud finish</code>.</p>
+<p>You also need an AWS administrator profile and <a href="https://opentofu.org">OpenTofu</a>.</p>
+<div class="cmd"><pre tabindex="0"><code>relay cloud up</code></pre></div>
+<p>It asks a few questions, shows everything it will create and what that costs, and waits for your yes. When it&rsquo;s done, you have a dashboard and can close your laptop.</p>
+<p><b>Already using Terraform or OpenTofu?</b> Get a module block:</p>
+<div class="cmd"><pre tabindex="0"><code>relay cloud module</code></pre></div>
+<p>Paste it into your stack, apply, then run <code>relay cloud finish</code>.</p>
 <p><a href="https://github.com/sean-reid/relay#run-it-in-aws">Updating, removing and other options</a></p>
-</div><aside><p>In AWS the run starts by itself. On your own machine, you start it with <code>relay-worker run</code>.</p></aside></div></section>
+</div><aside><p>In AWS the run starts by itself. On your own machine, you start it with <code>relay run</code>.</p></aside></div></section>
 </main>
 <footer><p>Relay is open source under the MIT license. Made by <a href="https://seanre.id">Sean Reid</a>.</p></footer>
 </body>
