@@ -1,6 +1,9 @@
 """A hold of the stand-in ends with its block and holds only the calls that name its target."""
 
 import threading
+from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
@@ -75,3 +78,12 @@ def test_a_plain_hold_drops_a_narrowing_left_by_an_earlier_one(stand_in_server: 
         assert not (moto.control / f"holdonly-{ACTION}").exists()
     finally:
         moto.release(ACTION)
+
+
+def test_a_call_the_server_is_still_writing_down_is_not_read_yet(tmp_path: Path) -> None:
+    log = tmp_path / "calls.log"
+    log.write_text('{"action": "ec2:StartInstances"}\n{"action": "s3:PutObject", "bo')
+    moto = cast(Moto, SimpleNamespace(control=tmp_path))
+    assert Moto.calls(moto) == [{"action": "ec2:StartInstances"}]
+    log.write_text('{"action": "ec2:Start')
+    assert Moto.calls(moto) == []

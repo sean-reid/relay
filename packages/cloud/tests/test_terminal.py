@@ -132,3 +132,26 @@ def test_a_slow_command_is_not_taken_for_one_still_asking_after_it_was_answered(
     terminal.send("secret")
     terminal.wait_for("done", seconds=30)
     assert terminal.finish().code == 0
+
+
+def test_a_return_sent_twice_is_one_even_when_it_is_split_across_reads() -> None:
+    held = stand_in_world.joined("", 'version = "abc"\r')
+    held = stand_in_world.joined(held, "\r")
+    assert stand_in_world.joined(held, "\n  }\r\r\n50%\r100%\r\n") == (
+        'version = "abc"\r\n  }\r\n50%\r100%\r\n'
+    )
+
+
+FILLS_THE_QUEUE = """
+import os
+rest = (b"y" * 31 + b"\\n") * 2000
+while rest:
+    rest = rest[os.write(1, rest):]
+"""
+
+
+def test_lines_read_from_a_full_terminal_queue_are_the_lines_written(sandbox: Sandbox) -> None:
+    command = Terminal(sandbox, [], argv=[sys.executable, "-c", FILLS_THE_QUEUE])
+    time.sleep(0.5)
+    done = command.finish()
+    assert done.output == ("y" * 31 + "\r\n") * 2000
