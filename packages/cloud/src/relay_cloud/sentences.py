@@ -56,6 +56,10 @@ def in_this_folder() -> str:
     return "" if installed.from_wheel() else " in this folder"
 
 
+def from_this_checkout() -> str:
+    return "" if installed.from_wheel() else ", from this checkout,"
+
+
 def where_to_run() -> str:
     return "" if installed.from_wheel() else " from the relay checkout"
 

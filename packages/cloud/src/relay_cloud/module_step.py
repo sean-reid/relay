@@ -56,7 +56,7 @@ from relay_cloud.steps import (
 )
 from relay_cloud.worker_screen import KEY_KEEP, KEY_REPLACE, KEY_STORE, WorkerFacts
 
-CLOSING = f"Apply it as usual, then{sentences.where_to_run()}, run:"
+CLOSING = f"Apply it as usual, then{sentences.from_this_checkout()} run:"
 
 
 @dataclass(frozen=True)
@@ -241,7 +241,7 @@ def _write_block(record: Record, options: ModuleOptions) -> None:
     except OSError as error:
         raise CloudError(f"I couldn't write {out}: {error.strerror}.") from None
     say(f"Wrote the block to {out}. Paste it into your stack and apply it as usual,")
-    say(f"then{sentences.where_to_run()}, run:")
+    say(f"then{sentences.from_this_checkout()} run:")
     say(f"  {then}")
 
 
