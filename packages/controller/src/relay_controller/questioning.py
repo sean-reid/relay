@@ -22,7 +22,7 @@ from relay_controller.questions import (
 from relay_controller.session import Session
 from relay_controller.worker import Answered
 from relay_domain.acceptance import CheckOutcome
-from relay_domain.questions import Question, drops
+from relay_domain.questions import Question, about_run, drops
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, CheckRecord, TaskRecord
 from relay_store import held_view
@@ -33,8 +33,12 @@ MAX_ASKS = 2
 
 class Questioning(Session):
     def _held(self, task_id: str | None = None) -> list[Question]:
+        """Every question of the run, or those of one task, which a question about the run is
+        not, though it is filed under one."""
         found = self.records.questions(self.run_id)
-        return [q for q in found if task_id is None or q.task_id == task_id]
+        if task_id is None:
+            return list(found)
+        return [q for q in found if q.task_id == task_id and not about_run(q)]
 
     def _default_after(self) -> timedelta | None:
         hours = self.manifest.execution.answer_default_hours

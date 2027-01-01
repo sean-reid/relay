@@ -32,6 +32,27 @@ CLOSER = Actor(kind=ActorKind.CONTROLLER, id="cancel")
 STORE_KEY = ""
 
 
+def cancel_open(records: Records, run_id: str, clock: Callable[[], datetime]) -> None:
+    """End what a cancelled run still has open: its attempts, its tasks and their questions.
+    Each step skips what an earlier call finished."""
+    for task in records.tasks(run_id):
+        for attempt in records.attempts(run_id, task.task_id):
+            if not is_terminal(attempt.state):
+                records.advance(
+                    attempt,
+                    AttemptState.CANCELLED,
+                    actor=CONTROLLER,
+                    at=clock(),
+                    rationale=CANCEL_ATTEMPT,
+                )
+    accept_integrated(records, run_id, CONTROLLER, clock)
+    cancel_tasks(records, run_id, CANCEL_BLOCKER, CONTROLLER, clock)
+    close_questions(records, run_id, CANCEL_BLOCKER, CANCEL_CLOSED, CLOSER, clock)
+    for question in records.questions(run_id):
+        if question.pending and about_run(question):
+            records.answer_question(question, CANCEL_CLOSED, CLOSER, clock())
+
+
 class Wishes:
     """What the owner has asked, read from the control records and carried out on a run.
 
@@ -149,22 +170,7 @@ class Wishes:
         Each step skips what an earlier call finished, so a call after a crash picks up there.
         """
         run_id = run.run_id
-        for task in self.records.tasks(run_id):
-            for attempt in self.records.attempts(run_id, task.task_id):
-                if not is_terminal(attempt.state):
-                    self.records.advance(
-                        attempt,
-                        AttemptState.CANCELLED,
-                        actor=CONTROLLER,
-                        at=self.clock(),
-                        rationale=CANCEL_ATTEMPT,
-                    )
-        accept_integrated(self.records, run_id, CONTROLLER, self.clock)
-        cancel_tasks(self.records, run_id, CANCEL_BLOCKER, CONTROLLER, self.clock)
-        close_questions(self.records, run_id, CANCEL_BLOCKER, CANCEL_CLOSED, CLOSER, self.clock)
-        for question in self.records.questions(run_id):
-            if question.pending and about_run(question):
-                self.records.answer_question(question, CANCEL_CLOSED, CLOSER, self.clock())
+        cancel_open(self.records, run_id, self.clock)
         moved = self.records.advance(
             self.records.run(run_id),
             RunState.CANCELLED,

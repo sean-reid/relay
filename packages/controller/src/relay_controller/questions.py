@@ -16,6 +16,7 @@ from relay_domain.questions import (
     Asker,
     Question,
     QuestionKind,
+    about_run,
     raised,
     with_stop,
     without_stop,
@@ -304,7 +305,7 @@ def heal(records: Records, run: RunRecord, at: datetime) -> None:
     """Give a blocked task of a waiting run a question if it has none, so it can be answered.
 
     A task whose question is stored but damaged is left alone; it is reported, not replaced."""
-    asked = {question.task_id for question in records.questions(run.run_id)}
+    asked = {q.task_id for q in records.questions(run.run_id) if not about_run(q)}
     asked |= {task_of(question_id) for question_id in records.damaged_questions(run.run_id)}
     found = [
         blocked_question(task, task.blocker, [], at)

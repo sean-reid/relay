@@ -43,6 +43,7 @@ from relay_controller.notices import FileNotifier, Notifier
 from relay_controller.orphans import remove_attempt
 from relay_controller.questions import classified, gave_up, heal, workability
 from relay_controller.reviewing import Reviewing
+from relay_controller.run_holds import INSTALL, WARM
 from relay_controller.sandbox_labels import attempt_key, attempting
 from relay_controller.sentences import (
     SATISFIED_EARLIER,
@@ -220,10 +221,15 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
             return self._move_run(
                 RunState.FAILED, f"held-out files would reach the worker: {'; '.join(conflicts)}"
             )
+        if (held := self._held_for_cuts()) is not None:
+            return held
         if self._expiring():
             return self._carry_tasks()
+        entered = False
         try:
             with self.installs() as installed:
+                entered = True
+                self._clear_holds(INSTALL)
                 self.bind(installed)
                 return self._carry_tasks()
         except (DependencyError, DependencyOutageError) as error:
@@ -231,11 +237,17 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
                 return self.record
             if isinstance(error, DependencyError):
                 return self._move_run(RunState.FAILED, refused(error))
+            if not entered and (asked := self._held_by_disk(INSTALL, error)) is not None:
+                return asked
             if seen_short(error) is not None:
                 raise DiskFullError(f"dependencies could not be fetched: {error}") from error
             raise RetryError(
                 f"dependencies could not be fetched: {error}", error.notice()
             ) from error
+        except (DiskFullError, OSError) as error:
+            if not entered and (asked := self._held_by_disk(INSTALL, error)) is not None:
+                return asked
+            raise
 
     def _expiring(self) -> bool:
         """Whether the run is past its deadline with work to stop, which needs no packages, so an
@@ -251,13 +263,18 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
     def _carry_tasks(self) -> RunRecord:
         self._warn_if_identity_changed()
         self._prepare()
-        warm_lean(
-            self._run_definitions(),
-            self.runner,
-            self.held_out,
-            self._owners(),
-            lambda: self.wishes.blocked(self.record) or self._cut() or self._past_deadline(),
-        )
+
+        def stop() -> bool:
+            return self.wishes.blocked(self.record) or self._cut() or self._past_deadline()
+
+        try:
+            warm_lean(self._run_definitions(), self.runner, self.held_out, self._owners(), stop)
+        except DiskFullError as error:
+            if (asked := self._held_by_disk(WARM, error)) is not None:
+                return asked
+            raise
+        if not stop():
+            self._clear_holds(WARM)
         if (ended := self._take_over()) is not None:
             return ended
         self._reconcile()

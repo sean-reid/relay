@@ -422,3 +422,19 @@ def test_a_closed_directory_is_the_same_one_after_a_rename(
     watched._due = 0
     assert watched.check()
     (tmp_path / "moved").chmod(0o755)
+
+
+@pytest.mark.parametrize(("written", "nobody"), [(MIB, True), (3 * MIB, False)])
+def test_a_disk_near_its_floor_blames_only_a_container_that_wrote_a_quarter_of_the_reserve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: int, nobody: bool
+) -> None:
+    free = [9 * MIB]
+    disk(monkeypatch, free)
+    monkeypatch.setattr(scratch_watch, "_running", set())
+    monkeypatch.setattr(scratch_watch, "_short_since", {})
+    monkeypatch.setattr(scratch_watch, "_spared_until", 0.0)
+    watched = watch(tmp_path, size=100 * MIB, reserve=8 * MIB)
+    (tmp_path / "a").write_bytes(b"x" * written)
+    free[0] = 8 * MIB - MIB // 2
+    assert watched.check()
+    assert watched.unattributed is nobody

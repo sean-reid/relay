@@ -441,6 +441,7 @@ class Session:
             "head": merged.head,
             "integrated": (*current.integrated, step),
             "base_cuts": 0,
+            "disk_holds": 0,
             "short_holds": 0,
             "cut_question": None,
         }

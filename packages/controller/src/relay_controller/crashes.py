@@ -18,6 +18,7 @@ from relay_controller.host_room import below_release, room_paths, scarce
 from relay_controller.sandbox_memory import MemoryUnreadableError
 from relay_controller.scratch_watch import DiskShortError
 from relay_controller.scripted import LimitLoweredError, OutageError, ProviderRefusedError
+from relay_controller.sentences import disk_full_row
 from relay_domain.states import AttemptState, FailureCategory
 from relay_domain.tasks import AttemptRecord
 from relay_store.errors import StoreUnavailableError
@@ -131,6 +132,12 @@ def too_often_short(holds: int) -> str:
         f"the disk ran short {holds} times in a row while this ran, and nothing its containers "
         "were seen to write accounts for it"
     )
+
+
+def too_often_full(holds: int) -> str:
+    """Why a step is stopped for the owner once it was held `holds` times in a row for a short
+    disk it was blamed for, or nothing while that may go on."""
+    return "" if holds < MAX_DISK_HOLDS else disk_full_row(holds)
 
 
 def host_disk_full(error: BaseException | None, *extra: Path) -> bool:

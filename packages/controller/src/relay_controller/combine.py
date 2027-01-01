@@ -2,9 +2,10 @@
 
 from relay_controller.breaking import Breaking
 from relay_controller.combined_cuts import CombinedCuts
-from relay_controller.crashes import DiskFullError, unattributed
+from relay_controller.crashes import DiskFullError
 from relay_controller.lean_cache import used_by
 from relay_controller.lean_reuse import Reuse, earlier_passes, stamped
+from relay_controller.run_holds import COMBINED
 from relay_controller.sentences import UNJUDGED as UNJUDGED
 from relay_controller.sentences import did_not_pass, passed_all, protected, unchanged, unprocessed
 from relay_controller.session import ControllerError
@@ -61,8 +62,6 @@ class Combining(CombinedCuts, Breaking):
             return None
 
     def _combined(self) -> RunRecord:
-        if (held := self._held_for_cuts()) is not None:
-            return held
         if self.record.state is RunState.RUNNING:
             self._move_run(RunState.VERIFYING, "every task was accepted")
         candidate = self._candidate()
@@ -114,7 +113,7 @@ class Combining(CombinedCuts, Breaking):
                     ),
                 )
         except (DiskFullError, OSError) as error:
-            if unattributed(error) and (asked := self._held_short(candidate)) is not None:
+            if (asked := self._held_by_disk(COMBINED, error)) is not None:
                 return asked
             raise
         judged, question = self._counted_cuts(candidate, checks)

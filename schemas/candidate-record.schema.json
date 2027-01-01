@@ -190,7 +190,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "The run branch: what was integrated into it, in order, and the checks on the result.\n\n`base_cuts` counts the judgements in a row in which a snapshot check was cut short.\n`short_holds` counts its checks in a row that were stopped for a short disk no task accounts\nfor. `cut_question` is the question the run waits on once either count was too high.",
+  "description": "The run branch: what was integrated into it, in order, and the checks on the result.\n\n`base_cuts` counts the judgements in a row in which a snapshot check was cut short.\n`disk_holds` counts its checks in a row that were stopped for a short disk they were blamed\nfor, `short_holds` those nothing accounts for, and the `warm_` and `install_` pairs do the same\nfor the Lean warm step and the dependency install. `cut_question` is the question the run waits\non once any count was too high.",
   "properties": {
     "base_commit": {
       "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
@@ -224,10 +224,28 @@
       "default": null,
       "title": "Cut Question"
     },
+    "disk_holds": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Disk Holds",
+      "type": "integer"
+    },
     "head": {
       "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
       "title": "Head",
       "type": "string"
+    },
+    "install_disk_holds": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Install Disk Holds",
+      "type": "integer"
+    },
+    "install_short_holds": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Install Short Holds",
+      "type": "integer"
     },
     "integrated": {
       "default": [],
@@ -251,6 +269,18 @@
       "default": 0,
       "minimum": 0,
       "title": "Short Holds",
+      "type": "integer"
+    },
+    "warm_disk_holds": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Warm Disk Holds",
+      "type": "integer"
+    },
+    "warm_short_holds": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Warm Short Holds",
       "type": "integer"
     }
   },
