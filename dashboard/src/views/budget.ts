@@ -175,7 +175,7 @@ export function budgetScreen(ctx: Ctx): Screen {
   const kept = (target: string | null): Kept | undefined =>
     lastBudget.recall(ctx.email, keyOf(target ?? currentMonth(ctx.now())));
   const first = kept(null);
-  let budget: Budget | null = first?.budget ?? null;
+  let budget = first?.budget ?? null;
   let month: string | null = null;
   let control: StoreControl | null = null;
   let error: unknown = null;
