@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.0](https://github.com/sean-reid/relay/compare/v0.16.2...v0.17.0) (2027-01-01)
+
+
+### Features
+
+* run relay cloud from an installed wheel ([#667](https://github.com/sean-reid/relay/issues/667)) ([eb82d7d](https://github.com/sean-reid/relay/commit/eb82d7da42120a57e4f9af98a73eb56afc0749fb))
+
 ## [0.16.2](https://github.com/sean-reid/relay/compare/v0.16.1...v0.16.2) (2027-01-01)
 
 
