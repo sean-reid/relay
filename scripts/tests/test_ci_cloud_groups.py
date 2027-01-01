@@ -12,7 +12,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 TESTS = ROOT / "packages" / "cloud" / "tests"
-SIZES = (15, 16)
+SIZES = (22, 23)
 
 
 def jobs() -> dict[str, Any]:
@@ -111,11 +111,12 @@ def test_the_runner_plans_for_the_deadline_the_workflow_sets() -> None:
 
 @pytest.mark.parametrize("count", SIZES)
 def test_every_group_leaves_room_under_the_deadline_for_a_slow_runner(count: int) -> None:
+    limit = deadline() / runner.HEADROOM / runner.MISS
     for row in rows(count):
         took = runner.predicted(pairs(row))
-        assert took <= deadline() / runner.HEADROOM, (
+        assert took <= limit, (
             f"cloud shard {row['group']} on tofu {row['tofu']} of {count} is predicted to run "
-            f"{took:.0f} s, over {deadline() / runner.HEADROOM:.0f} s ({row['paths']}). Re-pin its "
+            f"{took:.0f} s, over {limit:.0f} s ({row['paths']}). Re-pin its "
             "seconds with scripts/ci_cloud_times.py if they are stale. Otherwise add a shard "
             "(jobs= in ci.yml and SIZES here), or split the file if it is over the limit alone."
         )
@@ -173,10 +174,10 @@ def test_seconds_for_a_file_that_is_not_there_are_an_error(tmp_path: Path) -> No
 def test_asking_for_a_matrix_prints_json_and_a_failure_prints_nothing() -> None:
     script = str(ROOT / "scripts" / "ci_cloud_tests.py")
     done = subprocess.run(
-        [sys.executable, script, "--matrix", "16"], capture_output=True, text=True, check=False
+        [sys.executable, script, "--matrix", "23"], capture_output=True, text=True, check=False
     )
     assert done.returncode == 0
-    assert json.loads(done.stdout) == runner.matrix(16)
+    assert json.loads(done.stdout) == runner.matrix(23)
     failed = subprocess.run(
         [sys.executable, script, "--matrix", "99"], capture_output=True, text=True, check=False
     )
@@ -184,23 +185,23 @@ def test_asking_for_a_matrix_prints_json_and_a_failure_prints_nothing() -> None:
     assert failed.stdout == ""
 
 
-def test_the_changes_job_picks_fifteen_cloud_jobs_for_a_heavy_change_and_sixteen_otherwise() -> (
+def test_the_changes_job_picks_twenty_two_cloud_jobs_for_a_heavy_change_and_twenty_three_otherwise() -> (
     None
 ):
     steps = jobs()["changes"]["steps"]
     step = next(step for step in steps if step.get("id") == "matrix")
     assert step["env"] == {"HEAVY": "${{ steps.paths.outputs.heavy }}"}
     script = step["run"]
-    assert "jobs=15" in script
-    assert 'if [ "$HEAVY" != true ]; then jobs=16; fi' in script
+    assert "jobs=22" in script
+    assert 'if [ "$HEAVY" != true ]; then jobs=23; fi' in script
     assert 'matrix="$(python3 scripts/ci_cloud_tests.py --matrix "$jobs")"' in script
     assert 'test -n "$matrix"' in script
     assert 'echo "cloud_matrix=$matrix" >> "$GITHUB_OUTPUT"' in script
     assert (
         jobs()["changes"]["outputs"]["cloud_matrix"] == "${{ steps.matrix.outputs.cloud_matrix }}"
     )
-    assert len(runner.matrix(15)["include"]) == 16
-    assert len(runner.matrix(16)["include"]) == 17
+    assert len(runner.matrix(22)["include"]) == 23
+    assert len(runner.matrix(23)["include"]) == 24
 
 
 def test_the_cloud_job_takes_its_matrix_from_the_changes_job_and_runs_one_group() -> None:

@@ -14,7 +14,7 @@ nonzero if any process failed. Nothing here changes a plain `pytest` run.
 
 --matrix prints the job matrix as JSON: the units of packages/cloud/ci_times.json packed into
 GROUPS jobs, each unit, longest first, into the job it leaves ending soonest, and the newer
-OpenTofu's own units as one more. A job with a unit too long to leave HEADROOM under the deadline
+OpenTofu's own units as one more. A job with a unit longer than LIMIT
 runs fewer files at once. The pins are seconds with
 PINNED_SIDE_BY_SIDE files at once. Every run ends by printing each file's seconds, passing or not.
 An end-to-end file with no seconds there, or a list that cannot fill GROUPS jobs, is an error.
@@ -42,9 +42,11 @@ TESTS = "packages/cloud/tests"
 SIDE_BY_SIDE = 3
 LONG_SIDE_BY_SIDE = 2
 DEADLINE = 780
-# A job may be predicted to take this much less than the deadline, for a slower runner.
+# The room a job leaves under the deadline for a slower runner.
 HEADROOM = 1.35
-LIMIT = DEADLINE / HEADROOM
+# The most a job of one CI run overran its prediction, its pins taken from earlier runs.
+MISS = 1.17
+LIMIT = DEADLINE / HEADROOM / MISS
 # What each file at once adds to a file's time, against its time alone. An estimate.
 CONTENTION = 0.225
 SECONDS: dict[str, int] = json.loads(TIMES.read_text("utf-8"))["pinned"]["seconds"]
