@@ -206,6 +206,10 @@ class Records(Protocol):
         """The run's live records that load, finished ones too, by task."""
         ...
 
+    def live_under_way(self, run_ids: Sequence[str]) -> dict[str, tuple[LiveStatus, ...]]:
+        """For each of `run_ids`, the live records of attempts still claimed or running."""
+        ...
+
     def save_advice(self, advice: AdviceRecord) -> bool:
         """Store the routing advice of a run that exists, once.
 

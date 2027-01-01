@@ -9,11 +9,14 @@ from pydantic import ConfigDict, Field
 from relay_domain.base import Contract
 from relay_domain.events import UtcDatetime
 from relay_domain.identifiers import RunId, Slug
+from relay_domain.states import AttemptState
 
 WRITE_EVERY = timedelta(seconds=15)
 # An attempt with nothing new to say still writes this often, so silence means the host is gone.
 REPEAT_EVERY = timedelta(seconds=60)
 STALE_AFTER = timedelta(seconds=150)
+# The attempt states a live record speaks for.
+UNDER_WAY = (AttemptState.CLAIMED, AttemptState.RUNNING)
 
 
 class LiveStep(StrEnum):

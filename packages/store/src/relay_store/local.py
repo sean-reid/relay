@@ -34,7 +34,7 @@ from relay_domain.events import Actor, Event
 from relay_domain.hashing import canonical_json
 from relay_domain.hints import Hint
 from relay_domain.manifest import RunManifest
-from relay_domain.progress import LiveStatus
+from relay_domain.progress import UNDER_WAY, LiveStatus, LiveStep
 from relay_domain.publishing import PublishRequest
 from relay_domain.questions import Question
 from relay_domain.runs import RunRecord, queue
@@ -412,6 +412,22 @@ class LocalStore:
 
     def hints_and_live(self, run_id: str) -> tuple[tuple[Hint, ...], tuple[LiveStatus, ...]]:
         return self.hints(run_id), local_live.scan(self._run_directory(run_id))
+
+    def live_under_way(self, run_ids: Sequence[str]) -> dict[str, tuple[LiveStatus, ...]]:
+        return {run_id: self._under_way(run_id) for run_id in run_ids}
+
+    def _under_way(self, run_id: str) -> tuple[LiveStatus, ...]:
+        found: list[LiveStatus] = []
+        for status in local_live.scan(self._run_directory(run_id)):
+            if status.step is LiveStep.FINISHED:
+                continue
+            try:
+                attempts = self.attempts(run_id, status.task_id)
+            except DamagedRecordError:
+                continue
+            if any(a.number == status.attempt and a.state in UNDER_WAY for a in attempts):
+                found.append(status)
+        return tuple(found)
 
     def save_advice(self, advice: AdviceRecord) -> bool:
         with self._locked(advice.run_id):
