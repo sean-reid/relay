@@ -29,11 +29,14 @@ from relay_controller.crashes import (
 )
 from relay_controller.environments import Sandboxes
 from relay_controller.local import carry
+from relay_controller.questions import heal
 from relay_controller.scripted import ScriptedWorker
 from relay_controller.worker import Assignment, AttemptHeldError
+from relay_domain.events import Actor, ActorKind
 from relay_domain.questions import CANCEL_RUN, TRY_AGAIN, Question
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import CandidateRecord
+from relay_domain.workability import resumable_in, unasked_blocked
 from relay_store.gitio import GitError
 from relay_store.local import LocalStore
 from repo_fixture import Repo
@@ -362,3 +365,35 @@ def test_a_question_saved_but_never_stored_is_asked_once_under_the_saved_id(tmp_
     rounds(run, 2, dependencies=held)
     (question,) = run.store.questions(run.run_id)
     assert candidate(run.store, run.run_id).cut_question == question.question_id
+
+
+def blocked_beside_a_run_question(tmp_path: Path) -> Scene:
+    """A blocked task with no question of its own and an answered one about the run."""
+    run = scene(tmp_path)
+    rounds(run, MAX_DISK_HOLDS, dependencies=installing([False] * MAX_DISK_HOLDS, []))
+    answered(run, TRY_AGAIN)
+    actor = Actor(kind=ActorKind.CONTROLLER, id="test")
+    task = run.task()
+    for target in (TaskState.READY, TaskState.BLOCKED):
+        task = run.store.advance(task, target, actor=actor, at=run.clock(), rationale="blocked")
+    return run
+
+
+def test_an_answered_run_question_does_not_make_its_task_resumable(tmp_path: Path) -> None:
+    run = blocked_beside_a_run_question(tmp_path)
+    store, run_id = run.store, run.run_id
+    _, resumable, _ = resumable_in(store.tasks(run_id), store.questions(run_id), ())
+    assert resumable == ()
+
+
+def test_a_task_with_only_a_run_question_is_still_unasked(tmp_path: Path) -> None:
+    run = blocked_beside_a_run_question(tmp_path)
+    assert unasked_blocked(run.store.tasks(run.run_id), run.store.questions(run.run_id), ())
+
+
+def test_a_task_with_only_a_run_question_is_given_its_own(tmp_path: Path) -> None:
+    run = blocked_beside_a_run_question(tmp_path)
+    heal(run.store, run.store.run(run.run_id), run.clock())
+    (question,) = pending(run.store, run.run_id)
+    assert question.task_id == "api"
+    assert "Task api is blocked" in question.text
