@@ -5,7 +5,6 @@ import json
 import os
 from datetime import UTC, datetime
 from enum import StrEnum
-from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -33,7 +32,7 @@ from relay_cli.options import (
     require_direct_store,
 )
 from relay_cli.prepare import prepare as prepare_bundle
-from relay_cli.publishable import publishable
+from relay_cli.publishable import UNKNOWN, publishable
 from relay_cli.questions import answer, questions
 from relay_cli.remote import ApiClient, spend_history
 from relay_cli.remote import detail as remote_detail
@@ -587,7 +586,11 @@ def review(
     if found["kind"] == "api":
         ready = found["sign_in"]["ready"]
         client = client_for(context, store, api_url, auth_dir) if ready else None
-        may_publish = partial(publishable, client)
+        named = _repository(path)
+        answer = UNKNOWN if named is None else publishable(client, named)
+        may_publish = lambda _: answer  # noqa: E731
+        # Asking can refresh the login or drop a refused one, so the screen reads it again.
+        found = destination(context, store, api_url, auth_dir)
     data = build_review(path, repo, found, from_run, may_publish)
     typer.echo(json.dumps(data, indent=2) if as_json else render_review(data), nl=as_json)
     raise typer.Exit(data["exit_code"])

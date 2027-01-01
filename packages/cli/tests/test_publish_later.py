@@ -1,6 +1,7 @@
 """Review and submit say when relay may not publish to the handoff's repository yet."""
 
 import json
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -11,13 +12,15 @@ from idp_fixture import FakeIdp
 from local_api import local_api
 from test_estimate import agentctl
 from test_review import make, prepare, slice_repo
-from test_review_destination import SETTINGS, command_of, shell, sign_in
+from test_review_destination import CLIENT, SETTINGS, command_of, shell, sign_in
 
 import relay_cli.main as main
 import relay_cli.remote_submit as remote_submit
 from api_server import access_token
+from relay_cli.auth import LoginRequiredError
 from relay_cli.remote import ApiClient, RemoteError
 from relay_cli.submit import GateError
+from relay_cli.tokenstore import FileStore
 from repo_fixture import Repo
 
 REFUSAL = "relay can't publish to OWNER/REPO yet"
@@ -114,6 +117,24 @@ def test_a_list_that_spells_the_repository_otherwise_says_which_spelling(
     (problem,) = raised.value.problems
     assert "its list spells it Owner/Repo" in problem
     assert "--github-allow" not in problem
+
+
+def test_a_login_the_question_finds_refused_is_shown_as_needing_sign_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prepared: Path
+) -> None:
+    logins = tmp_path / "logins"
+    sign_in(logins, expires_at=time.time() - 5, refresh_token="refresh-value")
+
+    def refused() -> str:
+        FileStore(logins).delete(CLIENT)
+        raise LoginRequiredError("the login was refused")
+
+    client = ApiClient("http://127.0.0.1:1", refused)
+    monkeypatch.setattr(main, "client_for", lambda *_: client)
+    env = SETTINGS | {"RELAY_AUTH_DIR": str(logins)}
+    code, output = shell("review", str(prepared), "--json", **env)
+    assert code == 1, output
+    assert json.loads(output)["status"] == "cannot_authenticate"
 
 
 def test_a_local_store_is_not_checked(tmp_path: Path, prepared: Path) -> None:

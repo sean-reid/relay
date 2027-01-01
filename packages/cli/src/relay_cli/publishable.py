@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Any
 
-from relay_cli.auth import AuthError
+from relay_cli.auth import AuthError, LoginRequiredError
 from relay_cli.remote import ApiClient, RemoteError
 
 TIMEOUT_SECONDS = 10.0
@@ -34,7 +34,7 @@ def publishable(client: ApiClient | None, repository: str) -> Answer:
             tries=1,
             timeout=TIMEOUT_SECONDS,
         )
-    except (RemoteError, AuthError, OSError):
+    except (RemoteError, AuthError, LoginRequiredError, OSError):
         return UNKNOWN
     allowed = found.get("allowed") if isinstance(found, dict) else None
     if not isinstance(allowed, bool):
