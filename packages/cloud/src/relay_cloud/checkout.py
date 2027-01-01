@@ -5,9 +5,11 @@ import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
+from relay_cloud import ancestry, build, module_digest, release
 from relay_cloud.aws import without_aws
 from relay_cloud.errors import CloudError
-from relay_domain.commandline import in_checkout
+from relay_cloud.source import Source
+from relay_domain.commandline import relay_command
 
 MARKERS = (
     "infra/platform/versions.tf",
@@ -17,14 +19,58 @@ MARKERS = (
 )
 
 
-def find() -> Path:
+class Checkout(Source):
+    programs = ("tofu", "node", "npm", "zip", "git", "uv")
+
+    def files(self, relative: str, env: Mapping[str, str] | None = None) -> list[Path]:
+        return tracked(self.root, relative, env)
+
+    def head(self, env: Mapping[str, str]) -> str:
+        return release.head(self.root, env)
+
+    def require_clean(self, env: Mapping[str, str]) -> None:
+        require_clean(self.root, env)
+
+    def relation(self, env: Mapping[str, str], installed: str, head: str) -> str:
+        return ancestry.relation(self.root, env, installed, head)
+
+    def fetch_command(self, env: Mapping[str, str]) -> str:
+        return "git fetch --unshallow" if ancestry.is_shallow(self.root, env) else "git fetch"
+
+    def module_digest(self, env: Mapping[str, str]) -> str:
+        return module_digest.of(self.root, env)
+
+    def require_published(self, sha: str, api: str) -> None:
+        release.require_on_main(sha, api)
+
+    def version(self, env: Mapping[str, str]) -> str | None:
+        """The version in version.txt, marked with the commit when that is not its release."""
+        try:
+            number = (self.root / "version.txt").read_text("utf-8").strip()
+            tags = subprocess.run(
+                ["git", "-C", str(self.root), "tag", "--points-at", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+                env=_env(env),
+            ).stdout.split()
+            return number if f"v{number}" in tags else f"{number}+g{self.head(env)[:12]}"
+        except (OSError, subprocess.SubprocessError, CloudError):
+            return None
+
+    def dashboard(self, env: Mapping[str, str], *, reuse: bool = False) -> Path:
+        return build.dashboard_from_source(self.root, env, reuse=reuse)
+
+
+def find() -> Checkout:
     root = Path(__file__).resolve().parents[4]
     if not all((root / marker).is_file() for marker in MARKERS):
         raise CloudError(
-            "The cloud commands need a relay checkout for now: clone "
-            f"https://github.com/sean-reid/relay, run `uv sync` in it and start with `{in_checkout('cloud up')}`."
+            "I found neither a relay checkout nor an installed release's deploy files, so I "
+            f"can't run `{relay_command('cloud')}` commands. Install a relay release again."
         )
-    return root
+    return Checkout(root)
 
 
 def _env(env: Mapping[str, str] | None) -> dict[str, str]:

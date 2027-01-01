@@ -13,7 +13,6 @@ from pathlib import Path
 from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_cloud import (
-    checkout,
     commits,
     envfile,
     identity,
@@ -25,6 +24,7 @@ from relay_cloud import (
     republish,
     settings,
     signals,
+    sources,
     stack_owner,
     status_read,
 )
@@ -34,6 +34,7 @@ from relay_cloud.inventory import Inventory
 from relay_cloud.layout import home_directory
 from relay_cloud.limit_places import API, STORED, WORKER, Places, Unreadable, Value
 from relay_cloud.prompts import say
+from relay_cloud.source import Source
 from relay_cloud.standin import StandIn
 from relay_cloud.status import REMOVAL
 from relay_cloud.status_screen import dollars
@@ -276,7 +277,7 @@ def _plan_screen(target: Target, figure: str, spend: Spend | str) -> str:
     return "\n".join(out)
 
 
-def _apply(target: Target, root: Path, figure: str, health_url: str | None) -> None:
+def _apply(target: Target, source: Source, figure: str, health_url: str | None) -> None:
     """The worker first, since it is what spends. When that write fails nothing has changed."""
     places = target.places
     if target.has_worker:
@@ -288,7 +289,7 @@ def _apply(target: Target, root: Path, figure: str, health_url: str | None) -> N
     if republish.pending(places.connection, places.function):
         say("Putting the API's new setting live.")
         stands = "The new setting is on the function and is not published."
-        say(f"  {republish.run(places.connection, root, places.function, health_url, stands)}")
+        say(f"  {republish.run(places.connection, source, places.function, health_url, stands)}")
 
 
 def _old(target: Target, values: Mapping[str, Value], figure: str) -> list[str]:
@@ -304,11 +305,11 @@ def _old(target: Target, values: Mapping[str, Value], figure: str) -> list[str]:
     return out
 
 
-def _set(target: Target, root: Path, figure: str, health_url: str | None, again: str) -> int:
+def _set(target: Target, source: Source, figure: str, health_url: str | None, again: str) -> int:
     failure: CloudError | None = None
     with signals.Held() as held:
         try:
-            _apply(target, root, figure, health_url)
+            _apply(target, source, figure, health_url)
         except CloudError as error:
             failure = error
     values = target.read()
@@ -405,7 +406,8 @@ def _limit(
     _refuse_below_spent(
         Decimal(figure), spend, enforced, options.allow_below_spent, figure, target.has_worker
     )
-    root = checkout.find()
+    source = sources.find(base)
+    source.require(environ, ())
     if not by_stack:
         try:
             target.places.api_settings()
@@ -425,7 +427,7 @@ def _limit(
     if settings.removal_started(connection.client("s3"), seen.bucket.name, seen.account):
         raise CloudError("A removal of this install began while you answered. I changed nothing.")
     health_url = stand_in.health_url if stand_in else f"{target.api_url.rstrip('/')}/health"
-    return _set(target, root, figure, health_url, _again(options, figure))
+    return _set(target, source, figure, health_url, _again(options, figure))
 
 
 def limit(

@@ -31,7 +31,7 @@ relay skill install
 ```
 <!-- x-release-please-end -->
 
-To develop relay or use cloud commands, clone it, run `uv sync` and `uv run relay skill install --link`, and put `uv run` before the commands below. The first run builds the images it needs.
+To develop relay, clone it, run `uv sync` and `uv run relay skill install --link`, and put `uv run` before the commands below. The first run builds the images it needs.
 
 ## Work the run
 
@@ -66,21 +66,21 @@ A code check runs the agent's code inside the test process, so code written to c
 
 In the cloud, you submit from your laptop and can then turn it off. A worker machine starts when there's work and powers off when it's idle. You follow runs, answer questions and publish from a dashboard.
 
-You need an AWS profile with administrator rights, [OpenTofu](https://opentofu.org), Node and an Anthropic API key. Then, from a clone:
+You need an AWS profile with administrator rights, [OpenTofu](https://opentofu.org) and an Anthropic API key. Then:
 
 ```sh
-uv run relay cloud up
+relay cloud up
 ```
 
 It asks a few questions, shows everything it will create and what that costs, and waits for your yes. Expect about $6 a month while idle and 7 cents for each hour the worker runs, plus what the models cost.
 
-Already using Terraform or OpenTofu? Run `uv run relay cloud module` instead. Paste the block it prints into your stack, apply it as usual, then run `uv run relay cloud finish`.
+Already using Terraform or OpenTofu? Run `relay cloud module` instead. Paste the block it prints into your stack, apply it as usual, then run `relay cloud finish`.
 
 | Command | What it does |
 | --- | --- |
 | `relay cloud up` | Set relay up in your AWS account, or check the install that's there. |
 | `relay cloud status` | Show what relay is doing and whether anything needs you. |
-| `relay cloud update` | Bring relay in AWS to the commit you have checked out. |
+| `relay cloud update` | Bring relay in AWS to the version of relay you are running. |
 | `relay cloud limit` | Show or change the monthly limit on model spend. |
 | `relay cloud down` | Remove relay from your AWS account, with its run history. |
 | `relay cloud module` | Get a module block for a Terraform or OpenTofu stack you already have. |

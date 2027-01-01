@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from relay_cloud import advice as advice_settings
+from relay_cloud import sentences
 from relay_cloud.advice import text as advice_text
 from relay_cloud.costs import KNOWN, cost_lines
 from relay_cloud.hourly_limit import DEFAULT, change
@@ -137,8 +138,8 @@ def _warnings(facts: Facts) -> list[str]:
         )
     for name, commit in facts.unsure:
         lines.append(
-            f"This checkout does not hold {commit[:12]}, which the {name} runs, so I can't tell "
-            "whether this goes back. --allow-older moves it anyway."
+            f"{sentences.here()} does not hold {commit[:12]}, which the {name} runs, so I can't "
+            "tell whether this goes back. --allow-older moves it anyway."
         )
     if facts.gone:
         lines.append(facts.gone)
@@ -184,7 +185,7 @@ def render(facts: Facts) -> str:
         "",
         f"Account {facts.account}, region {facts.region}, using {who} ({facts.caller}).",
         "",
-        f"I will bring this install to commit {facts.head[:12]} of main.",
+        sentences.bringing(facts.head),
     ]
     if facts.survey.machine.absent:
         lines.append("This install has no worker machine.")
@@ -277,8 +278,7 @@ def _name(item: Function) -> str:
 def _failure(item: Function) -> str:
     return (
         f"The {_name(item)} runs this commit but fails its check: {item.problem}. Its logs are "
-        f"in /aws/lambda/{item.name}. Run `{from_checkout('cloud update')}` again when a fix is on "
-        f"main, or check out an earlier commit and run `{from_checkout('cloud update')} --allow-older`."
+        f"in /aws/lambda/{item.name}. {sentences.after_a_failed_check()}"
     )
 
 

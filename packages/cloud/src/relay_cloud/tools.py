@@ -4,10 +4,13 @@ import json
 import shutil
 import subprocess
 from collections.abc import Iterable, Mapping
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from relay_cloud import constraint
 from relay_cloud.errors import CloudError
+
+if TYPE_CHECKING:
+    from relay_cloud.source import Source
 
 INSTALL = {
     "tofu": "brew install opentofu (other systems: https://opentofu.org/docs/intro/install/)",
@@ -17,6 +20,10 @@ INSTALL = {
     "git": "brew install git, or apt install git",
     "uv": "brew install uv (other systems: https://docs.astral.sh/uv/getting-started/installation/)",
 }
+PURPOSE = {
+    "tofu": "OpenTofu, which makes and changes the AWS resources",
+    "uv": "which builds the Lambda packages",
+}
 
 
 def require(environ: Mapping[str, str], names: Iterable[str] | None = None) -> None:
@@ -25,8 +32,12 @@ def require(environ: Mapping[str, str], names: Iterable[str] | None = None) -> N
     wanted = INSTALL if names is None else {name: INSTALL[name] for name in names}
     missing = [name for name in wanted if shutil.which(name, path=path) is None]
     if missing:
-        lines = "".join(f"\n  {name}: {INSTALL[name]}" for name in missing)
+        lines = "".join(f"\n  {_named(name)}: {INSTALL[name]}" for name in missing)
         raise CloudError(f"These programs are missing, and I need all of them:{lines}")
+
+
+def _named(name: str) -> str:
+    return f"{name} ({PURPOSE[name]})" if name in PURPOSE else name
 
 
 def tofu_version(environ: Mapping[str, str]) -> str:
@@ -47,11 +58,11 @@ def tofu_version(environ: Mapping[str, str]) -> str:
         ) from None
 
 
-def check_tofu(checkout: Path, environ: Mapping[str, str]) -> str:
+def check_tofu(source: "Source", environ: Mapping[str, str]) -> str:
     """The installed version, which every infra directory must accept."""
     found = tofu_version(environ)
     for name in ("bootstrap", "relay", "platform"):
-        wanted = constraint.required(checkout / "infra" / name)
+        wanted = constraint.required(source.infra(name))
         if not constraint.satisfies(found, wanted):
             raise CloudError(
                 f"OpenTofu {found} is installed, and infra/{name} accepts {wanted}. "

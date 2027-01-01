@@ -1,4 +1,4 @@
-"""What each part of an install really runs, read from AWS and set against this checkout's build."""
+"""What each part of an install really runs, read from AWS and set against this source's build."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -102,7 +102,7 @@ def _function(
 def _site(run: Run, outputs: Mapping[str, Any], dist: Path) -> Site:
     listing = run.write_json("outputs.json", dict(outputs))
     env = run.connection.dashboard_env(run.environ)
-    puts, _, deleted = build.deploy_dashboard(run.root, env, listing, dist, dry_run=True)
+    puts, _, deleted = build.deploy_dashboard(run.source, env, listing, dist, dry_run=True)
     stale = False
     if run.stand_in is None:
         stale = dashboard.invalidation_pending(

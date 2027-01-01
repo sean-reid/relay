@@ -11,11 +11,11 @@ from relay_cloud import (
     artifacts,
     bucket,
     build,
-    checkout,
     commits,
     domain_step,
     envfile,
     existing,
+    forward,
     github_step,
     hourly_limit,
     identity,
@@ -31,6 +31,7 @@ from relay_cloud import (
     screen,
     settings,
     signals,
+    sources,
     stack_owner,
     states,
     tools,
@@ -259,7 +260,7 @@ def _deploy_dashboard(run: Run, outputs: Mapping[str, Any], dist: Path) -> None:
     _recheck(run)
     listing = run.write_json("outputs.json", dict(outputs))
     env = run.connection.dashboard_env(run.environ)
-    puts, skipped, _ = build.deploy_dashboard(run.root, env, listing, dist, dry_run=False)
+    puts, skipped, _ = build.deploy_dashboard(run.source, env, listing, dist, dry_run=False)
     say(f"Dashboard: {puts} uploaded, {skipped} already there.")
     _stop(run, "dashboard")
     if run.stand_in is None:
@@ -457,11 +458,11 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         prompts.refuse_month_limit(options.month_limit_usd, "--month-limit-usd")
     environ = without_variable(given, options.provider_key_env)
     plain = without_aws(environ)
-    tools.require(plain)
-    root = checkout.find()
-    tools.check_tofu(root, plain)
+    source = sources.find(base)
+    source.require(plain)
+    tools.check_tofu(source, plain)
     if not (stand_in and stand_in.allow_dirty_checkout):
-        checkout.require_clean(root, plain)
+        source.require_clean(plain)
     prefix = _prefix(options)
     connection = Connection(options.profile, _region(options, environ), stand_in)
     who = identity.resolve(connection)
@@ -492,8 +493,19 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     hourly_was = stored.broker_hourly_limit if stored else hourly_limit.DEFAULT
     hourly = hourly_limit.settle(options.github_hourly_limit, hourly_was)
     chosen = worker_step.choose(
-        connection, root, plain, stored, platform_state, stand_in, options.size_given
+        connection, source, plain, stored, platform_state, stand_in, options.size_given
     )
+    if platform_state is not None:
+        forward.require_not_older(
+            connection,
+            source,
+            plain,
+            name,
+            who.account,
+            platform_state,
+            chosen.head,
+            connection.client("ssm"),
+        )
     secret, there = provider_key.obtain(
         connection.client("ssm"),
         variable=options.provider_key_env,
@@ -502,7 +514,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
     )
     mode = KEY_KEEP if secret is None else KEY_REPLACE if there else KEY_STORE
     run = Run(
-        root,
+        source,
         base,
         connection,
         who,
@@ -524,9 +536,9 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
         "This changes nothing in AWS."
     )
     reuse = bool(stand_in and stand_in.reuse_build)
-    package = build.package_api(root, plain, reuse=reuse)
-    broker = build.package_broker(root, plain, reuse=reuse)
-    dist = build.build_dashboard(root, plain, reuse=reuse)
+    package = build.package_api(source, plain, reuse=reuse)
+    broker = build.package_broker(source, plain, reuse=reuse)
+    dist = source.dashboard(plain, reuse=reuse)
     say(
         "Planning. This only reads, with one exception: in an account that has never used "
         "Parameter Store, AWS creates its own managed key, free and permanent, when the plan "
@@ -702,7 +714,7 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
                 run.bucket,
                 run.account,
                 commits.package_hashes({API: package, BROKER: broker}, chosen.head),
-                root=root,
+                source=source,
                 env=plain,
             ):
                 say(commits.DAMAGED_LINE)

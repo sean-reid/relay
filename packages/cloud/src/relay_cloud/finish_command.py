@@ -1,5 +1,5 @@
-"""The one line that runs `finish` on what the owner's stack printed. It runs from the relay
-checkout, where `uv run` finds the project, and points the stack's program at the stack's folder,
+"""The one line that runs `finish` on what the owner's stack printed. From a checkout it runs
+there, where `uv run` finds the project, and it points the stack's program at the stack's folder,
 so it is the same wherever the command is named: `module`'s closing text, the block's comment,
 `--help`, and what `finish` says when it was given no outputs."""
 

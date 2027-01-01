@@ -35,14 +35,14 @@ def plan_bootstrap(run: Run) -> tuple[Plan, Path | None, list[str]]:
     made. With any of those the plan is made on a copy of the state with the mark removed, and
     there is no file to apply until they are finished."""
     real = run.layout.directory("bootstrap")
-    tofu.keep_bootstrap(run.root, "infra/bootstrap", real, run.account, run.stand_in)
+    tofu.keep_bootstrap(run.source, "infra/bootstrap", real, run.account, run.stand_in)
     variables = run.write_json("bootstrap.tfvars.json", run.bootstrap_variables())
     out = run.layout.root / "bootstrap.tfplan"
     state_file = real / "terraform.tfstate"
     left = states.tainted(state_file.read_text()) if state_file.exists() else []
     if left:
         directory = run.layout.directory("bootstrap-preview")
-        tofu.prepare(run.root, "infra/bootstrap", directory, run.account, run.stand_in)
+        tofu.prepare(run.source, "infra/bootstrap", directory, run.account, run.stand_in)
         _write_state(directory, state_file.read_text())
         try:
             runner = run.tofu("bootstrap-preview")
@@ -86,7 +86,9 @@ def prepare_platform(run: Run, *, real: bool, local_state: str | None = None) ->
     (or the given state, with its tainted marks removed) when not."""
     kind = "platform" if real else "preview"
     directory = run.layout.directory(kind)
-    tofu.prepare(run.root, "infra/platform", directory, run.account, run.stand_in, ("infra/relay",))
+    tofu.prepare(
+        run.source, "infra/platform", directory, run.account, run.stand_in, ("infra/relay",)
+    )
     runner = run.tofu(kind)
     if real:
         runner.init(backend_file(run, directory))
@@ -164,7 +166,7 @@ def read_outputs(run: Run, outputs: dict[str, Any], dist: Path) -> Existing:
     pool = outputs["user_pool_id"]["value"]
     missing = not login.user_exists(run.connection.client("cognito-idp"), pool, run.email)
     puts, _, _ = build.deploy_dashboard(
-        run.root,
+        run.source,
         run.connection.dashboard_env(run.environ),
         listing,
         dist,

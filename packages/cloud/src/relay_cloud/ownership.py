@@ -10,16 +10,16 @@ name in the account must be recorded in that state.
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from relay_cloud import existing
+from relay_cloud import existing, sentences
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.install import Install
 from relay_cloud.inventory import Inventory, parse
+from relay_cloud.source import Source
 from relay_domain.commandline import from_checkout, relay_command
 
 CONFIG_TABLE = "/relay/config/table_name"
@@ -267,13 +267,13 @@ def _top_keys(body: str) -> set[str]:
     return keys
 
 
-def declared(root: Path) -> Declared:
+def declared(source: Source) -> Declared:
     """Read from infra/platform and, where it exists, infra/relay."""
     resources: set[tuple[str, str]] = set()
     renamed: set[tuple[str, str]] = set()
     keys: dict[tuple[str, str], set[str]] = {}
     for relative in SOURCES:
-        folder = root / relative
+        folder = source.root / relative
         for path in sorted(folder.rglob("*.tf")) if folder.is_dir() else []:
             if ".terraform" in path.parts:
                 continue
@@ -294,26 +294,26 @@ def declared(root: Path) -> Declared:
                     keys[("aws_ssm_parameter", name)] = _top_keys(body)
     if not resources:
         raise CloudError(
-            "I can't read which resources this checkout's infra declares, so I can't tell "
+            f"I can't read which resources {sentences.here()}'s infra declares, so I can't tell "
             "whether the state holds anything the owner added. I changed nothing."
         )
     return Declared(resources, renamed, keys)
 
 
-def verify_declared(inventory: Inventory, root: Path, prefix: str) -> None:
+def verify_declared(inventory: Inventory, source: Source, prefix: str) -> None:
     """Everything the state records must be something the checkout's configuration makes, or
     something it renamed, since a removal deletes everything recorded and empties buckets first. A
     resource added to the state by hand or by an import is named and stops the run, and so is a
     for_each key the infra does not have: the key is never taken from the state."""
-    known = declared(root)
+    known = declared(source)
     allowed = known.resources | known.renamed_from
     extra = [r.address for r in inventory.resources if (r.type, r.name) not in allowed]
     if extra:
         shown = ", ".join(extra[:5]) + (", ..." if len(extra) > 5 else "")
         raise CloudError(
-            f"The platform state records {shown}, which this checkout's infra does not declare. "
-            "Something was added to this state, or this checkout is not the one that made it: a "
-            "state from before a rename needs a checkout that still names the old address in a "
+            f"The platform state records {shown}, which {sentences.here()}'s infra does not declare. "
+            f"Something was added to this state, or {sentences.here()} is not the one that made it: a "
+            "state from before a rename needs a relay that still names the old address in a "
             "`moved` block. Check out the release that made the install, or take what was added "
             "out of the state, because a removal deletes everything the state records. I "
             "changed nothing."
@@ -324,7 +324,7 @@ def verify_declared(inventory: Inventory, root: Path, prefix: str) -> None:
             continue
         if found.index not in wanted:
             raise CloudError(
-                f"The platform state records {found.address}, and this checkout's infra has no "
+                f"The platform state records {found.address}, and {sentences.here()}'s infra has no "
                 f"{found.index!r} for it. I changed nothing."
             )
         expected = {
@@ -337,5 +337,5 @@ def verify_declared(inventory: Inventory, root: Path, prefix: str) -> None:
         ):
             raise CloudError(
                 f"The platform state records {found.address} as {found.id}, which is not what "
-                "this checkout's infra names it. I changed nothing."
+                f"{sentences.here()}'s infra names it. I changed nothing."
             )

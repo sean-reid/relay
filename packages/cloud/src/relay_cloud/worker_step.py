@@ -3,16 +3,16 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
 
-from relay_cloud import beat, limits, provider_key, release, republish, worker_size
+from relay_cloud import beat, limits, provider_key, release, republish, sentences, worker_size
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.prices import DATA_VOLUME_GB, INSTANCE_TYPE, Worker
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
 from relay_cloud.settings import Settings
+from relay_cloud.source import Source
 from relay_cloud.standin import StandIn
 from relay_cloud.states import worker_of
 from relay_domain.commandline import from_checkout
@@ -30,7 +30,7 @@ class Chosen:
 
 def choose(
     connection: Connection,
-    root: Path,
+    source: Source,
     environ: Mapping[str, str],
     stored: Settings | None,
     platform_state: str | None,
@@ -41,7 +41,7 @@ def choose(
     commit must be on the public repository's main and the account must have room for the
     machine the flags or the stored answers ask for, which is read here, before anything is
     shown."""
-    head = release.head(root, environ)
+    head = source.head(environ)
     held = worker_of(platform_state) if platform_state is not None else {"zone": None}
     zone = held["zone"]
     given = given or worker_size.Given()
@@ -61,7 +61,7 @@ def choose(
         if stand_in.github is None:
             raise CloudError("A stand-in needs a GitHub of its own.")
         api = stand_in.github
-    release.require_on_main(head, api)
+    source.require_published(head, api)
     placement = limits.check(connection, kind, kept_zone=zone)
     return Chosen(
         Worker(head, placement.zone, kind, size),
@@ -90,10 +90,10 @@ def _refuse_resize(made: Worker, given: worker_size.Given, kind: str, size: int)
 
 
 def say_kept(chosen: Chosen) -> None:
-    """What `up` does with a worker that is already there, when this checkout is not its release."""
+    """What `up` does with a worker that is already there, when its release is another commit."""
     if chosen.kept and chosen.worker.release != chosen.head:
         say(
-            f"Worker: it keeps release {chosen.worker.release[:12]}; this checkout is at "
+            f"Worker: it keeps release {chosen.worker.release[:12]}; {sentences.here()} is at "
             f"{chosen.head[:12]}. `up` leaves its machine, "
             f"disks and release alone. To move it to this commit, run `{from_checkout('cloud update')}`."
         )
@@ -121,7 +121,7 @@ def put_settings_live(run: Run, outputs: Mapping[str, Any]) -> None:
         if run.stand_in
         else f"{outputs['api_url']['value'].rstrip('/')}/health"
     )
-    say(f"  {republish.run(run.connection, run.root, function, url)}")
+    say(f"  {republish.run(run.connection, run.source, function, url)}")
 
 
 def wait_for_beat(run: Run, outputs: Mapping[str, Any]) -> bool:

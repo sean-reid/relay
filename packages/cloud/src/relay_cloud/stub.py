@@ -13,6 +13,7 @@ from pathlib import Path
 from relay_cloud import tofu
 from relay_cloud.errors import CloudError
 from relay_cloud.inventory import Inventory
+from relay_cloud.source import Source
 from relay_cloud.standin import StandIn
 
 VERSIONS_FILE = "versions.tf"
@@ -20,10 +21,10 @@ PROVIDERS = ("aws", "random")
 REGION = re.compile(r"^[a-z]{2}(-[a-z]+)+-[0-9]$")
 
 
-def provider_versions(root: Path) -> dict[str, tuple[str, str]]:
+def provider_versions(source: Source) -> dict[str, tuple[str, str]]:
     """(source, version) of the aws and random providers, as infra/platform pins them. The state
-    records no version and the platform keeps no lock file, so the pin is the checkout's."""
-    path = root / "infra" / "platform" / VERSIONS_FILE
+    records no version and the platform keeps no lock file, so the pin is the source's."""
+    path = source.infra("platform") / VERSIONS_FILE
     text = path.read_text()
     found: dict[str, tuple[str, str]] = {}
     for name in PROVIDERS:
@@ -57,9 +58,9 @@ def regions(aliases: list[str], default: str) -> dict[str, str]:
 
 
 def text(
-    root: Path, inventory: Inventory, account: str, region: str, stand_in: StandIn | None
+    source: Source, inventory: Inventory, account: str, region: str, stand_in: StandIn | None
 ) -> str:
-    versions = provider_versions(root)
+    versions = provider_versions(source)
     required = "".join(
         f'    {name} = {{\n      source  = "{versions[name][0]}"\n'
         f'      version = "{versions[name][1]}"\n    }}\n'
@@ -79,7 +80,7 @@ def text(
 
 def write(
     directory: Path,
-    root: Path,
+    source: Source,
     inventory: Inventory,
     account: str,
     region: str,
@@ -88,4 +89,4 @@ def write(
     """A fresh directory holding only the stub."""
     for old in directory.glob("*.tf"):
         old.unlink()
-    (directory / "main.tf").write_text(text(root, inventory, account, region, stand_in))
+    (directory / "main.tf").write_text(text(source, inventory, account, region, stand_in))

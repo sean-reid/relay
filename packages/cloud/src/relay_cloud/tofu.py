@@ -1,7 +1,7 @@
 """The only place that runs OpenTofu.
 
 Each run works on a private copy of an infra directory under ~/.relay/cloud, with its own data
-directory, so the checkout's own .terraform and state files are never read or written.
+directory, so the source's own .terraform and state files are never read or written.
 """
 
 import json
@@ -14,8 +14,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from relay_cloud import checkout, supervise
+from relay_cloud import sentences, supervise
 from relay_cloud.errors import AliasInUseError, CloudError, Terminated
+from relay_cloud.source import Source
 from relay_cloud.standin import StandIn
 from relay_cloud.supervise import HALF_MADE
 
@@ -95,7 +96,7 @@ def _aliases(directory: Path) -> tuple[str, ...]:
     if defaults > 1 or declared != defaults + len(aliases):
         raise CloudError(
             "infra declares an AWS provider I can't pin to the account. I changed nothing. "
-            "This checkout is not one I know how to install."
+            f"{sentences.here(start=True)} is not one I know how to install."
         )
     return tuple(aliases)
 
@@ -117,11 +118,11 @@ def backend_config(bucket: str, region: str, account: str, stand_in: StandIn | N
     return "\n".join(lines) + "\n"
 
 
-def _copy_tracked(root: Path, relative: str, destination: Path) -> None:
-    for path in checkout.tracked(root, relative):
+def _copy_tracked(source: Source, relative: str, destination: Path) -> None:
+    for path in source.files(relative):
         target = destination / path.relative_to(relative)
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(root / path, target)
+        shutil.copy2(source.root / path, target)
 
 
 def _pin(destination: Path, account: str, stand_in: StandIn | None) -> None:
@@ -130,7 +131,7 @@ def _pin(destination: Path, account: str, stand_in: StandIn | None) -> None:
 
 
 def prepare(
-    root: Path,
+    source: Source,
     relative: str,
     destination: Path,
     account: str,
@@ -142,24 +143,24 @@ def prepare(
     if destination.exists():
         shutil.rmtree(destination)
     destination.mkdir(mode=0o700, parents=True)
-    _copy_tracked(root, relative, destination)
+    _copy_tracked(source, relative, destination)
     for module in modules:
         beside = destination.parent / Path(module).name
         if beside.exists():
             shutil.rmtree(beside)
         beside.mkdir(mode=0o700)
-        _copy_tracked(root, module, beside)
+        _copy_tracked(source, module, beside)
     _pin(destination, account, stand_in)
 
 
 def keep_bootstrap(
-    root: Path, relative: str, destination: Path, account: str, stand_in: StandIn | None
+    source: Source, relative: str, destination: Path, account: str, stand_in: StandIn | None
 ) -> None:
     """The bootstrap copy keeps its local state between runs; only its code is refreshed."""
     destination.mkdir(mode=0o700, exist_ok=True)
     for old in destination.glob("*.tf"):
         old.unlink()
-    _copy_tracked(root, relative, destination)
+    _copy_tracked(source, relative, destination)
     _pin(destination, account, stand_in)
 
 

@@ -15,8 +15,6 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_cloud import (
     bucket,
-    build,
-    checkout,
     commits,
     finish_outputs,
     github_step,
@@ -26,11 +24,11 @@ from relay_cloud import (
     next_steps,
     preview,
     prompts,
-    release,
     republish,
+    sentences,
     signals,
+    sources,
     stack_owner,
-    tools,
     worker_screen,
     worker_step,
 )
@@ -43,6 +41,7 @@ from relay_cloud.module_record import Record
 from relay_cloud.prices import Worker
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
+from relay_cloud.source import Source
 from relay_cloud.standin import StandIn
 from relay_cloud.steps import (
     Options,
@@ -225,6 +224,19 @@ def _screen(
     return "\n".join(lines)
 
 
+def _other_release(
+    source: Source, connection: Connection, bucket_name: str, account: str, made: str, head: str
+) -> str:
+    if source.fetch_command({}) is None:
+        version = commits.versions(connection, bucket_name, account).get(made)
+        return sentences.other_release(made, version, head)
+    return (
+        f"This checkout is at {head[:12]}, and the block was made from {made[:12]}. "
+        "The dashboard I would build must match the API the block made, so check out that "
+        f"commit (git checkout {made}) and run me again. I changed nothing."
+    )
+
+
 def _finish_run(
     options: FinishOptions,
     text: str,
@@ -234,9 +246,9 @@ def _finish_run(
 ) -> int:
     refuse_endpoint_variables(environ)
     plain = without_aws(environ)
-    tools.require(plain, ("node", "npm", "git", "uv", "zip"))
     values = finish_outputs.parse(text)
-    root = checkout.find()
+    source = sources.find(base)
+    source.require(plain, ("node", "npm", "git", "uv", "zip"))
     prefix = _prefix(options)
     connection = Connection(options.profile, _region(options, environ), stand_in)
     who = identity.resolve(connection)
@@ -253,15 +265,13 @@ def _finish_run(
     bucket.require_safe(state)
     record = _record(s3, name, target)
     prompts.refuse_stored_month_limit(record.month_limit_usd, worker_screen.limit_command(prefix))
-    head = release.head(root, plain)
+    head = source.head(plain)
     if head != record.release:
         raise CloudError(
-            f"This checkout is at {head[:12]}, and the block was made from {record.release[:12]}. "
-            "The dashboard I would build must match the API the block made, so check out that "
-            f"commit (git checkout {record.release}) and run me again. I changed nothing."
+            _other_release(source, connection, name, who.account, record.release, head)
         )
     if not (stand_in and stand_in.allow_dirty_checkout):
-        checkout.require_clean(root, plain)
+        source.require_clean(plain)
     outputs = finish_outputs.check_forms(values, record)
     finish_outputs.check_account(
         connection, outputs, record, commits.load(connection, name, who.account)
@@ -275,7 +285,7 @@ def _finish_run(
     layout.create()
     held = Worker(record.release, record.zone, record.instance_type, record.data_volume_gb)
     run = Run(
-        root,
+        source,
         base,
         connection,
         who,
@@ -289,7 +299,7 @@ def _finish_run(
     )
     say("Building the dashboard. This changes nothing in AWS.")
     reuse = bool(stand_in and stand_in.reuse_build)
-    dist = build.build_dashboard(root, plain, reuse=reuse)
+    dist = source.dashboard(plain, reuse=reuse)
     extra = preview.read_outputs(run, outputs, dist)
     if extra.api_stale:
         republish.require_sound(connection, outputs["api_function_name"]["value"])

@@ -1,4 +1,4 @@
-"""Moving one Lambda function to this checkout's package: publish it, move the live alias, check
+"""Moving one Lambda function to the new package: publish it, move the live alias, check
 the function, and move the alias back when the check fails. scripts/deploy_api.py does the first
 two, with its own health probe and rollback for a function that has a URL."""
 
@@ -37,6 +37,7 @@ from botocore.exceptions import (
 from relay_cloud import republish
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
+from relay_cloud.source import Source
 from relay_domain.commandline import from_checkout
 
 ALIAS = republish.ALIAS
@@ -104,8 +105,8 @@ def served_or_none(lam: Any, function: str) -> Served | None:
 
 
 @contextmanager
-def deploy_script(root: Path) -> Iterator[ModuleType]:
-    scripts = str(root / "scripts")
+def deploy_script(source: Source) -> Iterator[ModuleType]:
+    scripts = str(source.scripts)
     sys.path.insert(0, scripts)
     try:
         yield importlib.import_module("deploy_api")
@@ -274,7 +275,7 @@ def _raced(error: Exception) -> bool:
 
 def move(
     connection: Connection,
-    root: Path,
+    source: Source,
     function: str,
     package: Path | None,
     *,
@@ -288,7 +289,7 @@ def move(
     lam = connection.client("lambda")
     before = served(lam, function)
     expect = republish.require_sound(connection, function) if package is None else None
-    with deploy_script(root) as script:
+    with deploy_script(source) as script:
         try:
             zipped = _source(script, package, location)
             with contextlib.redirect_stdout(io.StringIO()):
