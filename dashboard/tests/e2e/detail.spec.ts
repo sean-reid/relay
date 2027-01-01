@@ -416,7 +416,7 @@ test("a running task says what it has changed and just did, with the rest folded
 
   await expect(block("api").locator(".one")).toHaveText([
     "4 files changed, +120 −35",
-    "ran uv run pytest packages/store/tests -q -k seam",
+    "ran uv run pytest packages/store/tests …",
   ]);
   await expect(block("guide").locator(".one").first()).toHaveText(
     "Last heard: 4 files changed, +120 −35",
@@ -437,7 +437,7 @@ test("a running task says what it has changed and just did, with the rest folded
     "src/store/seam.py +96 −30",
     /test_a_rather_long_module_name_for_the_seam\.py \+24 −5$/,
     "docs/seam.png, binary",
-    "ran uv run pytest packages/store/tests -q -k seam",
+    "ran uv run pytest packages/store/tests …",
     "edited src/store/seam.py",
     "read src/store/seam.py",
   ]);

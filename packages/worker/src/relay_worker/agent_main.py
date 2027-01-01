@@ -68,8 +68,8 @@ ARGUMENTS = {
     "Read": "file_path",
     "Write": "file_path",
     "Edit": "file_path",
-    "Glob": "pattern",
-    "Grep": "pattern",
+    "Glob": "path",
+    "Grep": "path",
     "Bash": "command",
 }
 OUTPUT_LIMIT = "max_tokens"

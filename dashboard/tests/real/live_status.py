@@ -37,7 +37,7 @@ DIFF = Diffstat(
     ),
 )
 CALLS = (
-    ToolCall(kind=CallKind.RUN, text="ran uv run pytest packages/store/tests -q -k seam"),
+    ToolCall(kind=CallKind.RUN, text="ran uv run pytest packages/store/tests …"),
     ToolCall(kind=CallKind.EDIT, text="edited src/store/seam.py"),
     ToolCall(kind=CallKind.READ, text="read src/store/seam.py"),
 )

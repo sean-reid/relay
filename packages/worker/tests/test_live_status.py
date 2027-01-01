@@ -284,7 +284,7 @@ def test_an_attempt_writes_what_its_session_has_changed_and_done(
     assert [each.path for each in diff.paths] == ["src/reach.txt"]
     (call,) = saved[-2].calls
     assert held[0] not in call.text
-    assert call.text == "ran echo [redacted]"
+    assert call.text == "ran echo …"
     assert (saved[-1].step, saved[-1].diff, saved[-1].calls) == (LiveStep.FINISHED, None, ())
 
 

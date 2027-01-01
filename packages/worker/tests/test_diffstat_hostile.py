@@ -70,7 +70,10 @@ def test_a_hostile_copy_runs_nothing_reads_nothing_outside_and_returns_in_time(
     (tree / "plain.txt").write_text("plain\n")
     git(tree, "init", "--quiet")
     git(tree, "add", "--all")
+    # A submodule has the measure write an index in the host's own tree, which a hook hears of.
+    git(tree, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},sub")
     git(tree, "commit", "--quiet", "-m", "base")
+    traps.program("post-index-change", tree / ".git/hooks")
     outside = tmp_path / "outside.txt"
     outside.write_text(OUTSIDE)
     copy = tmp_path / "copy"
