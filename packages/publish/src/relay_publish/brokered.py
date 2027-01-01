@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from relay_domain.commandline import FROM_CLONE, relay_command
-from relay_domain.publishing import WAITS_FOR_OWNER
+from relay_domain.publishing import HAND_OFF_AGAIN, WAITS_FOR_OWNER
 from relay_publish.publish import PublishError, RefusedError
 from relay_publish.tokens import REFRESH_MARGIN_SECONDS, _expiry
 from relay_store.clients import lambda_client
@@ -71,8 +71,10 @@ NOT_LISTED = (
     "Publishing to {repository} is not allowed. Install the App, run "
     f"`{COMMAND} --github-allow NAME` (own stack: cloud finish; clone: uv run). {WAITS_FOR_OWNER}"
 )
-# The function's other refusal that no wait changes: both facts it compares are kept as written.
-OTHER_REPOSITORY = f"the token function refused a token (manifest_repository). {WAITS_FOR_OWNER}"
+# Both facts this refusal compares are kept as written, so no later try differs.
+OTHER_REPOSITORY = (
+    f"This run can't be published: its stored handoff names another repository. {HAND_OFF_AGAIN}"
+)
 
 
 def _reason(raw: object) -> str:

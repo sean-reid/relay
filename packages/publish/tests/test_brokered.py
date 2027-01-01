@@ -131,6 +131,20 @@ def test_an_unlisted_repository_is_named_in_a_plain_message_that_waits_for_the_o
     )
 
 
+def test_a_handoff_naming_another_repository_says_to_cancel_and_hand_off_again() -> None:
+    from relay_publish.scrub import sentence
+
+    broker, time = Broker(), Time()
+    broker.reply = {"refused": "manifest_repository"}
+    with pytest.raises(RefusedError) as raised:
+        tokens(broker, time).current()
+    assert sentence(raised.value) == (
+        "This run can't be published: its stored handoff names another repository. "
+        "Cancel it and hand off again."
+    )
+    assert awaits_owner(str(raised.value))
+
+
 @pytest.mark.parametrize("reason", ["no_app", "repository_not_listed", "manifest_repository"])
 def test_a_refusal_no_wait_changes_says_it_waits_for_the_owner(reason: str) -> None:
     broker, time = Broker(), Time()
