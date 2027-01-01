@@ -237,7 +237,7 @@ def test_a_cloud_command_from_a_wheel_reads_its_inputs_from_the_wheel(
     assert done.returncode == 1, done.stderr
     stopped = "differ from its commit" if record["dirty"] else "ProfileNotFound"
     assert stopped in done.stderr or "ProfileNotFound" in done.stderr
-    (tree,) = (tmp_path / ".relay" / "cloud" / "source").iterdir()
+    (tree,) = (tmp_path / ".relay" / "cloud" / "source").glob("[!.]*")
     assert (tree / "infra" / "platform" / "versions.tf").is_file()
     assert (tree / "dashboard" / "dist" / "index.html").is_file()
     said = done.stdout + done.stderr

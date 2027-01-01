@@ -47,7 +47,7 @@ from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
 from relay_cloud.errors import CloudError
 from relay_cloud.inventory import Inventory, Resource
 from relay_cloud.layout import Layout, home_directory
-from relay_cloud.parts import API, BROKER, FUNCTIONS
+from relay_cloud.parts import API, BROKER, FUNCTIONS, STACK_FUNCTIONS
 from relay_cloud.plans import Plan
 from relay_cloud.prices import Worker
 from relay_cloud.prompts import say
@@ -120,14 +120,6 @@ class Basis:
     token_limit_deployed: int = hourly_limit.DEFAULT
     advice_scope: advice.Scope = advice.UNSET
     advice_scope_deployed: advice.Scope = advice.UNSET
-
-
-STACK_FUNCTIONS = {
-    "broker": "github_token_function_name",
-    "lifecycle": "lifecycle_function_name",
-    "notify": "notify_function_name",
-    "api": "api_function_name",
-}
 
 
 def _of_state(

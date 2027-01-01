@@ -41,6 +41,7 @@ from relay_cloud import (
 )
 from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
 from relay_cloud.errors import CloudError
+from relay_cloud.inventory import parse
 from relay_cloud.layout import Layout, home_directory
 from relay_cloud.parts import API, BROKER
 from relay_cloud.plans import Plan
@@ -502,9 +503,9 @@ def _up(options: Options, stand_in: StandIn | None, given: Mapping[str, str], ba
             plain,
             name,
             who.account,
-            platform_state,
+            commits.function_names(parse(platform_state)),
             chosen.head,
-            connection.client("ssm"),
+            connection.client("ssm") if states.worker_of(platform_state)["machine"] else None,
         )
     secret, there = provider_key.obtain(
         connection.client("ssm"),

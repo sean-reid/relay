@@ -314,7 +314,7 @@ def verify_declared(inventory: Inventory, source: Source, prefix: str) -> None:
             f"The platform state records {shown}, which {sentences.here()}'s infra does not declare. "
             f"Something was added to this state, or {sentences.here()} is not the one that made it: a "
             "state from before a rename needs a relay that still names the old address in a "
-            "`moved` block. Check out the release that made the install, or take what was added "
+            f"`moved` block. {sentences.get_the_release()} that made the install, or take what was added "
             "out of the state, because a removal deletes everything the state records. I "
             "changed nothing."
         )

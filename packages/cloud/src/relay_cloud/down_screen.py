@@ -6,6 +6,7 @@ from datetime import datetime
 from relay_cloud import ntfy_params
 from relay_cloud.down_app import Choice
 from relay_cloud.down_read import Count, History
+from relay_domain import installed
 from relay_domain.commandline import from_checkout, relay_command
 
 PROVIDER = "/relay/secrets/provider-api-key"
@@ -111,6 +112,14 @@ def _github(app: Choice) -> str:
     name = f" '{app.name}'" if app.name else ""
     where = f" Its settings: {app.url}" if app.url else ""
     return f"The GitHub App{name} on GitHub. relay can't delete it.{where}"
+
+
+def _deploy_files() -> list[str]:
+    if not installed.from_wheel():
+        return []
+    return [
+        "  The deploy files under ~/.relay/cloud/source, which hold nothing about this install."
+    ]
 
 
 def _dns(facts: Facts) -> list[str]:
@@ -223,6 +232,7 @@ def render(facts: Facts) -> str:
         *_dns(facts),
         f"  Your sign-in on this computer. Run `{LOGOUT}`.",
         "  The plugin cache under ~/.relay/cloud/plugins, which every install here shares.",
+        *_deploy_files(),
         "",
         "This can't be undone.",
         "You can run it again if it stops."

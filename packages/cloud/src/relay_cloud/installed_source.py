@@ -3,6 +3,7 @@ directories, so they are laid out under ~/.relay/cloud/source/, one tree per bui
 not kept there: it is where a checkout keeps it, in the state bucket and in the install's own
 directory under ~/.relay/cloud/."""
 
+import fcntl
 import hashlib
 import json
 import shutil
@@ -10,7 +11,7 @@ import sys
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from relay_cloud import ancestry, sentences
 from relay_cloud.errors import CloudError
@@ -39,6 +40,7 @@ class Installed(Source):
         self.provenance: dict[str, Any] = json.loads(raw)
         self.manifest: dict[str, dict[str, Any]] = self.provenance["files"]
         self.base = base
+        self._held: IO[str] | None = None
         name = f"{self.provenance['version']}-{hashlib.sha256(raw).hexdigest()[:12]}"
         super().__init__(base / "cloud" / "source" / name)
 
@@ -51,11 +53,20 @@ class Installed(Source):
         )
 
     def ready(self) -> None:
-        if self._intact(self.root):
-            return
+        """Makes the tree if it is not there whole, and holds it while this process lives, so
+        another relay that is upgraded meanwhile leaves it in place."""
         parent = self.root.parent
         for folder in (self.base, parent.parent, parent):
             folder.mkdir(mode=DIRECTORY_MODE, exist_ok=True)
+        with _locked(parent / ".lock", fcntl.LOCK_EX):
+            if self._held is None:
+                self._held = _locked(_use_lock(self.root), fcntl.LOCK_SH)
+            if not self._intact(self.root):
+                self._make()
+            _prune(self.root)
+
+    def _make(self) -> None:
+        parent = self.root.parent
         staged = Path(tempfile.mkdtemp(prefix=".making-", dir=parent))
         try:
             self._lay_out(staged)
@@ -63,9 +74,6 @@ class Installed(Source):
             staged.rename(self.root)
         finally:
             shutil.rmtree(staged, ignore_errors=True)
-        for other in parent.iterdir():
-            if other != self.root and not other.name.startswith("."):
-                shutil.rmtree(other, ignore_errors=True)
 
     def _lay_out(self, into: Path) -> None:
         for path, entry in self.manifest.items():
@@ -124,6 +132,28 @@ class Installed(Source):
 
     def script_env(self, env: Mapping[str, str]) -> dict[str, str]:
         return {**env, "PYTHON": sys.executable, "UV_PYTHON": sys.executable}
+
+
+def _locked(path: Path, how: int) -> IO[str]:
+    handle = path.open("a")
+    fcntl.flock(handle, how)
+    return handle
+
+
+def _use_lock(tree: Path) -> Path:
+    return tree.parent / f".{tree.name}.use"
+
+
+def _prune(kept: Path) -> None:
+    """Removes the trees of other builds that no running command holds."""
+    for other in kept.parent.iterdir():
+        if other == kept or other.name.startswith("."):
+            continue
+        try:
+            with _locked(_use_lock(other), fcntl.LOCK_EX | fcntl.LOCK_NB):
+                shutil.rmtree(other, ignore_errors=True)
+        except BlockingIOError:
+            continue
 
 
 def _sha(path: Path) -> str:

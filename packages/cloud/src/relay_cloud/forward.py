@@ -6,10 +6,8 @@ from typing import Any
 from relay_cloud import ancestry, commits, sentences, worker_release
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
-from relay_cloud.inventory import parse
 from relay_cloud.parts import FUNCTIONS
 from relay_cloud.source import Source
-from relay_cloud.states import worker_of
 from relay_domain.commandline import from_checkout
 
 AGAIN = from_checkout("cloud update")
@@ -86,16 +84,16 @@ def require_not_older(
     env: Mapping[str, str],
     bucket: str,
     account: str,
-    state: str,
+    names: Mapping[str, str],
     head: str,
-    ssm: Any,
+    ssm: Any | None,
 ) -> None:
-    """`up` from an installed release applies its own infra, so it refuses an install that a
-    newer relay made. From a checkout the owner chose the commit."""
+    """`up` and `finish` from an installed release upload its own files, so they refuse an
+    install that a newer relay made. From a checkout the owner chose the commit. `ssm` is None
+    for an install with no worker."""
     if not source.installed:
         return
-    names = commits.function_names(parse(state))
-    release_now = worker_release.read(ssm) if worker_of(state)["machine"] else None
+    release_now = worker_release.read(ssm) if ssm is not None else None
     records = commits.recorded(connection, bucket, account, names)
     versions = commits.versions(connection, bucket, account)
     require_forward(source, env, known(records, names, release_now), head, False, versions)

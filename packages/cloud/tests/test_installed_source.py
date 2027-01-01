@@ -1,6 +1,7 @@
 """The deploy files of an installed wheel: where they are laid out, what is refused, and that a
 checkout is read where it is."""
 
+import gc
 import hashlib
 import json
 import shutil
@@ -74,16 +75,26 @@ def test_the_tree_is_laid_out_once_and_reused(source: Installed, tmp_path: Path)
     assert stamps(source.root) == first
 
 
-def test_another_build_gets_its_own_tree_and_the_old_one_goes(
-    source: Installed, tmp_path: Path
+def trees(folder: Path) -> set[Path]:
+    return {path for path in folder.iterdir() if not path.name.startswith(".")}
+
+
+def test_another_build_gets_its_own_tree_and_the_old_one_goes_when_no_command_holds_it(
+    tmp_path: Path,
 ) -> None:
+    source = Installed(wheel(tmp_path / "site"), tmp_path / "relay-home")
     source.ready()
+    old = source.root
     data = wheel(tmp_path / "next", {**FILES, "infra/relay/main.tf": "changed\n"}, version="1.5.0")
     upgraded = Installed(data, tmp_path / "relay-home")
     upgraded.ready()
-    assert upgraded.root != source.root
+    assert upgraded.root != old
     assert (upgraded.infra("relay") / "main.tf").read_text() == "changed\n"
-    assert list(upgraded.root.parent.iterdir()) == [upgraded.root]
+    assert trees(upgraded.root.parent) == {old, upgraded.root}
+    del source
+    gc.collect()
+    upgraded.ready()
+    assert trees(upgraded.root.parent) == {upgraded.root}
 
 
 def test_a_changed_file_in_the_tree_is_made_again(source: Installed) -> None:
@@ -99,7 +110,7 @@ def test_a_damaged_installed_file_is_refused_and_leaves_no_tree(
     shutil.rmtree(tmp_path / "site" / "relay_cloud" / "_deploy" / "tree" / "infra" / "relay")
     with pytest.raises(CloudError, match="is damaged"):
         source.ready()
-    assert list(source.root.parent.iterdir()) == []
+    assert trees(source.root.parent) == set()
 
 
 def test_the_module_digest_is_over_the_modules_own_visible_files(source: Installed) -> None:
@@ -152,7 +163,9 @@ def test_a_downgrade_is_refused_with_both_versions(
 def test_a_build_with_uncommitted_files_or_an_unpublished_commit_is_refused(
     tmp_path: Path, as_wheel: None
 ) -> None:
-    source = Installed(wheel(tmp_path / "site", dirty=True, published=False), tmp_path / "relay-home")
+    source = Installed(
+        wheel(tmp_path / "site", dirty=True, published=False), tmp_path / "relay-home"
+    )
     with pytest.raises(CloudError, match="differ from its commit"):
         source.require_clean({})
     with pytest.raises(CloudError, match="was not on relay's main branch"):

@@ -17,6 +17,7 @@ from relay_cloud import (
     bucket,
     commits,
     finish_outputs,
+    forward,
     github_step,
     identity,
     login,
@@ -38,6 +39,7 @@ from relay_cloud.errors import CloudError
 from relay_cloud.github_types import telling
 from relay_cloud.layout import Layout, home_directory
 from relay_cloud.module_record import Record
+from relay_cloud.parts import STACK_FUNCTIONS
 from relay_cloud.prices import Worker
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
@@ -275,6 +277,16 @@ def _finish_run(
     outputs = finish_outputs.check_forms(values, record)
     finish_outputs.check_account(
         connection, outputs, record, commits.load(connection, name, who.account)
+    )
+    forward.require_not_older(
+        connection,
+        source,
+        plain,
+        name,
+        who.account,
+        {part: outputs[output]["value"] for part, output in STACK_FUNCTIONS.items()},
+        head,
+        connection.client("ssm"),
     )
     outputs["cli_env"] = {
         "value": finish_outputs.settings_text(

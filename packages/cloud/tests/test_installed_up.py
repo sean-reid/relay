@@ -141,7 +141,7 @@ def test_up_and_update_run_from_an_installed_release(
     assert done.code == 0, done.output[-4000:]
     assert not re.search(r"\b(git|node|npm|clone|checkout)\b|uv run", done.output), done.output
     assert "relay login" in done.output
-    (tree,) = (sandbox.home / ".relay" / "cloud" / "source").iterdir()
+    (tree,) = (sandbox.home / ".relay" / "cloud" / "source").glob("[!.]*")
     record = json.loads((unpacked / "relay_cloud" / "_deploy" / "provenance.json").read_text())
     assert (cloud_dir(sandbox) / "bootstrap" / "terraform.tfstate").is_file()
     s3 = moto.client("s3")

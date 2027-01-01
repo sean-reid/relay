@@ -38,6 +38,10 @@ def republish_by_hand() -> str:
     return "run: uv run python scripts/deploy_api.py --republish --function NAME --check-url API_URL/health"
 
 
+def get_the_release() -> str:
+    return "Install the release" if installed.from_wheel() else "Check out the release"
+
+
 def where_to_run() -> str:
     return "" if installed.from_wheel() else " from the relay checkout"
 
@@ -61,7 +65,13 @@ def theirs(commit: str, version: str | None) -> str:
 
 
 def behind_install(who: str, commit: str, version: str | None, head: str, again: str) -> str:
-    newer = f"relay {version} or newer" if version else "the newest relay release"
+    release, _, between = (version or "").partition("+")
+    if not version:
+        newer = "the newest relay release"
+    elif between:
+        newer = f"a relay release newer than {release}"
+    else:
+        newer = f"relay {release} or newer"
     return (
         f"The {who} runs {theirs(commit, version)}, and you have {here()} (commit {head[:12]}), "
         f"which does not contain it. I changed nothing. Install {newer}, then run "
@@ -70,9 +80,11 @@ def behind_install(who: str, commit: str, version: str | None, head: str, again:
 
 
 def other_release(made_from: str, version: str | None, head: str) -> str:
-    wanted = f"relay {version}" if version else f"the release at {made_from[:12]}"
+    released = version is not None and "+" not in version
+    wanted = f"relay {version}" if released else f"the release at {made_from[:12]}"
     return (
         f"{here(start=True)} is commit {head[:12]}, and the block was made from {made_from[:12]}. The "
         "dashboard I would upload must match the API the block made, so install "
-        f"{wanted} and run `{relay_command('cloud finish')}` again. I changed nothing."
+        f"{wanted} and run `{relay_command('cloud finish')}` again. I changed nothing. After "
+        f"`{from_checkout('cloud update')}` there is nothing left for `finish` to upload."
     )
