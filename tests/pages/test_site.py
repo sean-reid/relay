@@ -65,13 +65,17 @@ def test_every_command_block_gets_a_copy_button() -> None:
     assert ("script", {"src": "copy.js", "defer": ""}) in Page().tags
 
 
+def unfold(shell: str) -> str:
+    return re.sub(r"[ \t]*\\\n[ \t]*", " ", shell)
+
+
 def test_the_page_installs_what_the_readme_installs_and_releases_bump_both() -> None:
     root = SITE.parent
     marked = r"<!-- x-release-please-start-version -->\n(.*?)<!-- x-release-please-end -->"
     (readme,) = re.findall(marked, (root / "README.md").read_text(), re.S)
     (page,) = re.findall(marked, (SITE / "index.html").read_text(), re.S)
     commands = page.split("<code>")[1].split("</code>")[0]
-    assert commands == readme.removeprefix("```sh\n").removesuffix("\n```\n")
+    assert unfold(commands) == unfold(readme.removeprefix("```sh\n").removesuffix("\n```\n"))
     config = json.loads((root / "release-please-config.json").read_text())
     assert {"README.md", "site/index.html"} <= set(config["packages"]["."]["extra-files"])
 
