@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.1](https://github.com/sean-reid/relay/compare/v0.16.0...v0.16.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* write the controller's messages in the run page's plain words ([#656](https://github.com/sean-reid/relay/issues/656)) ([86fad5c](https://github.com/sean-reid/relay/commit/86fad5cf56e4e44f61f3cabed896e15c85e86ff2))
+
 ## [0.16.0](https://github.com/sean-reid/relay/compare/v0.15.0...v0.16.0) (2026-12-31)
 
 
