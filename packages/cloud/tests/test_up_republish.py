@@ -161,7 +161,9 @@ def test_a_failed_health_check_moves_the_alias_back_and_the_machine_is_still_rep
     assert live(applied.moto) == str(NEW)
 
 
-def test_code_that_was_rejected_is_never_published_with_new_settings(applied: Applied) -> None:
+def test_rejected_code_is_not_published_with_new_settings_until_update_replaces_it(
+    applied: Applied,
+) -> None:
     other = io.BytesIO()
     with zipfile.ZipFile(other, "w") as archive:
         archive.writestr("relay_api/handler.py", "def handler(event, context): ...\n")
@@ -171,6 +173,26 @@ def test_code_that_was_rejected_is_never_published_with_new_settings(applied: Ap
     refused = run_with_yes(applied.sandbox, args(NEW))
     assert refused.code == 1, refused.output[-3000:]
     assert "is not the code its live alias serves" in refused.output
-    assert "deploy_api.py --zip dist/relay-api.zip" in refused.output
+    assert "relay cloud update`, and then run me again" in " ".join(refused.output.split())
     assert "Type yes" not in refused.output
     assert live(applied.moto) == str(OLD)
+    lam = applied.moto.client("lambda")
+
+    def version() -> str:
+        return str(lam.get_alias(FunctionName="relay-api", Name="live")["FunctionVersion"])
+
+    before = version()
+    ec2 = applied.moto.client("ec2")
+    machine = ec2.describe_instances()["Reservations"][0]["Instances"][0]["InstanceId"]
+    # `update` waits for an awake worker to stop itself, which nothing in the stand-in does.
+    ec2.stop_instances(InstanceIds=[machine])
+    repaired = run_with_yes(applied.sandbox, args(NEW)[:4], command="update")
+    assert repaired.code == 0, repaired.output[-3000:]
+    assert "to replace the code its last deploy left behind" in " ".join(repaired.output.split())
+    assert version() != before
+    latest = lam.get_function_configuration(FunctionName="relay-api")["CodeSha256"]
+    served = lam.get_function_configuration(FunctionName="relay-api", Qualifier="live")
+    assert served["CodeSha256"] == latest
+    again = run_with_yes(applied.sandbox, args(NEW))
+    assert again.code == 0, again.output[-3000:]
+    assert live(applied.moto) == str(NEW)
