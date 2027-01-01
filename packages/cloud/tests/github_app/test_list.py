@@ -242,3 +242,34 @@ def test_a_plain_rerun_asks_while_relay_can_use_no_repository_and_then_stays_qui
     assert terminal.asked == []
     assert third.repositories == ("owner/one",)
     assert listed(ssm) == "owner/one"
+
+
+def test_the_refusal_names_the_repository_without_the_app_and_adds_none(
+    github: FakeGitHub, host: GitHubHost, ssm: Any, browser: Browser, terminal: Terminal
+) -> None:
+    with pytest.raises(CloudError) as refused:
+        run(ssm, github, host, browser, terminal, allow="owner/one,owner/nope")
+    said = str(refused.value)
+    assert "The App is not installed on owner/nope, so I added nothing" in said
+    assert "owner/one" not in said
+    assert "/installations/new" in said
+    assert listed(ssm) == ","
+
+
+@pytest.mark.parametrize("allow", ["owner/one", "owner/one,owner/two"])
+def test_a_repository_already_in_the_list_is_said_to_be_there(
+    github: FakeGitHub,
+    host: GitHubHost,
+    ssm: Any,
+    browser: Browser,
+    terminal: Terminal,
+    capsys: pytest.CaptureFixture[str],
+    allow: str,
+) -> None:
+    ssm.put_parameter(Name=PARAMETER, Value=allow, Type="String", Overwrite=True)
+    out = run(ssm, github, host, browser, terminal, allow="owner/one")
+    assert out.status == "ready"
+    said = capsys.readouterr().out
+    assert "owner/one is already in relay's list." in said
+    assert "not installed" not in said
+    assert listed(ssm) == allow

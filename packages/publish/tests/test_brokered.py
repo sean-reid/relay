@@ -113,8 +113,8 @@ def test_no_app_is_refused_with_a_plain_message_that_names_the_parameters() -> N
     assert str(raised.value) == (
         "No GitHub App is set up, so this run can't be published. Run `relay cloud up` to "
         "set one up, or store its id and key in /relay/secrets/github-app-id and "
-        "/relay/secrets/github-app-key. Publishing is tried again every hour by itself; Try "
-        "again does it now."
+        "/relay/secrets/github-app-key. From a clone, put uv run first. Publishing is tried "
+        "again every hour by itself; Try again does it now."
     )
 
 
@@ -125,8 +125,8 @@ def test_an_unlisted_repository_is_named_in_a_plain_message_and_is_not_a_stop() 
         tokens(broker, time).current()
     assert type(raised.value) is PublishError
     assert str(raised.value) == (
-        "Publishing to owner/name is not allowed yet. Run `relay cloud up --github-allow` "
-        "with its name, or add it to /relay/config/broker_repositories."
+        "Publishing to owner/name is not allowed yet. Install the GitHub App on it, then run "
+        "`relay cloud up --github-allow` with its name. From a clone, put uv run first."
     )
 
 
@@ -146,7 +146,7 @@ def test_the_recorded_sentence_keeps_the_names_and_fits_with_the_longest_reposit
     recorded = sentence(raised.value)
     assert recorded == str(raised.value)
     assert len(recorded) <= 300
-    assert ("/relay/secrets/github-app-id" in recorded) or ("/relay/config/" in recorded)
+    assert ("/relay/secrets/github-app-id" in recorded) or ("--github-allow" in recorded)
 
 
 def test_a_reason_that_is_not_a_plain_word_is_not_repeated() -> None:

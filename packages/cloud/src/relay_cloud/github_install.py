@@ -72,6 +72,7 @@ def finish(
         installed,
         changed,
         everything=any(item.selection == "all" for item in good),
+        install_at=f"{tools.host.web}/apps/{slug or info.slug}/installations/new",
     )
 
 
@@ -85,6 +86,7 @@ def _listed(
     changed: bool,
     *,
     everything: bool,
+    install_at: str,
 ) -> Outcome:
     listed = github_list.read(ssm)
     if listed is None:
@@ -95,11 +97,14 @@ def _listed(
         return Outcome("not_listed", name, accounts, (), tuple(installed), changed=changed)
     candidates = [repo for repo in installed if repo not in listed.entries]
     nothing_usable = len(candidates) == len(installed)
-    if candidates and (changed or request.allow is not None or nothing_usable):
+    picked: list[str] = []
+    if request.allow is not None and request.allow.strip() not in ("all", "none"):
+        picked = github_list.named(request.allow, installed, listed.entries, install_at)
+    elif candidates and (changed or request.allow is not None or nothing_usable):
         picked = github_list.choose(candidates, request, tools, everything=everything)
-        if picked:
-            listed = github_list.add(ssm, listed, picked)
-            say(f"Added to relay's list: {', '.join(picked)}.")
+    if picked:
+        listed = github_list.add(ssm, listed, picked)
+        say(f"Added to relay's list: {', '.join(picked)}.")
     usable = tuple(repo for repo in installed if repo in listed.entries)
     unlisted = tuple(repo for repo in installed if repo not in listed.entries)
     missing = tuple(repo for repo in request.wanted if repo not in usable)

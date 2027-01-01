@@ -18,7 +18,7 @@ from enum import StrEnum
 from typing import Self
 from urllib.parse import urlsplit
 
-from relay_domain.commandline import relay_command
+from relay_domain.commandline import FROM_CLONE, relay_command
 from relay_domain.outbox import ABOUT_RUN_SUFFIX, KEY_PATTERN
 from relay_domain.states import RunState
 
@@ -293,7 +293,7 @@ FORMS = (
         "The monthly budget is used up",
         "{month} is spent. Runs wait for next month unless you raise it. "
         f"AWS: {relay_command('cloud limit')} --month-usd USD. "
-        f"Local: restart {relay_command('loop')} with --month-limit-usd USD.",
+        f"Local: restart {relay_command('loop')} with --month-limit-usd USD. {FROM_CLONE}",
         True,
     ),
     Form(
@@ -303,7 +303,7 @@ FORMS = (
         "Relay stopped work because the disk ran short, and holds it while under a fifth is free. "
         "Free space on the worker. On AWS, "
         f"grow its disk with: {relay_command('cloud update')} "
-        "--worker-volume-gb N.",
+        f"--worker-volume-gb N. {FROM_CLONE}",
         True,
     ),
     Form(

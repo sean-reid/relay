@@ -66,7 +66,7 @@ A code check runs the agent's code inside the test process, so code written to c
 
 In the cloud, you submit from your laptop and can then turn it off. A worker machine starts when there's work and powers off when it's idle. You follow runs, answer questions and publish from a dashboard.
 
-You need an AWS profile with administrator rights, [OpenTofu](https://opentofu.org) and an Anthropic API key. Then:
+You need an AWS profile with administrator rights, [OpenTofu](https://opentofu.org) (and Node, from a clone) and an Anthropic API key. Then:
 
 ```sh
 relay cloud up

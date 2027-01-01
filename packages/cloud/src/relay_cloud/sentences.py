@@ -1,13 +1,23 @@
 """What the cloud commands say that differs between a checkout and an installed release."""
 
+import json
+
 from relay_domain import installed
 from relay_domain.commandline import from_checkout, relay_command
+
+
+def _installed_version() -> str:
+    """The version the wheel records, which marks a build between releases."""
+    data = installed.packed("relay_cloud", "_deploy")
+    if data is None:
+        return installed.version_of("relay-cloud")
+    return str(json.loads((data / "provenance.json").read_bytes())["version"])
 
 
 def here(*, start: bool = False) -> str:
     """What a deploy is made from, as a message names it, at the start of a sentence or not."""
     if installed.from_wheel():
-        return f"relay {installed.version_of('relay-cloud')}"
+        return f"relay {_installed_version()}"
     return "This checkout" if start else "this checkout"
 
 

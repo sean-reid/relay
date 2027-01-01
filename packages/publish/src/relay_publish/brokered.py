@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from relay_domain.commandline import relay_command
+from relay_domain.commandline import FROM_CLONE, relay_command
 from relay_publish.publish import PublishError, RefusedError
 from relay_publish.tokens import REFRESH_MARGIN_SECONDS, _expiry
 from relay_store.clients import lambda_client
@@ -63,11 +63,13 @@ COMMAND = relay_command("cloud up")
 NO_APP = (
     f"No GitHub App is set up, so this run can't be published. Run `{COMMAND}` to set one up, "
     "or store its id and key in /relay/secrets/github-app-id and /relay/secrets/github-app-key. "
+    f"{FROM_CLONE} "
     "Publishing is tried again every hour by itself; Try again does it now."
 )
 NOT_LISTED = (
     "Publishing to {repository} is not allowed yet. "
-    f"Run `{COMMAND} --github-allow` with its name, or add it to /relay/config/broker_repositories."
+    f"Install the GitHub App on it, then run `{COMMAND} --github-allow` with its name. "
+    f"{FROM_CLONE}"
 )
 
 

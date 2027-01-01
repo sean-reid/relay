@@ -78,7 +78,7 @@ def rows(facts: Facts) -> list[str]:
     head = facts.head[:12]
     if facts.plan.moved:
         found.append(_row("Addresses", moves_row(facts.plan.moved)))
-    if not facts.plan.empty or any(not item.current for item in facts.survey.functions):
+    if not facts.plan.empty or any(item.stale_code for item in facts.survey.functions):
         found.append(_row("Packages", "uploaded to the state bucket first"))
     if not facts.plan.empty:
         found += _infrastructure(facts.plan)
@@ -107,11 +107,12 @@ def rows(facts: Facts) -> list[str]:
                 )
             )
         if item.moves:
-            text = (
-                f"commit {(item.record or 'unknown')[:12]} -> {head}"
-                if not item.current
-                else "new settings go live"
-            )
+            if not item.current:
+                text = f"commit {(item.record or 'unknown')[:12]} -> {head}"
+            elif item.rejected:
+                text = "sent again, to replace the code its last deploy left behind"
+            else:
+                text = "new settings go live"
             found.append(_row(item.part.label, text))
     if facts.survey.site.behind:
         found.append(_row("Dashboard", _site(facts.survey.site)))
@@ -206,6 +207,8 @@ def _function_line(item: Function, head: str) -> str:
     if not item.current:
         runs = item.record[:12] if item.record else "an unknown commit"
         return _row(where, f"BEHIND, runs {runs}")
+    if item.rejected:
+        return _row(where, "BEHIND, its latest code is not the live one")
     if item.settings_pending:
         return _row(where, "BEHIND, its new settings are not live")
     if item.problem is not None:

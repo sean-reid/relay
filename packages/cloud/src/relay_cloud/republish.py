@@ -44,6 +44,15 @@ def _sha(lam: Any, function: str, qualifier: str | None) -> str:
     return str(lam.get_function_configuration(FunctionName=function, **options)["CodeSha256"])
 
 
+def rejected(connection: Connection, function: str) -> bool:
+    """Whether the function's latest code is not the code its live alias serves."""
+    lam = connection.client("lambda")
+    try:
+        return _sha(lam, function, None) != _sha(lam, function, ALIAS)
+    except (ClientError, BotoCoreError):
+        raise CloudError(f"I couldn't read the code {function} serves. Run me again.") from None
+
+
 def require_sound(
     connection: Connection, function: str, stands: str = "I changed nothing."
 ) -> str | None:

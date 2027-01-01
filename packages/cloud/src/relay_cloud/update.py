@@ -197,14 +197,26 @@ def _of_stack(
     finish_outputs.check_account(
         connection, outputs, record, commits.load(connection, seen.bucket.name, seen.account)
     )
+    value = {name: item["value"] for name, item in outputs.items()}
+    names = {part: value[name] for part, name in STACK_FUNCTIONS.items()}
+    # Before the digests are compared, whose advice is to apply this source's module.
+    forward.require_not_older(
+        connection,
+        source,
+        env,
+        seen.bucket.name,
+        seen.account,
+        names,
+        head,
+        ssm,
+        allow_older=options.allow_older,
+    )
     if outputs["module_digest"]["value"] != source.module_digest(env):
         raise CloudError(
             f"The infrastructure your stack applied is not {sentences.here()}'s. Set the block's "
             f"source to end in ?ref={head}, run your stack's init with the upgrade option and "
             f"apply it, then run `{AGAIN} --outputs` again from its outputs. I changed nothing."
         )
-    value = {name: item["value"] for name, item in outputs.items()}
-    names = {part: value[name] for part, name in STACK_FUNCTIONS.items()}
     waiting = commits.unfinished(connection, names)
     if waiting:
         raise CloudError(
@@ -629,7 +641,7 @@ def _upload(
     """`uploads` with the packages some function or the plan needs and that are not in it yet,
     each uploaded once to the state bucket. The functions take their code from there, since a
     package sent in the request is more than a slow connection carries."""
-    needed = {item.part.package for item in seen.functions if not item.current}
+    needed = {item.part.package for item in seen.functions if item.stale_code}
     if not plan.empty:
         needed |= set(packages)
     s3 = run.connection.client("s3", patient=True)
@@ -749,7 +761,7 @@ def _move_functions(
             if (wrote or item.moves) and (woke := awake()):
                 raise _woke(woke, wrote, head, previous)
         if item.moves:
-            package = None if item.current else packages[part.package]
+            package = packages[part.package] if item.stale_code else None
             failure: lambdas.MoveFailedError | None = None
             with signals.Held() as held:
                 try:

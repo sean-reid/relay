@@ -764,8 +764,8 @@ def _stack(
                 if not things:
                     raise
                 raise CloudError(
-                    f"{error} The removal already holds this install's ids, so run `uv run "
-                    f"{relay_command('cloud down')}` without --outputs."
+                    f"{error} The removal already holds this install's ids, so run "
+                    f"`{from_checkout('cloud down')}` without --outputs."
                 ) from None
             added = [thing for thing in new if thing not in things]
             if added:

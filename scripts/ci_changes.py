@@ -79,6 +79,25 @@ PREFIXES = {
         "packages/worker/tests/test_script_lean.py",
     ),
 }
+# The projects a deploy from a wheel builds from, so a change to one can break only an install.
+MEMBERS = (
+    "api",
+    "auth",
+    "broker",
+    "cli",
+    "cloud",
+    "controller",
+    "domain",
+    "gateway",
+    "lifecycle",
+    "notify",
+    "publish",
+    "relay",
+    "routing",
+    "store",
+    "worker",
+)
+PREFIXES["cloud"] += ("pyproject.toml", *(f"packages/{name}/pyproject.toml" for name in MEMBERS))
 LEAF = (
     "packages/cloud/",
     "scripts/ci_cloud_tests.py",

@@ -87,8 +87,10 @@ def require_not_older(
     names: Mapping[str, str],
     head: str,
     ssm: Any | None,
+    *,
+    allow_older: bool = False,
 ) -> None:
-    """`up` and `finish` from an installed release upload its own files, so they refuse an
+    """`up`, `finish` and a stack's `update` from an installed release upload its own files, so they refuse an
     install that a newer relay made. From a checkout the owner chose the commit. `ssm` is None
     for an install with no worker."""
     if not source.installed:
@@ -96,4 +98,4 @@ def require_not_older(
     release_now = worker_release.read(ssm) if ssm is not None else None
     records = commits.recorded(connection, bucket, account, names)
     versions = commits.versions(connection, bucket, account)
-    require_forward(source, env, known(records, names, release_now), head, False, versions)
+    require_forward(source, env, known(records, names, release_now), head, allow_older, versions)

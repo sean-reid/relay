@@ -99,13 +99,29 @@ def _parse(answer: str, candidates: list[str]) -> list[str] | None:
     return names
 
 
+def named(allow: str, installed: list[str], listed: tuple[str, ...], install_at: str) -> list[str]:
+    """The repositories --github-allow names that the list does not hold yet. One the App is not
+    installed on can't be listed, and then none is."""
+    names = [part for part in allow.replace(" ", ",").split(",") if part]
+    absent = [name for name in names if name not in installed]
+    if absent:
+        them = "it" if len(absent) == 1 else "them"
+        raise CloudError(
+            f"The App is not installed on {', '.join(absent)}, so I added nothing to relay's list. "
+            f"Install the App on {them} in GitHub's settings ({install_at}), then run `{again()}` "
+            f"with --github-allow again."
+        )
+    already = [name for name in names if name in listed]
+    if already:
+        are = "is" if len(already) == 1 else "are"
+        say(f"{', '.join(already)} {are} already in relay's list.")
+    return [name for name in names if name not in listed]
+
+
 def choose(candidates: list[str], request: Request, tools: Tools, *, everything: bool) -> list[str]:
     """Which of the installed repositories not yet listed to allow."""
     if request.allow is not None:
-        picked = _parse(request.allow, candidates)
-        if picked is None:
-            raise CloudError("--github-allow names a repository the App is not installed on.")
-        return picked
+        return _parse(request.allow, candidates) or []
     suggestion = [name for name in request.wanted if name in candidates]
     say("")
     say("The App is installed on these repositories, which relay may not use yet:")

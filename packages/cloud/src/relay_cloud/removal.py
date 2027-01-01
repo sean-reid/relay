@@ -24,7 +24,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from relay_cloud.errors import CloudError
 from relay_cloud.inventory import Inventory
 from relay_cloud.settings import REMOVING_KEY
-from relay_domain.commandline import from_checkout, relay_command
+from relay_domain.commandline import from_checkout
 
 FORMAT = 1
 LOST = (
@@ -111,8 +111,8 @@ def read_held(s3: Any, bucket: str, account: str) -> Held | None:
             f"{REMOVING_KEY} in {bucket} is not something I wrote, so I can't tell what a removal "
             f"began. I changed nothing. If no `down` is running, delete that one object, "
             f"s3://{bucket}/{REMOVING_KEY}, and run me again. That is safe when no earlier "
-            "removal turned anything off or deleted anything. If one did, run `uv run "
-            f"{relay_command('cloud up')}` after deleting it."
+            "removal turned anything off or deleted anything. If one did, run "
+            f"`{from_checkout('cloud up')}` after deleting it."
         ) from None
 
 

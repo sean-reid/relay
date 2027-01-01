@@ -6,13 +6,28 @@ import hashlib
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from relay_cloud import ancestry, checkout, forward, installed_source, sources, tools
+from relay_cloud import (
+    ancestry,
+    checkout,
+    commits,
+    finish_outputs,
+    forward,
+    installed_source,
+    module_record,
+    sentences,
+    sources,
+    tools,
+    update,
+    worker_release,
+)
 from relay_cloud.errors import CloudError
 from relay_cloud.installed_source import Installed
+from relay_cloud.parts import STACK_FUNCTIONS
 from relay_domain import installed
 from repo_fixture import Repo, isolated_git
 
@@ -214,3 +229,42 @@ def test_a_checkout_marks_a_build_between_releases(tmp_path: Path) -> None:
         assert source.version({}) == f"1.4.0+g{source.head({})[:12]}"
         repo.git("tag", "v1.4.0")
         assert source.version({}) == "1.4.0"
+
+
+def test_a_build_between_releases_is_called_by_what_it_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = wheel(tmp_path / "site", version="1.4.0+gbbbbbbbbbbbb")
+    monkeypatch.setattr(installed, "from_wheel", lambda: True)
+    monkeypatch.setattr(installed, "packed", lambda package, *parts: data)
+    monkeypatch.setattr(installed, "version_of", lambda member: "1.4.0")
+    assert sentences.here() == "relay 1.4.0+gbbbbbbbbbbbb"
+    assert "to relay 1.4.0+gbbbbbbbbbbbb, which you have installed" in sentences.bringing(MINE)
+    said = sentences.behind_install("API", NEWER, "1.4.0", MINE, "again")
+    assert "you have relay 1.4.0+gbbbbbbbbbbbb (commit" in said
+
+
+def test_a_stack_install_from_an_older_release_is_refused_before_the_module_is_compared(
+    source: Installed, as_wheel: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The digest refusal tells the owner to apply this release's module, over the newer one."""
+    names = {output: {"value": output} for output in STACK_FUNCTIONS.values()}
+    outputs = {**names, "module_digest": {"value": "the newer module's"}}
+    for name in ("read_source", "parse"):
+        monkeypatch.setattr(finish_outputs, name, lambda *_: outputs)
+    monkeypatch.setattr(finish_outputs, "check_forms", lambda *_: outputs)
+    monkeypatch.setattr(finish_outputs, "check_account", lambda *_: None)
+    monkeypatch.setattr(module_record, "read", lambda *_: object())
+    monkeypatch.setattr(commits, "load", lambda *_: {})
+    monkeypatch.setattr(commits, "recorded", lambda *_: {"api": NEWER})
+    monkeypatch.setattr(commits, "versions", lambda *_: {NEWER: "1.6.0"})
+    monkeypatch.setattr(worker_release, "read", lambda ssm: NEWER)
+    options = update.Options(None, None, "relay", False, "outputs.json")
+    seen: Any = SimpleNamespace(
+        bucket=SimpleNamespace(name="state"), account="123456789012", prefix="relay"
+    )
+    connection: Any = SimpleNamespace(region="us-west-2", client=lambda service: None)
+    with pytest.raises(CloudError) as refused:
+        update._of_stack(options, seen, connection, None, source, MINE, {})
+    assert "runs relay 1.6.0" in str(refused.value)
+    assert "?ref=" not in str(refused.value)

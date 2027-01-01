@@ -109,6 +109,21 @@ def test_nothing_a_person_reads_names_an_old_command() -> None:
     assert not found, "name the relay command instead:\n" + "\n".join(found)
 
 
+# `uv run` written out where from_checkout would drop it for an install: before relay, or ending
+# the literal that an f-string continues with a command.
+WRITTEN_UV_RUN = re.compile(r"uv run (relay\b|$)")
+
+
+def test_no_string_spells_uv_run_relay_by_hand() -> None:
+    written = [
+        f"{where}: {text!r}"
+        for where, text in python_strings()
+        if where != "packages/domain/src/relay_domain/commandline.py"
+        and WRITTEN_UV_RUN.search(text)
+    ]
+    assert not written, "use from_checkout:\n" + "\n".join(written)
+
+
 def test_no_string_holds_a_helper_call_as_text() -> None:
     """A call in a string that lacks its f prefix is printed as written."""
     left = [

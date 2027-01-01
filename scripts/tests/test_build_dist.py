@@ -17,6 +17,7 @@ import pytest
 import yaml
 
 import build_dist
+from relay_cloud.parts import SCRIPTS
 from relay_controller.environments import ENVIRONMENTS
 from relay_domain.installed import WHEEL
 
@@ -242,6 +243,51 @@ def test_a_cloud_command_from_a_wheel_reads_its_inputs_from_the_wheel(
     assert (tree / "dashboard" / "dist" / "index.html").is_file()
     said = done.stdout + done.stderr
     assert not re.search(r"\b(git|node|npm|clone|checkout)\b", said), said
+
+
+def referenced() -> set[str]:
+    """Every file a deploy from a checkout reads, found from what names it."""
+    found: set[str] = set()
+    sources = ROOT / "packages" / "cloud" / "src" / "relay_cloud"
+    for module in sources.glob("*.py"):
+        text = module.read_text()
+        found |= {f"scripts/{n}" for n in re.findall(r'scripts / "([\w.]+)"', text)}
+        for folder in re.findall(r'"(infra/\w+)"|infra\("(\w+)"\)', text):
+            found.update(tracked(folder[0] or f"infra/{folder[1]}"))
+    found |= {f"scripts/{name}" for name in SCRIPTS.values()}
+    members: set[str] = set()
+    for name in [n for n in found if n.startswith("scripts/")]:
+        text = (ROOT / name).read_text()
+        found |= {
+            f"scripts/{n}.py" for n in re.findall(r"^(?:from|import) (deploy_\w+)", text, re.M)
+        }
+        for loop in re.findall(r"for package in ([a-z ]+); do", text):
+            members |= set(loop.split())
+        if '--project "$root"' in text:
+            found |= {"pyproject.toml", "uv.lock"}
+    for folder in {n.rsplit("/", 1)[0] for n in found if n.startswith("infra/")}:
+        for module in (ROOT / folder).glob("*.tf"):
+            text = module.read_text()
+            for called in re.findall(r'source\s*=\s*"(\.\.?/[^"]*)"', text):
+                found.update(tracked(os.path.normpath(f"{folder}/{called}")))
+            read = re.findall(r'"\$\{path\.module\}/([^"$]+)"', text)
+            found |= {os.path.normpath(f"{folder}/{n}") for n in read}
+    assert members
+    for member in members:
+        found.update(tracked(f"packages/{member}/src"))
+    for project in ROOT.glob("packages/*/pyproject.toml"):
+        folder = project.parent.relative_to(ROOT).as_posix()
+        found.add(f"{folder}/pyproject.toml")
+        named = re.findall(r'(?:path|readme|file)\s*=\s*"([^"]+)"', project.read_text())
+        found |= {os.path.normpath(f"{folder}/{n}") for n in named}
+    return found
+
+
+def test_every_file_a_deploy_reads_from_a_checkout_is_in_the_wheel(tmp_path: Path) -> None:
+    held = build_dist.deploy_files(ROOT, a_dashboard(tmp_path))
+    wanted = referenced()
+    assert {"infra/relay/first-boot.sh", "scripts/deploy_api.py", "version.txt"} <= wanted
+    assert sorted(wanted - held.keys()) == []
 
 
 def test_a_wheel_is_not_built_without_the_dashboard(tmp_path: Path) -> None:

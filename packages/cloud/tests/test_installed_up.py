@@ -2,6 +2,7 @@
 from it with OpenTofu and uv alone."""
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -16,8 +17,10 @@ from up_install_world import ARGS, STATE_BUCKET, cloud_dir
 
 import build_dist
 from aws_sandbox import Sandbox
-from relay_cloud import checkout, tofu
+from relay_cloud import build, checkout, tofu
+from relay_cloud.aws import without_aws
 from relay_cloud.installed_source import Installed
+from relay_cloud.parts import SCRIPTS
 from stand_in_world import Moto, run_with_yes
 
 pytestmark = pytest.mark.tofu
@@ -86,13 +89,13 @@ def test_the_wheels_deploy_inputs_are_the_checkouts_file_by_file(
     source = Installed(unpacked / "relay_cloud" / "_deploy", tmp_path / "home")
     source.ready()
     held = checkout.find()
-    scripts = ["package-api.sh", "package-broker.sh", "deploy_api.py", "deploy_dashboard.py"]
-    names = tracked("infra/bootstrap", "infra/platform", "infra/relay", "pyproject.toml")
-    names += ["uv.lock", "version.txt", *(f"scripts/{name}" for name in scripts)]
+    names = [*tracked(*build_dist.INFRA), *build_dist.DEPLOY_FILES]
     names += tracked(":(glob)packages/*/pyproject.toml", ":(glob)packages/*/src/**")
     names += [f"dashboard/dist/{n}" for n in digests(ROOT / "dashboard" / "dist")]
     assert digests(source.root) == {name: digest(ROOT / name) for name in names}
-    for script in scripts[:2]:
+    for name in names:
+        assert (source.root / name).stat().st_mode & 0o111 == (ROOT / name).stat().st_mode & 0o111
+    for script in SCRIPTS.values():
         text = (ROOT / "scripts" / script).read_text()
         bundled = re.findall(r"for package in ([a-z ]+); do", text)[0].split()
         for member in bundled:
@@ -109,14 +112,31 @@ def test_the_wheels_deploy_inputs_are_the_checkouts_file_by_file(
         ), name
 
 
-def members(package: Path) -> dict[str, str]:
+def members(package: Path) -> dict[str, tuple[str, int]]:
     """Each file of a Lambda package, but the two that name where it was installed from."""
     with zipfile.ZipFile(package) as archive:
         return {
-            name: hashlib.sha256(archive.read(name)).hexdigest()
+            name: (
+                hashlib.sha256(archive.read(name)).hexdigest(),
+                archive.getinfo(name).external_attr >> 16,
+            )
             for name in archive.namelist()
             if not name.endswith((".dist-info/RECORD", ".dist-info/direct_url.json"))
         }
+
+
+def built_from_a_checkout(folder: Path) -> Path:
+    """The packages a checkout of this commit builds, made now, apart from the copy that other
+    test processes share."""
+    paths = ("packages", "scripts", "pyproject.toml", "uv.lock", "version.txt", ".python-version")
+    for name in tracked(*paths):
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / name, folder / name)
+    held = checkout.Checkout(folder)
+    env = without_aws(os.environ)
+    build.package_api(held, env)
+    build.package_broker(held, env)
+    return held.dist
 
 
 def installed_environment(sandbox: Sandbox, unpacked: Path, programs: Path) -> None:
@@ -158,12 +178,27 @@ def test_up_and_update_run_from_an_installed_release(
     assert {(e["commit"], e["version"]) for e in noted["entries"]} == {
         (record["commit"], record["version"])
     }
+    made = built_from_a_checkout(tmp_path / "checkout")
     for name in ("relay-api.zip", "relay-broker.zip"):
-        assert members(tree / "dist" / name) == members(ROOT / "dist" / name), name
+        assert members(tree / "dist" / name) == members(made / name), name
 
     again = run_with_yes(sandbox, ARGS[:4], command="update")
     assert again.code == 0, again.output[-4000:]
     assert "Nothing to change" in again.output
+
+    lam = moto.client("lambda")
+    rejected = io.BytesIO()
+    with zipfile.ZipFile(rejected, "w") as archive:
+        archive.writestr("relay_api/handler.py", "raise SystemExit\n")
+    lam.update_function_code(FunctionName="relay-api", ZipFile=rejected.getvalue())
+    machines = moto.client("ec2").describe_instances()["Reservations"]
+    moto.client("ec2").stop_instances(InstanceIds=[machines[0]["Instances"][0]["InstanceId"]])
+    repaired = run_with_yes(sandbox, ARGS[:4], command="update")
+    assert repaired.code == 0, repaired.output[-4000:]
+    assert "to replace the code its last deploy left behind" in " ".join(repaired.output.split())
+    latest = lam.get_function_configuration(FunctionName="relay-api")["CodeSha256"]
+    live = lam.get_function_configuration(FunctionName="relay-api", Qualifier="live")
+    assert latest == live["CodeSha256"]
 
     newer = "f" * 40
     moto.client("ssm").put_parameter(
