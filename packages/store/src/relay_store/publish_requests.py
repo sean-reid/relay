@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from relay_domain.events import Actor, StaleVersionError
-from relay_domain.publishing import PublishRequest, is_late_problem
+from relay_domain.publishing import PublishRequest, awaits_owner, is_late_problem
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_store.errors import NotPublishingError, StoreError
@@ -46,7 +46,8 @@ def failure(
     """`seen` marked failed, or the request held now when it is no longer the one `seen`."""
     if held is None:
         raise StoreError(f"run {seen.run_id} has no publish request")
-    if held != seen or (not seen.pending and not is_late_problem(problem)):
+    final = is_late_problem(problem) or awaits_owner(problem)
+    if held != seen or (not seen.pending and not final):
         return held
     return PublishRequest.model_validate(
         {**seen.model_dump(), "problem": problem, "attempted_at": at}

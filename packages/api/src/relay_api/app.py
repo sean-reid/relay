@@ -42,6 +42,7 @@ def create_app(
     answer_key: Callable[[], str | None] = no_key,
     pass_chance: PassChance | None = None,
     bundles: Bundles | None = None,
+    repositories: Callable[[], frozenset[str] | None] | None = None,
 ) -> FastAPI:
     """Build the app. Uploads are presigned, so the inputs half has to be S3. Evidence is only read; `digested`, when given, is the cloud evidence read through its digests. `bundles`, when given, is where an attempt's commit is read from."""
     if not isinstance(inputs, S3Inputs):
@@ -69,6 +70,7 @@ def create_app(
         answer_key,
         pass_chance,
         bundles,
+        repositories=repositories,
     )
     errors.install(app)
     app.add_middleware(Guard, authenticate=authenticate, request_seconds=request_seconds)

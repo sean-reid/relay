@@ -32,6 +32,7 @@ from relay_cli.options import (
     require_direct_store,
 )
 from relay_cli.prepare import prepare as prepare_bundle
+from relay_cli.publishable import UNKNOWN, publishable
 from relay_cli.questions import answer, questions
 from relay_cli.remote import ApiClient, spend_history
 from relay_cli.remote import detail as remote_detail
@@ -541,7 +542,7 @@ def review(
     ] = False,
     from_run: FromRunOption = None,
 ) -> None:
-    """Show everything a submit agrees to, on one screen. Writes nothing and calls nothing.
+    """Show everything a submit agrees to, on one screen. Queues nothing.
 
     A handoff prepared with --from-run has CARRIED, CHANGED and OPEN blocks: the tasks taken over
     from that run, the ones it had accepted that run again and why, and the rest with why. The
@@ -554,20 +555,24 @@ def review(
     The screen says where a submit from this shell would go and whether it could sign in, by the
     settings submit reads, and prints the submit command with the flags that chose the
     destination. It reads the stored login only to see that a usable one exists, prints nothing
-    from it, and makes no request.
+    from it. The one request it makes, when the submit goes to the cloud API and could sign in
+    there, asks whether relay may publish to the repository; an expired access token is
+    refreshed for it.
 
     Exit 0: prepared, current, and a submit needs no flag beyond the ones for the store. Exit 1:
     prepared and current, with something the owner has to settle before a submit: the gross
     ceiling is over the approval line (status needs_approval, submit needs --approve-ceiling),
     a submit to the cloud API could not sign in from this shell, for want of a setting or a
     login (status cannot_authenticate; a local store needs no sign-in),
+    relay may not publish to the repository yet (status cannot_publish_yet, submit needs
+    --publish-later),
     with --repo, the target branch is not on origin (status no_target_branch; the screen's
     PROBLEMS section names it),
     the scoping record's proof did not prove the handoff (status unproven, submit needs
     --allow-unproven), or an open decision in decisions.jsonl (status blocked; prepare never
     leaves an index beside one, so this follows only a hand edit). When more than one applies
     the screen states each, the status is the first of blocked, needs_approval, unproven,
-    no_target_branch, cannot_authenticate, and
+    cannot_publish_yet, no_target_branch, cannot_authenticate, and
     "settle" in --json lists them all. Exit 2: not prepared, changed since prepare, built from
     another repository than --repo, refused by the store's checks, or unreadable; no screen is
     printed, only why, and any open decisions.
@@ -576,7 +581,17 @@ def review(
     repo = absolute(repo) if repo is not None else None
     store = absolute(store) if store is not None else None
     auth_dir = absolute(auth_dir) if auth_dir is not None else None
-    data = build_review(path, repo, destination(context, store, api_url, auth_dir), from_run)
+    found = destination(context, store, api_url, auth_dir)
+    may_publish = None
+    if found["kind"] == "api":
+        ready = found["sign_in"]["ready"]
+        client = client_for(context, store, api_url, auth_dir) if ready else None
+        named = _repository(path)
+        answer = UNKNOWN if named is None else publishable(client, named)
+        may_publish = lambda _: answer  # noqa: E731
+        # Asking can refresh the login or drop a refused one, so the screen reads it again.
+        found = destination(context, store, api_url, auth_dir)
+    data = build_review(path, repo, found, from_run, may_publish)
     typer.echo(json.dumps(data, indent=2) if as_json else render_review(data), nl=as_json)
     raise typer.Exit(data["exit_code"])
 
@@ -608,6 +623,12 @@ def submit(
         typer.Option(help="Submit a handoff whose scoping record says the proof did not prove it."),
     ] = False,
     from_run: FromRunOption = None,
+    publish_later: Annotated[
+        bool,
+        typer.Option(
+            help="Submit to the cloud even though relay may not publish to the repository yet."
+        ),
+    ] = False,
 ) -> None:
     """Store a prepared bundle unchanged and queue it as a run.
 
@@ -617,6 +638,8 @@ def submit(
     Refused, before anything is stored or sent, when the gross ceiling is over the approval line
     and --approve-ceiling does not equal it, or when the scoping record is not proven and
     --allow-unproven is not given. A handoff with no scoping record is not held to the second.
+    A run for the cloud is also refused when the repository is not in relay's list of those it
+    may publish to and --publish-later is not given; when the API cannot say, it is queued.
     A directory that no longer matches bundle.json is refused; the one exception is the file
     store, where a replay of a bundle already queued is answered without reading the directory.
     """
@@ -635,6 +658,8 @@ def submit(
                     approve_ceiling=approve_ceiling,
                     allow_unproven=allow_unproven,
                     from_run=from_run,
+                    publish_later=publish_later,
+                    warn=lambda line: typer.echo(line, err=True),
                 )
             run_id, state = found["run_id"], found["state"]
         else:

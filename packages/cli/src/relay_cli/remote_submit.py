@@ -12,10 +12,14 @@ from typing import Any, BinaryIO
 from pydantic import TypeAdapter, ValidationError
 
 from relay_auth.netio import TooLargeError, send
+from relay_cli import sentences
 from relay_cli.bundle_read import plain, removed
+from relay_cli.gates import LATER_FLAG
 from relay_cli.prepare import added_files
+from relay_cli.publishable import publishable
 from relay_cli.remote import ApiClient, RemoteError, wait_seconds
-from relay_cli.submit import SubmitError, check_gates, default_key, read_index
+from relay_cli.scope import read_handoff
+from relay_cli.submit import GateError, SubmitError, check_gates, default_key, read_index
 from relay_domain.bundle import BundleFile
 from relay_domain.runs import IdempotencyKey
 
@@ -35,9 +39,14 @@ def submit(
     approve_ceiling: str | None = None,
     allow_unproven: bool = False,
     from_run: str | None = None,
+    publish_later: bool = False,
+    warn: Callable[[str], None] = lambda line: None,
 ) -> tuple[dict[str, Any], bool]:
     """Upload exactly the files `bundle.json` lists and queue the run. Returns the run and
-    whether this call created it."""
+    whether this call created it.
+
+    Without `publish_later`, a run for a repository relay may not publish to is refused before
+    anything is uploaded. When the API cannot say, `warn` is told and the run is queued."""
     index = read_index(directory)
     key = key or default_key(index)
     try:
@@ -58,6 +67,8 @@ def submit(
     problems = added_files(directory, index)
     if problems:
         raise SubmitError(problems)
+    if not publish_later:
+        _check_publishing(client, directory, warn)
 
     opened = client.json("POST", "/uploads", body={"index": index.model_dump(mode="json")})
     upload_id = opened["upload_id"]
@@ -72,6 +83,21 @@ def submit(
             client.call("DELETE", f"/uploads/{upload_id}")
         raise
     return created["run"], bool(created["created"])
+
+
+def _check_publishing(client: ApiClient, directory: Path, warn: Callable[[str], None]) -> None:
+    manifest = read_handoff(directory)[0]
+    if manifest is None:
+        return
+    repository = manifest.source.repository
+    answer = publishable(client, repository)
+    if not answer.configured:
+        return
+    if answer.allowed is None:
+        warn(sentences.publishing_unchecked(repository))
+    elif not answer.allowed:
+        refusal = sentences.not_publishable(repository, answer.listed_as)
+        raise GateError([f"{refusal} Pass {LATER_FLAG} to submit it now."])
 
 
 def _queue(client: ApiClient, key: str, upload_id: str, content_sha256: str) -> dict[str, Any]:

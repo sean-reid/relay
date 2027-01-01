@@ -44,6 +44,7 @@ class Services:
     pass_chance: PassChance | None = None
     bundles: Bundles | None = None
     held_out: Memo = field(default_factory=Memo)
+    repositories: Callable[[], frozenset[str] | None] | None = None
 
 
 def services(request: Request) -> Services:

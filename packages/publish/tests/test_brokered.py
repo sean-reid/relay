@@ -11,6 +11,7 @@ from botocore.response import StreamingBody
 from botocore.stub import Stubber
 from fake_github import TOKEN, FakeGitHub
 
+from relay_domain.publishing import awaits_owner
 from relay_publish.appconfig import NO_KEY, AppConfig, configuration
 from relay_publish.brokered import BrokeredTokens, lambda_invoker
 from relay_publish.github_app import AppSession
@@ -113,22 +114,72 @@ def test_no_app_is_refused_with_a_plain_message_that_names_the_parameters() -> N
     assert str(raised.value) == (
         "No GitHub App is set up, so this run can't be published. Run `relay cloud up` to "
         "set one up, or store its id and key in /relay/secrets/github-app-id and "
-        "/relay/secrets/github-app-key. From a clone, put uv run first. Publishing is tried "
-        "again every hour by itself; Try again does it now."
+        "/relay/secrets/github-app-key. From a clone, put uv run first. relay waits for "
+        "Try again."
     )
 
 
-def test_an_unlisted_repository_is_named_in_a_plain_message_and_is_not_a_stop() -> None:
+def test_an_unlisted_repository_is_named_in_a_plain_message_that_waits_for_the_owner() -> None:
     broker, time = Broker(), Time()
     broker.reply = {"refused": "repository_not_listed"}
+    with pytest.raises(RefusedError) as raised:
+        tokens(broker, time).current()
+    assert str(raised.value) == (
+        "Publishing to owner/name is not allowed. Install the App, run "
+        "`relay cloud up --github-allow NAME` (own stack: cloud finish; clone: uv run). "
+        "relay waits for Try again."
+    )
+
+
+def test_a_handoff_naming_another_repository_says_to_cancel_and_hand_off_again() -> None:
+    from relay_publish.scrub import sentence
+
+    broker, time = Broker(), Time()
+    broker.reply = {"refused": "manifest_repository"}
+    with pytest.raises(RefusedError) as raised:
+        tokens(broker, time).current()
+    assert sentence(raised.value) == (
+        "This run can't be published: its stored handoff names another repository. "
+        "Cancel it and hand off again."
+    )
+    assert awaits_owner(str(raised.value))
+
+
+@pytest.mark.parametrize("reason", ["no_app", "repository_not_listed", "manifest_repository"])
+def test_a_refusal_no_wait_changes_says_it_waits_for_the_owner(reason: str) -> None:
+    broker, time = Broker(), Time()
+    broker.reply = {"refused": reason}
+    with pytest.raises(RefusedError) as raised:
+        tokens(broker, time).current()
+    assert awaits_owner(str(raised.value))
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "bad_request",
+        "no_run",
+        "wrong_state",
+        "no_request",
+        "stale_request",
+        "manifest_hash",
+        "repositories_unreadable",
+        "counter_unreadable",
+        "run_limit",
+        "hourly_limit",
+        "store_unreadable",
+        "key_unreadable",
+        "mint_failed",
+        "internal_error",
+    ],
+)
+def test_every_other_refusal_is_tried_again(reason: str) -> None:
+    broker, time = Broker(), Time()
+    broker.reply = {"refused": reason}
     with pytest.raises(PublishError) as raised:
         tokens(broker, time).current()
     assert type(raised.value) is PublishError
-    assert str(raised.value) == (
-        "Publishing to owner/name is not allowed yet. Install the App, run "
-        "`relay cloud up --github-allow NAME`, or add it to "
-        "/relay/config/broker_repositories. In clones, uv run."
-    )
+    assert not awaits_owner(str(raised.value))
 
 
 @pytest.mark.parametrize("reason", ["no_app", "repository_not_listed"])
@@ -147,7 +198,8 @@ def test_the_recorded_sentence_keeps_the_names_and_fits_with_the_longest_reposit
     recorded = sentence(raised.value)
     assert recorded == str(raised.value)
     assert len(recorded) <= 300
-    assert ("/relay/secrets/github-app-id" in recorded) or ("/relay/config/" in recorded)
+    assert awaits_owner(recorded)
+    assert ("/relay/secrets/github-app-id" in recorded) or ("--github-allow" in recorded)
 
 
 def test_a_reason_that_is_not_a_plain_word_is_not_repeated() -> None:

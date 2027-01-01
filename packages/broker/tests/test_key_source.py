@@ -68,7 +68,7 @@ def test_a_replaced_pair_is_read_again_after_github_refuses_the_old_one(
     from fake_github import private_pem
 
     from relay_broker.broker import Broker
-    from relay_broker.sources import RepositoryList
+    from relay_store.repository_list import RepositoryList
 
     client = ssm_server.client()
     broker = Broker(
@@ -99,7 +99,7 @@ def test_a_refused_key_that_is_unchanged_in_ssm_is_not_replaced(ssm_server: Ssm)
 
 def _broker(ssm_server: Ssm, github: Any) -> Any:
     from relay_broker.broker import Broker
-    from relay_broker.sources import RepositoryList
+    from relay_store.repository_list import RepositoryList
 
     client = ssm_server.client()
     return Broker(

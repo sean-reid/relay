@@ -22,8 +22,6 @@ from relay_broker.sources import (
     Key,
     KeySource,
     KeyUnreadableError,
-    RepositoriesUnreadableError,
-    RepositoryList,
     read_manifest,
 )
 from relay_domain.identifiers import RUN_ID_PATTERN
@@ -35,6 +33,7 @@ from relay_publish.transport import ApiError
 from relay_store.dynamo import DynamoRecords
 from relay_store.dynamo_broker import HOURLY, BrokerCounters, Counters, Slot
 from relay_store.errors import StoreError, UnknownRunError
+from relay_store.repository_list import RepositoriesUnreadableError, RepositoryList
 
 LOG = logging.getLogger("relay_broker")
 logging.getLogger().setLevel(logging.WARNING)

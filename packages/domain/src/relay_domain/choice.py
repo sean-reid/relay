@@ -5,7 +5,7 @@ from datetime import datetime
 from enum import StrEnum
 
 from relay_domain.control import Wanted
-from relay_domain.publishing import PublishRequest
+from relay_domain.publishing import PublishRequest, awaits_owner
 from relay_domain.states import CARRIED, RunState
 
 
@@ -23,13 +23,16 @@ class Asked(StrEnum):
     NO = "no"
     PENDING = "pending"
     FAILED = "failed"
+    HELD = "held"
 
 
 def asked_of(request: PublishRequest | None) -> Asked:
     """What a publishing run's request for its current version says."""
     if request is None:
         return Asked.NO
-    return Asked.PENDING if request.pending else Asked.FAILED
+    if request.pending:
+        return Asked.PENDING
+    return Asked.HELD if awaits_owner(request.problem) else Asked.FAILED
 
 
 @dataclass(frozen=True)
@@ -133,7 +136,8 @@ def choose(run: RunView, cutover: datetime, now: datetime) -> Choice:
     is carried every time unless its tasks are all backing off and its deadline is not due.
     A run waiting for input is carried once a question it waits on is due its default answer, and
     otherwise waits for that time or for the owner. A publishing run is asked for only if its policy publishes automatically and it reached
-    publishing at or after `cutover`; a request already there is published whoever made it.
+    publishing at or after `cutover`; a request already there is published whoever made it, unless
+    it failed in a way only the owner can change.
     """
     if run.control_pending:
         if _later(run.control_not_before, now):
@@ -160,6 +164,8 @@ def choose(run: RunView, cutover: datetime, now: datetime) -> Choice:
             and run.reached_publishing >= cutover
         )
         return Choice(Step.REQUEST if due else Step.WAIT)
+    if run.asked is Asked.HELD:
+        return Choice(Step.WAIT)
     if _later(run.publish_not_before, now):
         return Choice(Step.WAIT, run.publish_not_before)
     return Choice(Step.PUBLISH)

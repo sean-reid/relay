@@ -105,6 +105,16 @@ data "aws_iam_policy_document" "api" {
     actions   = ["sns:Publish"]
     resources = [aws_sns_topic.owner.arn]
   }
+
+  dynamic "statement" {
+    for_each = var.worker_enabled ? [aws_ssm_parameter.worker_hand_edited["/relay/config/broker_repositories"].arn] : []
+
+    content {
+      sid       = "ReadTheAllowedRepositories"
+      actions   = ["ssm:GetParameter"]
+      resources = [statement.value]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "api" {

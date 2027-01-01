@@ -21,10 +21,11 @@ from cloud_fixtures import s3_endpoint as s3_endpoint
 from cloud_fixtures import table as table
 from records_fixture import CONTROLLER, OWNER, T0, submit_run
 from relay_broker.broker import Broker
-from relay_broker.sources import KeySource, RepositoryList
+from relay_broker.sources import KeySource
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_store.dynamo import DynamoRecords
+from relay_store.repository_list import RepositoryList
 from relay_store.s3 import S3Inputs
 
 KEY_PARAMETER = "/relay/secrets/github-app-key"

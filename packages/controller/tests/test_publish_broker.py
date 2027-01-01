@@ -20,20 +20,21 @@ from slice_support import Clock, scripted, submit_slice_to
 
 import relay_publish.brokered as brokered
 from relay_broker.broker import Broker
-from relay_broker.sources import KeySource, RepositoryList
+from relay_broker.sources import KeySource
 from relay_controller.autopublish import AutoPublisher
 from relay_controller.local import carry
-from relay_controller.publisher import Done, Retry, Stuck
+from relay_controller.publisher import Done, Stuck
 from relay_domain.events import Actor, ActorKind
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState
 from relay_publish.appconfig import NO_KEY, AppConfig
 from relay_publish.brokered import NO_APP
-from relay_publish.publish import PublishError, RefusedError
+from relay_publish.publish import RefusedError
 from relay_publish.requested import NOTE, Attempt, hidden_strings, publish_pending
 from relay_publish.tokens import PERMISSIONS
 from relay_store.backend import Backend
 from relay_store.dynamo import DynamoRecords
+from relay_store.repository_list import RepositoryList
 from relay_store.s3 import S3Inputs
 from repo_fixture import Repo
 
@@ -183,7 +184,7 @@ def test_only_the_function_signs_in_as_the_app(world: World, clock: Clock) -> No
     assert {seen.authorization for seen in pulls} == {f"Bearer {next(iter(world.github.valid))}"}
 
 
-def test_a_run_naming_an_unlisted_repository_is_refused_and_stays_retryable(
+def test_a_run_naming_an_unlisted_repository_is_refused_and_can_be_tried_again(
     world: World, clock: Clock
 ) -> None:
     listed = world.publishing(clock)
@@ -194,9 +195,8 @@ def test_a_run_naming_an_unlisted_repository_is_refused_and_stays_retryable(
     refused = world.attempt(unlisted, sessions, clock)
     assert refused.published is None
     assert refused.problem is not None
-    assert f"Publishing to {UNLISTED} is not allowed yet" in refused.problem
-    assert isinstance(refused.error, PublishError)
-    assert not isinstance(refused.error, RefusedError)
+    assert f"Publishing to {UNLISTED} is not allowed" in refused.problem
+    assert isinstance(refused.error, RefusedError)
     assert len(world.github.pulls) == 1
     assert world.cloud.records.run(unlisted.run_id).state is RunState.PUBLISHING
     request = world.cloud.records.publish_request(unlisted.run_id)
@@ -212,7 +212,7 @@ def test_a_run_naming_an_unlisted_repository_is_refused_and_stays_retryable(
     assert unlisted.run_id not in sessions
 
 
-def test_the_controller_path_retries_a_refusal_and_then_publishes(
+def test_the_controller_path_waits_on_a_refusal_and_publishes_when_asked_again(
     world: World, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run = world.publishing(clock, UNLISTED)
@@ -224,8 +224,8 @@ def test_the_controller_path_retries_a_refusal_and_then_publishes(
     request = world.cloud.records.publish_request(run.run_id)
     assert request is not None
     outcome = publisher.publish(world.cloud.records.run(run.run_id), request)
-    assert isinstance(outcome, Retry)
-    assert "is not allowed yet" in outcome.problem
+    assert isinstance(outcome, Stuck)
+    assert "is not allowed" in outcome.problem
     world.list_repositories(UNLISTED)
     world.github.clock.advance(1)
     failed = world.cloud.records.publish_request(run.run_id)

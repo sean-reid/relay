@@ -30,6 +30,9 @@ pytestmark = pytest.mark.tofu
 
 UPDATES = {
     "aws_apigatewayv2_stage.default": "route_settings",
+    "aws_cloudwatch_metric_alarm.broker_errors[0]": "alarm_description",
+    "aws_cloudwatch_metric_alarm.broker_refusals[0]": "alarm_description",
+    "aws_iam_role_policy.api": "policy",
     "aws_iam_role_policy.api_nudge[0]": "policy",
     "aws_iam_role_policy.controller": "policy",
     "aws_iam_role_policy.notify[0]": "policy",

@@ -12,7 +12,7 @@ from unittest.mock import create_autospec
 from fastapi import FastAPI
 from idp_fixture import CLIENT_ID, FakeIdp
 
-from api_server import RESOURCE, serve, silent
+from api_server import RESOURCE, fixtures_listed, serve, silent
 from relay_api.advice import Advisor
 from relay_api.app import create_app
 from relay_api.bearer import BearerAuth
@@ -55,6 +55,7 @@ def local_app(
     request_seconds: float = REQUEST_SECONDS,
     pass_chance: PassChance | None = None,
     answer_key: Callable[[], str | None] = no_key,
+    repositories: Callable[[], frozenset[str] | None] | None = fixtures_listed,
 ) -> FastAPI:
     inputs = create_autospec(S3Inputs, instance=True)
     for name in DELEGATED:
@@ -80,6 +81,7 @@ def local_app(
         log_line=silent,
         bundles=backend.bundles,
         answer_key=answer_key,
+        repositories=repositories,
     )
 
 
@@ -91,9 +93,20 @@ def local_api(
     advisor: Advisor | None = None,
     request_seconds: float = REQUEST_SECONDS,
     pass_chance: PassChance | None = None,
+    repositories: Callable[[], frozenset[str] | None] | None = fixtures_listed,
 ) -> Iterator[tuple[str, Backend, LocalStore]]:
     backend, store = local_backend(root)
-    with serve(local_app(backend, store, idp, nudge, advisor, request_seconds, pass_chance)) as url:
+    app = local_app(
+        backend,
+        store,
+        idp,
+        nudge,
+        advisor,
+        request_seconds,
+        pass_chance,
+        repositories=repositories,
+    )
+    with serve(app) as url:
         yield url, backend, store
 
 

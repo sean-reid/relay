@@ -49,6 +49,17 @@ def retry_not_before(request: PublishRequest | None) -> datetime | None:
     return request.attempted_at + FIRST_BACKOFF
 
 
+# A problem that ends like this is one relay does not try again by itself.
+WAITS_FOR_OWNER = "relay waits for Try again."
+# The same, for a run no Try again can publish.
+HAND_OFF_AGAIN = "Cancel it and hand off again."
+
+
+def awaits_owner(problem: str | None) -> bool:
+    """Whether the request failed in a way only its owner can change."""
+    return problem is not None and problem.endswith((WAITS_FOR_OWNER, HAND_OFF_AGAIN))
+
+
 OPENED_LATE = "A pull request is open at "
 MERGED_LATE = "A pull request was merged at "
 UNCHECKED_LATE = "I couldn't check GitHub for a pull request of this run."

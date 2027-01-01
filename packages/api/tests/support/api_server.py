@@ -31,6 +31,11 @@ READ_ONLY = f"openid email {RESOURCE}/runs:read"
 WRITE_ONLY = f"openid email {RESOURCE}/runs:write"
 
 
+def fixtures_listed() -> frozenset[str]:
+    """The list of a token function that may publish for the repository the handoffs name."""
+    return frozenset({"OWNER/REPO"})
+
+
 def silent(line: str) -> None:
     """The request log, dropped: an app in the test's process would write into the stdout the
     command under test is being read from."""
@@ -48,6 +53,7 @@ def make_app(
     advisor: Advisor | None = None,
     answer_key: Callable[[], str | None] = no_key,
     pass_chance: PassChance | None = None,
+    repositories: Callable[[], frozenset[str] | None] | None = fixtures_listed,
 ) -> FastAPI:
     """The app over `cloud`. With `digests` it reads evidence through the digests, unless the
     caller swapped the evidence store for another."""
@@ -72,6 +78,7 @@ def make_app(
         digested=digested,
         answer_key=answer_key,
         bundles=cloud.bundles,
+        repositories=repositories,
     )
 
 
