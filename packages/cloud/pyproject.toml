@@ -17,7 +17,7 @@ dependencies = [
   "relay-store",
   "boto3==1.44.15",
   "typer>=0.29.2",
-  "httpx2==2.18.1",
+  "httpx2==2.18.4",
   "pydantic>=2.14.4",
 ]
 
