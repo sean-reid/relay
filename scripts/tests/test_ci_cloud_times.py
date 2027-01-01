@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +20,26 @@ def test_the_longest_passing_run_of_each_unit_is_kept() -> None:
         "not a group line",
     ]
     assert times.longest(lines) == {"test_a.py": 140, "test_b.py,test_c.py": 50}
+
+
+def test_seconds_from_a_job_that_ran_fewer_files_are_scaled_to_the_pinned_number(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def start(unit: str, env: dict[str, str], output: Path) -> "subprocess.Popen[bytes]":
+        with output.open("wb") as handle:
+            return subprocess.Popen(
+                [sys.executable, "-c", "pass"], stdout=handle, start_new_session=True
+            )
+
+    units = [f"packages/cloud/tests/test_{name}.py" for name in "abc"]
+    for parallel in (2, 3):
+        assert runner.run(units, parallel, start, lambda: None, poll=0.01) == 0
+        # The Actions log shows a ::group:: command as ##[group].
+        printed = capsys.readouterr().out.replace("::group::", "##[group]")
+        assert ("exit 0, 2 at once)" in printed) == (parallel == 2)
+        assert set(times.longest(printed.splitlines())) == {f"test_{n}.py" for n in "abc"}
+    line = f"{G}test_a.py (169 s, exit 0, 2 at once)"
+    assert times.longest([line]) == {"test_a.py": 200}
 
 
 def test_a_joined_unit_pins_its_first_file_to_the_rest_of_the_unit_time() -> None:
