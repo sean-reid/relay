@@ -17,7 +17,7 @@ from telling_support import on_request, start, state_file
 import relay_publish.brokered as brokered
 from relay_controller.idling import IDLE
 from relay_controller.messages import Kind
-from relay_domain.publishing import awaits_owner
+from relay_domain.publishing import WAITS_FOR_OWNER, awaits_owner
 from relay_domain.states import RunState
 from relay_domain.work import next_work
 from relay_store.work_view import store_views
@@ -96,6 +96,22 @@ def test_the_refusal_is_asked_for_once_and_told_once(
     assert function.calls == 1
     assert len(stuck(channel)) == 1
     assert awaits_owner(problem(shop, run))
+
+
+def test_a_loop_that_stopped_before_marking_the_run_stuck_still_tells_once(
+    shop: Shop, function: TokenFunction
+) -> None:
+    channel = RecordingChannel()
+    run = asked(shop, channel)
+    request = shop.records.publish_request(run)
+    assert request is not None
+    held = f"Publishing is not allowed. {WAITS_FOR_OWNER}"
+    shop.records.fail_publish(request, held, shop.wall())
+    assert run not in state_file(shop)["runs"]
+    shop.loop(channel=channel)
+    hours_pass(shop, channel)
+    assert len(stuck(channel)) == 1
+    assert function.calls == 0
 
 
 def test_try_again_asks_at_once_and_publishes_once_allowed(

@@ -21,7 +21,7 @@ from relay_controller.notices import Notifier
 from relay_controller.sending import STORE_SECONDS, Sender
 from relay_controller.stopped import owner_stopped
 from relay_domain.manifest import publishes_automatically
-from relay_domain.publishing import PublishRequest
+from relay_domain.publishing import PublishRequest, awaits_owner
 from relay_domain.questions import drops
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
@@ -238,6 +238,9 @@ class Telling:
             self._reached[key] = reached_publishing(self._backend.records, run.run_id)
         held = self._state.publish(run.run_id)
         stuck = held.request_at if held is not None and held.stuck else None
+        # The request is recorded before the state file, and a loop can stop between the two.
+        if request is not None and awaits_owner(request.problem):
+            stuck = request.requested_at
         return [
             *detecting.ready_to_publish(
                 run,
