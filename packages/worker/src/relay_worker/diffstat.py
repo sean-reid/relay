@@ -1,7 +1,9 @@
 """What a running attempt's copy of the tree differs from its base commit by.
 
 The agent writes the copy, so git reads it through a git directory of this module's own: no
-configuration names a filter, a hook or a monitor for the copy's files to set off.
+configuration names a filter, a hook or a monitor for the copy's files to set off. The index
+holds no submodule and gets no repository the agent made, because git runs `git status` inside
+one, under the configuration found there.
 """
 
 import shutil
@@ -45,6 +47,7 @@ class Diffstats:
         self._time_limit = time_limit
         self._scratch: Path | None = None
         self._base = ""
+        self._submodules: tuple[str, ...] = ()
 
     def _prepare(self, deadline: float) -> Path:
         if self._scratch is not None:
@@ -68,7 +71,8 @@ class Diffstats:
                 f"{common}/objects\n", encoding="utf-8", errors="surrogateescape"
             )
             (scratch / "HEAD").write_text("ref: refs/heads/scratch\n", encoding="utf-8")
-            shutil.copy2(index, scratch / "index")
+            shutil.copy2(index, scratch / "base-index")
+            self._submodules = _drop_submodules(self._tree, scratch / "base-index", deadline)
         except BaseException:
             shutil.rmtree(scratch, ignore_errors=True)
             raise
@@ -79,12 +83,17 @@ class Diffstats:
         self, copy: Path, discard: Sequence[str] = (), hidden: Sequence[str] = ()
     ) -> Diffstat | None:
         deadline = time.monotonic() + self._time_limit
-        paths = (".", *(f":(exclude,glob){pattern}" for pattern in discard))
         try:
             scratch = self._prepare(deadline)
+            shutil.copy2(scratch / "base-index", scratch / "index")
             settings = [part for setting in _SETTINGS for part in ("-c", setting)]
+            paths = (
+                ".",
+                *(f":(exclude,glob){pattern}" for pattern in discard),
+                *(f":(exclude,literal){path}" for path in self._submodules),
+            )
 
-            def run(*args: str, check: bool = True) -> bytes:
+            def run(*args: str, stdin: bytes | None = None) -> bytes:
                 return git(
                     copy,
                     f"--git-dir={scratch}",
@@ -92,12 +101,22 @@ class Diffstats:
                     *settings,
                     *args,
                     env={**_ENVIRONMENT, "GIT_INDEX_FILE": str(scratch / "index")},
-                    check=check,
+                    stdin=stdin,
                     timeout=_left(deadline),
                 ).stdout
 
-            run("update-index", "-q", "--refresh", check=False)
-            run("add", "--intent-to-add", "--all", "--", *paths)
+            others = run("ls-files", "-z", "--others", "--exclude-standard", "--", *paths)
+            # A name ending in a slash is a repository of the agent's own.
+            new = [path for path in others.split(b"\0") if path and not path.endswith(b"/")]
+            if new:
+                run(
+                    "--literal-pathspecs",
+                    "add",
+                    "--intent-to-add",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                    stdin=b"\0".join(new),
+                )
             listed = run(
                 "diff",
                 "--numstat",
@@ -118,6 +137,20 @@ class Diffstats:
         if self._scratch is not None:
             shutil.rmtree(self._scratch, ignore_errors=True)
             self._scratch = None
+
+
+def _drop_submodules(tree: Path, index: Path, deadline: float) -> tuple[str, ...]:
+    """Take the submodules out of `index` and name them. `tree` is the host's own checkout."""
+    env = {**_ENVIRONMENT, "GIT_INDEX_FILE": str(index)}
+    listed = git(tree, "ls-files", "-s", "-z", env=env, timeout=_left(deadline)).stdout
+    found = tuple(
+        entry.split(b"\t", 1)[1].decode(errors="surrogateescape")
+        for entry in listed.split(b"\0")
+        if entry.startswith(b"160000 ")
+    )
+    if found:
+        git(tree, "update-index", "--force-remove", "--", *found, env=env, timeout=_left(deadline))
+    return found
 
 
 def _left(deadline: float) -> float:

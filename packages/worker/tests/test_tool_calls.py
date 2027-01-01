@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -110,15 +111,28 @@ def test_a_command_with_a_token_and_an_assignment_keeps_neither(tmp_path: Path) 
         ("curl -H 'X-Api-Key: abc123' x", "abc123"),
         ("echo sk-ant-api03-abcdefghijklmnopqrstuv", "abcdefghijklmnop"),
         ("echo attempt-credential-1", "attempt-credential-1"),
+        ("""curl -d '{"password":"hunter2"}' http://localhost""", "hunter2"),
+        ("""curl -d '{"api_token": 12345}' http://localhost""", "12345"),
+        ("curl -H 'PRIVATE-TOKEN: abc123' x", "abc123"),
+        ("curl -H 'api-key: abc123' x", "abc123"),
+        ('curl -u "admin:two words" x', "words"),
+        ("mysql -phunter2 -e 'select 1'", "hunter2"),
+        ("sshpass -p hunter2 ssh host", "hunter2"),
+        ("echo glpat-abcdefgh12345678", "abcdefgh"),
+        ("echo xoxb-1234-abcdefgh", "abcdefgh"),
+        ("echo npm_abcdefgh12345678", "abcdefgh"),
+        ("psql postgres://me:hun/ter2@localhost/db", "ter2"),
+        ("echo 'line of the file' > .env", "line of the file"),
+        ("printf 'line of the file' | tee notes", "line of the file"),
+        ("cat <<< 'line of the file'", "line of the file"),
     ],
 )
 def test_redaction(text: str, secret: str) -> None:
-    said = redact(text, hidden=("attempt-credential-1",))
-    assert (secret not in said and "redacted" in said) or ("@" in text and secret not in said)
+    assert secret not in redact(text, hidden=("attempt-credential-1",))
 
 
 def test_an_ordinary_command_is_left_as_it_is() -> None:
-    command = "git push -u origin main && pytest -k test_keys --maxfail=1"
+    command = "git push -u origin main && pytest tests/test_auth.py::TestAuth::test_login -k keys"
     assert redact(command) == command
 
 
@@ -130,6 +144,15 @@ def test_a_long_argument_is_cut_and_a_cut_one_loses_its_last_word(tmp_path: Path
     assert len(first.text.encode()) <= MAX_TEXT_BYTES
     assert first.text.endswith("…")
     assert "ghp_" not in last.text
+
+
+def test_an_argument_longer_than_the_sandbox_cuts_it_to_is_cut_again_before_matching(
+    tmp_path: Path,
+) -> None:
+    write(tmp_path, *({"tool": "Bash", "argument": "x-" * 5000},) * 6)
+    started = time.monotonic()
+    assert len(recent_calls(tmp_path) or ()) == 6
+    assert time.monotonic() - started < 5
 
 
 def test_another_tool_is_named_and_its_input_is_not(tmp_path: Path) -> None:

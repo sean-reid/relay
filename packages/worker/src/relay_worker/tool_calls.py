@@ -16,11 +16,22 @@ from relay_worker.sandbox import PROGRESS_FILE, RAW_ARGUMENT
 MAX_PROGRESS_BYTES = 64 << 10
 REDACTED = "[redacted]"
 _SECRET = r"(?:key|token|secret|passw(?:or)?d|credential|cookie|auth)"
-_VALUE = r"""(?:\$\([^)]*\)?|"[^"]*"?|'[^']*'?|[^\s;&|'"]+)+"""
-_HEADER = re.compile(r"""(?i)\b((?:authorization|cookie|x-[\w-]*(?:key|token))\s*:\s*)[^'"]+""")
+_QUOTED = r""""[^"]*"?|'[^']*'?"""
+_VALUE = rf"""(?:\$\([^)]*\)?|{_QUOTED}|[^\s;&|'"]+)+"""
+# The text an echo or a here-string puts in a file is file content.
+_WRITTEN = re.compile(r"\b(echo|printf)\b[^;|&>]*?(?=\s*(?:>|\|\s*tee\b))")
+_HERE_STRING = re.compile(rf"(<<<\s*){_VALUE}")
+_HEADER = re.compile(rf"""(?i)(?<![\w-])([\w-]*{_SECRET}[\w-]*\s*:(?!:)\s*)[^\s'"][^'"]*""")
+_FIELD = re.compile(rf"""(?i)(["'][\w-]*{_SECRET}[\w-]*["']\s*:\s*)(?:{_QUOTED}|[^\s,}}]+)""")
 _FLAG = re.compile(rf"(?i)(?<![\w-])(--?[\w-]*{_SECRET}[\w-]*(?:\s+|=)){_VALUE}")
 _ASSIGNMENT = re.compile(rf"\b([A-Z_][A-Z0-9_]*|(?i:\w*{_SECRET}\w*))=(?!=){_VALUE}")
-_USER = re.compile(r"""(?<!\S)((?:-u|--user)(?:\s+|=)?)['"]?[^\s'":]+:[^\s'"]+['"]?""")
+_USER = re.compile(
+    r"""(?<!\S)((?:-u|--user)(?:\s+|=)?)"""
+    r"""(?:"[^":]*:[^"]*"?|'[^':]*:[^']*'?|[^\s'":]+:[^\s'"]+)"""
+)
+_ATTACHED_PASSWORD = re.compile(rf"\b((?:mysql\w*|sshpass)\b[^;&|]*?\s-p\s*){_VALUE}")
+_URL_PASSWORD = re.compile(r"""(?<=://)[^\s'"/:@]*:[^\s'"]*@""")
+_PREFIXED = re.compile(r"\b(?:glpat-|xox[abposr]-|npm_)[\w-]{8,}")
 _WORDS = {
     "Read": (CallKind.READ, "read"),
     "Write": (CallKind.EDIT, "wrote"),
@@ -39,9 +50,11 @@ def redact(text: str, hidden: Sequence[str] = ()) -> str:
     for secret in hidden:
         if secret:
             text = text.replace(secret, REDACTED)
-    for pattern in (_HEADER, _FLAG, _USER):
+    text = _WRITTEN.sub(r"\1 …", text)
+    for pattern in (_HERE_STRING, _FIELD, _HEADER, _FLAG, _USER, _ATTACHED_PASSWORD):
         text = pattern.sub(rf"\1{REDACTED}", text)
     text = _ASSIGNMENT.sub(rf"\1={REDACTED}", text)
+    text = _PREFIXED.sub(REDACTED, _URL_PASSWORD.sub(f"{REDACTED}@", text))
     text = QUERY.sub(rf"\1{REDACTED}", TOKEN.sub(REDACTED, USERINFO.sub("", text)))
     return " ".join(text.split())
 
@@ -64,7 +77,9 @@ def _described(entry: object, hidden: Sequence[str]) -> ToolCall | None:
     tool, argument = entry.get("tool"), entry.get("argument")
     if not isinstance(tool, str) or not isinstance(argument, str) or tool == _ANSWER_TOOL:
         return None
-    if len(argument) >= RAW_ARGUMENT:
+    # The sandbox writes the file, and the patterns take quadratic time in the length.
+    tool, argument = tool[:40], argument[:RAW_ARGUMENT]
+    if len(argument) == RAW_ARGUMENT:
         argument = " ".join(argument.split()[:-1])
     kind, verb = _WORDS.get(tool, (CallKind.OTHER, "used"))
     said = argument if tool in _WORDS else tool

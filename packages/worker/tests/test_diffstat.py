@@ -141,6 +141,45 @@ def test_a_copy_that_is_gone_answers_nothing(stats: Diffstats, tmp_path: Path) -
     assert stats.measure(tmp_path / "gone") is None
 
 
+def hostile(inner: Path, hook: Path) -> None:
+    """A repository whose configuration runs `hook` for any git that looks inside it."""
+    (inner / ".gitattributes").write_text("* filter=x\n")
+    (inner / "a").write_text("a\n")
+    git(inner, "init", "--quiet")
+    for setting in ("core.fsmonitor", "filter.x.clean"):
+        git(inner, "config", setting, str(hook))
+
+
+def test_a_repository_made_inside_a_submodule_is_never_looked_into(
+    tree: Path, tmp_path: Path
+) -> None:
+    ran = tmp_path / "ran"
+    hook = tmp_path / "hook.sh"
+    hook.write_text(f"#!/bin/sh\ntouch {ran}\ncat\n")
+    hook.chmod(0o755)
+    commit = subprocess.run(
+        ["git", "-C", str(tree), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    git(tree, "update-index", "--add", "--cacheinfo", f"160000,{commit},vendor/lib")
+    git(tree, "commit", "--quiet", "-m", "submodule")
+    (tree / "vendor/lib").mkdir(parents=True)
+    copy = tmp_path / "with-submodule"
+    sandbox_tree.stage(tree, copy)
+    (copy / "vendor/lib").mkdir(parents=True, exist_ok=True)
+    hostile(copy / "vendor/lib", hook)
+    (copy / "added.txt").write_text("a\n")
+    stats = Diffstats(tree, time_limit=30)
+    try:
+        found = stats.measure(copy)
+        assert stats.measure(copy) == found
+    finally:
+        stats.close()
+    assert not ran.exists()
+    assert found == Diffstat(
+        files=1, added=1, removed=0, paths=(ChangedPath(path="added.txt", added=1, removed=0),)
+    )
+
+
 def test_what_the_session_writes_runs_nothing_and_stores_nothing(
     tree: Path, stats: Diffstats, copy: Path, tmp_path: Path
 ) -> None:
