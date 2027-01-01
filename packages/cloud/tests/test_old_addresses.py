@@ -15,6 +15,7 @@ from old_install import (
     modules,
     resources_in_state,
     restore,
+    updated_rows,
 )
 
 from aws_sandbox import REGION
@@ -29,6 +30,9 @@ pytestmark = pytest.mark.tofu
 
 UPDATES = {
     "aws_apigatewayv2_stage.default": "route_settings",
+    "aws_cloudwatch_metric_alarm.broker_errors[0]": "alarm_description",
+    "aws_cloudwatch_metric_alarm.broker_refusals[0]": "alarm_description",
+    "aws_iam_role_policy.api": "policy",
     "aws_iam_role_policy.notify[0]": "policy",
     "aws_iam_role_policy.worker[0]": "policy",
     "aws_lambda_function.api": "environment",
@@ -56,7 +60,10 @@ def test_update_moves_the_addresses_of_an_install_made_before_the_module_and_cre
     assert done.code == 0, done.output[-3000:]
     assert UPDATE_SCREEN in done.output
     assert f"{len(UPDATES)} to update, {len(NEW_RESOURCES)} to create, 0 to delete" in done.output
-    assert infrastructure_rows(done.output) == {**created_rows(NEW_RESOURCES), **UPDATES}
+    assert infrastructure_rows(done.output) == {
+        **created_rows(NEW_RESOURCES),
+        **updated_rows(UPDATES),
+    }
     assert NOTICE not in done.output
     assert modules(installed.moto) == {"module.relay"}
     again = run_with_yes(installed.sandbox, args, command="update")
