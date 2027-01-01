@@ -221,10 +221,10 @@ class _Session(Stopping, Enduring, TakingOver, Splitting, Reviewing):
             return self._move_run(
                 RunState.FAILED, f"held-out files would reach the worker: {'; '.join(conflicts)}"
             )
-        if self._expiring():
-            return self._carry_tasks()
         if (held := self._held_for_cuts()) is not None:
             return held
+        if self._expiring():
+            return self._carry_tasks()
         entered = False
         try:
             with self.installs() as installed:

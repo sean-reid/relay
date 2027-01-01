@@ -207,6 +207,23 @@ def test_cancelling_at_an_install_question_cancels_the_run_and_its_tasks(tmp_pat
     assert run.task().state is TaskState.CANCELLED
 
 
+def test_cancelling_an_install_question_asked_past_the_deadline_cancels_the_run(
+    tmp_path: Path,
+) -> None:
+    run = scene(tmp_path)
+    held = installing([False] * MAX_DISK_HOLDS, [])
+
+    def slow(source: Any, environments: Any) -> Any:
+        run.clock.wait(timedelta(days=60))
+        return held(source, environments)
+
+    rounds(run, 1, dependencies=held)
+    rounds(run, 1, dependencies=held)
+    assert rounds(run, 1, dependencies=slow).state is RunState.NEEDS_INPUT
+    answered(run, CANCEL_RUN)
+    assert rounds(run, 1, dependencies=held).state is RunState.CANCELLED
+
+
 class Crashed(BaseException):
     """The controller stopped with an attempt open."""
 
