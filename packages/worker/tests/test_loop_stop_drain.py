@@ -1,13 +1,15 @@
 """A stop lets the attempt in progress finish for a window, then sets it aside as held."""
 
+import contextlib
 import json
 import os
 import re
 import signal
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from drain_support import WINDOW, Removal, Removed, finished, refused, stop_and_hang
@@ -161,12 +163,31 @@ def test_a_container_that_dies_mid_attempt_leaves_its_spend_settled_once(
 
 
 def test_a_gateway_that_dies_ends_the_loop_without_cutting_the_finished_attempt(
-    machine: Machine, submit: Callable[..., str], removal: Removal
+    machine: Machine,
+    submit: Callable[..., str],
+    removal: Removal,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    ended: list[str] = []
+
+    def noting(name: str) -> None:
+        real = getattr(loop_main, name)
+
+        @contextlib.contextmanager
+        def noted(*args: Any, **options: Any) -> Iterator[Any]:
+            with real(*args, **options) as found:
+                yield found
+            ended.append(name)
+
+        monkeypatch.setattr(loop_main, name, noted)
+
+    noting("draining")
+    noting("serving")
     run_id = submit("one")
     machine.after_post = lambda call: machine.stop_gateway()
-    assert machine.run(once=False, drain_seconds=0.05) == 3
+    assert machine.run(once=False) == 3
     assert removal.calls == 0
+    assert ended == ["draining", "serving"], "the gateway's shutdown is on the drain window"
     assert machine.evidence(run_id)[0]["outcome"] == "candidate"
 
 
