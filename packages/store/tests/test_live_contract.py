@@ -5,9 +5,10 @@ from datetime import timedelta
 import pytest
 
 from bundle_fixture import Bundle
-from records_fixture import OWNER, T0, make_attempt, make_task, submit_run
+from records_fixture import OWNER, T0, make_attempt, make_task, move, submit_run
 from relay_domain.hints import Hint
 from relay_domain.progress import LiveStatus, LiveStep
+from relay_domain.states import AttemptState
 from relay_store.dynamo import DynamoRecords
 from relay_store.errors import UnknownRunError
 from relay_store.local import LocalStore
@@ -112,3 +113,43 @@ def test_hints_and_live_records_read_together_are_each_what_they_are_alone(
 def test_a_run_that_does_not_exist_is_refused(records: Records) -> None:
     with pytest.raises(UnknownRunError):
         records.live(UNKNOWN)
+
+
+def test_only_records_of_attempts_under_way_are_read_for_a_list(
+    records: Records, run_id: str, bundle: Bundle
+) -> None:
+    quiet = submit_run(records, bundle, "key-2")
+    make_attempt(records, make_task(records, run_id, "api"), 1)
+    running = make_task(records, run_id, "guide")
+    move(records, make_attempt(records, running, 1), AttemptState.RUNNING)
+    ended = make_task(records, run_id, "cli")
+    attempt = move(records, make_attempt(records, ended, 1), AttemptState.RUNNING)
+    move(records, attempt, AttemptState.CRASHED)
+    done = make_task(records, run_id, "docs")
+    move(records, make_attempt(records, done, 1), AttemptState.RUNNING)
+    for task in ("api", "guide"):
+        records.save_live(make(run_id, task))
+    for task in ("cli", "docs"):
+        records.save_live(make(run_id, task, LiveStep.FINISHED))
+    records.save_live(make(run_id, "no-attempt"))
+
+    assert records.live_under_way([run_id, quiet]) == {
+        run_id: (
+            make(run_id, "api"),
+            make(run_id, "docs", LiveStep.FINISHED),
+            make(run_id, "guide"),
+        ),
+        quiet: (),
+    }
+    assert records.live_under_way([]) == {}
+
+
+def test_a_list_read_of_over_100_records_checks_every_attempt(
+    records: Records, run_id: str
+) -> None:
+    tasks = [f"task-{number:03}" for number in range(101)]
+    for task in tasks:
+        make_attempt(records, make_task(records, run_id, task), 1)
+        records.save_live(make(run_id, task, LiveStep.FINISHED))
+    found = records.live_under_way([run_id])[run_id]
+    assert [status.task_id for status in found] == tasks

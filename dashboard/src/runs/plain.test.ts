@@ -257,6 +257,11 @@ describe("spentLine", () => {
     expect(line([recorded], [stale])).toBe("Spent $0.45 of the $14.00 budget so far.");
   });
 
+  it("takes the live figure over the zero an unfinished attempt's record holds", () => {
+    const provisional = { ...attempt("running", "0.00"), number: 2 };
+    expect(line([provisional], [said])).toBe("Spent $0.42 of the $14.00 budget so far.");
+  });
+
   it("says at least when a counted figure is stale", () => {
     expect(line([running], [{ ...said, stale: true }])).toBe(
       "Spent at least $0.42 of the $14.00 budget so far.",

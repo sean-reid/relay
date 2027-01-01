@@ -80,7 +80,11 @@ def record_sk(record: RunRecord | TaskRecord | AttemptRecord) -> str:
         return f"TASK#{record.task_id}"
     if record.number > ATTEMPT_LIMIT:
         raise StoreError(f"attempt {record.number} of {record.task_id} is past {ATTEMPT_LIMIT}")
-    return f"ATTEMPT#{record.task_id}#{record.number:06d}"
+    return attempt_sk(record.task_id, record.number)
+
+
+def attempt_sk(task_id: str, number: int) -> str:
+    return f"ATTEMPT#{task_id}#{number:06d}"
 
 
 def token_of(item: Item) -> str | None:

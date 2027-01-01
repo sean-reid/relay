@@ -4,6 +4,7 @@ import {
   seedDefault,
   seedEmpty,
   seedGaveUp,
+  seedLive,
   seedPaged,
   seedWide,
   urls,
@@ -70,6 +71,20 @@ test("a run that just ended incomplete is in needs you @layout", async ({ page }
   await page.getByRole("button", { name: "Needs you" }).click();
   await expect(card).toBeVisible();
   await shot(page, info, "runs-gave-up");
+});
+
+test("a running run's card says the spend its page says @layout", async ({ page }, info) => {
+  const run = await seedLive();
+  await signIn(page);
+  const card = page.locator(`[data-key="run:${run}"]`);
+  // Three attempts at $0.42 each, one of them no longer being written about.
+  const spent = "Spent at least $1.26 of the $6.00 budget so far.";
+  await expect(card).toContainText(spent);
+  await shot(page, info, "runs-live-spend");
+  await expectAccessible(page);
+  await card.click();
+  await expect(page.locator('[data-key="say-spent"]')).toHaveText(spent);
+  await shot(page, info, "run-live-spend");
 });
 
 test("a card shows task counts and settled spend from its summary", async ({ page }, info) => {

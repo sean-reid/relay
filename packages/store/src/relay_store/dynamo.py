@@ -386,6 +386,9 @@ class DynamoRecords:
     def hints_and_live(self, run_id: str) -> tuple[tuple[Hint, ...], tuple[LiveStatus, ...]]:
         return dynamo_live.with_hints(self, run_id)
 
+    def live_under_way(self, run_ids: Sequence[str]) -> dict[str, tuple[LiveStatus, ...]]:
+        return dynamo_live.under_way(self, run_ids)
+
     def save_advice(self, advice: AdviceRecord) -> bool:
         return dynamo_advice.save(self, advice)
 
@@ -453,11 +456,18 @@ class DynamoRecords:
         return load_record(RunRecord, item["record"]["S"], f"the record of run {run_id}")
 
     def _query(
-        self, run_id: str, prefix: str, deadline: float, *, through: str | None = None
+        self,
+        run_id: str,
+        prefix: str,
+        deadline: float,
+        *,
+        through: str | None = None,
+        known: bool = False,
     ) -> Iterator[Item]:
         """The run's items whose sort key starts with `prefix`. With `through`, every item from
-        `prefix` to the last that starts with `through`."""
-        if self._get(_run_pk(run_id), "RUN", deadline) is None:
+        `prefix` to the last that starts with `through`. A run the caller has not `known` to exist
+        is read first."""
+        if not known and self._get(_run_pk(run_id), "RUN", deadline) is None:
             raise UnknownRunError(f"no run {run_id}")
         matching, values = "begins_with(#sk, :prefix)", {":prefix": _s(prefix)}
         if through is not None:

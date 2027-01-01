@@ -238,6 +238,10 @@ a.card:hover {
     left bottom / 100% 3px no-repeat;
 }
 
+.run-card .row.m span:nth-of-type(2) {
+  white-space: nowrap;
+}
+
 .bar {
   position: absolute;
   left: 0;

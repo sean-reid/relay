@@ -12,6 +12,11 @@ export function sumUsd(amounts: readonly string[]): string {
   return `${total / NANOS}.${(total % NANOS).toString().padStart(9, "0")}`;
 }
 
+/** The larger of two amounts; one that isn't a number counts as nothing. */
+export function maxUsd(a: string, b: string): string {
+  return (toNanos(a) ?? 0n) >= (toNanos(b) ?? 0n) ? a : b;
+}
+
 /**
  * A decimal-string amount in USD to `places`, rounded half up, thousands grouped, and "<$0.01"
  * (at two places) for a non-zero amount that would round to nothing.

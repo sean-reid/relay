@@ -127,7 +127,7 @@ def check_calls(runs: int, found: Found, digests: bool = True) -> None:
         unfiled = DAMAGED_OBJECTS_UNFILED * len(DAMAGED_RUNS)
         assert calls["GET /budget"][1] == 1 + attempts // 1000 + unfiled, calls
     assert calls["GET /questions"][0] <= 4, calls
-    assert calls["GET /runs"][0] <= 4, calls
+    assert calls["GET /runs"][0] == 2, calls
     assert calls["GET /runs/{id}"][0] <= 30, calls
     assert calls["GET /runs/{id}"][1] <= ATTEMPTS_PER_RUN + 10, calls
     if digests:

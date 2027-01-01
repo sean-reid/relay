@@ -62,6 +62,10 @@ class LiveWatch:
 
     def finish(self) -> None:
         try:
+            self._sample()
+        except Exception as error:
+            self._complain(error)
+        try:
             self._status = self._status.model_copy(
                 update={"step": LiveStep.FINISHED, "calling": False}
             )

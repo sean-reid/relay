@@ -309,6 +309,8 @@ class Session:
             self.tally.ended(attempt)
         except Exception as error:
             self._say(f"the evidence of {attempt.attempt_id} was not read ({type(error).__name__})")
+        if self.tally.knows(attempt):
+            self._summarise()
 
     def _summarise(self, rebuild: bool = False, rationale: str | None = None) -> None:
         """Save the run's summary. A failure is printed with its type only; the next save repairs it."""

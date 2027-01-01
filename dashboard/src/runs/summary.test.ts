@@ -49,29 +49,29 @@ describe("taskLine", () => {
 
 describe("spendLine", () => {
   it("shows settled spend to four places against the run budget", () => {
-    expect(spendLine(summary({}, "0.0792"), "1.00")).toBe("$0.08 of $1.00");
-    expect(spendLine(summary({}, "0"), "20.00")).toBe("$0.00 of $20.00");
-    expect(spendLine(summary({}, "0.00001"), "1.50")).toBe("<$0.01 of $1.50");
+    expect(spendLine("0.0792", "1.00")).toBe("$0.08 of $1.00");
+    expect(spendLine("0", "20.00")).toBe("$0.00 of $20.00");
+    expect(spendLine("0.00001", "1.50")).toBe("<$0.01 of $1.50");
   });
 });
 
 describe("spentShare", () => {
   it("is the settled spend over the budget, held between 0 and 1", () => {
-    expect(spentShare(summary({}, "0.25"), "1.00")).toBe(0.25);
-    expect(spentShare(summary({}, "3.00"), "1.00")).toBe(1);
-    expect(spentShare(summary({}, "0"), "1.00")).toBe(0);
+    expect(spentShare("0.25", "1.00")).toBe(0.25);
+    expect(spentShare("3.00", "1.00")).toBe(1);
+    expect(spentShare("0", "1.00")).toBe(0);
   });
 
   it("is zero when the budget is zero or unreadable", () => {
-    expect(spentShare(summary({}, "1.00"), "0.00")).toBe(0);
-    expect(spentShare(summary({}, "1.00"), "lots")).toBe(0);
+    expect(spentShare("1.00", "0.00")).toBe(0);
+    expect(spentShare("1.00", "lots")).toBe(0);
   });
 });
 
 describe("overspent", () => {
   it("is true only when settled spend is past the budget", () => {
-    expect(overspent(summary({}, "1.00"), "1.00")).toBe(false);
-    expect(overspent(summary({}, "1.01"), "1.00")).toBe(true);
-    expect(overspent(summary({}, "0"), "1.00")).toBe(false);
+    expect(overspent("1.00", "1.00")).toBe(false);
+    expect(overspent("1.01", "1.00")).toBe(true);
+    expect(overspent("0", "1.00")).toBe(false);
   });
 });

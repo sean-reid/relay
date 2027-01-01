@@ -9,7 +9,7 @@ from relay_api.breaker_view import breaker_view
 from relay_api.deps import Services, Stores
 from relay_api.errors import LOG, ApiError
 from relay_api.estimate_view import estimate_of
-from relay_api.live_view import live_view
+from relay_api.live_view import listed_live, live_view
 from relay_api.reports import (
     build_report,
     carry_view,
@@ -61,7 +61,8 @@ def list_runs(
     before: str | None = None,
     state: Annotated[list[RunState] | None, Query()] = None,
 ) -> dict[str, Any]:
-    """Newest first, each run beside its summary, which is null for a run that has none.
+    """Newest first, each run beside its summary, which is null for a run that has none. A run
+    with a task under way also has `live`, what its running attempts have spent.
 
     With `state`, a page may hold fewer than `limit` runs while `next` is set. `damaged`, present only when
     it is not empty, names the runs on the pages read whose record cannot be loaded; they are in no filter and not in `items`.
@@ -77,6 +78,7 @@ def list_runs(
         damaged.extend(page.damaged)
         scanned += 1
     summaries = stores.records.summaries([run.run_id for run in runs])
+    live = listed_live(stores.records, runs, summaries)
     body: dict[str, Any] = {
         "items": [
             {
@@ -84,6 +86,7 @@ def list_runs(
                 "summary": summary.model_dump(mode="json")
                 if (summary := summaries.get(run.run_id))
                 else None,
+                **({"live": live[run.run_id]} if run.run_id in live else {}),
             }
             for run in runs
         ],
