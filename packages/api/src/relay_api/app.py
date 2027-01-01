@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from relay_api import errors
 from relay_api.advice import Advisor
 from relay_api.auth import Authenticate
-from relay_api.deps import Services, no_key, no_list
+from relay_api.deps import Services, no_key
 from relay_api.guard import REQUEST_SECONDS, Guard
 from relay_api.nudge import Nudge, nothing
 from relay_api.pass_chance import PassChance
@@ -42,7 +42,7 @@ def create_app(
     answer_key: Callable[[], str | None] = no_key,
     pass_chance: PassChance | None = None,
     bundles: Bundles | None = None,
-    repositories: Callable[[], frozenset[str] | None] = no_list,
+    repositories: Callable[[], frozenset[str] | None] | None = None,
 ) -> FastAPI:
     """Build the app. Uploads are presigned, so the inputs half has to be S3. Evidence is only read; `digested`, when given, is the cloud evidence read through its digests. `bundles`, when given, is where an attempt's commit is read from."""
     if not isinstance(inputs, S3Inputs):

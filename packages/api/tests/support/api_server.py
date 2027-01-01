@@ -53,7 +53,7 @@ def make_app(
     advisor: Advisor | None = None,
     answer_key: Callable[[], str | None] = no_key,
     pass_chance: PassChance | None = None,
-    repositories: Callable[[], frozenset[str] | None] = fixtures_listed,
+    repositories: Callable[[], frozenset[str] | None] | None = fixtures_listed,
 ) -> FastAPI:
     """The app over `cloud`. With `digests` it reads evidence through the digests, unless the
     caller swapped the evidence store for another."""

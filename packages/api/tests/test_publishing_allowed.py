@@ -62,9 +62,27 @@ def test_a_role_without_the_permission_cannot_tell(
     assert allowed(tmp_path, idp, read, "octo-org/example") is None
 
 
-def test_no_parameter_named_cannot_tell(tmp_path: Path, idp: FakeIdp) -> None:
-    read = publishing.listed_repositories({})
-    assert allowed(tmp_path, idp, read, "octo-org/example") is None
+def told(tmp_path: Path, idp: FakeIdp, environ: dict[str, str]) -> Any:
+    read = publishing.listed_repositories(environ)
+    with local_api(tmp_path / "store", idp, repositories=read) as (api, _, _):
+        response = call(
+            api,
+            idp,
+            "GET",
+            "/repositories/publishing",
+            params={"repository": "octo-org/example"},
+        )
+    found = response.json()
+    return found["configured"], found["allowed"]
+
+
+def test_an_install_with_no_worker_has_no_list(tmp_path: Path, idp: FakeIdp) -> None:
+    assert told(tmp_path, idp, {}) == (False, None)
+
+
+def test_a_worker_whose_list_is_not_named_yet_cannot_tell(tmp_path: Path, idp: FakeIdp) -> None:
+    environ = {"RELAY_LIFECYCLE_FUNCTION": "relay-lifecycle"}
+    assert told(tmp_path, idp, environ) == (True, None)
 
 
 def test_a_name_that_is_no_repository_is_refused(tmp_path: Path, idp: FakeIdp) -> None:

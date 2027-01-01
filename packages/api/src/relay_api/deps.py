@@ -26,10 +26,6 @@ def no_key() -> str | None:
     return None
 
 
-def no_list() -> frozenset[str] | None:
-    return None
-
-
 @dataclass(frozen=True)
 class Services:
     records: Records
@@ -48,7 +44,7 @@ class Services:
     pass_chance: PassChance | None = None
     bundles: Bundles | None = None
     held_out: Memo = field(default_factory=Memo)
-    repositories: Callable[[], frozenset[str] | None] = no_list
+    repositories: Callable[[], frozenset[str] | None] | None = None
 
 
 def services(request: Request) -> Services:

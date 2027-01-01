@@ -91,6 +91,8 @@ def _check_publishing(client: ApiClient, directory: Path, warn: Callable[[str], 
         return
     repository = manifest.source.repository
     answer = publishable(client, repository)
+    if not answer.configured:
+        return
     if answer.allowed is None:
         warn(sentences.publishing_unchecked(repository))
     elif not answer.allowed:

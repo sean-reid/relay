@@ -55,7 +55,7 @@ def local_app(
     request_seconds: float = REQUEST_SECONDS,
     pass_chance: PassChance | None = None,
     answer_key: Callable[[], str | None] = no_key,
-    repositories: Callable[[], frozenset[str] | None] = fixtures_listed,
+    repositories: Callable[[], frozenset[str] | None] | None = fixtures_listed,
 ) -> FastAPI:
     inputs = create_autospec(S3Inputs, instance=True)
     for name in DELEGATED:
@@ -93,7 +93,7 @@ def local_api(
     advisor: Advisor | None = None,
     request_seconds: float = REQUEST_SECONDS,
     pass_chance: PassChance | None = None,
-    repositories: Callable[[], frozenset[str] | None] = fixtures_listed,
+    repositories: Callable[[], frozenset[str] | None] | None = fixtures_listed,
 ) -> Iterator[tuple[str, Backend, LocalStore]]:
     backend, store = local_backend(root)
     app = local_app(

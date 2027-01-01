@@ -755,7 +755,7 @@ def _screen(
         repository = manifest.source.repository
         answer = may_publish(repository)
         later = answer.allowed is False
-        if answer.allowed is None:
+        if answer.configured and answer.allowed is None:
             warnings = [*warnings, sentences.publishing_unchecked(repository)]
         elif later:
             warnings = [*warnings, sentences.not_publishable(repository, answer.listed_as)]

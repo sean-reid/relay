@@ -25,7 +25,8 @@ from repo_fixture import Repo
 
 REFUSAL = "relay can't publish to OWNER/REPO yet"
 UNCHECKED = "couldn't check whether relay may publish to OWNER/REPO"
-LISTS: dict[str, Callable[[], frozenset[str] | None]] = {
+LISTS: dict[str, Callable[[], frozenset[str] | None] | None] = {
+    "none configured": None,
     "unlisted": lambda: frozenset({"OWNER/OTHER"}),
     "listed": lambda: frozenset({"OWNER/REPO"}),
     "unreadable": lambda: None,
@@ -87,7 +88,7 @@ def test_review_warns_of_an_unlisted_repository_and_prints_the_flag(
     )
 
 
-@pytest.mark.parametrize("listing", ["listed", "unreadable"])
+@pytest.mark.parametrize("listing", ["listed", "unreadable", "none configured"])
 def test_review_asks_for_no_flag_when_listed_or_unknown(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -160,6 +161,7 @@ def test_submit_refuses_an_unlisted_repository_before_uploading(
         ("unlisted", True, False),
         ("listed", False, False),
         ("unreadable", False, True),
+        ("none configured", False, False),
     ],
 )
 def test_submit_goes_on_to_upload(

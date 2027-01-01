@@ -10,7 +10,8 @@ from fastapi.responses import JSONResponse
 from pydantic import Field, StrictInt
 
 from relay_api.advice import ssm_client
-from relay_api.deps import Owner, Stores, no_list
+from relay_api.deps import Owner, Stores
+from relay_api.nudge import FUNCTION
 from relay_api.runs import known_run
 from relay_domain.base import Contract
 from relay_domain.events import Actor, ActorKind
@@ -21,13 +22,20 @@ router = APIRouter()
 LOG = logging.getLogger("relay_api")
 
 
-def listed_repositories(environ: Mapping[str, str]) -> Callable[[], frozenset[str] | None]:
+def unreadable() -> frozenset[str] | None:
+    return None
+
+
+def listed_repositories(
+    environ: Mapping[str, str],
+) -> Callable[[], frozenset[str] | None] | None:
     """The token function's list of repositories, read from the parameter named by
-    RELAY_BROKER_REPOSITORIES_PARAMETER on every call. None when no parameter is named or it
-    cannot be read."""
+    RELAY_BROKER_REPOSITORIES_PARAMETER on every call, None when it cannot be read. With neither
+    that nor a worker's lifecycle function named, there is no token function and no list to read,
+    and this is None itself."""
     parameter = environ.get(PARAMETER_VARIABLE, "").strip()
     if not parameter:
-        return no_list
+        return unreadable if environ.get(FUNCTION, "").strip() else None
 
     def read() -> frozenset[str] | None:
         try:
@@ -44,15 +52,22 @@ def publishing_allowed(
     stores: Stores, owner: Owner, repository: Annotated[Repository, Query()]
 ) -> dict[str, Any]:
     """Whether the token function would issue a token for `repository` as its list stands.
-    `allowed` is null when that cannot be told. The function compares spellings exactly, so
-    `listed_as` names an entry that differs from `repository` in case alone."""
-    listed = stores.repositories()
+    `allowed` is null when that cannot be told, and `configured` is false when this install has
+    no list at all. The function compares spellings exactly, so `listed_as` names an entry that
+    differs from `repository` in case alone."""
+    listed = None if stores.repositories is None else stores.repositories()
     if listed is None:
-        return {"repository": repository, "allowed": None, "listed_as": None}
+        return {
+            "repository": repository,
+            "configured": stores.repositories is not None,
+            "allowed": None,
+            "listed_as": None,
+        }
     allowed = repository in listed
     near = sorted(entry for entry in listed if entry.casefold() == repository.casefold())
     return {
         "repository": repository,
+        "configured": True,
         "allowed": allowed,
         "listed_as": near[0] if near and not allowed else None,
     }

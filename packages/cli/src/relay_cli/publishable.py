@@ -11,14 +11,17 @@ TIMEOUT_SECONDS = 10.0
 
 @dataclass(frozen=True)
 class Answer:
-    """`allowed` is None when it cannot be told. `listed_as` is the list's spelling when it
-    differs from the repository's in case alone, which the token function refuses."""
+    """`allowed` is None when it cannot be told, or when `configured` is False and the install
+    has no list to tell it by. `listed_as` is the list's spelling when it differs from the
+    repository's in case alone, which the token function refuses."""
 
     allowed: bool | None
     listed_as: str | None = None
+    configured: bool = True
 
 
 UNKNOWN = Answer(None)
+NO_LIST = Answer(None, configured=False)
 
 
 def publishable(client: ApiClient | None, repository: str) -> Answer:
@@ -36,7 +39,11 @@ def publishable(client: ApiClient | None, repository: str) -> Answer:
         )
     except (RemoteError, AuthError, LoginRequiredError, OSError):
         return UNKNOWN
-    allowed = found.get("allowed") if isinstance(found, dict) else None
+    if not isinstance(found, dict):
+        return UNKNOWN
+    if found.get("configured") is False:
+        return NO_LIST
+    allowed = found.get("allowed")
     if not isinstance(allowed, bool):
         return UNKNOWN
     spelled = found.get("listed_as")
