@@ -1,4 +1,4 @@
-import type { Page, Request, Route } from "@playwright/test";
+import type { Page, Request } from "@playwright/test";
 import {
   publisherActs,
   publisherReleasesBranch,
@@ -292,7 +292,7 @@ test("a long unbroken problem stays inside the card at 375 @layout", async ({ pa
     return { id, config: (await response.json()) as { apiUrl: string } };
   }, ids.publishing);
   const pattern = `${detail.config.apiUrl}/runs/${ids.publishing}`;
-  await page.route(pattern, async (route: Route) => {
+  await page.route(pattern, async (route) => {
     if (route.request().method() === "OPTIONS") {
       await route.fulfill({ status: 204, headers: CORS });
       return;
@@ -341,7 +341,7 @@ test("a poll that began before the request finished cannot undo its answer", asy
   });
   let armed = false;
   let delayed = false;
-  await page.route(`${config.apiUrl}/runs/${ids.publishing}`, async (route: Route) => {
+  await page.route(`${config.apiUrl}/runs/${ids.publishing}`, async (route) => {
     if (!armed || delayed || route.request().method() !== "GET") {
       await route.continue();
       return;

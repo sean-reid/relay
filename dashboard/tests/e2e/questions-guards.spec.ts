@@ -1,4 +1,4 @@
-import type { Page, Route } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { answeredElsewhere, questionDamaged, seedQuestions, type Asked } from "./backend.ts";
 import {
   advanceUntil,
@@ -122,7 +122,7 @@ async function holdNextList(
   });
   let armed = false;
   let delayed = false;
-  await page.route(listUrl, async (route: Route) => {
+  await page.route(listUrl, async (route) => {
     if (!armed || delayed || route.request().method() !== "GET") {
       await route.continue();
       return;

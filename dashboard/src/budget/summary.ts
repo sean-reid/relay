@@ -1,4 +1,4 @@
-import type { Budget, ModelSpend, RunSpend, Spend, StoreControl } from "../api/types.ts";
+import type { Budget, RunSpend, Spend, StoreControl } from "../api/types.ts";
 import { monthName, storeView } from "../control/state.ts";
 
 const NANOS_PER_USD = 1_000_000_000n;
@@ -81,7 +81,7 @@ function meter(label: string, item: Spend, total: bigint): Meter {
 /** One meter per model, each the model's share of the month's spend. */
 export function modelMeters(budget: Budget): Meter[] {
   const total = spent(budget);
-  return budget.by_model.map((item: ModelSpend) => meter(item.model, item, total));
+  return budget.by_model.map((item) => meter(item.model, item, total));
 }
 
 export function runLabel(item: RunSpend): string {
