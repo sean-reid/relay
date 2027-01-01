@@ -12,7 +12,8 @@ import pytest
 from botocore.stub import Stubber
 from help_plain import help_of
 
-from relay_cloud import ancestry, build, commits, lambdas, update
+from relay_cloud import ancestry, build, commits, forward, lambdas, update
+from relay_cloud.checkout import Checkout
 from relay_cloud.errors import CloudError
 from relay_cloud.parts import FUNCTIONS, SCRIPTS
 from relay_cloud.plans import Plan
@@ -137,20 +138,24 @@ def test_an_older_commit_is_refused_without_the_flag_and_goes_with_it(
     root = Path(history["root"])
     known = {history["c"]: ["API", "worker release"]}
     with pytest.raises(CloudError) as older:
-        update._require_forward(root, {}, known, history["b"], False)
+        forward.require_forward(Checkout(root), {}, known, history["b"], False, {})
     text = str(older.value)
     assert f"which is older than {history['c'][:12]}, which the API and worker release runs" in text
     assert "I changed nothing." in text
     assert "`uv run relay cloud update --allow-older`" in text
-    assert update._require_forward(root, {}, known, history["b"], True) == (
+    assert forward.require_forward(Checkout(root), {}, known, history["b"], True, {}) == (
         (("API", history["c"]), ("worker release", history["c"])),
         (),
     )
-    assert update._require_forward(root, {}, {history["b"]: ["API"]}, history["c"], False) == (
+    assert forward.require_forward(
+        Checkout(root), {}, {history["b"]: ["API"]}, history["c"], False, {}
+    ) == (
         (),
         (),
     )
-    assert update._require_forward(root, {}, {history["b"]: ["API"]}, history["b"], False) == (
+    assert forward.require_forward(
+        Checkout(root), {}, {history["b"]: ["API"]}, history["b"], False, {}
+    ) == (
         (),
         (),
     )
@@ -158,7 +163,9 @@ def test_an_older_commit_is_refused_without_the_flag_and_goes_with_it(
 
 def test_a_commit_this_checkout_lacks_is_not_called_going_back(history: dict[str, str]) -> None:
     root = Path(history["root"])
-    back, unsure = update._require_forward(root, {}, {"0" * 40: ["API"]}, history["b"], True)
+    back, unsure = forward.require_forward(
+        Checkout(root), {}, {"0" * 40: ["API"]}, history["b"], True, {}
+    )
     assert back == ()
     assert unsure == (("API", "0" * 40),)
 
@@ -169,7 +176,7 @@ def test_every_commit_the_install_holds_is_compared_and_the_part_is_named(
     root = Path(history["root"])
     known = {history["b"]: ["worker release"], history["c"]: ["token function"]}
     with pytest.raises(CloudError, match="which the token function runs"):
-        update._require_forward(root, {}, known, history["b"], False)
+        forward.require_forward(Checkout(root), {}, known, history["b"], False, {})
 
 
 def test_a_commit_on_another_line_and_an_unknown_one_are_refused_in_their_own_words(
@@ -177,9 +184,11 @@ def test_a_commit_on_another_line_and_an_unknown_one_are_refused_in_their_own_wo
 ) -> None:
     root = Path(history["root"])
     with pytest.raises(CloudError, match="on another line from"):
-        update._require_forward(root, {}, {history["c"]: ["API"]}, history["d"], False)
+        forward.require_forward(
+            Checkout(root), {}, {history["c"]: ["API"]}, history["d"], False, {}
+        )
     with pytest.raises(CloudError, match="which this checkout does not hold"):
-        update._require_forward(root, {}, {"0" * 40: ["API"]}, history["d"], False)
+        forward.require_forward(Checkout(root), {}, {"0" * 40: ["API"]}, history["d"], False, {})
 
 
 def function(resource: str, version: str, *, current: bool, **more: object) -> Function:
@@ -429,7 +438,7 @@ def test_the_commit_file_keeps_the_newer_commit_for_the_same_code(
     root = Path(history["root"])
 
     def newer(held: str, new: str) -> bool:
-        return commits._newer(root, {}, held, new)
+        return commits._newer(Checkout(root), {}, held, new)
 
     held = [{"sha": "x", "commit": history["b"], "at": ""}]
     forward = commits._merge(held, {"x": history["c"]}, set(), newer, NOW)

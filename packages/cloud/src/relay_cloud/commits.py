@@ -16,11 +16,12 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from relay_cloud import ancestry, lambdas
+from relay_cloud import ancestry, lambdas, sentences
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.inventory import Inventory, parse
 from relay_cloud.parts import FUNCTIONS, Part
+from relay_cloud.source import Source
 from relay_domain.commandline import from_checkout
 
 KEY = "settings/commits.json"
@@ -63,7 +64,7 @@ def _read(s3: Any, bucket: str, account: str) -> tuple[list[dict[str, str]], str
     if not isinstance(entries, list):
         return [], etag, True
     good = [
-        {"sha": str(e["sha"]), "commit": str(e["commit"]), "at": str(e.get("at", ""))}
+        {key: str(e[key]) for key in ("sha", "commit", "at", "version") if e.get(key)}
         for e in entries
         if isinstance(e, dict) and isinstance(e.get("sha"), str) and SHA.match(str(e.get("commit")))
     ]
@@ -83,9 +84,15 @@ def load(connection: Connection, bucket: str, account: str) -> dict[str, str]:
     return {e["sha"]: e["commit"] for e in entries}
 
 
-def _newer(root: Path, env: Mapping[str, str], held: str, new: str) -> bool:
-    """Whether `new` is a descendant of `held`, which is all this checkout can tell."""
-    return ancestry.relation(root, env, held, new) == ancestry.NEWER
+def versions(connection: Connection, bucket: str, account: str) -> dict[str, str]:
+    """Commit to relay version, for every commit a deploy noted one for."""
+    entries, _, _ = _read(connection.client("s3"), bucket, account)
+    return {e["commit"]: e["version"] for e in entries if "version" in e}
+
+
+def _newer(source: Source, env: Mapping[str, str], held: str, new: str) -> bool:
+    """Whether `new` is a descendant of `held`, which is all this source can tell."""
+    return source.relation(env, held, new) == ancestry.NEWER
 
 
 def _merge(
@@ -94,14 +101,21 @@ def _merge(
     live: set[str],
     newer: Any,
     now: datetime,
+    version: str | None = None,
 ) -> list[dict[str, str]]:
     kept = {e["sha"]: e for e in entries}
     for sha, commit in built.items():
         held = kept.get(sha)
-        if held is not None and (held["commit"] == commit or not newer(held["commit"], commit)):
-            continue
+        if held is not None:
+            if held["commit"] == commit:
+                if version is None or "version" in held:
+                    continue
+            elif not newer(held["commit"], commit):
+                continue
         kept.pop(sha, None)
         kept[sha] = {"sha": sha, "commit": commit, "at": f"{now:%Y-%m-%dT%H:%M:%SZ}"}
+        if version:
+            kept[sha]["version"] = version
     ordered = list(kept.values())
     while len(ordered) > KEEP:
         drop = next((e for e in ordered if e["sha"] not in live and e["sha"] not in built), None)
@@ -117,13 +131,13 @@ def add(
     account: str,
     built: Mapping[str, str],
     *,
-    root: Path,
+    source: Source,
     env: Mapping[str, str],
     live: set[str] | None = None,
 ) -> bool:
     """Records that these packages (CodeSha256 to commit) were built from these commits. The write
     is conditional on the file's ETag and tried once more after a conflict. An entry for the same
-    code keeps the newer commit this checkout can tell. The file keeps its last 50 entries and
+    code keeps the newer commit this source can tell. The file keeps its last 50 entries and
     never drops a package that `live` names or that is being added. A damaged file is replaced
     under its own ETag, and the result is True then."""
     s3 = connection.client("s3")
@@ -133,8 +147,9 @@ def add(
             entries,
             built,
             live or set(),
-            lambda held, new: _newer(root, env, held, new),
+            lambda held, new: _newer(source, env, held, new),
             datetime.now(UTC),
+            source.version(env),
         )
         if merged == entries and not damaged:
             return False
@@ -185,7 +200,7 @@ DAMAGED_LINE = f"{KEY} was damaged, so I replaced it with a new one."
 
 
 def is_current(served_sha: str, built_sha: str, record: str | None, head: str) -> bool:
-    """Whether a function runs this checkout's commit: its code is this build's, or the file says
+    """Whether a function runs the source's commit: its code is this build's, or the file says
     that code was built from this commit, which holds when another machine built the same commit
     into other bytes."""
     return served_sha == built_sha or record == head
@@ -206,7 +221,7 @@ def behind(
     packages: Mapping[str, Path],
     head: str,
 ) -> list[Part]:
-    """The functions that are there and run another commit than this checkout's, in update's order."""
+    """The functions that are there and run another commit than the source's, in update's order."""
     records = recorded(connection, bucket, account, names)
     lam = connection.client("lambda")
     late = []
@@ -231,7 +246,7 @@ def late_in_state(
     head: str,
     tainted: list[str],
 ) -> list[Part]:
-    """The functions an install's state holds that run another commit than this checkout's. An
+    """The functions an install's state holds that run another commit than the source's. An
     install that an earlier run left unfinished is not compared: `up` has to finish it first."""
     if tainted:
         return []
@@ -254,8 +269,8 @@ def _say(late: list[Part], head: str) -> str:
 
 def say_late(late: list[Part], head: str, url: str) -> str:
     return (
-        f"relay is set up at {url}, but the {_say(late, head)}, which is the commit this "
-        f"checkout is at. I changed nothing. Run `{from_checkout('cloud update')}` to bring every part "
+        f"relay is set up at {url}, but the {_say(late, head)}, which is the commit "
+        f"{sentences.here()} is at. I changed nothing. Run `{from_checkout('cloud update')}` to bring every part "
         "to it."
     )
 
@@ -269,7 +284,7 @@ def note_late(late: list[Part], head: str) -> str:
 
 def refuse_adding_a_worker(late: list[Part], head: str) -> CloudError:
     return CloudError(
-        f"This install's {_say(late, head)}, which is the commit this checkout is at, and `up` "
+        f"This install's {_say(late, head)}, which is the commit {sentences.here()} is at, and `up` "
         "would add the worker and the functions around it at that commit. They would meet "
         "code that does not know what they know. I changed nothing. Run "
         f"`{from_checkout('cloud update')}` first, then run `{from_checkout('cloud up')}` again."

@@ -29,6 +29,7 @@ from relay_cloud import (
     stub,
 )
 from relay_cloud.aws import Connection
+from relay_cloud.checkout import Checkout
 from relay_cloud.down_read import Count, History
 from relay_cloud.errors import CloudError
 from relay_cloud.standin import StandIn
@@ -216,7 +217,7 @@ def test_a_plan_is_refused_as_a_whole_and_the_others_are_named() -> None:
 def test_the_stub_has_a_backend_and_providers_and_no_resource(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[3]
     aliased = state(("aws_acm_certificate", "dashboard", "c", {}), aliased="us_east_1")
-    text = stub.text(root, aliased, ACCOUNT, "us-west-2", None)
+    text = stub.text(Checkout(root), aliased, ACCOUNT, "us-west-2", None)
     assert "resource " not in text
     assert 'backend "s3"' in text
     assert text.count('provider "aws"') == 2
@@ -224,20 +225,20 @@ def test_the_stub_has_a_backend_and_providers_and_no_resource(tmp_path: Path) ->
     assert 'region = "us-east-1"' in text
     assert 'region = "us-west-2"' in text
     assert text.count(f'allowed_account_ids = ["{ACCOUNT}"]') == 2
-    versions = stub.provider_versions(root)
+    versions = stub.provider_versions(Checkout(root))
     assert set(versions) == {"aws", "random"}
     for source, version in versions.values():
         assert source in text
         assert version in text
     directory = tmp_path / "stub"
     directory.mkdir()
-    stub.write(directory, root, aliased, ACCOUNT, "us-west-2", None)
+    stub.write(directory, Checkout(root), aliased, ACCOUNT, "us-west-2", None)
     assert [p.name for p in directory.iterdir()] == ["main.tf"]
 
 
 def test_the_stub_pins_the_stand_in_the_way_the_install_does() -> None:
     root = Path(__file__).resolve().parents[3]
-    text = stub.text(root, state(), ACCOUNT, "us-west-2", StandIn("http://127.0.0.1:1"))
+    text = stub.text(Checkout(root), state(), ACCOUNT, "us-west-2", StandIn("http://127.0.0.1:1"))
     assert "skip_credentials_validation = true" in text
 
 
@@ -867,7 +868,7 @@ def test_the_checks_and_the_stub_read_a_state_whose_addresses_start_with_a_modul
     )
     assert destroy_plan.require_only_recorded_deletions(shown, held) == 3
     assert held.aliases() == ["us_east_1"]
-    assert 'alias = "us_east_1"' in stub.text(root, held, ACCOUNT, "us-west-2", None)
+    assert 'alias = "us_east_1"' in stub.text(Checkout(root), held, ACCOUNT, "us-west-2", None)
     with pytest.raises(CloudError, match="is not in the state"):
         destroy_plan.require_only_recorded_deletions(
             plan(
@@ -939,13 +940,13 @@ def test_what_the_checkout_declares_is_read_from_both_places_infra_can_be(tmp_pa
             "infra/relay:b.tf": 'resource "aws_vpc" "worker" {}\nresource "aws_x" "y" {}\n',
         },
     )
-    assert ownership.declared(root).resources == {
+    assert ownership.declared(Checkout(root)).resources == {
         ("aws_s3_bucket", "data"),
         ("aws_vpc", "worker"),
         ("aws_x", "y"),
     }
     with pytest.raises(CloudError, match="can't read which resources"):
-        ownership.declared(tmp_path / "empty")
+        ownership.declared(Checkout(tmp_path / "empty"))
 
 
 @pytest.mark.parametrize(
@@ -971,9 +972,9 @@ def test_a_resource_the_checkout_does_not_declare_is_named_and_refused(
         ("aws_dynamodb_table", "main", "relay-main", {}), (extra[0], extra[1], extra[2], {})
     )
     with pytest.raises(CloudError, match=rf"{extra[0]}\.{extra[1]}, which this checkout's infra"):
-        ownership.verify_declared(held, root, "relay")
+        ownership.verify_declared(held, Checkout(root), "relay")
     ownership.verify_declared(
-        state(("aws_dynamodb_table", "main", "relay-main", {})), root, "relay"
+        state(("aws_dynamodb_table", "main", "relay-main", {})), Checkout(root), "relay"
     )
 
 
@@ -996,7 +997,7 @@ def test_a_module_prefix_does_not_hide_an_undeclared_resource(tmp_path: Path) ->
         )
     )
     with pytest.raises(CloudError, match=r"module.relay.aws_s3_bucket.extra"):
-        ownership.verify_declared(held, root, "relay")
+        ownership.verify_declared(held, Checkout(root), "relay")
 
 
 def test_a_rerun_may_only_continue_what_the_marker_recorded() -> None:
@@ -1265,17 +1266,17 @@ def test_what_the_checkout_renamed_from_is_accepted_chains_included(tmp_path: Pa
             'moved {\n  from = module.x.aws_s3_bucket.data["inputs"]\n  to = aws_s3_bucket.now\n}\n',
         },
     )
-    known = ownership.declared(root)
+    known = ownership.declared(Checkout(root))
     assert known.renamed_from == {
         ("aws_s3_bucket", "before"),
         ("aws_s3_bucket", "middle"),
         ("aws_s3_bucket", "data"),
     }
     held = state(("aws_s3_bucket", "before", "relay-inputs-ab12cd34", {}))
-    ownership.verify_declared(held, root, "relay")
+    ownership.verify_declared(held, Checkout(root), "relay")
     other = state(("aws_s3_bucket", "never", "b", {}))
     with pytest.raises(CloudError, match=r"still names the old address in a `moved` block"):
-        ownership.verify_declared(other, root, "relay")
+        ownership.verify_declared(other, Checkout(root), "relay")
 
 
 def test_a_for_each_key_comes_from_the_infra_and_never_from_the_state(tmp_path: Path) -> None:
@@ -1310,35 +1311,41 @@ def test_a_for_each_key_comes_from_the_infra_and_never_from_the_state(tmp_path: 
         )
 
     ownership.verify_declared(
-        keyed("aws_s3_bucket", "data", "inputs", "relay-inputs-ab12cd34"), root, "relay"
+        keyed("aws_s3_bucket", "data", "inputs", "relay-inputs-ab12cd34"), Checkout(root), "relay"
     )
     ownership.verify_declared(
-        keyed("aws_ssm_parameter", "worker_config", "region", "/relay/config/region"), root, "relay"
+        keyed("aws_ssm_parameter", "worker_config", "region", "/relay/config/region"),
+        Checkout(root),
+        "relay",
     )
     ownership.verify_declared(
         keyed(
             "aws_ssm_parameter", "worker_hand_edited", "/relay/host/release", "/relay/host/release"
         ),
-        root,
+        Checkout(root),
         "relay",
     )
     with pytest.raises(CloudError, match="has no 'extra' for it"):
         ownership.verify_declared(
-            keyed("aws_s3_bucket", "data", "extra", "relay-extra-ab12cd34"), root, "relay"
+            keyed("aws_s3_bucket", "data", "extra", "relay-extra-ab12cd34"), Checkout(root), "relay"
         )
     with pytest.raises(CloudError, match="has no 'secret' for it"):
         ownership.verify_declared(
             keyed("aws_ssm_parameter", "worker_config", "secret", "/relay/config/secret"),
-            root,
+            Checkout(root),
             "relay",
         )
     with pytest.raises(CloudError, match="which is not what this checkout's infra names it"):
         ownership.verify_declared(
-            keyed("aws_s3_bucket", "data", "inputs", "relay-evidence-ab12cd34"), root, "relay"
+            keyed("aws_s3_bucket", "data", "inputs", "relay-evidence-ab12cd34"),
+            Checkout(root),
+            "relay",
         )
     with pytest.raises(CloudError, match="which is not what this checkout's infra names it"):
         ownership.verify_declared(
-            keyed("aws_ssm_parameter", "worker_config", "region", "/relay/secrets/x"), root, "relay"
+            keyed("aws_ssm_parameter", "worker_config", "region", "/relay/secrets/x"),
+            Checkout(root),
+            "relay",
         )
 
 

@@ -130,7 +130,7 @@ def test_without_outputs_it_says_the_command_to_run_and_changes_nothing(applied:
         "--outputs - --profile stand-in --region us-west-2"
     ) in text
     assert "never run Terraform or OpenTofu myself" in text
-    assert "From the relay checkout, run:" in text
+    assert "Run this from the relay checkout:" in text
 
 
 def test_outputs_on_standard_input_with_a_question_to_ask_and_no_terminal_say_what_to_do(

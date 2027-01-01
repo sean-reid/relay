@@ -2,7 +2,7 @@
 step after it can be run again. When in doubt the command refuses before it has changed anything.
 
 Before the number: the install is read and proved to be the one `up` made, everything its state
-records is checked against what this checkout's infra declares, and the removal is planned and the
+records is checked against what the source's infra declares, and the removal is planned and the
 plan checked. After it, the state is read, proved and planned again and must be what the screen
 was made from. Then, each group after a check of who the profile answers as: the marker, the
 schedule that wakes the worker and the lifecycle function that starts it, the worker, the buckets,
@@ -19,7 +19,6 @@ from typing import Any
 
 from relay_cloud import (
     bucket,
-    checkout,
     commits,
     destroy_plan,
     down_app,
@@ -44,6 +43,7 @@ from relay_cloud import (
     removal,
     settings,
     signals,
+    sources,
     stack_owner,
     stub,
     tools,
@@ -56,6 +56,7 @@ from relay_cloud.inventory import Inventory
 from relay_cloud.layout import Layout, home_directory
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
+from relay_cloud.source import Source
 from relay_cloud.standin import StandIn
 from relay_cloud.target import region_for
 from relay_cloud.tofu import Tofu
@@ -127,7 +128,7 @@ def _stop(run: Run, step: str) -> None:
         run.stand_in.reached(step)
 
 
-def _look(connection: Connection, prefix: str, root: Path) -> Look:
+def _look(connection: Connection, prefix: str, source: Source) -> Look:
     """Reads the install and proves it. A removal that was begun may only continue what it began."""
     found = reading.read(connection, prefix)
     held = removal.read_held(connection.client("s3"), found.bucket.name, found.account)
@@ -137,7 +138,7 @@ def _look(connection: Connection, prefix: str, root: Path) -> Look:
     inventory = ownership.verify(found, listed)
     ownership.verify_parameters(connection.client("ssm"), inventory)
     ownership.verify_live(connection, inventory, prefix)
-    ownership.verify_declared(inventory, root, prefix)
+    ownership.verify_declared(inventory, source, prefix)
     if marker is not None:
         removal.require_same_install(marker, found.account, found.region, prefix, found.bucket.name)
         if not marker.cancelled_at:
@@ -239,7 +240,7 @@ def _plan(run: Run, inventory: Inventory) -> tuple[Tofu, Path, int]:
     """Plans the removal through the stub and checks the plan. Reads only: the state is locked
     while it plans and not written."""
     directory = run.layout.directory("down")
-    stub.write(directory, run.root, inventory, run.account, run.region, run.stand_in)
+    stub.write(directory, run.source, inventory, run.account, run.region, run.stand_in)
     runner = run.tofu("down")
     runner.init(preview.backend_file(run, directory))
     out = run.layout.root / "down.tfplan"
@@ -763,8 +764,8 @@ def _stack(
                 if not things:
                     raise
                 raise CloudError(
-                    f"{error} The removal already holds this install's ids, so run `uv run "
-                    f"{relay_command('cloud down')}` without --outputs."
+                    f"{error} The removal already holds this install's ids, so run "
+                    f"`{from_checkout('cloud down')}` without --outputs."
                 ) from None
             added = [thing for thing in new if thing not in things]
             if added:
@@ -815,7 +816,7 @@ def _stack(
     )
     choice = removal.AppChoice(app.keep, app.name, app.url)
     run = Run(
-        base,
+        sources.find(base),
         base,
         connection,
         found.identity,
@@ -877,10 +878,10 @@ def _down(
     resumed = _gone_from_the_state(connection, prefix, base, options.confirm_account)
     if resumed is not None:
         return resumed
-    tools.require(plain, ("tofu",))
-    root = checkout.find()
-    tools.check_tofu(root, plain)
-    look = _look(connection, prefix, root)
+    source = sources.find(base)
+    source.require(plain, ("tofu",))
+    tools.check_tofu(source, plain)
+    look = _look(connection, prefix, source)
     found = look.found
     s3 = connection.client("s3")
     if not look.inventory.resources:
@@ -897,7 +898,7 @@ def _down(
     stored = found.settings
     assert stored is not None
     run = Run(
-        root,
+        source,
         base,
         connection,
         found.identity,
@@ -917,7 +918,7 @@ def _down(
         return 1
     progress = Progress()
     _recheck(run, progress)
-    again = _look(connection, prefix, root)
+    again = _look(connection, prefix, source)
     _, checked, replanned = _plan(run, again.inventory)
     checked.unlink(missing_ok=True)
     if again.inventory.fingerprint() != look.inventory.fingerprint() or replanned != planned:

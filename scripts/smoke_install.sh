@@ -87,10 +87,23 @@ if grep -q "uv run" status; then
   exit 1
 fi
 
-if relay cloud status >refused 2>&1; then
-  echo "relay cloud ran without a checkout" >&2
+# The cloud commands deploy from the wheel's own files. A stand-in answers the version check, and
+# a profile that does not exist stops the command before it could reach AWS.
+relay cloud --help >/dev/null
+mkdir programs
+printf '#!/bin/sh\necho %s\n' "'{\"terraform_version\": \"1.12.4\"}'" >programs/tofu
+chmod +x programs/tofu
+if AWS_EC2_METADATA_DISABLED=true PATH="$work/programs:$PATH" \
+  relay cloud up --profile no-such-profile --region us-west-2 >refused 2>&1; then
+  echo "relay cloud up ran with a profile that does not exist" >&2
   exit 1
 fi
-grep -q "need a relay checkout" refused
 cat refused
+grep -q "ProfileNotFound" refused
+tree=("$HOME"/.relay/cloud/source/*)
+for file in infra/platform/versions.tf infra/relay/versions.tf infra/bootstrap/versions.tf \
+  scripts/package-api.sh scripts/package-broker.sh uv.lock packages/api/src/relay_api/handler.py \
+  packages/broker/src/relay_broker/handler.py dashboard/dist/index.html; do
+  test -f "${tree[0]}/$file"
+done
 echo "smoke install passed"

@@ -75,7 +75,7 @@ def test_a_github_that_cannot_say_stops_the_run_rather_than_guessing(github: Git
 
 
 def test_the_release_is_the_commit_the_checkout_is_at() -> None:
-    root = find()
+    root = find().root
     expected = subprocess.run(
         ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
     ).stdout.strip()

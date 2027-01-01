@@ -15,6 +15,7 @@ from moto import settings as moto_settings
 
 from relay_cloud import domain_step, plans, prompts, screen, settings
 from relay_cloud.aws import Connection
+from relay_cloud.checkout import Checkout
 from relay_cloud.errors import AliasInUseError, CloudError
 from relay_cloud.identity import Identity
 from relay_cloud.layout import Layout
@@ -388,7 +389,7 @@ def test_every_variable_it_passes_is_one_the_platform_declares() -> None:
 
 def a_run(tmp_path: Path, domain: str, live: bool) -> Run:
     return Run(
-        tmp_path,
+        Checkout(tmp_path),
         tmp_path,
         Connection("stand-in", "us-west-2"),
         Identity(ACCOUNT, "caller", f"arn:aws:iam::{ACCOUNT}:user/owner"),

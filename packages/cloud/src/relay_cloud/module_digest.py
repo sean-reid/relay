@@ -1,6 +1,6 @@
 """A digest over the module's own files as the commit holds them, in the form the module's
 `module_digest` output computes, so `update` can tell that the infrastructure a stack applied is
-the one this checkout holds. Files that are ignored, untracked or only in the folder are not in
+the one a checkout holds. Files that are ignored, untracked or only in the folder are not in
 it."""
 
 import hashlib

@@ -20,7 +20,7 @@ import deploy_dashboard
 from aws_sandbox import REGION, Sandbox, make_sandbox
 from bundle_fixture import REFERENCE
 from relay_cloud import bucket, build, lambdas
-from relay_cloud.checkout import find
+from relay_cloud.checkout import Checkout, find
 from relay_domain.loading import load_yaml
 from relay_domain.manifest import RunManifest
 from stand_in_world import (
@@ -242,7 +242,7 @@ def current_of(standard: Standard) -> Installed:
     standard.restore()
     moto = standard.moto
     moto.client("ec2").stop_instances(InstanceIds=[machine_id(moto)])
-    root = find()
+    root = find().root
     head = git(root, "rev-parse", "HEAD")
     return Installed(moto, standard.sandbox, None, root, head, head, {}, {})
 
@@ -264,7 +264,7 @@ def match_dashboard(moto: Moto, root: Path) -> None:
     is the only difference whatever the dashboard's sources did since the older commit."""
     s3 = moto.client("s3")
     bucket_name = dashboard_bucket(moto)
-    files = deploy_dashboard.read_dist(build.build_dashboard(root, os.environ, reuse=True))
+    files = deploy_dashboard.read_dist(Checkout(root).dashboard(os.environ, reuse=True))
     config = bytes(s3.get_object(Bucket=bucket_name, Key="config.json")["Body"].read())
     remote = deploy_dashboard.list_remote(s3, bucket_name, [*files, "config.json"])
     actions = deploy_dashboard.plan(files, remote, config)
@@ -285,14 +285,14 @@ def make_older(moto: Moto, factory: pytest.TempPathFactory) -> Installed:
     sandbox.env["RELAY_TEST_REUSE_BUILD"] = "1"
     health = Health()
     sandbox.env["RELAY_TEST_HEALTH"] = health.url
-    root = find()
+    root = find().root
     released = clone_at(root, factory.mktemp("base") / "relay", BASE)
     made = run_with_yes(sandbox, UP_ARGS, released=released)
     assert made.code == 0, made.output[-4000:]
     old = versions(moto)
     packages = {
-        TOKEN: build.package_broker(root, os.environ, reuse=True),
-        LIFECYCLE: build.package_api(root, os.environ, reuse=True),
+        TOKEN: build.package_broker(Checkout(root), os.environ, reuse=True),
+        LIFECYCLE: build.package_api(Checkout(root), os.environ, reuse=True),
     }
     new = {name: lambdas.package_sha(path) for name, path in packages.items()}
     new[NOTIFY] = new[API] = new[LIFECYCLE]

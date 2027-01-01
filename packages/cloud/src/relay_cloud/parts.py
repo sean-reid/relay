@@ -26,3 +26,11 @@ FUNCTIONS = (
     Part("Notify function", "notify", API),
     Part("API", "api", API),
 )
+
+# The stack output that names each part's function.
+STACK_FUNCTIONS = {
+    "broker": "github_token_function_name",
+    "lifecycle": "lifecycle_function_name",
+    "notify": "notify_function_name",
+    "api": "api_function_name",
+}

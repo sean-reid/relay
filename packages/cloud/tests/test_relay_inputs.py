@@ -107,7 +107,7 @@ def test_every_role_gets_the_permissions_boundary_when_one_is_given(
     roles = [address for address in bounded if address.startswith("aws_iam_role.")]
     declared = sum(
         len(re.findall(r'^resource "aws_iam_role"', path.read_text(), re.MULTILINE))
-        for path in (find() / "infra" / "relay").glob("*.tf")
+        for path in (find().root / "infra" / "relay").glob("*.tf")
     )
     assert len(roles) == declared == 8
     for address in roles:
@@ -132,7 +132,7 @@ def test_every_alarm_goes_to_the_topic_given_and_the_modules_alarm_topic_is_not_
     alarms = [a for a in given if a.startswith("aws_cloudwatch_metric_alarm.")]
     declared_alarms = sum(
         len(re.findall(r'^resource "aws_cloudwatch_metric_alarm"', path.read_text(), re.MULTILINE))
-        for path in (find() / "infra" / "relay").glob("*.tf")
+        for path in (find().root / "infra" / "relay").glob("*.tf")
     )
     assert len(alarms) == declared_alarms
     for address in alarms:

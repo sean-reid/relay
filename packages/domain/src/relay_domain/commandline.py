@@ -20,6 +20,8 @@ def parse(
 
 
 PROGRAM = "relay"
+# For a sentence written where nobody knows how the owner runs relay.
+FROM_CLONE = "From a clone, put uv run first."
 
 
 def relay_command(words: str) -> str:

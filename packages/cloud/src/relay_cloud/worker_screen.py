@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from decimal import Decimal
 
-from relay_cloud import prices
+from relay_cloud import prices, sentences
 from relay_cloud.beat import WAIT_SECONDS
 from relay_cloud.plans import Plan
 from relay_cloud.provider_key import PARAMETER
@@ -35,12 +35,12 @@ def _machine(facts: WorkerFacts) -> list[str]:
     if facts.kept:
         return [
             f"  Worker machine: already there, a {size} {where}. I leave it, its disks and the "
-            f"release it runs ({worker.release[:12]}) alone. This checkout is at "
+            f"release it runs ({worker.release[:12]}) alone. {sentences.here(start=True)} is at "
             f"{facts.head[:12]}; to move the worker to it, run `{from_checkout('cloud update')}`.",
         ]
     lines = [
         f"  Worker machine: a {size} {where}, installing release {worker.release[:12]} of "
-        f"github.com/{REPOSITORY} main, which is this checkout's commit.",
+        f"github.com/{REPOSITORY} main, which is {sentences.here()}'s commit.",
     ]
     if facts.vcpu_quota is not None:
         lines.append(

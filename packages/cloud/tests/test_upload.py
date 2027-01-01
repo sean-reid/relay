@@ -294,7 +294,11 @@ def test_a_failed_move_reads_as_a_sentence_without_a_double_full_stop_or_botocor
 
 def survey_of(*pairs: tuple[str, str, bool]) -> Any:
     items = tuple(
-        SimpleNamespace(part=SimpleNamespace(package=package, resource=name), current=current)
+        SimpleNamespace(
+            part=SimpleNamespace(package=package, resource=name),
+            current=current,
+            stale_code=not current,
+        )
         for name, package, current in pairs
     )
     return SimpleNamespace(functions=items)

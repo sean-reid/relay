@@ -44,7 +44,19 @@ find "$stage" -type f ! -perm -u+x -exec chmod 644 {} +
 find "$stage" -type f -perm -u+x -exec chmod 755 {} +
 find "$stage" -exec touch -t 202001010000 {} +
 
-(cd "$stage" && find . -type f | LC_ALL=C sort | zip -q -X -@ "$zip_path")
+# An installed relay asks for no zip program, so its interpreter stands in for one.
+(
+  cd "$stage"
+  find . -type f | LC_ALL=C sort |
+    if command -v zip >/dev/null; then
+      zip -q -X -@ "$zip_path"
+    else
+      "${PYTHON:-python3}" -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as archive:
+    for name in sys.stdin.read().splitlines():
+        archive.write(name)' "$zip_path"
+    fi
+)
 
 limit=$((45 * 1024 * 1024))
 bytes="$(wc -c <"$zip_path" | tr -d ' ')"

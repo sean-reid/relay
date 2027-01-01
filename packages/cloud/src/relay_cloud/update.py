@@ -1,4 +1,4 @@
-"""`update`, in order. Brings an install to this checkout's commit, every part to the same one,
+"""`update`, in order. Brings an install to the source's commit, every part to the same one,
 and changes nothing in AWS before the owner types yes."""
 
 import os
@@ -11,20 +11,18 @@ from botocore.exceptions import BotoCoreError, ClientError, WaiterError
 
 from relay_cloud import (
     advice,
-    ancestry,
     artifacts,
     build,
-    checkout,
     commits,
     domain_step,
     drain_wait,
     finish_outputs,
+    forward,
     hourly_limit,
     identity,
     install,
     lambdas,
     limits,
-    module_digest,
     module_record,
     ownership,
     plans,
@@ -32,8 +30,10 @@ from relay_cloud import (
     prompts,
     release,
     removal,
+    sentences,
     settings,
     signals,
+    sources,
     stack_owner,
     states,
     survey,
@@ -47,11 +47,12 @@ from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
 from relay_cloud.errors import CloudError
 from relay_cloud.inventory import Inventory, Resource
 from relay_cloud.layout import Layout, home_directory
-from relay_cloud.parts import API, BROKER, FUNCTIONS
+from relay_cloud.parts import API, BROKER, FUNCTIONS, STACK_FUNCTIONS
 from relay_cloud.plans import Plan
 from relay_cloud.prices import Worker
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
+from relay_cloud.source import Source
 from relay_cloud.standin import StandIn
 from relay_cloud.status import REMOVAL
 from relay_cloud.target import region_for
@@ -121,14 +122,6 @@ class Basis:
     advice_scope_deployed: advice.Scope = advice.UNSET
 
 
-STACK_FUNCTIONS = {
-    "broker": "github_token_function_name",
-    "lifecycle": "lifecycle_function_name",
-    "notify": "notify_function_name",
-    "api": "api_function_name",
-}
-
-
 def _of_state(
     seen: install.Install,
     connection: Connection,
@@ -171,13 +164,13 @@ def _of_stack(
     seen: install.Install,
     connection: Connection,
     ssm: Any,
-    root: Path,
+    source: Source,
     head: str,
     env: Mapping[str, str],
 ) -> Basis:
     """An install the owner's stack looks after. The infrastructure is theirs, so I read what
-    their stack printed, check it as `finish` does, and require the stack's module to be this
-    checkout's."""
+    their stack printed, check it as `finish` does, and require the stack's module to be the
+    source's."""
     s3 = connection.client("s3")
     record = module_record.read(
         s3, seen.bucket.name, (seen.account, connection.region, seen.prefix)
@@ -204,14 +197,26 @@ def _of_stack(
     finish_outputs.check_account(
         connection, outputs, record, commits.load(connection, seen.bucket.name, seen.account)
     )
-    if outputs["module_digest"]["value"] != module_digest.of(root, env):
+    value = {name: item["value"] for name, item in outputs.items()}
+    names = {part: value[name] for part, name in STACK_FUNCTIONS.items()}
+    # Before the digests are compared, whose advice is to apply this source's module.
+    forward.require_not_older(
+        connection,
+        source,
+        env,
+        seen.bucket.name,
+        seen.account,
+        names,
+        head,
+        ssm,
+        allow_older=options.allow_older,
+    )
+    if outputs["module_digest"]["value"] != source.module_digest(env):
         raise CloudError(
-            "The infrastructure your stack applied is not this checkout's. Set the block's "
+            f"The infrastructure your stack applied is not {sentences.here()}'s. Set the block's "
             f"source to end in ?ref={head}, run your stack's init with the upgrade option and "
             f"apply it, then run `{AGAIN} --outputs` again from its outputs. I changed nothing."
         )
-    value = {name: item["value"] for name, item in outputs.items()}
-    names = {part: value[name] for part, name in STACK_FUNCTIONS.items()}
     waiting = commits.unfinished(connection, names)
     if waiting:
         raise CloudError(
@@ -311,61 +316,13 @@ def _refuse_unfinished(
     return names
 
 
-def _known(
-    records: Mapping[str, str | None], names: Mapping[str, str], release_now: str | None
-) -> dict[str, list[str]]:
-    """Every commit the install says it runs, with the parts that say it."""
-    found: dict[str, list[str]] = {}
-    for part in FUNCTIONS:
-        commit = records.get(part.resource)
-        if commit and part.resource in names:
-            found.setdefault(commit, []).append(part.label)
-    if release_now:
-        found.setdefault(release_now, []).append("worker release")
-    return found
-
-
-def _require_forward(
-    root: Path,
-    env: Mapping[str, str],
-    known: Mapping[str, list[str]],
-    head: str,
-    allow_older: bool,
-) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]]:
-    """Refuses to go back from any commit the install holds. With --allow-older it returns the
-    parts that go back, and those whose commit this checkout does not hold, as (part, commit)."""
-    back: list[tuple[str, str]] = []
-    unsure: list[tuple[str, str]] = []
-    for commit, labels in known.items():
-        found = ancestry.relation(root, env, commit, head)
-        if found in (ancestry.SAME, ancestry.NEWER):
-            continue
-        who = " and ".join(labels)
-        if not allow_older:
-            again = f"To go to {head[:12]} anyway, run `{AGAIN} --allow-older`."
-            if found == ancestry.UNKNOWN:
-                fetch = "git fetch --unshallow" if ancestry.is_shallow(root, env) else "git fetch"
-                raise CloudError(
-                    f"The {who} runs {commit[:12]}, which this checkout does not hold, so I can't "
-                    f"tell whether {head[:12]} is newer. I changed nothing. Fetch it with "
-                    f"`{fetch}` and run `{AGAIN}` again. {again}"
-                )
-            how = "older than" if found == ancestry.OLDER else "on another line from"
-            raise CloudError(
-                f"This checkout is at {head[:12]}, which is {how} {commit[:12]}, which the {who} "
-                f"runs. I changed nothing. Check out a commit that contains {commit[:12]}. {again}"
-            )
-        (unsure if found == ancestry.UNKNOWN else back).extend((label, commit) for label in labels)
-    return tuple(back), tuple(unsure)
-
-
-def _on_main(head: str, stand_in: StandIn | None) -> None:
+def _on_main(source: Source, head: str, stand_in: StandIn | None) -> None:
     api = release.API
     if stand_in is not None:
         if stand_in.github is None:
             raise CloudError("A stand-in needs a GitHub of its own.")
         api = stand_in.github
-    release.require_on_main(head, api)
+    source.require_published(head, api)
 
 
 def _installed(ssm: Any, seen: install.Install) -> str | None:
@@ -684,7 +641,7 @@ def _upload(
     """`uploads` with the packages some function or the plan needs and that are not in it yet,
     each uploaded once to the state bucket. The functions take their code from there, since a
     package sent in the request is more than a slow connection carries."""
-    needed = {item.part.package for item in seen.functions if not item.current}
+    needed = {item.part.package for item in seen.functions if item.stale_code}
     if not plan.empty:
         needed |= set(packages)
     s3 = run.connection.client("s3", patient=True)
@@ -804,13 +761,13 @@ def _move_functions(
             if (wrote or item.moves) and (woke := awake()):
                 raise _woke(woke, wrote, head, previous)
         if item.moves:
-            package = None if item.current else packages[part.package]
+            package = packages[part.package] if item.stale_code else None
             failure: lambdas.MoveFailedError | None = None
             with signals.Held() as held:
                 try:
                     after = lambdas.move(
                         run.connection,
-                        run.root,
+                        run.source,
                         item.name,
                         package,
                         url=url if part.resource == "api" else None,
@@ -896,11 +853,11 @@ def _update(
     advice.validate(options.advice_given)
     hourly_limit.parse(options.github_hourly_limit)
     plain = without_aws(environ)
-    tools.require(plain)
-    root = checkout.find()
-    tools.check_tofu(root, plain)
+    source = sources.find(base)
+    source.require(plain)
+    tools.check_tofu(source, plain)
     if not (stand_in and stand_in.allow_dirty_checkout):
-        checkout.require_clean(root, plain)
+        source.require_clean(plain)
     prefix = prompts.ask(
         "Name prefix",
         "--name-prefix",
@@ -950,10 +907,10 @@ def _update(
             "an install being removed."
         )
     ssm = connection.client("ssm")
-    head = release.head(root, plain)
-    _on_main(head, stand_in)
+    head = source.head(plain)
+    _on_main(source, head, stand_in)
     basis = (
-        _of_stack(options, seen, connection, ssm, root, head, plain)
+        _of_stack(options, seen, connection, ssm, source, head, plain)
         if by_stack
         else _of_state(seen, connection, ssm, head, options.size_given)
     )
@@ -961,15 +918,20 @@ def _update(
     hourly_limit.require_token_function(basis.worker, options.github_hourly_limit)
     names, inventory = basis.names, basis.inventory
     records = commits.recorded(connection, seen.bucket.name, seen.account, names)
-    going_back, unsure = _require_forward(
-        root, plain, _known(records, names, basis.installed), head, options.allow_older
+    going_back, unsure = forward.require_forward(
+        source,
+        plain,
+        forward.known(records, names, basis.installed),
+        head,
+        options.allow_older,
+        commits.versions(connection, seen.bucket.name, seen.account),
     )
     layout = Layout.for_target(base, seen.account, connection.region, prefix)
     layout.create()
     listed = advice.settle(options.advice_given, basis.advice_repositories)
     hourly = hourly_limit.settle(options.github_hourly_limit, basis.token_limit)
     run = Run(
-        root,
+        source,
         base,
         connection,
         seen.identity,
@@ -988,8 +950,8 @@ def _update(
     )
     say("Building and planning. This changes nothing in AWS.")
     reuse = bool(stand_in and stand_in.reuse_build)
-    packages = {key: packager(root, plain, reuse=reuse) for key, packager in PACKAGERS.items()}
-    dist = build.build_dashboard(root, plain, reuse=reuse)
+    packages = {key: packager(source, plain, reuse=reuse) for key, packager in PACKAGERS.items()}
+    dist = source.dashboard(plain, reuse=reuse)
     if basis.stack:
         plan = Plan({}, {})
     else:
@@ -1036,7 +998,7 @@ def _update(
     if not update_screen.changes(facts):
         if seen.settings is not None and not basis.stack:
             _store_answers(connection, run, seen.settings)
-        _note_current(connection, run, before, packages, root, plain, head)
+        _note_current(connection, run, before, packages, source, plain, head)
         if not update_screen.failing(before) and not update_screen.unchecked(before):
             say(f"Nothing to change: every part is already at {head[:12]}.")
         return _report(run, lambda: before, head)
@@ -1084,7 +1046,7 @@ def _update(
             connection,
             run,
             commits.package_hashes(packages, head),
-            root,
+            source,
             plain,
             {f.served.sha for f in before.functions},
         )
@@ -1155,13 +1117,13 @@ def _record(
     connection: Connection,
     run: Run,
     built: Mapping[str, str],
-    root: Path,
+    source: Source,
     env: Mapping[str, str],
     live: set[str],
 ) -> None:
     try:
         replaced = commits.add(
-            connection, run.bucket, run.account, built, root=root, env=env, live=live
+            connection, run.bucket, run.account, built, source=source, env=env, live=live
         )
     except CloudError as error:
         raise CloudError(f"{error} Nothing else was changed. Run `{AGAIN}` again.") from None
@@ -1174,7 +1136,7 @@ def _note_current(
     run: Run,
     before: survey.Survey,
     packages: Mapping[str, Path],
-    root: Path,
+    source: Source,
     env: Mapping[str, str],
     head: str,
 ) -> None:
@@ -1188,7 +1150,7 @@ def _note_current(
     if not fresh:
         return
     try:
-        _record(connection, run, fresh, root, env, {f.served.sha for f in before.functions})
+        _record(connection, run, fresh, source, env, {f.served.sha for f in before.functions})
     except CloudError as error:
         say(f"Warning: {error}")
         return
@@ -1198,5 +1160,5 @@ def _note_current(
 def _deploy_dashboard(run: Run, outputs: Mapping[str, Any], dist: Path) -> None:
     listing = run.write_json("outputs.json", dict(outputs))
     env = run.connection.dashboard_env(run.environ)
-    puts, _, deleted = build.deploy_dashboard(run.root, env, listing, dist, dry_run=False)
+    puts, _, deleted = build.deploy_dashboard(run.source, env, listing, dist, dry_run=False)
     say(f"Dashboard: {puts} uploaded, {deleted} removed.")

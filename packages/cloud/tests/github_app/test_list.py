@@ -242,3 +242,63 @@ def test_a_plain_rerun_asks_while_relay_can_use_no_repository_and_then_stays_qui
     assert terminal.asked == []
     assert third.repositories == ("owner/one",)
     assert listed(ssm) == "owner/one"
+
+
+def test_the_refusal_names_the_repository_without_the_app_and_adds_none(
+    github: FakeGitHub, host: GitHubHost, ssm: Any, browser: Browser, terminal: Terminal
+) -> None:
+    with pytest.raises(CloudError) as refused:
+        run(ssm, github, host, browser, terminal, allow="owner/one,owner/nope")
+    said = str(refused.value)
+    assert "The App can't use owner/nope, so I added nothing" in said
+    assert "owner/one" not in said
+    assert "/installations/new" in said
+    assert listed(ssm) == ","
+
+
+@pytest.mark.parametrize("allow", ["owner/one", "owner/one,owner/two"])
+def test_a_repository_already_in_the_list_is_said_to_be_there(
+    github: FakeGitHub,
+    host: GitHubHost,
+    ssm: Any,
+    browser: Browser,
+    terminal: Terminal,
+    capsys: pytest.CaptureFixture[str],
+    allow: str,
+) -> None:
+    ssm.put_parameter(Name=PARAMETER, Value=allow, Type="String", Overwrite=True)
+    out = run(ssm, github, host, browser, terminal, allow="owner/one")
+    assert out.status == "ready"
+    said = capsys.readouterr().out
+    assert "owner/one is already in relay's list." in said
+    assert "not installed" not in said
+    assert listed(ssm) == allow
+
+
+def test_a_name_typed_in_another_case_is_added_as_github_spells_it(
+    github: FakeGitHub, host: GitHubHost, ssm: Any, browser: Browser, terminal: Terminal
+) -> None:
+    out = run(ssm, github, host, browser, terminal, allow="Owner/One")
+    assert listed(ssm) == "owner/one"
+    assert out.repositories == ("owner/one",)
+
+
+def test_a_suspended_installation_is_not_called_not_installed(
+    github: FakeGitHub,
+    host: GitHubHost,
+    ssm: Any,
+    browser: Browser,
+    terminal: Terminal,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run(ssm, github, host, browser, terminal, allow="none")
+    app = list(github.apps.values())[-1]
+    github.install(app, "org", ["org/held"], suspended=True, kind="Organization")
+    capsys.readouterr()
+    with pytest.raises(CloudError) as refused:
+        set_up(ssm, req(personal=True, allow="org/held"), tools_for(host, browser, terminal))
+    said = str(refused.value)
+    assert "installation on org is suspended" in capsys.readouterr().out
+    assert "The App can't use org/held" in said
+    assert "suspended or lacks a permission" in said
+    assert listed(ssm) == ","

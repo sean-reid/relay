@@ -1,4 +1,4 @@
-"""The scripts the repository already has, run as child processes with the pinned environment."""
+"""The repository's scripts, run as child processes with the pinned environment."""
 
 import re
 import subprocess
@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from relay_cloud.errors import CloudError
+from relay_cloud.source import Source
 
 BUILD_SECONDS = 900
 UPLOAD_SECONDS = 600
@@ -38,36 +39,27 @@ def _run(args: list[str], cwd: Path, env: Mapping[str, str], what: str, seconds:
     return done.stdout
 
 
-def package_api(root: Path, env: Mapping[str, str], *, reuse: bool = False) -> Path:
-    existing = root / "dist" / "relay-api.zip"
-    if reuse and existing.is_file():
-        return existing
-    _run(
-        [str(root / "scripts/package-api.sh")], root, env, "building the API package", BUILD_SECONDS
-    )
-    zip_path = root / "dist" / "relay-api.zip"
+def _package(source: Source, env: Mapping[str, str], name: str, what: str, *, reuse: bool) -> Path:
+    zip_path = source.dist / f"relay-{name}.zip"
+    if reuse and zip_path.is_file():
+        return zip_path
+    script = str(source.scripts / f"package-{name}.sh")
+    _run([script], source.root, source.script_env(env), what, BUILD_SECONDS)
     if not zip_path.is_file():
         raise CloudError(f"The package script ran but {zip_path} is not there. Run me again.")
     return zip_path
 
 
-def package_broker(root: Path, env: Mapping[str, str], *, reuse: bool = False) -> Path:
-    existing = root / "dist" / "relay-broker.zip"
-    if reuse and existing.is_file():
-        return existing
-    _run(
-        [str(root / "scripts/package-broker.sh")],
-        root,
-        env,
-        "building the token function's package",
-        BUILD_SECONDS,
-    )
-    if not existing.is_file():
-        raise CloudError(f"The package script ran but {existing} is not there. Run me again.")
-    return existing
+def package_api(source: Source, env: Mapping[str, str], *, reuse: bool = False) -> Path:
+    return _package(source, env, "api", "building the API package", reuse=reuse)
 
 
-def build_dashboard(root: Path, env: Mapping[str, str], *, reuse: bool = False) -> Path:
+def package_broker(source: Source, env: Mapping[str, str], *, reuse: bool = False) -> Path:
+    what = "building the token function's package"
+    return _package(source, env, "broker", what, reuse=reuse)
+
+
+def dashboard_from_source(root: Path, env: Mapping[str, str], *, reuse: bool = False) -> Path:
     dashboard = root / "dashboard"
     if reuse and (dashboard / "dist" / "index.html").is_file():
         return dashboard / "dist"
@@ -80,12 +72,12 @@ def build_dashboard(root: Path, env: Mapping[str, str], *, reuse: bool = False) 
 
 
 def deploy_dashboard(
-    root: Path, env: Mapping[str, str], outputs: Path, dist: Path, *, dry_run: bool
+    source: Source, env: Mapping[str, str], outputs: Path, dist: Path, *, dry_run: bool
 ) -> tuple[int, int, int]:
     """Puts, skipped and deleted, as the script reports them."""
     args = [
         sys.executable,
-        str(root / "scripts/deploy_dashboard.py"),
+        str(source.scripts / "deploy_dashboard.py"),
         "--outputs",
         str(outputs),
         "--dist",
@@ -94,7 +86,7 @@ def deploy_dashboard(
     if dry_run:
         args.append("--dry-run")
     what = "checking the dashboard upload" if dry_run else "uploading the dashboard"
-    text = _run(args, root, env, what, UPLOAD_SECONDS)
+    text = _run(args, source.root, env, what, UPLOAD_SECONDS)
     match = COUNTS.search(text)
     if match is None:
         raise CloudError("The dashboard upload printed no totals. Run me again.")

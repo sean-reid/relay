@@ -50,6 +50,6 @@ def required(directory: Path) -> str:
     match = _REQUIRED.search((directory / "versions.tf").read_text())
     if match is None:
         raise CloudError(
-            f"{directory}/versions.tf has no required_version. Use an intact checkout."
+            f"{directory}/versions.tf has no required_version. Use an intact copy of relay."
         )
     return match.group(1)

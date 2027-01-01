@@ -204,7 +204,7 @@ def plan_block(
     made: Made, tmp_path: Path, binary: str, text: str, theirs: str, aliases: Any
 ) -> Any:
     require(binary)
-    shutil.copytree(find() / "infra" / "relay", tmp_path / "relay", ignore=IGNORED)
+    shutil.copytree(find().root / "infra" / "relay", tmp_path / "relay", ignore=IGNORED)
     stack = tmp_path / "stack"
     stack.mkdir()
     release = record_of(made.moto)["release"]

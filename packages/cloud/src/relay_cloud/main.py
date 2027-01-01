@@ -6,7 +6,7 @@ from typing import Annotated
 
 import typer
 
-from relay_cloud import checkout, help_text
+from relay_cloud import help_text
 from relay_cloud.down import DownOptions, down
 from relay_cloud.errors import CloudError, Terminated
 from relay_cloud.finish_step import FinishOptions, finish
@@ -33,7 +33,6 @@ def root() -> None:
 
 def _guarded(call: Callable[[], int], carry_on: str) -> int:
     try:
-        checkout.find()
         return call()
     except CloudError as error:
         warn(str(error))
@@ -264,8 +263,8 @@ def update_command(
     allow_older: Annotated[
         bool,
         typer.Option(
-            help="Go to this checkout's commit even when it is older than the commit the "
-            "install runs, or the install's commit is not in this checkout."
+            help="Deploy what you run here even when it is older than what the install runs, or "
+            "the install's commit can't be found in it."
         ),
     ] = False,
     outputs: Annotated[

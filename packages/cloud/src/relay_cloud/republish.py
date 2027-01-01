@@ -4,13 +4,14 @@ alias moves to it: scripts/deploy_api.py does that, with its health check and it
 
 import importlib
 import sys
-from pathlib import Path
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
+from relay_cloud.source import Source
+from relay_domain.commandline import from_checkout
 
 ALIAS = "live"
 
@@ -43,6 +44,15 @@ def _sha(lam: Any, function: str, qualifier: str | None) -> str:
     return str(lam.get_function_configuration(FunctionName=function, **options)["CodeSha256"])
 
 
+def rejected(connection: Connection, function: str) -> bool:
+    """Whether the function's latest code is not the code its live alias serves."""
+    lam = connection.client("lambda")
+    try:
+        return _sha(lam, function, None) != _sha(lam, function, ALIAS)
+    except (ClientError, BotoCoreError):
+        raise CloudError(f"I couldn't read the code {function} serves. Run me again.") from None
+
+
 def require_sound(
     connection: Connection, function: str, stands: str = "I changed nothing."
 ) -> str | None:
@@ -62,23 +72,22 @@ def require_sound(
         raise CloudError(
             f"The latest code of {function} is not the code its live alias serves, which is what "
             "a code deploy that failed its check leaves behind. Publishing the new settings now "
-            f"would put that code live. {stands} Deploy the API again first, with: "
-            "uv run python scripts/deploy_api.py --zip dist/relay-api.zip --function "
-            f"{function} --check-url API_URL/health, and then run me again."
+            f"would put that code live. {stands} Deploy the API again first, with "
+            f"`{from_checkout('cloud update')}`, and then run me again."
         )
     return latest
 
 
 def run(
     connection: Connection,
-    root: Path,
+    source: Source,
     function: str,
     health_url: str | None,
     stands: str = "I changed nothing.",
 ) -> str:
     """Publishes the function's current code and settings and moves the live alias to them."""
     sha = require_sound(connection, function, stands)
-    scripts = str(root / "scripts")
+    scripts = str(source.scripts)
     sys.path.insert(0, scripts)
     try:
         deploy_api = importlib.import_module("deploy_api")

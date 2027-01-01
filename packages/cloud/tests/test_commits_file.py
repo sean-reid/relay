@@ -9,6 +9,7 @@ import pytest
 from aws_sandbox import REGION, Sandbox
 from relay_cloud import commits
 from relay_cloud.aws import Connection
+from relay_cloud.checkout import Checkout
 from relay_cloud.errors import CloudError
 from relay_cloud.standin import StandIn
 from stand_in_world import ACCOUNT, Moto
@@ -28,7 +29,7 @@ def connection(world: tuple[Moto, Sandbox]) -> Connection:
 
 
 def put(connection: Connection, built: dict[str, str]) -> bool:
-    return commits.add(connection, BUCKET, ACCOUNT, built, root=ROOT, env={})
+    return commits.add(connection, BUCKET, ACCOUNT, built, source=Checkout(ROOT), env={})
 
 
 def stored(moto: Moto) -> list[dict[str, str]]:

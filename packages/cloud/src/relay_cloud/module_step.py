@@ -15,7 +15,6 @@ from relay_cloud import (
     artifacts,
     bucket,
     build,
-    checkout,
     existing,
     finish_command,
     identity,
@@ -25,7 +24,9 @@ from relay_cloud import (
     prompts,
     provider_key,
     screen,
+    sentences,
     signals,
+    sources,
     stack_owner,
     tools,
     worker_screen,
@@ -40,6 +41,7 @@ from relay_cloud.plans import Plan
 from relay_cloud.prices import BUDGET_USD, Worker
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
+from relay_cloud.source import Source
 from relay_cloud.standin import StandIn
 from relay_cloud.steps import (
     Options,
@@ -54,7 +56,7 @@ from relay_cloud.steps import (
 )
 from relay_cloud.worker_screen import KEY_KEEP, KEY_REPLACE, KEY_STORE, WorkerFacts
 
-CLOSING = "Apply it as usual, then, from this checkout, run:"
+CLOSING = f"Apply it as usual, then{sentences.from_this_checkout()} run:"
 
 
 @dataclass(frozen=True)
@@ -239,7 +241,7 @@ def _write_block(record: Record, options: ModuleOptions) -> None:
     except OSError as error:
         raise CloudError(f"I couldn't write {out}: {error.strerror}.") from None
     say(f"Wrote the block to {out}. Paste it into your stack and apply it as usual,")
-    say("then, from this checkout, run:")
+    say(f"then{sentences.from_this_checkout()} run:")
     say(f"  {then}")
 
 
@@ -259,11 +261,11 @@ def _module(
             )
     environ = without_variable(given, options.provider_key_env)
     plain = without_aws(environ)
-    tools.require(plain)
-    root = checkout.find()
-    tools.check_tofu(root, plain)
+    source = sources.find(base)
+    source.require(plain)
+    tools.check_tofu(source, plain)
     if not (stand_in and stand_in.allow_dirty_checkout):
-        checkout.require_clean(root, plain)
+        source.require_clean(plain)
     prefix = _prefix(options)
     connection = Connection(options.profile, _region(options, environ), stand_in)
     who = identity.resolve(connection)
@@ -289,7 +291,7 @@ def _module(
         chosen = worker_step.Chosen(held, False, record.release)
     else:
         email, limit = _answers(options, None)
-        chosen = worker_step.choose(connection, root, plain, None, None, stand_in)
+        chosen = worker_step.choose(connection, source, plain, None, None, stand_in)
     secret, there = provider_key.obtain(
         connection.client("ssm"),
         variable=options.provider_key_env,
@@ -298,13 +300,13 @@ def _module(
     )
     mode = KEY_KEEP if secret is None else KEY_REPLACE if there else KEY_STORE
     run = Run(
-        root, base, connection, who, layout, environ, prefix, email, limit, name, chosen.worker
+        source, base, connection, who, layout, environ, prefix, email, limit, name, chosen.worker
     )
     if record is not None and secret is None and state.exists:
         bucket.require_safe(state)
         _write_block(record, options)
         return 0
-    packages = _packages(root, plain, stand_in)
+    packages = _packages(source, plain, stand_in)
     bucket_plan: Plan | None = None
     saved: Path | None = None
     left: list[str] = []
@@ -398,9 +400,11 @@ def _upload_and_record(
     return made
 
 
-def _packages(root: Path, plain: Mapping[str, str], stand_in: StandIn | None) -> tuple[Path, Path]:
+def _packages(
+    source: Source, plain: Mapping[str, str], stand_in: StandIn | None
+) -> tuple[Path, Path]:
     say("Building the API package and the token function's package. This changes nothing in AWS.")
     reuse = bool(stand_in and stand_in.reuse_build)
-    return build.package_api(root, plain, reuse=reuse), build.package_broker(
-        root, plain, reuse=reuse
+    return build.package_api(source, plain, reuse=reuse), build.package_broker(
+        source, plain, reuse=reuse
     )

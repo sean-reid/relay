@@ -14,6 +14,7 @@ from relay_cloud.layout import Layout
 from relay_cloud.prices import BUDGET_USD, Worker
 from relay_cloud.prompts import say
 from relay_cloud.settings import DEFAULT_HOURLY_LIMIT
+from relay_cloud.source import Source
 from relay_cloud.standin import StandIn
 from relay_cloud.tofu import Tofu
 
@@ -78,7 +79,7 @@ def platform_values(
 
 @dataclass(frozen=True)
 class Run:
-    root: Path
+    source: Source
     base: Path
     connection: Connection
     identity: Identity

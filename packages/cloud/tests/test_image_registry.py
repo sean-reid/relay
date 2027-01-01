@@ -34,7 +34,7 @@ IMAGES = [
 
 def test_the_module_has_a_repository_for_each_environment_image() -> None:
     assert sorted({spec.repository for spec in ENVIRONMENTS.values()}) == IMAGES
-    on_disk = sorted(p.name for p in (find() / "images").iterdir() if p.is_dir())
+    on_disk = sorted(p.name for p in (find().root / "images").iterdir() if p.is_dir())
     assert on_disk == IMAGES
 
 
@@ -154,7 +154,7 @@ def test_every_image_has_a_parameter_that_tofu_declares_unpublished_and_never_re
     held = {k: v for k, v in made.items() if k.startswith("aws_ssm_parameter.image[")}
     assert sorted(v["name"] for v in held.values()) == [f"/relay/images/{n}" for n in IMAGES]
     assert {v["value"] for v in held.values()} == {PLACEHOLDER}
-    text = (find() / "infra" / "relay" / "images.tf").read_text()
+    text = (find().root / "infra" / "relay" / "images.tf").read_text()
     assert "ignore_changes = [value]" in text.split('resource "aws_ssm_parameter" "image"')[1]
 
 

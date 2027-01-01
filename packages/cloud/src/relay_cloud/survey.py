@@ -1,4 +1,4 @@
-"""What each part of an install really runs, read from AWS and set against this checkout's build."""
+"""What each part of an install really runs, read from AWS and set against this source's build."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -22,11 +22,18 @@ class Function:
     record: str | None = None
     head: str = ""
     unasked: str | None = None
+    # The latest code is not the live one, as a deploy that failed its check leaves it.
+    rejected: bool = False
 
     @property
     def moves(self) -> bool:
         """Whether update has to publish it again."""
-        return not self.current or self.settings_pending
+        return self.stale_code or self.settings_pending
+
+    @property
+    def stale_code(self) -> bool:
+        """Whether update has to send the package again."""
+        return not self.current or self.rejected
 
     @property
     def behind(self) -> bool:
@@ -90,19 +97,22 @@ def _function(
     served = lambdas.served(run.connection.client("lambda"), name)
     current = commits.is_current(served.sha, lambdas.package_sha(package), record, head)
     pending = republish.pending(run.connection, name)
+    rejected = republish.rejected(run.connection, name)
     problem = unasked = None
-    if check and current and not pending:
+    if check and current and not pending and not rejected:
         try:
             problem = lambdas.checked(run.connection.client("lambda"), part.resource, name, api_url)
         except lambdas.UnaskedError as error:
             unasked = str(error)
-    return Function(part, name, served, current, pending, problem, record, head, unasked)
+    return Function(
+        part, name, served, current, pending, problem, record, head, unasked, rejected=rejected
+    )
 
 
 def _site(run: Run, outputs: Mapping[str, Any], dist: Path) -> Site:
     listing = run.write_json("outputs.json", dict(outputs))
     env = run.connection.dashboard_env(run.environ)
-    puts, _, deleted = build.deploy_dashboard(run.root, env, listing, dist, dry_run=True)
+    puts, _, deleted = build.deploy_dashboard(run.source, env, listing, dist, dry_run=True)
     stale = False
     if run.stand_in is None:
         stale = dashboard.invalidation_pending(

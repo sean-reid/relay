@@ -25,6 +25,7 @@ ALLOWED = {
     ("packages/worker/src/relay_worker/idle_exit.py", "relay-worker"),  # distribution name
     ("packages/cloud/src/relay_cloud/release.py", "relay-cloud"),  # User-Agent
     ("packages/cloud/src/relay_cloud/settings.py", "relay-cloud"),  # tag on AWS resources
+    ("packages/cloud/src/relay_cloud/sentences.py", "relay-cloud"),  # distribution name
 }
 HELPERS = {"relay_command", "from_checkout", "in_checkout", "relayCommand", "fromCheckout"}
 TS_CALL = re.compile(r"\b(?:relayCommand|fromCheckout)\(\s*([^)]*?)\s*\)")
@@ -106,6 +107,21 @@ def test_nothing_a_person_reads_names_an_old_command() -> None:
         for line in old_names(where, text)
     ]
     assert not found, "name the relay command instead:\n" + "\n".join(found)
+
+
+# `uv run` written out where from_checkout would drop it for an install: before relay, or ending
+# the literal that an f-string continues with a command.
+WRITTEN_UV_RUN = re.compile(r"uv run (relay\b|$)")
+
+
+def test_no_string_spells_uv_run_relay_by_hand() -> None:
+    written = [
+        f"{where}: {text!r}"
+        for where, text in python_strings()
+        if where != "packages/domain/src/relay_domain/commandline.py"
+        and WRITTEN_UV_RUN.search(text)
+    ]
+    assert not written, "use from_checkout:\n" + "\n".join(written)
 
 
 def test_no_string_holds_a_helper_call_as_text() -> None:

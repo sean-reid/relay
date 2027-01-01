@@ -111,10 +111,10 @@ def test_no_app_is_refused_with_a_plain_message_that_names_the_parameters() -> N
     with pytest.raises(RefusedError) as raised:
         tokens(broker, time).current()
     assert str(raised.value) == (
-        "No GitHub App is set up, so this run can't be published. Run `uv run relay cloud up` to "
+        "No GitHub App is set up, so this run can't be published. Run `relay cloud up` to "
         "set one up, or store its id and key in /relay/secrets/github-app-id and "
-        "/relay/secrets/github-app-key. Publishing is tried again every hour by itself; Try "
-        "again does it now."
+        "/relay/secrets/github-app-key. From a clone, put uv run first. Publishing is tried "
+        "again every hour by itself; Try again does it now."
     )
 
 
@@ -125,8 +125,9 @@ def test_an_unlisted_repository_is_named_in_a_plain_message_and_is_not_a_stop() 
         tokens(broker, time).current()
     assert type(raised.value) is PublishError
     assert str(raised.value) == (
-        "Publishing to owner/name is not allowed yet. Run `uv run relay cloud up --github-allow` "
-        "with its name, or add it to /relay/config/broker_repositories."
+        "Publishing to owner/name is not allowed yet. Install the App, run "
+        "`relay cloud up --github-allow NAME`, or add it to "
+        "/relay/config/broker_repositories. In clones, uv run."
     )
 
 

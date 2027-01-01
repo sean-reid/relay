@@ -152,7 +152,7 @@ def test_a_checkout_that_is_not_at_the_commit_the_block_was_made_from_is_refused
 
 def test_a_checkout_with_uncommitted_changes_is_refused(applied: Applied, tmp_path: Path) -> None:
     head = record_of(applied.moto)["release"]
-    released = unpack(find(), tmp_path / "dirty", head)
+    released = unpack(find().root, tmp_path / "dirty", head)
     (tmp_path / "dirty" / "README.md").write_text("changed\n")
     env = {**applied.sandbox.env, "RELAY_TEST_REQUIRE_CLEAN": "1"}
     box = dataclasses.replace(applied.sandbox, env=env)

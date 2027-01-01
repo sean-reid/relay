@@ -21,8 +21,9 @@ NONE = dict.fromkeys(ALL, False)
         (["uv.lock"], NONE | {"python": True, "cloud": True}),
         (
             ["pyproject.toml", "schemas/run-summary.schema.json"],
-            NONE | {"python": True},
+            NONE | {"python": True, "cloud": True},
         ),
+        (["packages/store/pyproject.toml"], NONE | {"python": True, "cloud": True}),
         (["scripts/package-api.sh"], NONE | {"python": True, "cloud": True}),
         (["scripts/package-broker.sh"], NONE | {"python": True, "cloud": True}),
         (["scripts/ci_cloud_tests.py"], NONE | {"python": True, "cloud": True}),
@@ -142,7 +143,7 @@ def test_each_job_runs_for_the_groups_it_depends_on() -> None:
         "cloud": "needs.changes.outputs.cloud == 'true'",
         "lean": "needs.changes.outputs.lean == 'true'",
         "lean-mathlib": "needs.changes.outputs.lean == 'true'",
-        "wheel": f"{python} || needs.changes.outputs.pages == 'true'",
+        "wheel": f"{python} || needs.changes.outputs.pages == 'true' || {dashboard} || {infra}",
     }
     gated = {name: job for name, job in jobs.items() if name != "changes"}
     assert {name: job.get("if") for name, job in gated.items()} == expected
@@ -324,3 +325,8 @@ def test_only_a_push_asks_for_a_fast_run() -> None:
     step = next(step for step in steps if step.get("id") == "paths")
     assert step["env"]["FAST"] == "${{ github.event_name == 'push' && '--fast' || '' }}"
     assert step["run"].count("scripts/ci_changes.py $NARROW $FAST") == 2
+
+
+def test_a_change_to_any_members_project_runs_the_cloud_jobs() -> None:
+    members = {path.parent.name for path in ROOT.glob("packages/*/pyproject.toml")}
+    assert members == set(ci_changes.MEMBERS)

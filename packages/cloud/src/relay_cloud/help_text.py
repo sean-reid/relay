@@ -1,12 +1,31 @@
 """What `--help` says about each command. The README's list of commands is SUMMARIES."""
 
 from relay_cloud import finish_command
+from relay_domain import installed
 from relay_domain.commandline import relay_command
+
+_WHEEL = installed.from_wheel()
+_SETS_UP = (
+    "It sets up the version of relay you have installed. "
+    if _WHEEL
+    else "It sets up the commit you have checked out, which must be on relay's main branch. "
+)
+_BEFORE_UPDATE = (
+    "It brings AWS to the version of relay you have installed, so install a newer release first. "
+    if _WHEEL
+    else "Pull relay's main branch first. "
+)
+_STACK_SOURCE = "the ref" if _WHEEL else "the commit"
+_FINISH_WHERE = (
+    "Run it with the version of relay that printed the block. "
+    if _WHEEL
+    else "Run it from the relay folder, at the commit the block names. "
+)
 
 SUMMARIES = {
     "up": "Set relay up in your AWS account, or check the install that's there.",
     "status": "Show what relay is doing and whether anything needs you.",
-    "update": "Bring relay in AWS to the commit you have checked out.",
+    "update": "Bring relay in AWS to the version of relay you are running.",
     "limit": "Show or change the monthly limit on model spend.",
     "down": "Remove relay from your AWS account, with its run history.",
     "module": "Get a module block for a Terraform or OpenTofu stack you already have.",
@@ -25,8 +44,7 @@ _DETAILS = {
         "It asks a few questions, shows everything it will create and what that costs, and "
         "changes nothing until you type yes. You get a dashboard, a worker machine that runs "
         "only when there's work, and a GitHub App that opens the pull requests.",
-        "It sets up the commit you have checked out, which must be on relay's main branch. If "
-        "it stops, run it again and it carries on.",
+        _SETS_UP + "If it stops, run it again and it carries on.",
         "With --dashboard-domain it serves the dashboard on your own host name. It prints a DNS "
         "record for you to add, waits up to 30 minutes for AWS to issue the certificate, then "
         "prints a second record that points the host name at CloudFront.",
@@ -41,12 +59,12 @@ _DETAILS = {
         "1: no install was found, or AWS couldn't be read.",
     ),
     "update": (
-        "Pull relay's main branch first. It shows which parts move from which commit, and "
+        _BEFORE_UPDATE + "It shows which parts move from which commit, and "
         "changes nothing until you type yes. If the worker machine is running, it sets the "
         "worker's release, which makes the worker finish what it is running and stop, waits for "
         "that for up to three hours, and then moves the rest. If it stops halfway, or you press "
         "Ctrl-C, run it again and it carries on.",
-        "For an install in your own Terraform stack, set the commit in the module block and "
+        f"For an install in your own Terraform stack, set {_STACK_SOURCE} in the module block and "
         "apply it first. Then run `update`, and it prints the command with --outputs to use.",
         "--worker-instance-type and --worker-volume-gb resize the worker. The machine's type "
         "changes in place while it is stopped, and the data volume grows in place and keeps its "
@@ -79,12 +97,12 @@ _DETAILS = {
         "same questions, shows what the block will create and what that costs, and changes "
         "nothing until you type yes. Then it stores the API key, uploads relay's code and "
         "prints the block.",
-        "Paste the block into your stack and apply it as usual. Then run this from the relay "
-        "folder:",
+        "Paste the block into your stack and apply it as usual. Then run this"
+        + (":" if _WHEEL else " from the relay folder:"),
         finish_command.command(),
     ),
     "finish": (
-        "Run it from the relay folder, at the commit the block names. It uploads the dashboard, "
+        _FINISH_WHERE + "It uploads the dashboard, "
         "makes your login and sets up the GitHub App. It changes nothing until you type yes, "
         "and never anything your stack owns. If it stops, run it again and it carries on.",
         "It needs what your stack's `relay` output says:",

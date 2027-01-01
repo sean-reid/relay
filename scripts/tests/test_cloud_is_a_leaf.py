@@ -16,8 +16,10 @@ NAMES = ("relay_cloud", "packages/cloud")
 MENTIONS = {
     ".github/workflows/ci.yml",
     "pyproject.toml",
+    "scripts/build_dist.py",
     "scripts/ci_changes.py",
     "scripts/ci_timings.json",
+    "scripts/tests/test_build_dist.py",
     "scripts/tests/test_ci_changes.py",
     "scripts/tests/test_ci_endpoint_lists.py",
     "scripts/tests/test_cloud_is_a_leaf.py",

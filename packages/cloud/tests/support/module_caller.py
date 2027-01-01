@@ -67,7 +67,7 @@ class Caller:
         self.directory = tmp_path / "caller"
         self.data = tmp_path / "data"
         self.directory.mkdir()
-        shutil.copytree(find() / "infra" / "relay", tmp_path / "relay", ignore=IGNORED)
+        shutil.copytree(find().root / "infra" / "relay", tmp_path / "relay", ignore=IGNORED)
         package = tmp_path / "package.zip"
         with zipfile.ZipFile(package, "w") as archive:
             archive.writestr("handler.py", "")

@@ -41,7 +41,7 @@ def test_every_infra_directory_states_one_rule_and_it_is_the_one_the_command_use
         constraint.required(ROOT / "infra" / name) for name in ("bootstrap", "relay", "platform")
     }
     assert rules == {">= 1.12.4, < 2.0.0"}
-    assert checkout.find() == ROOT
+    assert checkout.find().root == ROOT
 
 
 def _tofu_versions(node: Any) -> set[str]:

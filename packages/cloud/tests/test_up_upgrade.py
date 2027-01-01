@@ -77,7 +77,7 @@ def upgrade(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -> 
     sandbox = make_sandbox(tmp_path_factory.mktemp("upgrade") / "home", stand_in_server.endpoint)
     sandbox.use_keys(key["AccessKeyId"], key["SecretAccessKey"])
     sandbox.env["RELAY_TEST_REUSE_BUILD"] = "1"
-    released = unpack_base(find(), tmp_path_factory.mktemp("base"))
+    released = unpack_base(find().root, tmp_path_factory.mktemp("base"))
     old = run_with_yes(sandbox, OLD_ARGS, released=released)
     assert old.code == 0, old.output[-4000:]
     return Upgrade(stand_in_server, sandbox, inventory(stand_in_server))

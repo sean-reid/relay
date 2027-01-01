@@ -19,7 +19,7 @@ KEYED = re.compile(r'^(\w+)\.(\w+)\["([^"]+)"\]$')
 
 
 def pairs() -> dict[tuple[str, str], tuple[str, str, str | None]]:
-    return parse((find() / "infra" / "platform" / "moved.tf").read_text())
+    return parse((find().root / "infra" / "platform" / "moved.tf").read_text())
 
 
 def parse(source: str) -> dict[tuple[str, str], tuple[str, str, str | None]]:

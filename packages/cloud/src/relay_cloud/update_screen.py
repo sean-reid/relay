@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from relay_cloud import advice as advice_settings
+from relay_cloud import sentences
 from relay_cloud.advice import text as advice_text
 from relay_cloud.costs import KNOWN, cost_lines
 from relay_cloud.hourly_limit import DEFAULT, change
@@ -77,7 +78,7 @@ def rows(facts: Facts) -> list[str]:
     head = facts.head[:12]
     if facts.plan.moved:
         found.append(_row("Addresses", moves_row(facts.plan.moved)))
-    if not facts.plan.empty or any(not item.current for item in facts.survey.functions):
+    if not facts.plan.empty or any(item.stale_code for item in facts.survey.functions):
         found.append(_row("Packages", "uploaded to the state bucket first"))
     if not facts.plan.empty:
         found += _infrastructure(facts.plan)
@@ -106,11 +107,12 @@ def rows(facts: Facts) -> list[str]:
                 )
             )
         if item.moves:
-            text = (
-                f"commit {(item.record or 'unknown')[:12]} -> {head}"
-                if not item.current
-                else "new settings go live"
-            )
+            if not item.current:
+                text = f"commit {(item.record or 'unknown')[:12]} -> {head}"
+            elif item.rejected:
+                text = "sent again, to replace the code its last deploy left behind"
+            else:
+                text = "new settings go live"
             found.append(_row(item.part.label, text))
     if facts.survey.site.behind:
         found.append(_row("Dashboard", _site(facts.survey.site)))
@@ -137,8 +139,8 @@ def _warnings(facts: Facts) -> list[str]:
         )
     for name, commit in facts.unsure:
         lines.append(
-            f"This checkout does not hold {commit[:12]}, which the {name} runs, so I can't tell "
-            "whether this goes back. --allow-older moves it anyway."
+            f"{sentences.here(start=True)} does not hold {commit[:12]}, which the {name} runs, so I can't "
+            "tell whether this goes back. --allow-older moves it anyway."
         )
     if facts.gone:
         lines.append(facts.gone)
@@ -184,7 +186,7 @@ def render(facts: Facts) -> str:
         "",
         f"Account {facts.account}, region {facts.region}, using {who} ({facts.caller}).",
         "",
-        f"I will bring this install to commit {facts.head[:12]} of main.",
+        sentences.bringing(facts.head),
     ]
     if facts.survey.machine.absent:
         lines.append("This install has no worker machine.")
@@ -205,6 +207,8 @@ def _function_line(item: Function, head: str) -> str:
     if not item.current:
         runs = item.record[:12] if item.record else "an unknown commit"
         return _row(where, f"BEHIND, runs {runs}")
+    if item.rejected:
+        return _row(where, "BEHIND, its latest code is not the live one")
     if item.settings_pending:
         return _row(where, "BEHIND, its new settings are not live")
     if item.problem is not None:
@@ -277,8 +281,7 @@ def _name(item: Function) -> str:
 def _failure(item: Function) -> str:
     return (
         f"The {_name(item)} runs this commit but fails its check: {item.problem}. Its logs are "
-        f"in /aws/lambda/{item.name}. Run `{from_checkout('cloud update')}` again when a fix is on "
-        f"main, or check out an earlier commit and run `{from_checkout('cloud update')} --allow-older`."
+        f"in /aws/lambda/{item.name}. {sentences.after_a_failed_check()}"
     )
 
 

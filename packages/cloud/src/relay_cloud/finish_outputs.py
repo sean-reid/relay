@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from relay_cloud import existing, finish_command
+from relay_cloud import existing, finish_command, sentences
 from relay_cloud.aws import Connection
 from relay_cloud.errors import CloudError
 from relay_cloud.module_block import FINISH_OUTPUTS
@@ -28,7 +28,7 @@ DIGEST = re.compile(r"-([0-9a-f]{12})\.zip$")
 def how_to_get_them(**given: Any) -> str:
     return (
         "I read the outputs of your stack from a file or from standard input, and never run "
-        "Terraform or OpenTofu myself. From the relay checkout, run:\n"
+        f"Terraform or OpenTofu myself. Run this{sentences.where_to_run()}:\n"
         f"  {finish_command.command(**given)}\n"
         "with `tofu` in place of `terraform` if that is what you use, and the folder of your "
         "stack in place of PATH_TO_YOUR_STACK. If your stack calls the output something else, "

@@ -31,7 +31,16 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.release-please.outputs.tag_name }}
+          # The wheel records the commits and tags its own commit contains.
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci && npm run build
+        working-directory: dashboard
       - run: python3 scripts/build_dist.py --out dist
       - run: scripts/smoke_install.sh dist/*.whl
       - run: gh release upload "$TAG" dist/*.whl --clobber

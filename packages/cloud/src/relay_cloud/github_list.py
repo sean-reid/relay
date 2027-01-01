@@ -99,13 +99,35 @@ def _parse(answer: str, candidates: list[str]) -> list[str] | None:
     return names
 
 
+def named(
+    allow: str, installed: list[str], listed: tuple[str, ...], install_at: str, unlisted_from: int
+) -> list[str]:
+    """The repositories --github-allow names that the list does not hold yet, spelled as GitHub
+    spells them. With one the App can't use, none is added. `unlisted_from` is how many of an
+    account's repositories were read when there were more, and 0 otherwise."""
+    canonical = {name.casefold(): name for name in installed}
+    names = [part for part in allow.replace(" ", ",").split(",") if part]
+    absent = [name for name in names if name.casefold() not in canonical]
+    if absent:
+        past = f", or it is past the first {unlisted_from} I read" if unlisted_from else ""
+        raise CloudError(
+            f"The App can't use {', '.join(absent)}, so I added nothing to relay's list. Either "
+            f"it is not installed there, or the installation is suspended or lacks a permission "
+            f"relay needs{past}. Check it in GitHub's settings ({install_at}), then run "
+            f"`{again()}` with --github-allow again."
+        )
+    found = list(dict.fromkeys(canonical[name.casefold()] for name in names))
+    already = [name for name in found if name in listed]
+    if already:
+        are = "is" if len(already) == 1 else "are"
+        say(f"{', '.join(already)} {are} already in relay's list.")
+    return [name for name in found if name not in listed]
+
+
 def choose(candidates: list[str], request: Request, tools: Tools, *, everything: bool) -> list[str]:
     """Which of the installed repositories not yet listed to allow."""
     if request.allow is not None:
-        picked = _parse(request.allow, candidates)
-        if picked is None:
-            raise CloudError("--github-allow names a repository the App is not installed on.")
-        return picked
+        return _parse(request.allow, candidates) or []
     suggestion = [name for name in request.wanted if name in candidates]
     say("")
     say("The App is installed on these repositories, which relay may not use yet:")
