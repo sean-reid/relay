@@ -2,6 +2,7 @@
 
 import json
 import logging
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -285,3 +286,36 @@ def test_an_attempt_writes_what_its_session_has_changed_and_done(
     assert held[0] not in call.text
     assert call.text == "ran echo [redacted]"
     assert (saved[-1].step, saved[-1].diff, saved[-1].calls) == (LiveStep.FINISHED, None, ())
+
+
+@pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt])
+@pytest.mark.parametrize("stopped", [False, True])
+def test_an_interrupted_attempt_leaves_no_diffstat_directory(
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    error: type[BaseException],
+    stopped: bool,
+) -> None:
+    monkeypatch.setattr(live, "WRITE_EVERY", timedelta(0))
+    monkeypatch.setattr(live, "SAMPLE_SECONDS", 0.01)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    saved: list[LiveStatus] = []
+    made: list[str] = []
+
+    def behave(tree: Path, out: Path) -> int | None:
+        show(tree)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not any(status.diff for status in saved):
+            time.sleep(0.01)
+        made.extend(path.name for path in scratch.glob("relay-diffstat-*"))
+        raise error("cut")
+
+    worker = make_worker(ScriptedSandbox(behave), live=saved.append, host_stopped=lambda: stopped)
+    with pytest.raises(error, match="cut"):
+        worker.work(assignment)
+    assert made
+    assert list(scratch.glob("relay-diffstat-*")) == []

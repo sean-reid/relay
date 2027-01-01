@@ -11,7 +11,7 @@ import pytest
 
 from relay_domain.progress import MAX_CALLS, MAX_TEXT_BYTES, CallKind, ToolCall
 from relay_worker.sandbox import PROGRESS_FILE, RAW_ARGUMENT
-from relay_worker.tool_calls import recent_calls, redact
+from relay_worker.tool_calls import recent_calls, redact_typed
 
 AGENT_MAIN = Path(__file__).parents[1] / "src/relay_worker/agent_main.py"
 TOKEN = "ghp_" + "a1" * 18
@@ -97,16 +97,33 @@ def test_a_command_with_a_token_and_an_assignment_keeps_neither(tmp_path: Path) 
     )
 
 
+LONG = "q7Rt2Lm9Xc4Vb8Nz1Ks6Wd3"
+
+
 @pytest.mark.parametrize(
-    ("text", "secret"),
+    ("command", "secret"),
     [
         (f"echo {TOKEN}", TOKEN),
+        ("docker login -u me -p hunter2", "hunter2"),
+        ("redis-cli -a hunter2 ping", "hunter2"),
+        ("tool --pass hunter2", "hunter2"),
+        ("tool --pwd=hunter2", "hunter2"),
+        ("zip -P hunter2 a.zip", "hunter2"),
+        ("tool -password hunter2", "hunter2"),
         ("export DB_PASSWORD='a b c'", "a b c"),
         ("password=hunter2 ./run", "hunter2"),
+        ("db_pass=hunter2 ./run", "hunter2"),
+        ("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG cmd", "K7MDENG"),
         ("login --password hunter2", "hunter2"),
         ("login --api-key=abc123", "abc123"),
+        ("login --access-key abc123", "abc123"),
+        ("login --credentials 'two words'", "words"),
+        ("login --auth-token abc123", "abc123"),
         ("curl -u admin:hunter2 http://localhost", "hunter2"),
-        ("git clone https://me:hunter2@example.com/octo-org/example", "hunter2"),
+        ('curl -H "Authorization: Bearer abc.def" x', "abc.def"),
+        ("git clone https://user:pass@host/x", "pass"),
+        ("git clone https://oauth2@host/x", "oauth2"),
+        ("psql postgres://me:hun/t@r2@localhost/db", "hun"),
         ("curl 'http://localhost/?token=abc123'", "abc123"),
         ("curl -H 'X-Api-Key: abc123' x", "abc123"),
         ("echo sk-ant-api03-abcdefghijklmnopqrstuv", "abcdefghijklmnop"),
@@ -121,19 +138,80 @@ def test_a_command_with_a_token_and_an_assignment_keeps_neither(tmp_path: Path) 
         ("echo glpat-abcdefgh12345678", "abcdefgh"),
         ("echo xoxb-1234-abcdefgh", "abcdefgh"),
         ("echo npm_abcdefgh12345678", "abcdefgh"),
-        ("psql postgres://me:hun/ter2@localhost/db", "ter2"),
-        ("echo 'line of the file' > .env", "line of the file"),
-        ("printf 'line of the file' | tee notes", "line of the file"),
-        ("cat <<< 'line of the file'", "line of the file"),
+        (f"vault write x value {LONG}", LONG),
+        ("deploy wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "K7MDENG"),
+        ("post https://hooks.example.com/services/T0AB1/B0CD2/Xy7Zw9Qp", "Xy7Zw9Qp"),
+        (f"grep -r {LONG} .", LONG),
     ],
 )
-def test_redaction(text: str, secret: str) -> None:
-    assert secret not in redact(text, hidden=("attempt-credential-1",))
+def test_a_command_keeps_no_secret(tmp_path: Path, command: str, secret: str) -> None:
+    write(tmp_path, {"tool": "Bash", "argument": command})
+    (call,) = recent_calls(tmp_path, hidden=("attempt-credential-1",)) or ()
+    assert secret not in call.text
 
 
-def test_an_ordinary_command_is_left_as_it_is() -> None:
-    command = "git push -u origin main && pytest tests/test_auth.py::TestAuth::test_login -k keys"
-    assert redact(command) == command
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push -u origin main && pytest tests/test_auth.py::TestAuth::test_login -k keys",
+        "pytest packages/store/tests/contract/test_a_rather_long_module_name_2.py -q",
+        "cat src/components/MyComponent2.tsx",
+        f"git show {'0123456789abcdef' * 2}01234567",
+        f"git diff {'a1' * 20}..{'b2' * 20}",
+        "ls ./node_modules/.bin 2>/dev/null",
+        "echo done",
+        "cargo build --target x86_64/release",
+    ],
+)
+def test_an_ordinary_command_is_left_as_it_is(command: str) -> None:
+    assert redact_typed(command) == command
+
+
+@pytest.mark.parametrize(
+    ("command", "said"),
+    [
+        ("echo '<p>hello</p>' > index.html", "wrote index.html"),
+        ('echo "a && b" > .env', "wrote .env"),
+        ('echo "line one', "ran echo"),
+        ('cd app && printf "line one', "ran printf"),
+        ("cat > notes.md <<'EOF'", "wrote notes.md"),
+        ("cat <<EOF >> conf/app.ini", "wrote conf/app.ini"),
+        ("cat > notes.md", "wrote notes.md"),
+        ("printf 'line of the file' | tee -a notes", "wrote notes"),
+        ("echo line | sudo tee /etc/hosts >/dev/null", "wrote /etc/hosts"),
+        ("{ echo line; echo more; } >out.txt", "wrote out.txt"),
+        ("echo line>>out.txt", "wrote out.txt"),
+        ("python3 - <<'PY'", "ran python3"),
+        ("cat <<< 'line of the file'", "ran cat"),
+        ("sh -c 'echo line > out.txt'", "ran sh"),
+        ('git commit -m "line of the', "ran git"),
+        ("echo line \\", "ran echo"),
+    ],
+)
+def test_a_command_that_writes_text_keeps_the_file_and_none_of_the_text(
+    tmp_path: Path, command: str, said: str
+) -> None:
+    write(tmp_path, {"tool": "Bash", "argument": command})
+    (call,) = recent_calls(tmp_path) or ()
+    assert call.text == said
+
+
+def test_a_line_of_an_echo_that_runs_on_is_not_kept(tmp_path: Path) -> None:
+    recent = module().Recent(tmp_path)
+    recent.add(message(("Bash", {"command": 'echo "line one\nline two" > f'})))
+    assert recent_calls(tmp_path) == (ToolCall(kind=CallKind.RUN, text="ran echo"),)
+
+
+def test_the_session_and_the_worker_agree_on_the_file_and_the_cut() -> None:
+    session = module()
+    assert session.PROGRESS_FILE == PROGRESS_FILE
+    assert session.RAW_ARGUMENT == RAW_ARGUMENT
+
+
+def test_a_path_a_file_tool_names_is_kept_however_long_its_words(tmp_path: Path) -> None:
+    path = "src/Migration20260101AddUserAccounts/Up2Handler"
+    write(tmp_path, {"tool": "Read", "argument": path})
+    assert recent_calls(tmp_path) == (ToolCall(kind=CallKind.READ, text=f"read {path}"),)
 
 
 def test_a_long_argument_is_cut_and_a_cut_one_loses_its_last_word(tmp_path: Path) -> None:

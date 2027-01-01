@@ -364,30 +364,34 @@ class SdkWorker:
         activity = Activity(
             Diffstats(assignment.tree) if step is LiveStep.WORKING else None, hidden=(token,)
         )
-        with self._following(assignment, binding, step, activity) as following:
-            report: Report | SplitPlan | BreakerReport | ReviewVerdict | None = None
-            failure: Exception | None = None
-            try:
-                following.start()
-                with telling(activity.working_copy):
-                    report = self._run(
-                        assignment, route, token, activity, facts, planning, breaking, reviewing
-                    )
-            except Exception as error:
-                if self._host_stopped():
-                    self._interrupted(assignment, route, stem, binding, facts, error)
-                    raise
-                failure = error
-                facts["detail"] = _crash_detail(error)
-            except BaseException:
-                self._interrupted(assignment, route, stem, binding, facts)
-                raise
-            with _signals_held(redeliver=True):
+        try:
+            with self._following(assignment, binding, step, activity) as following:
+                report: Report | SplitPlan | BreakerReport | ReviewVerdict | None = None
+                failure: Exception | None = None
                 try:
-                    return self._finish(assignment, route, stem, binding, facts, report, failure)
-                finally:
-                    following.stop()
-                    activity.close()
+                    following.start()
+                    with telling(activity.working_copy):
+                        report = self._run(
+                            assignment, route, token, activity, facts, planning, breaking, reviewing
+                        )
+                except Exception as error:
+                    if self._host_stopped():
+                        self._interrupted(assignment, route, stem, binding, facts, error)
+                        raise
+                    failure = error
+                    facts["detail"] = _crash_detail(error)
+                except BaseException:
+                    self._interrupted(assignment, route, stem, binding, facts)
+                    raise
+                with _signals_held(redeliver=True):
+                    try:
+                        return self._finish(
+                            assignment, route, stem, binding, facts, report, failure
+                        )
+                    finally:
+                        following.stop()
+        finally:
+            activity.close()
 
     def _following(
         self, assignment: Assignment, binding: AttemptBinding, step: LiveStep, activity: Activity

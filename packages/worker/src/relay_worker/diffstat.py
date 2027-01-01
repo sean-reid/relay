@@ -13,6 +13,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
+from relay_controller.workspace import CLEAN
 from relay_domain.progress import MAX_PATHS, ChangedPath, Diffstat
 from relay_store.gitio import GitError, git
 from relay_worker.tool_calls import clip, redact
@@ -46,10 +47,13 @@ class Diffstats:
         self._tree = tree
         self._time_limit = time_limit
         self._scratch: Path | None = None
+        self._closed = False
         self._base = ""
         self._submodules: tuple[str, ...] = ()
 
     def _prepare(self, deadline: float) -> Path:
+        if self._closed:
+            raise GitError("the attempt is over")
         if self._scratch is not None:
             return self._scratch
         # Without this, git would walk up to whatever repository holds the directory.
@@ -57,7 +61,7 @@ class Diffstats:
             raise GitError("the tree is not a repository")
 
         def asked(*args: str) -> str:
-            found = git(self._tree, *args, env=_ENVIRONMENT, timeout=_left(deadline))
+            found = git(self._tree, *CLEAN, *args, env=_ENVIRONMENT, timeout=_left(deadline))
             return found.stdout.decode(errors="surrogateescape").strip()
 
         base = asked("rev-parse", "--verify", "HEAD")
@@ -134,6 +138,7 @@ class Diffstats:
             return None
 
     def close(self) -> None:
+        self._closed = True
         if self._scratch is not None:
             shutil.rmtree(self._scratch, ignore_errors=True)
             self._scratch = None
@@ -142,14 +147,15 @@ class Diffstats:
 def _drop_submodules(tree: Path, index: Path, deadline: float) -> tuple[str, ...]:
     """Take the submodules out of `index` and name them. `tree` is the host's own checkout."""
     env = {**_ENVIRONMENT, "GIT_INDEX_FILE": str(index)}
-    listed = git(tree, "ls-files", "-s", "-z", env=env, timeout=_left(deadline)).stdout
+    listed = git(tree, *CLEAN, "ls-files", "-s", "-z", env=env, timeout=_left(deadline)).stdout
     found = tuple(
         entry.split(b"\t", 1)[1].decode(errors="surrogateescape")
         for entry in listed.split(b"\0")
         if entry.startswith(b"160000 ")
     )
     if found:
-        git(tree, "update-index", "--force-remove", "--", *found, env=env, timeout=_left(deadline))
+        remove = ("update-index", "--force-remove", "--", *found)
+        git(tree, *CLEAN, *remove, env=env, timeout=_left(deadline))
     return found
 
 
