@@ -106,7 +106,7 @@ def build_once() -> None:
     root, env = checkout.find(), without_aws(os.environ)
     build.package_api(root, env, reuse=True)
     build.package_broker(root, env, reuse=True)
-    build.build_dashboard(root, env, reuse=True)
+    root.dashboard(env, reuse=True)
     _built = True
 
 

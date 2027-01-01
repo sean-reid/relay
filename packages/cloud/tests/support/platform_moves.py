@@ -35,7 +35,7 @@ def plan_no_difference_for(world: tuple[Moto, Sandbox], tmp_path: Path, case: st
     require_programs()
     moto, sandbox = world
     stand_in = StandIn(moto.endpoint)
-    root = find()
+    root = find().root
     old_files = tmp_path / "old-source"
     base_files(root, old_files)
     var_file = variables(tmp_path, enabled, extra)

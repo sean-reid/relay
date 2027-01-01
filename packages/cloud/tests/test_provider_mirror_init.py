@@ -19,7 +19,7 @@ def test_an_init_from_the_mirror_links_the_providers_and_leaves_the_committed_lo
     tmp_path: Path,
 ) -> None:
     require_programs()
-    root = find()
+    root = find().root
     named = os.environ.get(MIRROR)
     mirror = Path(named) if named else ci_provider_mirror.build(tmp_path / "mirror")
     work = tmp_path / "work"

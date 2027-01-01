@@ -64,7 +64,7 @@ def test_a_folder_that_is_not_a_repository_is_a_sentence(tmp_path: Path) -> None
 
 
 def test_the_module_holds_only_regular_files_at_its_top_level() -> None:
-    root = find()
+    root = find().root
     listing = subprocess.run(
         ["git", "-C", str(root), "ls-tree", "HEAD", "infra/relay/"],
         capture_output=True,

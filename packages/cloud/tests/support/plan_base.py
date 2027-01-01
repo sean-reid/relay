@@ -9,6 +9,7 @@ import pytest
 
 from relay_cloud import build
 from relay_cloud.aws import without_aws
+from relay_cloud.checkout import Checkout
 from stand_in_world import Released
 
 
@@ -62,8 +63,8 @@ def unpack(root: Path, destination: Path, base: str) -> Released:
     """The version at `base`, cloned as its own checkout at that commit, with the packages built
     here, to make an install the way that version made it."""
     env = without_aws(os.environ)
-    build.package_api(root, env, reuse=True)
-    build.build_dashboard(root, env, reuse=True)
+    build.package_api(Checkout(root), env, reuse=True)
+    Checkout(root).dashboard(env, reuse=True)
     cloned = subprocess.run(
         ["git", "clone", "-q", "--no-checkout", str(root), str(destination)],
         capture_output=True,

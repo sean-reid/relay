@@ -24,6 +24,7 @@ from relay_cloud import (
     tools,
 )
 from relay_cloud.aws import Connection, refuse_endpoint_variables, without_aws
+from relay_cloud.checkout import Checkout
 from relay_cloud.errors import CloudError
 from relay_cloud.layout import Layout
 from relay_cloud.settings import Settings
@@ -605,7 +606,7 @@ def test_only_tracked_files_are_copied_into_the_private_infra_directory(tmp_path
         repo.write("infra/platform/scratch.tf", "untracked\n")
         repo.write("infra/platform/stray_override.tf", "untracked\n")
         target = tmp_path / "private"
-        prepare(repo.root, "infra/platform", target, "123456789012", None)
+        prepare(Checkout(repo.root), "infra/platform", target, "123456789012", None)
         names = sorted(path.name for path in target.iterdir())
         assert names == ["main.tf", "relay_cloud_provider_override.tf"]
         override = (target / "relay_cloud_provider_override.tf").read_text()
@@ -624,11 +625,15 @@ def test_a_module_the_infra_calls_is_copied_beside_it_and_replaced_each_time(
         repo.write("infra/relay/main.tf", "module\n")
         repo.commit("first")
         target = tmp_path / "private" / "platform"
-        prepare(repo.root, "infra/platform", target, "123456789012", None, ("infra/relay",))
+        prepare(
+            Checkout(repo.root), "infra/platform", target, "123456789012", None, ("infra/relay",)
+        )
         beside = tmp_path / "private" / "relay"
         assert [path.name for path in beside.iterdir()] == ["main.tf"]
         (beside / "stale.tf").write_text("left from a run before\n")
-        prepare(repo.root, "infra/platform", target, "123456789012", None, ("infra/relay",))
+        prepare(
+            Checkout(repo.root), "infra/platform", target, "123456789012", None, ("infra/relay",)
+        )
         assert [path.name for path in beside.iterdir()] == ["main.tf"]
 
 

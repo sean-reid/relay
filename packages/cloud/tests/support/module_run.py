@@ -86,7 +86,7 @@ def with_worker_network(block: str, subnet: str, group: str) -> str:
 def apply_block(moto: Moto, sandbox: Sandbox, block: str, tmp_path: Path) -> tuple[Path, str]:
     """Applies the printed block in a stack of its own with OpenTofu, against the stand-in, and
     returns the folder and what `tofu output -json relay` prints."""
-    shutil.copytree(find() / "infra" / "relay", tmp_path / "relay", ignore=IGNORED)
+    shutil.copytree(find().root / "infra" / "relay", tmp_path / "relay", ignore=IGNORED)
     stack = tmp_path / "stack"
     stack.mkdir()
     release = record_of(moto)["release"]

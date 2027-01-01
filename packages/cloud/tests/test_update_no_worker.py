@@ -13,7 +13,7 @@ from older_commit import clone_at, git
 
 from aws_sandbox import REGION, Sandbox, make_sandbox
 from relay_cloud import bucket, build, lambdas
-from relay_cloud.checkout import find
+from relay_cloud.checkout import Checkout, find
 from stand_in_world import ACCOUNT, Moto, require_programs, run_with_yes
 
 pytestmark = pytest.mark.tofu
@@ -48,7 +48,7 @@ def bare(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -> Bar
     sandbox = make_sandbox(tmp_path_factory.mktemp("bare") / "home", stand_in_server.endpoint)
     sandbox.use_keys(key["AccessKeyId"], key["SecretAccessKey"])
     sandbox.env["RELAY_TEST_REUSE_BUILD"] = "1"
-    root = find()
+    root = find().root
     released = clone_at(root, tmp_path_factory.mktemp("workerless") / "relay", WORKERLESS)
     made = run_with_yes(sandbox, UP_ARGS, released=released)
     assert made.code == 0, made.output[-4000:]
@@ -85,7 +85,7 @@ def test_update_refuses_a_token_limit_for_an_install_with_no_worker(bare: Bare) 
 
 
 def test_update_moves_an_install_with_no_worker(bare: Bare) -> None:
-    current = lambdas.package_sha(build.package_api(bare.root, os.environ, reuse=True))
+    current = lambdas.package_sha(build.package_api(Checkout(bare.root), os.environ, reuse=True))
     assert live_api(bare.moto) != current
     done = run_with_yes(bare.sandbox, ARGS, command="update")
     print(done.output)

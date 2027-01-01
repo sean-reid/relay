@@ -25,7 +25,7 @@ def test_the_files_of_the_move_plan_no_difference_for_what_the_base_files_made(
 
 
 def test_every_resource_of_the_base_layout_has_a_move_into_the_module(tmp_path: Path) -> None:
-    root = find()
+    root = find().root
     old = old_resources(root, tmp_path)
     assert len(old) > 100
     declared = set(MOVED.findall((root / "infra" / "platform" / "moved.tf").read_text()))

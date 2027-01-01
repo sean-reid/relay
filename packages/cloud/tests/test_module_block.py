@@ -57,7 +57,7 @@ def test_a_value_that_looks_like_an_interpolation_is_written_as_text() -> None:
 def test_every_output_finish_reads_is_one_the_module_has() -> None:
     declared = {
         name
-        for path in (find() / "infra" / "relay").glob("*.tf")
+        for path in (find().root / "infra" / "relay").glob("*.tf")
         for name in re.findall(r'^output "(\w+)"', path.read_text(), re.MULTILINE)
     }
     assert set(module_block.FINISH_OUTPUTS) <= declared

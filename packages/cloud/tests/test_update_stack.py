@@ -34,7 +34,7 @@ from update_support import (
 
 from aws_sandbox import REGION
 from relay_cloud import build, lambdas
-from relay_cloud.checkout import find
+from relay_cloud.checkout import Checkout, find
 from relay_cloud.release import head as head_of
 from stand_in_world import ACCOUNT, Moto, run_with_yes, run_without_terminal
 
@@ -67,11 +67,11 @@ def older(
     applied.sandbox.env["RELAY_TEST_REUSE_BUILD"] = "1"
     first = run_with_yes(applied.sandbox, finish_args(applied.outputs), command="finish")
     assert first.code == 0, first.output[-3000:]
-    moto, root = applied.moto, find()
+    moto, root = applied.moto, find().root
     env = dict(os.environ)
     packages = {
-        TOKEN: build.package_broker(root, env, reuse=True),
-        LIFECYCLE: build.package_api(root, env, reuse=True),
+        TOKEN: build.package_broker(Checkout(root), env, reuse=True),
+        LIFECYCLE: build.package_api(Checkout(root), env, reuse=True),
     }
     new = {name: lambdas.package_sha(path) for name, path in packages.items()}
     new[NOTIFY] = new[API] = new[LIFECYCLE]

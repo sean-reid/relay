@@ -80,7 +80,7 @@ def prebuild() -> None:
     code = (
         "import os; from relay_cloud import build, checkout; from relay_cloud.aws import without_aws;"
         "root, env = checkout.find(), without_aws(os.environ);"
-        "build.package_api(root, env); build.package_broker(root, env); build.build_dashboard(root, env)"
+        "build.package_api(root, env); build.package_broker(root, env); root.dashboard(env)"
     )
     subprocess.run(["uv", "run", "python", "-c", code], cwd=ROOT, check=True)
 

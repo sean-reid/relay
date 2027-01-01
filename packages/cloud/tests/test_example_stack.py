@@ -28,7 +28,7 @@ def test_the_example_validates_and_plans_with_each_program(
     moto, sandbox = world
     stand_in = StandIn(moto.endpoint)
     for name in ("examples/existing-stack", "relay"):
-        shutil.copytree(find() / "infra" / name, tmp_path / name, ignore=IGNORED)
+        shutil.copytree(find().root / "infra" / name, tmp_path / name, ignore=IGNORED)
     stack = tmp_path / "examples" / "existing-stack"
     package = tmp_path / "package.zip"
     with zipfile.ZipFile(package, "w") as archive:

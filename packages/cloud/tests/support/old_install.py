@@ -232,7 +232,7 @@ def install_before_the_module(
     sandbox = make_sandbox(tmp_path_factory.mktemp("moves") / "home", stand_in_server.endpoint)
     sandbox.use_keys(key["AccessKeyId"], key["SecretAccessKey"])
     sandbox.env["RELAY_TEST_REUSE_BUILD"] = "1"
-    released = unpack(find(), tmp_path_factory.mktemp("before"), base_commit(find()))
+    released = unpack(find().root, tmp_path_factory.mktemp("before"), base_commit(find().root))
     old = run_with_yes(sandbox, ARGS, released=released)
     assert old.code == 0, old.output[-4000:]
     assert modules(stand_in_server) == {None}
