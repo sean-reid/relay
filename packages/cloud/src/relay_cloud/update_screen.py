@@ -138,7 +138,7 @@ def _warnings(facts: Facts) -> list[str]:
         )
     for name, commit in facts.unsure:
         lines.append(
-            f"{sentences.here()} does not hold {commit[:12]}, which the {name} runs, so I can't "
+            f"{sentences.here(start=True)} does not hold {commit[:12]}, which the {name} runs, so I can't "
             "tell whether this goes back. --allow-older moves it anyway."
         )
     if facts.gone:

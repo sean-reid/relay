@@ -25,6 +25,7 @@ ALLOWED = {
     ("packages/worker/src/relay_worker/idle_exit.py", "relay-worker"),  # distribution name
     ("packages/cloud/src/relay_cloud/release.py", "relay-cloud"),  # User-Agent
     ("packages/cloud/src/relay_cloud/settings.py", "relay-cloud"),  # tag on AWS resources
+    ("packages/cloud/src/relay_cloud/sentences.py", "relay-cloud"),  # distribution name
 }
 HELPERS = {"relay_command", "from_checkout", "in_checkout", "relayCommand", "fromCheckout"}
 TS_CALL = re.compile(r"\b(?:relayCommand|fromCheckout)\(\s*([^)]*?)\s*\)")

@@ -54,7 +54,7 @@ def wheel(site: Path, files: dict[str, str] = FILES, **provenance: Any) -> Path:
 
 @pytest.fixture
 def source(tmp_path: Path) -> Installed:
-    return Installed(wheel(tmp_path / "site"), tmp_path / "home")
+    return Installed(wheel(tmp_path / "site"), tmp_path / "relay-home")
 
 
 def stamps(root: Path) -> dict[str, int]:
@@ -62,15 +62,15 @@ def stamps(root: Path) -> dict[str, int]:
 
 
 def test_the_tree_is_laid_out_once_and_reused(source: Installed, tmp_path: Path) -> None:
-    assert not (tmp_path / "home").exists()
+    assert not (tmp_path / "relay-home").exists()
     source.ready()
-    assert source.root.parent == tmp_path / "home" / "cloud" / "source"
+    assert source.root.parent == tmp_path / "relay-home" / "cloud" / "source"
     assert source.root.name.startswith("1.4.0-")
     assert (source.infra("platform") / "main.tf").read_text() == "platform\n"
     assert (source.scripts / "package-api.sh").stat().st_mode & 0o111
-    assert (tmp_path / "home").stat().st_mode & 0o777 == 0o700
+    assert (tmp_path / "relay-home").stat().st_mode & 0o777 == 0o700
     first = stamps(source.root)
-    Installed(tmp_path / "site" / "relay_cloud" / "_deploy", tmp_path / "home").ready()
+    Installed(tmp_path / "site" / "relay_cloud" / "_deploy", tmp_path / "relay-home").ready()
     assert stamps(source.root) == first
 
 
@@ -79,7 +79,7 @@ def test_another_build_gets_its_own_tree_and_the_old_one_goes(
 ) -> None:
     source.ready()
     data = wheel(tmp_path / "next", {**FILES, "infra/relay/main.tf": "changed\n"}, version="1.5.0")
-    upgraded = Installed(data, tmp_path / "home")
+    upgraded = Installed(data, tmp_path / "relay-home")
     upgraded.ready()
     assert upgraded.root != source.root
     assert (upgraded.infra("relay") / "main.tf").read_text() == "changed\n"
@@ -140,7 +140,7 @@ def test_a_downgrade_is_refused_with_both_versions(
     said = str(refused.value)
     assert f"The API runs {theirs}, and you have relay 1.4.0 (commit {MINE[:12]})" in said
     assert wanted in said
-    assert "`relay cloud update --allow-older`" in said
+    assert "relay cloud update --allow-older`" in said
     assert "git" not in said
     assert "checkout" not in said
     assert forward.require_forward(source, {}, {NEWER: ["API"]}, MINE, True, versions) == (
@@ -152,7 +152,7 @@ def test_a_downgrade_is_refused_with_both_versions(
 def test_a_build_with_uncommitted_files_or_an_unpublished_commit_is_refused(
     tmp_path: Path, as_wheel: None
 ) -> None:
-    source = Installed(wheel(tmp_path / "site", dirty=True, published=False), tmp_path / "home")
+    source = Installed(wheel(tmp_path / "site", dirty=True, published=False), tmp_path / "relay-home")
     with pytest.raises(CloudError, match="differ from its commit"):
         source.require_clean({})
     with pytest.raises(CloudError, match="was not on relay's main branch"):
@@ -163,8 +163,8 @@ def test_a_missing_opentofu_is_named_with_what_it_is_for(source: Installed, tmp_
     with pytest.raises(CloudError) as missing:
         source.require({"PATH": str(tmp_path)})
     said = str(missing.value)
-    assert "tofu (OpenTofu, which makes and changes the AWS resources)" in said
-    assert "uv (which builds the Lambda packages)" in said
+    assert "It is OpenTofu, which makes and changes the AWS resources" in said
+    assert "It is what builds the Lambda packages" in said
     assert not any(word in said for word in ("git", "node", "npm", "zip", "clone"))
     assert not source.root.exists()
 
@@ -172,13 +172,13 @@ def test_a_missing_opentofu_is_named_with_what_it_is_for(source: Installed, tmp_
 def test_a_checkout_is_read_where_it_is_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    found = sources.find(tmp_path / "home")
+    found = sources.find(tmp_path / "relay-home")
     assert isinstance(found, checkout.Checkout)
     assert (found.root, found.scripts) == (ROOT, ROOT / "scripts")
     assert found.programs == ("tofu", "node", "npm", "zip", "git", "uv")
     monkeypatch.setattr(tools, "require", lambda environ, names: None)
     found.require({})
-    assert not (tmp_path / "home").exists()
+    assert not (tmp_path / "relay-home").exists()
 
 
 def test_an_installed_relay_is_found_before_a_checkout(
@@ -186,7 +186,7 @@ def test_an_installed_relay_is_found_before_a_checkout(
 ) -> None:
     data = wheel(tmp_path / "site")
     monkeypatch.setattr(installed_source, "packed_data", lambda: data)
-    assert isinstance(sources.find(tmp_path / "home"), Installed)
+    assert isinstance(sources.find(tmp_path / "relay-home"), Installed)
 
 
 def test_a_checkout_marks_a_build_between_releases(tmp_path: Path) -> None:

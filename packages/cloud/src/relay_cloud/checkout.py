@@ -65,7 +65,7 @@ def find() -> Checkout:
     if not all((root / marker).is_file() for marker in MARKERS):
         raise CloudError(
             "I found neither a relay checkout nor an installed release's deploy files, so I "
-            f"can't run `{relay_command('cloud')}` commands. Install a relay release again."
+            f"can't run `{relay_command('cloud up')}`. Install a relay release again."
         )
     return Checkout(root)
 

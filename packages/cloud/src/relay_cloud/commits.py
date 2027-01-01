@@ -270,7 +270,7 @@ def _say(late: list[Part], head: str) -> str:
 def say_late(late: list[Part], head: str, url: str) -> str:
     return (
         f"relay is set up at {url}, but the {_say(late, head)}, which is the commit "
-        f"{sentences.here(start=True)} is at. I changed nothing. Run `{from_checkout('cloud update')}` to bring every part "
+        f"{sentences.here()} is at. I changed nothing. Run `{from_checkout('cloud update')}` to bring every part "
         "to it."
     )
 

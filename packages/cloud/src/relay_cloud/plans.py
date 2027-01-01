@@ -7,6 +7,7 @@ may hold, with the two bucket lifecycle rules that were one resource before they
 from dataclasses import dataclass, field
 from typing import Any
 
+from relay_cloud import sentences
 from relay_cloud.errors import CloudError
 
 SAFE = {"create", "update"}
@@ -143,8 +144,8 @@ def refuse_unpublished(plan: Plan) -> None:
         raise CloudError(
             f"That change updates the API function's {', '.join(other)}, which the API serves "
             "only after a new version is published, and I publish only a changed environment. "
-            "I changed nothing. To make it, apply it with tofu yourself, then publish a version of "
-            "the API function and move its live alias to it."
+            f"I changed nothing. To make it, apply it with tofu yourself and then "
+            f"{sentences.republish_by_hand()}"
         )
 
 

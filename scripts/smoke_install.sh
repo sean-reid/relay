@@ -99,7 +99,7 @@ if AWS_EC2_METADATA_DISABLED=true PATH="$work/programs:$PATH" \
   exit 1
 fi
 cat refused
-grep -q "no-such-profile" refused
+grep -q "ProfileNotFound" refused
 tree=("$HOME"/.relay/cloud/source/*)
 for file in infra/platform/versions.tf infra/relay/versions.tf infra/bootstrap/versions.tf \
   scripts/package-api.sh scripts/package-broker.sh uv.lock packages/api/src/relay_api/handler.py \

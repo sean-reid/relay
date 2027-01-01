@@ -32,6 +32,12 @@ def after_a_failed_check() -> str:
     )
 
 
+def republish_by_hand() -> str:
+    if installed.from_wheel():
+        return "publish a version of the API function and move its live alias to it."
+    return "run: uv run python scripts/deploy_api.py --republish --function NAME --check-url API_URL/health"
+
+
 def where_to_run() -> str:
     return "" if installed.from_wheel() else " from the relay checkout"
 

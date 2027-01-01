@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[3]
 # Modules whose every string the owner reads.
 SENTENCE_MODULES = (
     "relay_cli.sentences",
+    "relay_cloud.sentences",
     "relay_controller.sentences",
     "relay_lifecycle.sentences",
     "relay_publish.sentences",

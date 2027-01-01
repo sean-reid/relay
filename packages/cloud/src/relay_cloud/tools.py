@@ -22,7 +22,7 @@ INSTALL = {
 }
 PURPOSE = {
     "tofu": "OpenTofu, which makes and changes the AWS resources",
-    "uv": "which builds the Lambda packages",
+    "uv": "what builds the Lambda packages",
 }
 
 
@@ -32,12 +32,13 @@ def require(environ: Mapping[str, str], names: Iterable[str] | None = None) -> N
     wanted = INSTALL if names is None else {name: INSTALL[name] for name in names}
     missing = [name for name in wanted if shutil.which(name, path=path) is None]
     if missing:
-        lines = "".join(f"\n  {_named(name)}: {INSTALL[name]}" for name in missing)
+        lines = "".join(_line(name) for name in missing)
         raise CloudError(f"These programs are missing, and I need all of them:{lines}")
 
 
-def _named(name: str) -> str:
-    return f"{name} ({PURPOSE[name]})" if name in PURPOSE else name
+def _line(name: str) -> str:
+    purpose = f". It is {PURPOSE[name]}" if name in PURPOSE else ""
+    return f"\n  {name}: {INSTALL[name]}{purpose}"
 
 
 def tofu_version(environ: Mapping[str, str]) -> str:

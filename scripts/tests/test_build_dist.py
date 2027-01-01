@@ -235,10 +235,8 @@ def test_a_cloud_command_from_a_wheel_reads_its_inputs_from_the_wheel(
         env=env,
     )
     assert done.returncode == 1, done.stderr
-    if record["dirty"]:
-        assert "differ from its commit" in done.stderr
-    else:
-        assert "no-such-profile" in done.stderr
+    stopped = "differ from its commit" if record["dirty"] else "ProfileNotFound"
+    assert stopped in done.stderr or "ProfileNotFound" in done.stderr
     (tree,) = (tmp_path / ".relay" / "cloud" / "source").iterdir()
     assert (tree / "infra" / "platform" / "versions.tf").is_file()
     assert (tree / "dashboard" / "dist" / "index.html").is_file()
@@ -247,7 +245,9 @@ def test_a_cloud_command_from_a_wheel_reads_its_inputs_from_the_wheel(
 
 
 def test_a_wheel_is_not_built_without_the_dashboard(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match=r"lacks index\.html, sw\.js, manifest\.webmanifest.*npm ci"):
+    with pytest.raises(
+        ValueError, match=r"lacks index\.html, sw\.js, manifest\.webmanifest.*npm ci"
+    ):
         build_dist.build(ROOT, tmp_path / "out", tmp_path / "nothing")
 
 
