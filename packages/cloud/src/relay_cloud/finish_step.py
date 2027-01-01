@@ -227,7 +227,7 @@ def _screen(
 def _other_release(
     source: Source, connection: Connection, bucket_name: str, account: str, made: str, head: str
 ) -> str:
-    if source.fetch_command({}) is None:
+    if source.installed:
         version = commits.versions(connection, bucket_name, account).get(made)
         return sentences.other_release(made, version, head)
     return (

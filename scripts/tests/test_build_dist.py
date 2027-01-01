@@ -3,6 +3,7 @@
 import configparser
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -30,6 +31,12 @@ def tracked(path: str) -> list[str]:
     return listing.splitlines()
 
 
+def git(*args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(ROOT), *args], capture_output=True, text=True, check=True
+    ).stdout
+
+
 def members() -> list[dict[str, Any]]:
     return [
         tomllib.loads(path.read_text())["project"]
@@ -37,9 +44,17 @@ def members() -> list[dict[str, Any]]:
     ]
 
 
+def a_dashboard(folder: Path) -> Path:
+    for name in ("index.html", "sw.js", "manifest.webmanifest", "assets/app.js"):
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(f"{name}\n")
+    return folder
+
+
 @pytest.fixture(scope="module")
 def wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return build_dist.build(ROOT, tmp_path_factory.mktemp("dist"))
+    dashboard = a_dashboard(tmp_path_factory.mktemp("dashboard"))
+    return build_dist.build(ROOT, tmp_path_factory.mktemp("dist"), dashboard)
 
 
 @pytest.fixture(scope="module")
@@ -73,10 +88,26 @@ def test_the_wheel_holds_the_members_and_the_data_and_nothing_else(wheel: Path) 
         f"relay_cli/_skills/handoff/{n.removeprefix('skills/handoff/')}"
         for n in tracked("skills/handoff")
     }
+    tree = [
+        *tracked("infra/bootstrap"),
+        *tracked("infra/platform"),
+        *tracked("infra/relay"),
+        *build_dist.DEPLOY_FILES,
+        *(n for n in tracked("packages") if n.endswith("/pyproject.toml") and n.count("/") == 2),
+        *(
+            f"dashboard/dist/{n}"
+            for n in ("index.html", "sw.js", "manifest.webmanifest", "assets/app.js")
+        ),
+    ]
+    wanted |= {f"relay_cloud/_deploy/tree/{name}" for name in tree}
+    wanted.add("relay_cloud/_deploy/provenance.json")
     with zipfile.ZipFile(wheel) as archive:
         found = {name for name in archive.namelist() if ".dist-info/" not in name}
     assert found == wanted
-    private = re.compile(r"(^|/)(tests|infra|__pycache__)/|(^|/)(test_[^/]*|conftest)\.py$|\.env")
+    private = re.compile(
+        r"(^|/)(tests|examples|\.terraform|__pycache__)/|(^|/)(test_[^/]*|conftest)\.py$"
+        r"|\.env|tfstate"
+    )
     assert [name for name in found if private.search(name)] == []
 
 
@@ -144,7 +175,7 @@ def test_hints_from_a_wheel_name_the_command_alone(unpacked: Path) -> None:
         "print(from_checkout('publish'), COMMAND, sep='|')",
     )
     assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == "relay publish|uv run relay cloud up"
+    assert done.stdout.strip() == "relay publish|relay cloud up"
 
 
 def test_the_skill_comes_from_the_wheel(unpacked: Path) -> None:
@@ -159,13 +190,91 @@ def digests(folder: Path) -> dict[str, str]:
     return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in folder.glob("*.md")}
 
 
-@pytest.mark.parametrize("command", ["up", "status", "update", "limit", "down", "finish", "module"])
-def test_cloud_commands_from_a_wheel_ask_for_a_checkout(unpacked: Path, command: str) -> None:
-    done = from_wheel(unpacked, f"from relay_app.main import app\napp(['cloud', {command!r}])")
+def test_the_wheel_records_what_it_was_built_from(unpacked: Path) -> None:
+    record = json.loads((unpacked / "relay_cloud" / "_deploy" / "provenance.json").read_text())
+    head = git("rev-parse", "HEAD").strip()
+    assert record["commit"] == head
+    assert record["version"] in (RELEASE, f"{RELEASE}+g{head[:12]}")
+    assert record["history"] == git("rev-list", "HEAD").split()
+    for name, entry in record["files"].items():
+        held = (unpacked / entry["at"]).read_bytes()
+        assert hashlib.sha256(held).hexdigest() == entry["sha256"], name
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [["up"], ["update"], ["module"], ["finish", "--outputs", "outputs.json"]],
+    ids=lambda arguments: arguments[0],
+)
+def test_a_cloud_command_from_a_wheel_reads_its_inputs_from_the_wheel(
+    unpacked: Path, tmp_path: Path, arguments: list[str]
+) -> None:
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    (programs / "tofu").write_text('#!/bin/sh\necho \'{"terraform_version": "1.12.4"}\'\n')
+    (programs / "uv").write_text("#!/bin/sh\nexit 1\n")
+    for program in programs.iterdir():
+        program.chmod(0o755)
+    record = json.loads((unpacked / "relay_cloud" / "_deploy" / "provenance.json").read_text())
+    (tmp_path / "outputs.json").write_text("{}")
+    flags = ["--profile", "no-such-profile", "--region", "us-west-2", *arguments[1:]]
+    env = {
+        "PATH": str(programs),
+        "HOME": str(tmp_path),
+        "AWS_EC2_METADATA_DISABLED": "true",
+        "AWS_CONFIG_FILE": str(tmp_path / "none"),
+        "AWS_SHARED_CREDENTIALS_FILE": str(tmp_path / "none"),
+    }
+    code = f"from relay_app.main import app\napp({['cloud', arguments[0], *flags]!r})"
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", f"import sys\nsys.path.insert(0, {str(unpacked)!r})\n{code}"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+    )
     assert done.returncode == 1, done.stderr
-    assert "need a relay checkout for now" in done.stderr
-    assert "Traceback" not in done.stderr
-    assert done.stdout == ""
+    if record["dirty"]:
+        assert "differ from its commit" in done.stderr
+    else:
+        assert "no-such-profile" in done.stderr
+    (tree,) = (tmp_path / ".relay" / "cloud" / "source").iterdir()
+    assert (tree / "infra" / "platform" / "versions.tf").is_file()
+    assert (tree / "dashboard" / "dist" / "index.html").is_file()
+    said = done.stdout + done.stderr
+    assert not re.search(r"\b(git|node|npm|clone|checkout)\b", said), said
+
+
+def test_a_wheel_is_not_built_without_the_dashboard(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"lacks index\.html, sw\.js, manifest\.webmanifest.*npm ci"):
+        build_dist.build(ROOT, tmp_path / "out", tmp_path / "nothing")
+
+
+def test_a_dashboard_older_than_its_sources_is_refused(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    (root / "dashboard" / "src").mkdir(parents=True)
+    source = root / "dashboard" / "src" / "app.ts"
+    source.write_text("new\n")
+    subprocess.run(["git", "-C", str(root), "init", "--quiet"], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+    built = a_dashboard(root / "dashboard" / "dist")
+    assert build_dist.dashboard_build(root, built)
+    later = (built / "index.html").stat().st_mtime + 60
+    os.utime(source, (later, later))
+    with pytest.raises(ValueError, match="older than the dashboard's sources"):
+        build_dist.dashboard_build(root, built)
+
+
+def test_a_shallow_clone_builds_no_wheel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def shallow(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 0, "true\n", "")
+
+    monkeypatch.setattr(build_dist, "_git", shallow)
+    assert build_dist.main(["--out", str(tmp_path)]) == 1
+    assert "git fetch --unshallow" in capsys.readouterr().err
 
 
 def test_the_readme_installs_the_released_version() -> None:
@@ -188,8 +297,11 @@ def test_a_release_gets_the_wheel_from_the_same_workflow() -> None:
     jobs = yaml.safe_load(workflow)["jobs"]
     assert jobs["wheel"]["needs"] == "release-please"
     assert jobs["wheel"]["if"] == "needs.release-please.outputs.release_created == 'true'"
-    runs = [step["run"] for step in jobs["wheel"]["steps"] if "run" in step]
+    steps = jobs["wheel"]["steps"]
+    assert steps[0]["with"]["fetch-depth"] == 0
+    runs = [step["run"] for step in steps if "run" in step]
     assert [run.split()[0] for run in runs] == [
+        "npm",
         "python3",
         "scripts/smoke_install.sh",
         "gh",

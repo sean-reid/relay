@@ -30,6 +30,7 @@ def packed_data() -> Path | None:
 class Installed(Source):
     # The Lambda packages are built with uv, which installed relay.
     programs = ("tofu", "uv")
+    installed = True
 
     def __init__(self, data: Path, base: Path) -> None:
         # The wheel's files are named from the folder that holds its packages.

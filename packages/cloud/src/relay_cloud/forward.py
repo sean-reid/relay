@@ -62,11 +62,12 @@ def _refuse(
     version: str | None,
 ) -> None:
     older = f"{AGAIN} --allow-older"
-    hint = source.fetch_command(env)
-    if hint is None:
+    if source.installed:
         raise CloudError(sentences.behind_install(who, commit, version, head, older))
     again = f"To go to {head[:12]} anyway, run `{older}`."
     if found == ancestry.UNKNOWN:
+        shallow = ancestry.is_shallow(source.root, env)
+        hint = "git fetch --unshallow" if shallow else "git fetch"
         raise CloudError(
             f"The {who} runs {commit[:12]}, which this checkout does not hold, so I can't "
             f"tell whether {head[:12]} is newer. I changed nothing. Fetch it with "
@@ -91,7 +92,7 @@ def require_not_older(
 ) -> None:
     """`up` from an installed release applies its own infra, so it refuses an install that a
     newer relay made. From a checkout the owner chose the commit."""
-    if source.fetch_command(env) is not None:
+    if not source.installed:
         return
     names = commits.function_names(parse(state))
     release_now = worker_release.read(ssm) if worker_of(state)["machine"] else None

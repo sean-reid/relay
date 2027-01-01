@@ -11,6 +11,8 @@ from relay_cloud import tools
 class Source(ABC):
     # The programs a deploy from this source runs.
     programs: tuple[str, ...]
+    # True for a release's own files, which hold no history to fetch.
+    installed = False
 
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -50,10 +52,6 @@ class Source(ABC):
     @abstractmethod
     def relation(self, env: Mapping[str, str], installed: str, head: str) -> str:
         """How `head` stands against `installed`, in the words of `ancestry`."""
-
-    def fetch_command(self, env: Mapping[str, str]) -> str | None:
-        """How to get commits this source lacks, None when it can't get any."""
-        return None
 
     @abstractmethod
     def module_digest(self, env: Mapping[str, str]) -> str:

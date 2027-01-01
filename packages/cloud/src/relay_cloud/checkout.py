@@ -34,9 +34,6 @@ class Checkout(Source):
     def relation(self, env: Mapping[str, str], installed: str, head: str) -> str:
         return ancestry.relation(self.root, env, installed, head)
 
-    def fetch_command(self, env: Mapping[str, str]) -> str:
-        return "git fetch --unshallow" if ancestry.is_shallow(self.root, env) else "git fetch"
-
     def module_digest(self, env: Mapping[str, str]) -> str:
         return module_digest.of(self.root, env)
 
