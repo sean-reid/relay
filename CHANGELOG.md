@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.16.2](https://github.com/sean-reid/relay/compare/v0.16.1...v0.16.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* count every kind of short-disk hold and ask after repeats ([#664](https://github.com/sean-reid/relay/issues/664)) ([81f4275](https://github.com/sean-reid/relay/commit/81f4275f9e96c092324279d3a2c3b2ba0e468c34))
+* join the relay server thread before the worker exits ([#660](https://github.com/sean-reid/relay/issues/660)) ([ffa9da7](https://github.com/sean-reid/relay/commit/ffa9da72350cb469c107ae95ebecf65a12fcc75d))
+* show live spend on the runs list ([#661](https://github.com/sean-reid/relay/issues/661)) ([95318ae](https://github.com/sean-reid/relay/commit/95318ae33170a796d1fe20e8267b351a2a72dca9))
+
 ## [0.16.1](https://github.com/sean-reid/relay/compare/v0.16.0...v0.16.1) (2026-12-31)
 
 
