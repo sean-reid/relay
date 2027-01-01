@@ -8,7 +8,7 @@ from typing import Any
 from relay_cli import config as cli_config
 from relay_cli.auth import STOPS, AuthConfig, login_state
 from relay_cli.tokenstore import FileStore
-from relay_cloud import envfile
+from relay_cloud import envfile, sentences
 from relay_cloud.prompts import say
 from relay_cloud.run import Run
 from relay_domain.commandline import from_checkout
@@ -50,7 +50,7 @@ def say_next(run: Run, outputs: Mapping[str, Any], *, new_login: bool) -> None:
         if _beside(run, outputs):
             lead = "Then, after the cp above, run" if new_login else "After the cp above, run"
         say(
-            f"{lead} `{LOGIN}` in this folder so this computer can submit work. It opens your browser."
+            f"{lead} `{LOGIN}`{sentences.in_this_folder()} so this computer can submit work. It opens your browser."
         )
     if new_login:
         say("Then run /handoff in a project.")

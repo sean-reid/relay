@@ -136,10 +136,13 @@ def test_up_and_update_run_from_an_installed_release(
     world: tuple[Moto, Sandbox], unpacked: Path, tmp_path: Path
 ) -> None:
     moto, sandbox = world
+    print(f"stand-in: {moto.endpoint}")
     installed_environment(sandbox, unpacked, tmp_path / "programs")
     done = run_with_yes(sandbox, ARGS)
     assert done.code == 0, done.output[-4000:]
-    assert not re.search(r"\b(git|node|npm|clone|checkout)\b|uv run", done.output), done.output
+    # "node" in quotes is the name of a sandbox image.
+    named = r'(?<![\w"/-])(git|node|npm|clone|checkout)(?![\w"-])|uv run|this folder'
+    assert not re.search(named, done.output), done.output
     assert "relay login" in done.output
     (tree,) = (sandbox.home / ".relay" / "cloud" / "source").glob("[!.]*")
     record = json.loads((unpacked / "relay_cloud" / "_deploy" / "provenance.json").read_text())

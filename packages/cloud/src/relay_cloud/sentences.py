@@ -42,6 +42,10 @@ def get_the_release() -> str:
     return "Install the release" if installed.from_wheel() else "Check out the release"
 
 
+def in_this_folder() -> str:
+    return "" if installed.from_wheel() else " in this folder"
+
+
 def where_to_run() -> str:
     return "" if installed.from_wheel() else " from the relay checkout"
 
