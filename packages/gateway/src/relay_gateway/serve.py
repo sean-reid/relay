@@ -1,5 +1,6 @@
 """Start the gateway inside the calling process and hand out attempt credentials."""
 
+import logging
 import os
 import socket
 import tempfile
@@ -32,6 +33,8 @@ from relay_gateway.startup_log import expected_startup_silenced
 
 _START_SECONDS = 30
 _STOP_SECONDS = 10
+_GRACE_SECONDS = 5
+_log = logging.getLogger(__name__)
 
 
 class AttemptRevokedError(Exception):
@@ -211,26 +214,34 @@ def free_port(host: str = "127.0.0.1") -> int:
 
 @contextmanager
 def _running(
-    app: Any, host: str, lifespan: Literal["auto", "on", "off"], join: bool = True
+    app: Any, host: str, lifespan: Literal["auto", "on", "off"]
 ) -> Iterator[tuple[int, threading.Thread]]:
     port = free_port(host)
     server = uvicorn.Server(
-        uvicorn.Config(app, host=host, port=port, log_level="error", lifespan=lifespan)
+        uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            log_level="error",
+            lifespan=lifespan,
+            timeout_graceful_shutdown=_GRACE_SECONDS,
+        )
     )
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
-    deadline = time.monotonic() + _START_SECONDS
-    while not server.started:
-        if not thread.is_alive() or time.monotonic() >= deadline:
-            server.should_exit = True
-            raise RuntimeError(f"the server on {host}:{port} did not start")
-        time.sleep(0.02)
     try:
+        deadline = time.monotonic() + _START_SECONDS
+        while not server.started:
+            if not thread.is_alive() or time.monotonic() >= deadline:
+                raise RuntimeError(f"the server on {host}:{port} did not start")
+            time.sleep(0.02)
         yield port, thread
     finally:
         server.should_exit = True
-        if join:
-            thread.join(timeout=_STOP_SECONDS)
+        # A thread still in its event loop when the interpreter ends takes the process with it.
+        thread.join(timeout=_STOP_SECONDS)
+        if thread.is_alive():
+            _log.warning("the server on %s:%s did not stop", host, port)
 
 
 @contextmanager
@@ -298,9 +309,7 @@ def _started(
     with tempfile.TemporaryDirectory(prefix="relay-gateway-") as directory, ExitStack() as stack:
         path = Path(directory) / "config.yaml"
         relayed, relay_thread = stack.enter_context(
-            _running(
-                relay_app(api_base or catalog.provider_endpoint), "127.0.0.1", "auto", join=False
-            )
+            _running(relay_app(api_base or catalog.provider_endpoint), "127.0.0.1", "auto")
         )
         path.write_text(
             yaml.safe_dump(render_config(catalog, api_base=f"http://127.0.0.1:{relayed}"))

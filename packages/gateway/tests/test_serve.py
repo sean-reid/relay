@@ -1,7 +1,9 @@
 """The launcher: start in process, serve through the fake provider, settle, revoke, stop."""
 
+import asyncio
 import logging
 import os
+import socket
 import threading
 from collections import deque
 from collections.abc import Iterator
@@ -499,3 +501,56 @@ def test_the_handle_is_dead_when_the_provider_relay_stops(
         thread._target.__self__.should_exit = True  # type: ignore[attr-defined]
         thread.join(timeout=10)
         assert not handle.alive()
+
+
+def _server_threads(before: set[threading.Thread]) -> list[threading.Thread]:
+    return [
+        found
+        for found in set(threading.enumerate()) - before
+        if getattr(getattr(found, "_target", None), "__name__", "") == "run"
+    ]
+
+
+def test_no_server_thread_outlives_the_gateway(upstream: tuple[FakeUpstream, str]) -> None:
+    _, api_base = upstream
+    before = set(threading.enumerate())
+    with serving(api_base=api_base, count_tokens=_count):
+        threads = _server_threads(before)
+        assert len(threads) == 2
+    assert [thread.is_alive() for thread in threads] == [False, False]
+
+
+def test_a_request_that_never_ends_does_not_keep_its_server_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("relay_gateway.serve._GRACE_SECONDS", 0.2)
+    arrived = threading.Event()
+
+    async def never(scope: Any, receive: Any, send: Any) -> None:
+        arrived.set()
+        await asyncio.Event().wait()
+
+    before = set(threading.enumerate())
+    client = socket.socket()
+    with client, run_app(never, lifespan="off") as port:
+        (thread,) = _server_threads(before)
+        client.connect(("127.0.0.1", port))
+        client.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        assert arrived.wait(10)
+    assert not thread.is_alive()
+
+
+def test_a_server_too_slow_to_start_leaves_no_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("relay_gateway.serve._START_SECONDS", 0.1)
+
+    async def slow(scope: Any, receive: Any, send: Any) -> None:
+        await receive()
+        await asyncio.sleep(0.5)
+        await send({"type": "lifespan.startup.complete"})
+        await receive()
+        await send({"type": "lifespan.shutdown.complete"})
+
+    before = set(threading.enumerate())
+    with pytest.raises(RuntimeError, match="did not start"), run_app(slow, lifespan="on"):
+        pass
+    assert _server_threads(before) == []
