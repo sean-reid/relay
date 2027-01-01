@@ -44,9 +44,7 @@ LONG_SIDE_BY_SIDE = 2
 DEADLINE = 780
 # The room a job leaves under the deadline for a slower runner.
 HEADROOM = 1.35
-# The most a job of one CI run overran its prediction, its pins taken from earlier runs.
-MISS = 1.17
-LIMIT = DEADLINE / HEADROOM / MISS
+LIMIT = DEADLINE / HEADROOM
 # What each file at once adds to a file's time, against its time alone. An estimate.
 CONTENTION = 0.225
 SECONDS: dict[str, int] = json.loads(TIMES.read_text("utf-8"))["pinned"]["seconds"]
