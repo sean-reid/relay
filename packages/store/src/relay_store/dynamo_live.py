@@ -7,7 +7,7 @@ from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING
 
 from relay_domain.hints import Hint
-from relay_domain.progress import UNDER_WAY, LiveStatus, LiveStep
+from relay_domain.progress import UNDER_WAY, LiveStatus
 from relay_store import dynamo_hints
 from relay_store.dynamo_io import batch_get_keys
 from relay_store.dynamo_items import Item, attempt_sk, run_pk, s
@@ -48,16 +48,9 @@ def loaded(items: Iterable[Item]) -> tuple[LiveStatus, ...]:
 
 
 def under_way(db: "DynamoRecords", run_ids: Sequence[str]) -> dict[str, tuple[LiveStatus, ...]]:
-    """A query for each run, then one batched read of the attempts their records name."""
+    """A query for each run, then the attempts their records name, read in batches of 100."""
     deadline = db._deadline()
-    said = {
-        run_id: [
-            status
-            for status in loaded(db._query(run_id, PREFIX, deadline, known=True))
-            if status.step is not LiveStep.FINISHED
-        ]
-        for run_id in run_ids
-    }
+    said = {run_id: loaded(db._query(run_id, PREFIX, deadline, known=True)) for run_id in run_ids}
     keys = [
         (run_pk(run_id), attempt_sk(status.task_id, status.attempt))
         for run_id, found in said.items()

@@ -21,6 +21,7 @@ from relay_domain.questions import AskedQuestion, QuestionKind
 from relay_domain.results import ResultStatus
 from relay_domain.states import RunState, TaskState
 from relay_domain.summary import RunSummary
+from relay_domain.tasks import TaskRecord
 from relay_store.errors import StoreUnavailableError
 from relay_store.local import LocalStore
 from relay_store.summary import summarise
@@ -210,3 +211,23 @@ def test_evidence_that_cannot_be_read_leaves_the_counts_and_the_last_spend(
     printed = capsys.readouterr().err
     assert "StoreUnavailableError" in printed
     assert "secret" not in printed
+
+
+def test_an_ended_attempts_cost_is_saved_before_its_task_moves(
+    store: LocalStore, submit_slice: Submit, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = store.advance
+    checked: list[Decimal] = []
+
+    def spy(record: Any, target: Any, **changes: Any) -> Any:
+        if isinstance(record, TaskRecord) and record.state is TaskState.RUNNING:
+            spent = reported_spend(store, record.run_id)
+            assert saved(store, record.run_id).settled_usd == spent
+            checked.append(spent)
+        return real(record, target, **changes)
+
+    monkeypatch.setattr(store, "advance", spy)
+    run_id = submit_slice()
+    carry(*seam(store), run_id, metered(file_evidence(store)), clock)
+    assert len(checked) == 3
+    assert checked[0] > 0

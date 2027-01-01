@@ -63,6 +63,16 @@ def test_nothing_new_is_not_written_until_it_is_time_to_say_so_again() -> None:
     ]
 
 
+def test_the_last_write_holds_what_was_spent_after_the_last_look() -> None:
+    clock = Clock()
+    watch = clock.watch()
+    watch.tick()
+    clock.found = Progress(requests=1, nanos=7, calling=False)
+    watch.finish()
+    last = clock.saved[-1]
+    assert (last.step, last.requests, last.spent_nanos) == (LiveStep.FINISHED, 1, 7)
+
+
 def test_the_last_request_is_when_a_call_was_seen_to_start_or_end() -> None:
     clock = Clock()
     watch = clock.watch()

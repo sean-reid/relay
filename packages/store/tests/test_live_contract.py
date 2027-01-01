@@ -119,21 +119,37 @@ def test_only_records_of_attempts_under_way_are_read_for_a_list(
     records: Records, run_id: str, bundle: Bundle
 ) -> None:
     quiet = submit_run(records, bundle, "key-2")
-    claimed = make_task(records, run_id, "api")
-    make_attempt(records, claimed, 1)
+    make_attempt(records, make_task(records, run_id, "api"), 1)
     running = make_task(records, run_id, "guide")
     move(records, make_attempt(records, running, 1), AttemptState.RUNNING)
     ended = make_task(records, run_id, "cli")
     attempt = move(records, make_attempt(records, ended, 1), AttemptState.RUNNING)
     move(records, attempt, AttemptState.CRASHED)
-    make_attempt(records, make_task(records, run_id, "docs"), 1)
-    for task in ("api", "guide", "cli"):
+    done = make_task(records, run_id, "docs")
+    move(records, make_attempt(records, done, 1), AttemptState.RUNNING)
+    for task in ("api", "guide"):
         records.save_live(make(run_id, task))
-    records.save_live(make(run_id, "docs", LiveStep.FINISHED))
+    for task in ("cli", "docs"):
+        records.save_live(make(run_id, task, LiveStep.FINISHED))
     records.save_live(make(run_id, "no-attempt"))
 
     assert records.live_under_way([run_id, quiet]) == {
-        run_id: (make(run_id, "api"), make(run_id, "guide")),
+        run_id: (
+            make(run_id, "api"),
+            make(run_id, "docs", LiveStep.FINISHED),
+            make(run_id, "guide"),
+        ),
         quiet: (),
     }
     assert records.live_under_way([]) == {}
+
+
+def test_a_list_read_of_over_100_records_checks_every_attempt(
+    records: Records, run_id: str
+) -> None:
+    tasks = [f"task-{number:03}" for number in range(101)]
+    for task in tasks:
+        make_attempt(records, make_task(records, run_id, task), 1)
+        records.save_live(make(run_id, task, LiveStep.FINISHED))
+    found = records.live_under_way([run_id])[run_id]
+    assert [status.task_id for status in found] == tasks

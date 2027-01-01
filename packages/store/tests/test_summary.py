@@ -138,6 +138,12 @@ def carried(store: LocalStore, run_id: str) -> None:
     make_attempt(store, running, 1)
 
 
+def submitted(store: LocalStore, run_id: str) -> None:
+    """Move the carried attempt out of the worker's hands, so its cost counts."""
+    (attempt,) = store.attempts(run_id, "rust-implementation")
+    move(store, move(store, attempt, AttemptState.RUNNING), AttemptState.SUBMITTED, 3)
+
+
 class Down:
     """An evidence store that cannot be read right now, as a bucket outage looks."""
 
@@ -166,6 +172,7 @@ def test_damaged_evidence_counts_for_nothing_and_the_rest_still_counts(
     store: LocalStore, run_id: str
 ) -> None:
     carried(store, run_id)
+    submitted(store, run_id)
     evidence = FileEvidence(store.scratch)
     settle(evidence, run_id, "rust-implementation", 1, "0.25")
     evidence.write(run_id, "rust-implementation", "rust-implementation-2", b"{broken")
@@ -190,7 +197,8 @@ def test_a_tally_reads_an_attempts_final_evidence_and_adds_it(
     tally.ended(ended)
     assert tally.knows(ended)
     assert tally.summary().settled_usd == Decimal("0.25")
-    assert tally.summary() == summarise(store, evidence, run_id)
+    submitted(store, run_id)
+    assert tally.summary().settled_usd == summarise(store, evidence, run_id).settled_usd
 
 
 def test_an_attempt_without_a_final_record_of_its_own_stays_unknown(
@@ -253,6 +261,7 @@ def test_a_tally_that_cannot_read_evidence_keeps_the_last_saved_spend(
     store: LocalStore, run_id: str
 ) -> None:
     carried(store, run_id)
+    submitted(store, run_id)
     evidence = FileEvidence(store.scratch)
     settle(evidence, run_id, "rust-implementation", 1, "0.25")
     store.save_summary(summarise(store, evidence, run_id))
@@ -374,3 +383,14 @@ def test_a_task_named_breaker_is_not_the_breaker_and_its_evidence_is_not_counted
     assert breaking([task("breaker", TaskState.READY)]) is False
     assert breaking([task("api", TaskState.READY)]) is True
     assert breaking([]) is True
+
+
+def test_an_open_attempts_cost_is_counted_only_once_the_run_has_ended(
+    store: LocalStore, run_id: str
+) -> None:
+    carried(store, run_id)
+    evidence = FileEvidence(store.scratch)
+    settle(evidence, run_id, "rust-implementation", 1, "0.25")
+    assert summarise(store, evidence, run_id).settled_usd == 0
+    move(store, store.run(run_id), RunState.CANCELLED)
+    assert summarise(store, evidence, run_id).settled_usd == Decimal("0.25")

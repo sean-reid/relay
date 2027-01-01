@@ -34,7 +34,7 @@ from relay_domain.events import Actor, Event
 from relay_domain.hashing import canonical_json
 from relay_domain.hints import Hint
 from relay_domain.manifest import RunManifest
-from relay_domain.progress import UNDER_WAY, LiveStatus, LiveStep
+from relay_domain.progress import UNDER_WAY, LiveStatus
 from relay_domain.publishing import PublishRequest
 from relay_domain.questions import Question
 from relay_domain.runs import RunRecord, queue
@@ -419,8 +419,6 @@ class LocalStore:
     def _under_way(self, run_id: str) -> tuple[LiveStatus, ...]:
         found: list[LiveStatus] = []
         for status in local_live.scan(self._run_directory(run_id)):
-            if status.step is LiveStep.FINISHED:
-                continue
             try:
                 attempts = self.attempts(run_id, status.task_id)
             except DamagedRecordError:

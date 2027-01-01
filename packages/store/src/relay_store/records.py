@@ -207,7 +207,8 @@ class Records(Protocol):
         ...
 
     def live_under_way(self, run_ids: Sequence[str]) -> dict[str, tuple[LiveStatus, ...]]:
-        """For each of `run_ids`, the live records of attempts still claimed or running."""
+        """For each of `run_ids`, the live records of attempts still claimed or running,
+        finished ones too: until the attempt moves, nothing else holds its spend."""
         ...
 
     def save_advice(self, advice: AdviceRecord) -> bool:

@@ -10,9 +10,10 @@ from typing import Any, NamedTuple
 from relay_domain.events import EntityKind
 from relay_domain.manifest import BREAKER_TASK
 from relay_domain.money import ceil_nanos, from_nanos, to_nanos
+from relay_domain.progress import UNDER_WAY
 from relay_domain.questions import Question
 from relay_domain.quoted import without_quote
-from relay_domain.states import RunState, TaskState
+from relay_domain.states import RunState, TaskState, is_terminal
 from relay_domain.summary import RunSummary
 from relay_domain.tasks import AttemptRecord, TaskRecord
 from relay_store.errors import DamagedBreakerError
@@ -37,17 +38,19 @@ def summarise(records: Records, evidence: EvidenceStore, run_id: str) -> RunSumm
     """The run's task counts, attempts, settled spend, and what holds it up, as of now.
 
     Evidence that cannot be read right now raises, so a total never goes out with spend missing.
-    Only evidence of an attempt the run has a record of counts, as in the run's report, and
-    the breaker's cost counts unless a task of the run has the breaker's name: what its saved
-    record says, else what its attempts' evidence says.
+    Only evidence of an attempt the run has a record of counts, as in the run's report, and an
+    attempt still claimed or running in a run that has not ended is left out, as the controller
+    leaves it. The breaker's cost counts unless a task of the run has the breaker's name: what its
+    saved record says, else what its attempts' evidence says.
     """
     run = records.run(run_id)
     tasks = records.tasks(run_id)
     attempts = [attempt for task in tasks for attempt in records.attempts(run_id, task.task_id)]
+    ended = [a for a in attempts if is_terminal(run.state) or a.state not in UNDER_WAY]
     settled = settled_nanos(
         evidence,
         run_id,
-        attempts,
+        ended,
         breaking(tasks),
         kept_nanos(records, run_id),
         run.breaker_model_usd,
