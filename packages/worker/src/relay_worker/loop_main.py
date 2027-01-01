@@ -308,7 +308,8 @@ def work_loop(
             host_update = host_update_of(os.environ, warn)
             starting("sweeping leftover containers")
             labels = sandbox_labels(scratch.root)
-            stack.enter_context(
+            drain = stack.enter_context(contextlib.ExitStack())
+            drain.enter_context(
                 draining(
                     stopped,
                     drain_seconds,
@@ -499,6 +500,8 @@ def work_loop(
                     on_beat=lifebeats,
                     release=release_of(os.environ),
                 )
+                # No attempt is left to cut, so the gateway's shutdown is not on the window.
+                drain.close()
             finally:
                 publisher.close()
             if status in (IDLE, NOT_RECORDED):
