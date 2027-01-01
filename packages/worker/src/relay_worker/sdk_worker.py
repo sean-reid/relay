@@ -31,6 +31,7 @@ from relay_controller.scripted import (
     SpendLimitError,
     WorkerCrashError,
 )
+from relay_controller.work_copy import telling
 from relay_controller.worker import (
     Assignment,
     AttemptHeldError,
@@ -60,8 +61,10 @@ from relay_store.evidence import (
     Stored,
     evidence_stem,
 )
+from relay_worker.activity import Activity
 from relay_worker.agent_files import _breaker, _plan, _report, _review, _session
 from relay_worker.attempt_time import attempt_seconds
+from relay_worker.diffstat import Diffstats
 from relay_worker.live import Following, LiveWatch
 from relay_worker.models import (
     EFFORTS,
@@ -357,12 +360,19 @@ class SdkWorker:
         step = (
             LiveStep.REVIEWING if reviewing else LiveStep.PLANNING if planning else LiveStep.WORKING
         )
-        with self._following(assignment, binding, step) as following:
+        # A planner's and a reviewer's copies are thrown away, so they change nothing.
+        activity = Activity(
+            Diffstats(assignment.tree) if step is LiveStep.WORKING else None, hidden=(token,)
+        )
+        with self._following(assignment, binding, step, activity) as following:
             report: Report | SplitPlan | BreakerReport | ReviewVerdict | None = None
             failure: Exception | None = None
             try:
                 following.start()
-                report = self._run(assignment, route, token, facts, planning, breaking, reviewing)
+                with telling(activity.working_copy):
+                    report = self._run(
+                        assignment, route, token, activity, facts, planning, breaking, reviewing
+                    )
             except Exception as error:
                 if self._host_stopped():
                     self._interrupted(assignment, route, stem, binding, facts, error)
@@ -377,9 +387,10 @@ class SdkWorker:
                     return self._finish(assignment, route, stem, binding, facts, report, failure)
                 finally:
                     following.stop()
+                    activity.close()
 
     def _following(
-        self, assignment: Assignment, binding: AttemptBinding, step: LiveStep
+        self, assignment: Assignment, binding: AttemptBinding, step: LiveStep, activity: Activity
     ) -> Following:
         """The breaker is no task of the run, so nothing shows it."""
         if self._live is None or assignment.task.id == BREAKER_TASK:
@@ -392,6 +403,7 @@ class SdkWorker:
                 task_id=assignment.task.id,
                 attempt=assignment.number,
                 step=step,
+                look=activity.look,
                 # The API ages these against real time, and `self._clock` is not read off-thread.
                 clock=lambda: datetime.now(UTC),
             )
@@ -577,6 +589,7 @@ class SdkWorker:
         assignment: Assignment,
         route: Route,
         token: str,
+        activity: Activity,
         facts: dict[str, Any],
         planning: bool,
         breaking: bool,
@@ -587,6 +600,7 @@ class SdkWorker:
             inbox, out = Path(scratch, "in"), Path(scratch, "out")
             inbox.mkdir()
             out.mkdir()
+            activity.results(out)
             description = AssignmentFile(
                 task_id=task.id,
                 kind=task.kind.value,

@@ -23,7 +23,7 @@ import {
 import { DAMAGED_LINE, taskRows, type TaskRow } from "../runs/carry.ts";
 import { whatHappened } from "../runs/failure.ts";
 import { groupOf, pillFor } from "../runs/group.ts";
-import { liveLine } from "../runs/live.ts";
+import { liveActivity, liveLine } from "../runs/live.ts";
 import { here } from "../router.ts";
 import { checkLogs, type CheckLogs } from "./check-log.ts";
 import { pageHeader, pill } from "./chrome.ts";
@@ -115,6 +115,7 @@ function taskRow(
         ),
         output: (attempt) => logs.lines(each.id, attempt),
         live: current ? liveLine(each, detail.live, now) : null,
+        activity: current ? liveActivity(each, detail.live) : null,
         ...extra,
       },
     );

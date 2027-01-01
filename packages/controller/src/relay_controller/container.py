@@ -40,6 +40,7 @@ from relay_controller.sandbox_net import Gateway, bind_address, gateway
 from relay_controller.sandbox_tree import Limits, RefusedError
 from relay_controller.sandbox_usage import candidates, note, sampling
 from relay_controller.scratch_watch import DiskShortError, ScratchWatch, Watched, watching
+from relay_controller.work_copy import show
 from relay_domain.acceptance import UNMOUNTABLE
 
 __all__ = [
@@ -339,6 +340,7 @@ class DockerSandbox:
             mounts.append(Mount(copy, "/work", True))
             try:
                 self.set_up(copy)
+                show(copy, self._discard)
                 with self.network(gateway_port) as net:
                     if net is not None:
                         environment["RELAY_GATEWAY_URL"] = net.url
@@ -360,6 +362,7 @@ class DockerSandbox:
                 error.finished = finished
                 raise
             finally:
+                show(None)
                 with contextlib.suppress(OSError):
                     sandbox_tree.open_up(copy)
         return finished

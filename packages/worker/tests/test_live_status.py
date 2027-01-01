@@ -1,7 +1,9 @@
 """The live record of an attempt: when it is written, and how it ends."""
 
+import json
 import logging
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -10,10 +12,19 @@ import pytest
 from scripted import ScriptedSandbox, writes
 
 from relay_controller.scripted import WorkerCrashError
+from relay_controller.work_copy import show
 from relay_controller.worker import Assignment
-from relay_domain.progress import REPEAT_EVERY, WRITE_EVERY, LiveStatus, LiveStep
+from relay_domain.progress import (
+    REPEAT_EVERY,
+    WRITE_EVERY,
+    CallKind,
+    Diffstat,
+    LiveStatus,
+    LiveStep,
+    ToolCall,
+)
 from relay_gateway.serve import Progress
-from relay_worker import SdkWorker
+from relay_worker import SdkWorker, live
 from relay_worker.live import Following, LiveWatch
 
 START = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
@@ -26,7 +37,11 @@ class Clock:
         self.found = Progress(requests=0, nanos=0, calling=False)
         self.saved: list[LiveStatus] = []
 
-    def watch(self, save: Callable[[LiveStatus], None] | None = None) -> LiveWatch:
+    def watch(
+        self,
+        save: Callable[[LiveStatus], None] | None = None,
+        look: Callable[[], tuple[Diffstat | None, tuple[ToolCall, ...]]] | None = None,
+    ) -> LiveWatch:
         return LiveWatch(
             save or self.saved.append,
             lambda: self.found,
@@ -36,6 +51,7 @@ class Clock:
             step=LiveStep.WORKING,
             clock=lambda: START + timedelta(seconds=self.seconds),
             monotonic=lambda: self.seconds,
+            look=look,
         )
 
 
@@ -200,3 +216,72 @@ def test_an_attempt_says_which_step_it_is(
     with pytest.raises(WorkerCrashError):
         getattr(worker, call)(assignment)
     assert saved[0].step == step
+
+
+STAT = Diffstat(files=1, added=2, removed=0)
+CALLS = (ToolCall(kind=CallKind.RUN, text="ran npm test"),)
+
+
+def test_activity_is_looked_at_once_an_interval_and_cleared_at_the_end() -> None:
+    clock = Clock()
+    looks: list[float] = []
+
+    def look() -> tuple[Diffstat | None, tuple[ToolCall, ...]]:
+        looks.append(clock.seconds)
+        return STAT, CALLS
+
+    watch = clock.watch(look=look)
+    for second in range(int(EVERY) * 2 + 1):
+        clock.seconds = second
+        watch.tick()
+    watch.finish()
+    assert looks == [0, EVERY, EVERY * 2]
+    assert (clock.saved[0].diff, clock.saved[0].calls) == (STAT, CALLS)
+    assert (clock.saved[-1].diff, clock.saved[-1].calls) == (None, ())
+
+
+def test_a_look_that_fails_does_not_stop_the_status(caplog: pytest.LogCaptureFixture) -> None:
+    clock = Clock()
+
+    def look() -> tuple[Diffstat | None, tuple[ToolCall, ...]]:
+        raise OSError("a path that must not be logged")
+
+    watch = clock.watch(look=look)
+    with caplog.at_level(logging.WARNING, "relay_worker"):
+        watch.tick()
+    assert len(clock.saved) == 1
+    assert [record.getMessage() for record in caplog.records] == [
+        "the live status was not written: OSError"
+    ]
+
+
+def test_an_attempt_writes_what_its_session_has_changed_and_done(
+    make_worker: Callable[..., SdkWorker],
+    assignment: Assignment,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(live, "WRITE_EVERY", timedelta(0))
+    monkeypatch.setattr(live, "SAMPLE_SECONDS", 0.01)
+    saved: list[LiveStatus] = []
+    held: list[str] = []
+
+    def behave(tree: Path, out: Path) -> int | None:
+        token = (out / "attempt-token").read_text()
+        held.append(token)
+        show(tree)
+        writes()(tree, out)
+        calls = {"calls": [{"tool": "Bash", "argument": f"echo {token}"}]}
+        (out / "progress.json").write_text(json.dumps(calls))
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not any(s.diff and s.diff.files for s in saved):
+            time.sleep(0.01)
+        show(None)
+        return 0
+
+    make_worker(ScriptedSandbox(behave), live=saved.append).work(assignment)
+    diff = next(s.diff for s in saved if s.diff and s.diff.files)
+    assert [each.path for each in diff.paths] == ["src/reach.txt"]
+    (call,) = saved[-2].calls
+    assert held[0] not in call.text
+    assert call.text == "ran echo [redacted]"
+    assert (saved[-1].step, saved[-1].diff, saved[-1].calls) == (LiveStep.FINISHED, None, ())

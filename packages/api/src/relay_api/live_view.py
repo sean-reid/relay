@@ -30,7 +30,13 @@ def live_view(data: dict[str, Any], held: Iterable[LiveStatus]) -> list[dict[str
     now = datetime.now(UTC)
     return [
         {
-            **status.model_dump(mode="json", exclude={"schema_version", "run_id", "spent_nanos"}),
+            # A worker that says neither leaves both keys out.
+            **status.model_dump(
+                mode="json",
+                exclude={"schema_version", "run_id", "spent_nanos"}
+                | ({"diff"} if status.diff is None else set())
+                | (set() if status.calls else {"calls"}),
+            ),
             "spent_usd": format_usd(from_nanos(status.spent_nanos)),
             "stale": status.stale(now),
         }

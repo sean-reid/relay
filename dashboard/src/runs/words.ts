@@ -63,6 +63,28 @@ export function stepWord(step: string): string {
   );
 }
 
+const counted = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** A running task's diffstat, as the line under its status. */
+export function changedWords(files: number, added: number, removed: number): string {
+  if (files === 0) return "No files changed yet";
+  return `${counted(files, "file")} changed, +${added} −${removed}`;
+}
+
+export function pathWords(path: string, added: number | null, removed: number | null): string {
+  return added === null || removed === null ? `${path}, binary` : `${path} +${added} −${removed}`;
+}
+
+/** The fold that holds the files and the earlier calls. */
+export function moreWords(task: string): { summary: string; label: string } {
+  return { summary: "More", label: `More about what ${task} is doing` };
+}
+
+/** What is said of a task whose worker has gone quiet. */
+export function lastHeard(line: string): string {
+  return `Last heard: ${line}`;
+}
+
 export function checkWord(outcome: string): string {
   return word({ inconclusive: "unclear", environment_error: "could not run" }, outcome);
 }

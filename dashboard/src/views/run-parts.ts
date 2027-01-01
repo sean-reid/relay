@@ -21,6 +21,7 @@ import { runPath } from "../router.ts";
 import { copyOpenButton } from "./attempt-copy.ts";
 import { pill } from "./chrome.ts";
 import { folds, type Fold } from "./fold.ts";
+import type { LiveActivity } from "../runs/live.ts";
 
 const TASK_TONES: Record<string, Tone> = {
   accepted: "good",
@@ -142,6 +143,23 @@ export interface TaskContext {
   output?: (attempt: AttemptRecord) => Child[];
   /** What the task's running attempt is doing. */
   live?: string | null;
+  /** What that attempt has changed and last done. */
+  activity?: LiveActivity | null;
+}
+
+/** Two one-line rows and a fold, so a poll that changes the words moves nothing below them. */
+function activityBlock(task: RunTask, activity: LiveActivity, fold: Fold): HTMLElement {
+  const items = [...activity.paths, ...activity.calls];
+  return h(
+    "div",
+    { class: activity.stale ? "activity stale" : "activity", "data-key": `activity:${task.id}` },
+    ...activity.rows.map((row) => h("p", { class: "m one" }, row)),
+    fold(
+      `activity:${task.id}`,
+      moreWords(task.id),
+      h("ul", { class: "kv" }, ...items.map((item) => h("li", { class: "m" }, item))),
+    ),
+  );
 }
 
 function carriedLines(task: RunTask, carry: RunCarry | null): Child[] {
@@ -289,6 +307,7 @@ export function taskCard(
     ),
     context.live != null &&
       h("p", { class: "m wrap", "data-key": `live:${task.id}` }, context.live),
+    context.activity != null && activityBlock(task, context.activity, context.fold),
     after !== "" && unstarted(task) && h("p", { class: "m" }, `Starts after ${after}.`),
     carried && h("p", { class: "m" }, "Reused from an earlier run."),
     reopened !== null && h("p", { class: "m reopened" }, `Run again: ${reopened}`),

@@ -7,7 +7,14 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Self
 
-from relay_domain.progress import REPEAT_EVERY, WRITE_EVERY, LiveStatus, LiveStep
+from relay_domain.progress import (
+    REPEAT_EVERY,
+    WRITE_EVERY,
+    Diffstat,
+    LiveStatus,
+    LiveStep,
+    ToolCall,
+)
 from relay_gateway.serve import Progress
 
 SAMPLE_SECONDS = 1.0
@@ -18,8 +25,9 @@ LOG = logging.getLogger("relay_worker")
 
 class LiveWatch:
     """The record of one attempt. `tick` writes when something changed and `WRITE_EVERY` has
-    passed, or when `REPEAT_EVERY` has, and `finish` writes the last one. No failure to read or
-    write reaches the attempt, and only the first is logged."""
+    passed, or when `REPEAT_EVERY` has, and `finish` writes the last one. `look`, asked once a
+    `WRITE_EVERY`, says what has changed and what was last done. No failure to read or write
+    reaches the attempt, and only the first is logged."""
 
     def __init__(
         self,
@@ -32,7 +40,10 @@ class LiveWatch:
         step: LiveStep,
         clock: Callable[[], datetime],
         monotonic: Callable[[], float] = time.monotonic,
+        look: Callable[[], tuple[Diffstat | None, tuple[ToolCall, ...]]] | None = None,
     ) -> None:
+        self._look = look
+        self._looked_at: float | None = None
         self._save = save
         self._read = read
         self._clock = clock
@@ -55,6 +66,7 @@ class LiveWatch:
     def tick(self) -> None:
         try:
             self._sample()
+            self._activity()
             if self._due():
                 self._write()
         except Exception as error:
@@ -67,7 +79,7 @@ class LiveWatch:
             self._complain(error)
         try:
             self._status = self._status.model_copy(
-                update={"step": LiveStep.FINISHED, "calling": False}
+                update={"step": LiveStep.FINISHED, "calling": False, "diff": None, "calls": ()}
             )
             self._write()
         except Exception as error:
@@ -85,6 +97,20 @@ class LiveWatch:
                 "last_request_at": self._clock() if moved else held.last_request_at,
             }
         )
+
+    def _activity(self) -> None:
+        if self._look is None:
+            return
+        now = self._monotonic()
+        if self._looked_at is not None and now - self._looked_at < WRITE_EVERY.total_seconds():
+            return
+        self._looked_at = now
+        try:
+            diff, calls = self._look()
+        except Exception as error:
+            self._complain(error)
+            return
+        self._status = self._status.model_copy(update={"diff": diff, "calls": calls})
 
     def _due(self) -> bool:
         if self._tried_at is None:
