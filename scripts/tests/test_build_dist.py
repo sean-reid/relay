@@ -17,7 +17,6 @@ import pytest
 import yaml
 
 import build_dist
-from relay_cloud.parts import SCRIPTS
 from relay_controller.environments import ENVIRONMENTS
 from relay_domain.installed import WHEEL
 
@@ -252,9 +251,10 @@ def referenced() -> set[str]:
     for module in sources.glob("*.py"):
         text = module.read_text()
         found |= {f"scripts/{n}" for n in re.findall(r'scripts / "([\w.]+)"', text)}
+        found |= {f"scripts/{n}.py" for n in re.findall(r'import_module\("(deploy_\w+)"\)', text)}
         for folder in re.findall(r'"(infra/\w+)"|infra\("(\w+)"\)', text):
             found.update(tracked(folder[0] or f"infra/{folder[1]}"))
-    found |= {f"scripts/{name}" for name in SCRIPTS.values()}
+    found |= {f"scripts/{path.name}" for path in (ROOT / "scripts").glob("package-*.sh")}
     members: set[str] = set()
     for name in [n for n in found if n.startswith("scripts/")]:
         text = (ROOT / name).read_text()
