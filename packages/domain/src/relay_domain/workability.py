@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from relay_domain.questions import Question, drops
+from relay_domain.questions import Question, about_run, drops
 from relay_domain.runs import RunRecord
 from relay_domain.states import CARRIED, RunState, TaskState
 from relay_domain.tasks import TaskRecord
@@ -38,7 +38,7 @@ def resumable_in(
     wait on no one."""
     task_list = tuple(tasks)
     blocked = {task.task_id for task in task_list if task.state is TaskState.BLOCKED}
-    asked = [q for q in questions if q.task_id in blocked]
+    asked = [q for q in questions if q.task_id in blocked and not about_run(q)]
     stopped = {q.task_id for q in asked if drops(q)}
     damaged = tuple(
         (task_of(question_id), question_id)
@@ -86,5 +86,5 @@ def unasked_blocked(
 ) -> bool:
     """Whether a blocked task has neither a question nor a damaged one, which only a running
     loop's healing writes."""
-    asked = {question.task_id for question in questions} | {task_of(i) for i in damaged_ids}
+    asked = {q.task_id for q in questions if not about_run(q)} | {task_of(i) for i in damaged_ids}
     return any(t.state is TaskState.BLOCKED and t.task_id not in asked for t in tasks)

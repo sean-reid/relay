@@ -1,5 +1,6 @@
 """What the tests of short-disk holds share."""
 
+import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,7 @@ from slice_support import GOOD, OWNER, altered
 
 from relay_controller.container_checks import ContainerRunner
 from relay_controller.crashes import MAX_SHORT_HOLDS, DiskFullError
+from relay_controller.deps_types import DependencyOutageError
 from relay_controller.environments import Sandboxes
 from relay_controller.scratch_watch import DiskShortError
 from relay_controller.scripted import Step
@@ -45,3 +47,16 @@ class Then:
 def answered(run: Scene, text: str) -> None:
     (question,) = [q for q in run.store.questions(run.run_id) if q.pending]
     run.store.answer_question(question, text, OWNER, run.clock())
+
+
+def installing(turns: list[bool | None], calls: list[bool | None]) -> Any:
+    """A dependency install that is stopped for a short disk as `turns` say, and works on None."""
+
+    def prepare(source: Any, environments: Any) -> Any:
+        turn = turns.pop(0) if turns else None
+        calls.append(turn)
+        if turn is None:
+            return contextlib.nullcontext({})
+        raise DependencyOutageError("the fetch was stopped") from short(turn)
+
+    return prepare

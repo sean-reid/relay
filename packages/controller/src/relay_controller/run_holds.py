@@ -90,7 +90,11 @@ class RunHolds(Session):
         except DamagedQuestionError:
             return self._wait_on_cuts(candidate)
         if question is None:
-            return self._ask_about_cuts(self._unasked(candidate))
+            asked = self._unasked(candidate)
+            self.records.save_candidate(
+                candidate.model_copy(update={"cut_question": asked.question_id})
+            )
+            return self._ask_about_cuts(asked)
         if question.pending:
             return self._wait_on_cuts(candidate)
         if cancels(question):
@@ -124,9 +128,11 @@ class RunHolds(Session):
         return self._move_run(RunState.NEEDS_INPUT, why)
 
     def _run_question(self, task_id: str, body: str, tail: str) -> Question:
-        """A question about the whole run, filed under `task_id`, to try again or cancel."""
+        """A question about the whole run, filed under `task_id`, to try again or cancel.
+
+        Its position has a leading zero, so no question of the task can take the same id."""
         number = self._tasks()[task_id].attempts
-        prefix = f"{task_id}-{number}-"
+        prefix = f"{task_id}-{number}-0"
         taken = [q.question_id for q in self.records.questions(self.run_id)]
         taken += self.records.damaged_questions(self.run_id)
         position = 1 + sum(each.startswith(prefix) for each in taken)

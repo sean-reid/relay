@@ -9,14 +9,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hold_support import SCRIPT, TOO_BIG, Enough, Then, answered, short
-from host_cut_support import Cut, plain
-from kept_support import GAVE_UP, RIGHT, Scene, scene
+from hold_support import SCRIPT, TOO_BIG, Enough, Then, answered, installing, short
+from host_cut_support import Cut, Shell, plain
+from kept_support import GAVE_UP, RIGHT, SCOPES, Scene, finishing, scene
 from lean_reuse_support import Lean, carried, submitted
 from slice_support import OWNER, PLANNED, SPLIT, Clock, Metered, altered, submit_slice_to
 
 from bundle_fixture import file_evidence, seam
 from relay_controller import local
+from relay_controller.candidate_scan import CandidateScan
+from relay_controller.container_checks import ContainerRunner
+from relay_controller.container_start import Finished
 from relay_controller.crashes import (
     DISK_FULL_ATTEMPT,
     DISK_SHORT_ATTEMPT,
@@ -24,7 +27,7 @@ from relay_controller.crashes import (
     MAX_SHORT_HOLDS,
     DiskFullError,
 )
-from relay_controller.deps_types import DependencyOutageError
+from relay_controller.environments import Sandboxes
 from relay_controller.local import carry
 from relay_controller.scripted import ScriptedWorker
 from relay_controller.worker import Assignment, AttemptHeldError
@@ -151,19 +154,6 @@ def test_trying_a_task_held_in_planning_again_starts_a_new_row(
     assert len(calls) == MAX_DISK_HOLDS + 1
     assert api(store, run_id) is TaskState.SPLITTING
     assert not pending(store, run_id)
-
-
-def installing(turns: list[bool | None], calls: list[bool | None]) -> Any:
-    """A dependency install that is stopped for a short disk as `turns` say, and works on None."""
-
-    def prepare(source: Any, environments: Any) -> Any:
-        turn = turns.pop(0) if turns else None
-        calls.append(turn)
-        if turn is None:
-            return contextlib.nullcontext({})
-        raise DependencyOutageError("the fetch was stopped") from short(turn)
-
-    return prepare
 
 
 @pytest.mark.parametrize(("nobody", "limit"), KINDS)
@@ -336,3 +326,39 @@ def test_a_change_git_cannot_process_ends_the_rows_of_holds(
         run.carry(altered(api=(RIGHT,) * 4), held_then(ScriptedWorker.work))
     task = run.task()
     assert (task.semantic_attempts, task.disk_holds, task.short_holds) == (1, 0, 0)
+
+
+class Short(Shell):
+    def run_in_place(self, *args: Any, **named: Any) -> Finished:
+        raise short()
+
+
+def test_a_question_about_the_run_takes_no_id_of_a_question_about_its_task(tmp_path: Path) -> None:
+    run = scene(tmp_path)
+    script, worker = altered(api=(RIGHT,)), finishing(SCOPES["task"])
+    with pytest.raises(DiskFullError):
+        run.carry(script, worker, runner=ContainerRunner(Sandboxes(Short(Cut(), False))))
+    assert (run.task().attempts, run.task().state) == (1, TaskState.READY)
+    held = installing([False] * MAX_DISK_HOLDS, [])
+    rounds(run, MAX_DISK_HOLDS, dependencies=held)
+    answered(run, TRY_AGAIN)
+    absent = CandidateScan((str(tmp_path / "absent"),))
+    done = run.carry(script, worker, dependencies=held, candidate_scan=absent)
+    assert done.state is RunState.NEEDS_INPUT
+    assert run.task().state is TaskState.BLOCKED
+    about, blocked = run.store.questions(run.run_id)
+    assert (about.question_id, blocked.question_id) == ("api-1-01", "api-1-1")
+    assert blocked.pending
+
+
+def test_a_question_saved_but_never_stored_is_asked_once_under_the_saved_id(tmp_path: Path) -> None:
+    run = scene(tmp_path)
+    held = installing([False], [])
+    rounds(run, 1, dependencies=held)
+    unstored = candidate(run.store, run.run_id).model_copy(
+        update={"install_disk_holds": MAX_DISK_HOLDS, "cut_question": "api-0-1"}
+    )
+    run.store.save_candidate(unstored)
+    rounds(run, 2, dependencies=held)
+    (question,) = run.store.questions(run.run_id)
+    assert candidate(run.store, run.run_id).cut_question == question.question_id

@@ -1,13 +1,16 @@
 """A carried task that reopens at run time can lift the ceiling its owner approved."""
 
+import contextlib
 from typing import Any
 
 import pytest
 from carry_support import OWNER, Clock, again, remove_bundle, work
 from carry_support import backend as backend
 from control_support import playing
+from hold_support import installing
 from slice_support import GOOD, metered, submit_slice_to
 
+from relay_controller.crashes import MAX_DISK_HOLDS, DiskFullError
 from relay_domain.questions import TRY_AGAIN
 from relay_domain.states import RunState, TaskState
 from relay_store.answering import record
@@ -73,3 +76,26 @@ def test_tasks_that_reopen_under_the_line_run_and_say_so(
     assert seen == ["cli-1", "guide-1"]
     assert backend.records.questions(run_id) == ()
     assert "run again, so the budget is $23.00, not the $3.00 approved" in capsys.readouterr().err
+
+
+def test_a_question_about_the_run_is_not_one_about_the_budget_of_a_task(
+    backend: Backend, repo: Repo, clock: Clock
+) -> None:
+    earlier = settled(backend, repo, clock)
+    run_id = again(backend, repo, earlier, manifest=dear)
+    remove_bundle(backend, earlier, "api")
+    remove_bundle(backend, earlier, "cli")
+    held = installing([False] * MAX_DISK_HOLDS, [])
+    seen: list[str] = []
+    for _ in range(MAX_DISK_HOLDS):
+        with contextlib.suppress(DiskFullError):
+            work(backend, run_id, clock, playing(seen, GOOD), dependencies=held)
+    (about,) = backend.records.questions(run_id)
+    record(backend.records, backend.evidence, about, TRY_AGAIN, OWNER, clock())
+
+    waiting = work(backend, run_id, clock, playing(seen, GOOD), dependencies=held)
+
+    assert waiting.state is RunState.NEEDS_INPUT
+    assert seen == []
+    (asked,) = [q for q in backend.records.questions(run_id) if q.pending]
+    assert "over the $25 approval line" in asked.text
