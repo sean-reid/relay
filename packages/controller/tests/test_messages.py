@@ -152,8 +152,8 @@ CASES: list[tuple[Kind, Key, dict[str, Any], str, str, str | None, bool]] = [
         month_key(MONTH),
         {"month": MONTH},
         "The monthly budget is used up",
-        "2026-11 is spent. Runs wait for next month unless you raise it. AWS, from your relay "
-        "checkout: uv run relay cloud limit --month-usd USD. "
+        "2026-11 is spent. Runs wait for next month unless you raise it. "
+        "AWS: relay cloud limit --month-usd USD. "
         "Local: restart relay loop with --month-limit-usd USD.",
         "/budget",
         True,
@@ -193,7 +193,7 @@ CASES: list[tuple[Kind, Key, dict[str, Any], str, str, str | None, bool]] = [
         "The worker's disk is nearly full",
         "Relay stopped work because the disk ran short, and holds it while under a fifth is free. "
         "Free space on the worker. On AWS, "
-        "grow its disk from your relay checkout: uv run relay cloud update --worker-volume-gb N.",
+        "grow its disk with: relay cloud update --worker-volume-gb N.",
         "/",
         True,
     ),
