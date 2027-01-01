@@ -29,7 +29,7 @@ from relay_controller.local import carry
 from relay_controller.scripted import ScriptedWorker
 from relay_controller.worker import Assignment, AttemptHeldError
 from relay_domain.questions import CANCEL_RUN, TRY_AGAIN, Question
-from relay_domain.states import RunState, TaskState
+from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import CandidateRecord
 from relay_store.gitio import GitError
 from relay_store.local import LocalStore
@@ -205,6 +205,31 @@ def test_cancelling_at_an_install_question_cancels_the_run_and_its_tasks(tmp_pat
     answered(run, CANCEL_RUN)
     assert rounds(run, 1, dependencies=prepare).state is RunState.CANCELLED
     assert run.task().state is TaskState.CANCELLED
+
+
+class Crashed(BaseException):
+    """The controller stopped with an attempt open."""
+
+
+def test_cancelling_at_an_install_question_ends_the_attempt_a_crash_left_open(
+    tmp_path: Path,
+) -> None:
+    class Dies(ScriptedWorker):
+        def __init__(self, workspace: Any, store: Any, script: Any) -> None:
+            super().__init__(script, workspace.commit_all)
+
+        def work(self, assignment: Assignment) -> Any:
+            raise Crashed
+
+    run = scene(tmp_path)
+    with pytest.raises(Crashed):
+        run.carry(SCRIPT, Dies)
+    assert [a.state for a in run.attempts()] == [AttemptState.RUNNING]
+    prepare = installing([False] * MAX_DISK_HOLDS, [])
+    rounds(run, MAX_DISK_HOLDS, dependencies=prepare)
+    answered(run, CANCEL_RUN)
+    assert rounds(run, 1, dependencies=prepare).state is RunState.CANCELLED
+    assert [a.state for a in run.attempts()] == [AttemptState.CANCELLED]
 
 
 class Warming(Lean):

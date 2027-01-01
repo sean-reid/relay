@@ -4,8 +4,7 @@ question about the run that too many in a row end in."""
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from relay_controller.closing import cancel_tasks, close_questions
-from relay_controller.control import CANCEL_BLOCKER, CANCEL_CLOSED, CLOSER, CONTROLLER
+from relay_controller.control import cancel_open
 from relay_controller.crashes import (
     DiskFullError,
     host_disk_full,
@@ -95,10 +94,7 @@ class RunHolds(Session):
         if question.pending:
             return self._wait_on_cuts(candidate)
         if cancels(question):
-            cancel_tasks(self.records, self.run_id, CANCEL_BLOCKER, CONTROLLER, self.clock)
-            close_questions(
-                self.records, self.run_id, CANCEL_BLOCKER, CANCEL_CLOSED, CLOSER, self.clock
-            )
+            cancel_open(self.records, self.run_id, self.clock)
             return self._move_run(RunState.CANCELLED, "the owner cancelled the run")
         cleared = candidate.model_copy(update={**NO_HOLDS, "base_cuts": 0, "cut_question": None})
         self.records.save_candidate(cleared)
