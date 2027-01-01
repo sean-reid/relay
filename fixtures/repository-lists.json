@@ -1,0 +1,9 @@
+[
+  {"name": "plain", "value": "octo-org/example,octo-org/other", "listed": true},
+  {"name": "spaces and blank entries", "value": " , octo-org/example ,, ", "listed": true},
+  {"name": "another case", "value": "Octo-Org/Example", "listed": false},
+  {"name": "a malformed entry beside it", "value": "not a repository,octo-org/example", "listed": true},
+  {"name": "a longer name", "value": "octo-org/example-two", "listed": false},
+  {"name": "the empty list", "value": ",", "listed": false},
+  {"name": "no parameter", "value": null, "listed": false}
+]

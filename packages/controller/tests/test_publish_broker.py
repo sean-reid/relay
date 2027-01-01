@@ -20,7 +20,7 @@ from slice_support import Clock, scripted, submit_slice_to
 
 import relay_publish.brokered as brokered
 from relay_broker.broker import Broker
-from relay_broker.sources import KeySource, RepositoryList
+from relay_broker.sources import KeySource
 from relay_controller.autopublish import AutoPublisher
 from relay_controller.local import carry
 from relay_controller.publisher import Done, Retry, Stuck
@@ -34,6 +34,7 @@ from relay_publish.requested import NOTE, Attempt, hidden_strings, publish_pendi
 from relay_publish.tokens import PERMISSIONS
 from relay_store.backend import Backend
 from relay_store.dynamo import DynamoRecords
+from relay_store.repository_list import RepositoryList
 from relay_store.s3 import S3Inputs
 from repo_fixture import Repo
 

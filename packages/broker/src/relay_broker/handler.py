@@ -6,13 +6,14 @@ from typing import Any
 
 from relay_broker.broker import LOG, Broker
 from relay_broker.decide import HOURLY_LIMIT, MAX_HOURLY_LIMIT
-from relay_broker.sources import KeySource, RepositoryList
+from relay_broker.sources import KeySource
 from relay_publish.appconfig import DEFAULT_API
 from relay_store.backend import BUCKET, DYNAMODB_ENDPOINT, S3_ENDPOINT, TABLE, endpoint_override
 from relay_store.clients import dynamodb_client, s3_client, ssm_client
 from relay_store.dynamo import DynamoRecords
+from relay_store.repository_list import PARAMETER_VARIABLE as REPOSITORIES_PARAMETER
+from relay_store.repository_list import RepositoryList
 
-REPOSITORIES_PARAMETER = "RELAY_BROKER_REPOSITORIES_PARAMETER"
 KEY_PARAMETER = "RELAY_GITHUB_APP_KEY_PARAMETER"
 ID_PARAMETER = "RELAY_GITHUB_APP_ID_PARAMETER"
 API = "RELAY_GITHUB_API"
