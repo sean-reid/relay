@@ -23,20 +23,25 @@ export function taskLine(summary: RunSummary): string | null {
   return [`${summary.tasks.accepted} of ${total} ${noun} accepted`, ...rest].join(", ");
 }
 
-/** "$0.08 of $1.00": settled spend against the run's budget. */
-export function spendLine(summary: RunSummary, budget: string): string {
-  return `${formatMoney(summary.settled_usd)} of ${formatMoney(budget)}`;
+/** "$0.08 of $1.00": spend against the run's budget. */
+export function spendLine(spent: string, budget: string): string {
+  return `${formatMoney(spent)} of ${formatMoney(budget)}`;
 }
 
-/** The share of the budget settled, from 0 to 1. */
-export function spentShare(summary: RunSummary, budget: string): number {
+/** The share of the budget spent, from 0 to 1. */
+export function spentShare(spent: string, budget: string): number {
   const ceiling = Number(budget);
-  const spent = Number(summary.settled_usd);
-  if (!(ceiling > 0) || !Number.isFinite(spent)) return 0;
-  return Math.min(1, Math.max(0, spent / ceiling));
+  const amount = Number(spent);
+  if (!(ceiling > 0) || !Number.isFinite(amount)) return 0;
+  return Math.min(1, Math.max(0, amount / ceiling));
 }
 
-/** Whether settled spend is past the budget. */
-export function overspent(summary: RunSummary, budget: string): boolean {
-  return Number(summary.settled_usd) > Number(budget);
+/** Whether the spend is past the budget. */
+export function overspent(spent: string, budget: string): boolean {
+  return Number(spent) > Number(budget);
+}
+
+/** How many tasks have an attempt under way. */
+export function busyTasks(summary: RunSummary): number {
+  return summary.tasks.running + summary.tasks.splitting;
 }

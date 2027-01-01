@@ -4,11 +4,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from seed import Seeder
+from spend_fixture import evidence, keep
 
 from records_fixture import CONTROLLER
 from relay_domain.progress import STALE_AFTER, LiveStatus, LiveStep
 from relay_domain.states import AttemptState, RunState, TaskState
 from relay_domain.tasks import AttemptRecord, TaskRecord
+from relay_store.evidence import PROVISIONAL_DETAIL
+from relay_store.summary import refresh
 
 MINUTE = timedelta(minutes=1)
 
@@ -60,6 +63,7 @@ def seed(seeder: Seeder, name: str) -> dict[str, Any]:
         task = records.advance(task, TaskState.READY, **_moved(now))
         records.advance(task, TaskState.RUNNING, **_moved(now))
         records.advance(attempt, AttemptState.RUNNING, **_moved(now))
+        keep(seeder.backend, evidence(run.run_id, task_id, 1, detail=PROVISIONAL_DETAIL))
         records.save_live(
             LiveStatus(
                 schema_version="1.0",
@@ -74,4 +78,5 @@ def seed(seeder: Seeder, name: str) -> dict[str, Any]:
                 spent_nanos=420_000_000,
             )
         )
+    assert refresh(records, seeder.backend.evidence, run.run_id) is None
     return {"live": run.run_id}

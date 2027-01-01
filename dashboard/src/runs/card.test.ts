@@ -86,8 +86,37 @@ describe("cardText", () => {
   });
 
   it("marks a bar past the budget, and holds it at full width", () => {
-    const text = cardText(item("running", summary({ settled_usd: "1.50" })), NOW);
+    const text = cardText(item("needs_input", summary({ settled_usd: "1.50" })), NOW);
     expect(text.bar).toEqual({ percent: 100, over: true });
     expect(text.money).toBe("$1.50 of $1.00");
+  });
+
+  const busy = summary({ tasks: { ...summary().tasks, running: 3, blocked: 0, accepted: 0 } });
+
+  it("says what a running run has spent in the run page's sentence", () => {
+    const held = { ...item("running", busy), live: { spent_usd: "1.26", stale: false } };
+    const text = cardText(held, NOW);
+    expect(text.money).toBe("Spent $1.48 of the $1.00 budget so far.");
+    expect(text.bar).toEqual({ percent: 100, over: true });
+  });
+
+  it("says at least when the API says a figure is stale", () => {
+    const held = { ...item("running", busy), live: { spent_usd: "0.26", stale: true } };
+    expect(cardText(held, NOW).money).toBe("Spent at least $0.48 of the $1.00 budget so far.");
+  });
+
+  it("keeps the short line for a busy run the API did not read", () => {
+    expect(cardText(item("running", busy), NOW).money).toBe("$0.22 of $1.00");
+  });
+
+  it("uses the sentence for a running run with no attempt under way", () => {
+    expect(cardText(item("running", summary()), NOW).money).toBe(
+      "Spent $0.22 of the $1.00 budget so far.",
+    );
+  });
+
+  it("leaves a finished run's card as it was", () => {
+    const held = { ...item("merged", summary()), live: { spent_usd: "0.50", stale: true } };
+    expect(cardText(held, NOW).money).toBe("$0.22 of $1.00");
   });
 });

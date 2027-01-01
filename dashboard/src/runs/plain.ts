@@ -1,5 +1,5 @@
 import type { RunDetail, RunTask } from "../api/types.ts";
-import { formatMoney, sumUsd } from "../format.ts";
+import { formatMoney, maxUsd, sumUsd } from "../format.ts";
 import type { PublishView } from "../publish/state.ts";
 import { confirmed } from "./breaker.ts";
 import { groupOf } from "./group.ts";
@@ -83,34 +83,46 @@ export function stateLine(detail: RunDetail, view: PublishView, held: boolean): 
 
 const UNDER_WAY = ["claimed", "running"];
 
-/** Each attempt once: what its own record says it cost, else what the worker last said while it is
- * under way. `stale` when a counted figure has stopped being updated. */
+/** Each attempt once: what its own record says it cost, or, while it is under way, the larger of
+ * that and what the worker last said, since its record holds no cost until it ends. `stale` when a
+ * counted figure has stopped being updated. */
 function attemptSpend({ tasks, live }: RunDetail): { costs: string[]; stale: boolean } {
   let stale = false;
   const costs = tasks.flatMap((task) =>
     task.attempts.map((attempt) => {
-      const recorded = attempt.evidence?.ledger_usd;
-      if (recorded != null) return recorded;
-      if (!UNDER_WAY.includes(attempt.state)) return "0";
+      const recorded = attempt.evidence?.ledger_usd ?? "0";
+      if (!UNDER_WAY.includes(attempt.state)) return recorded;
       const said = live.find(
         (entry) => entry.task_id === task.id && entry.attempt === attempt.number,
       );
-      if (said?.stale === true) stale = true;
-      return said?.spent_usd ?? "0";
+      const heard = said?.spent_usd ?? "0";
+      if (said?.stale === true && maxUsd(heard, recorded) === heard) stale = true;
+      return maxUsd(recorded, heard);
     }),
   );
   return { costs, stale };
+}
+
+/** The spend sentence of the run page and of a running run's card. */
+export function spentSentence(
+  costs: readonly string[],
+  budget: string,
+  { bound = "", ended = false }: { bound?: "" | "at least " | "up to "; ended?: boolean } = {},
+): string {
+  const spent = formatMoney(sumUsd(costs));
+  const soFar = ended ? "" : " so far";
+  return `Spent ${bound}${spent} of the ${formatMoney(budget)} budget${soFar}.`;
 }
 
 /** Settled spend, what attempts under way have spent, and the try at breaking the result. */
 export function spentLine(detail: RunDetail): string {
   const { costs, stale } = attemptSpend(detail);
   const breaker = detail.breaker;
-  const spent = formatMoney(sumUsd([...costs, breaker?.spent_usd ?? "0"]));
   const short = stale || detail.breaker_damaged;
-  const bound = short ? "at least " : breaker?.spent_up_to ? "up to " : "";
-  const soFar = ended(detail) ? "" : " so far";
-  return `Spent ${bound}${spent} of the ${formatMoney(detail.run.budget_total_usd)} budget${soFar}.`;
+  return spentSentence([...costs, breaker?.spent_usd ?? "0"], detail.run.budget_total_usd, {
+    bound: short ? "at least " : breaker?.spent_up_to ? "up to " : "",
+    ended: ended(detail),
+  });
 }
 
 function named(ids: readonly string[]): string {

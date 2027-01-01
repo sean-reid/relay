@@ -49,9 +49,15 @@ export interface RunSummary {
   updated_at: string;
 }
 
+export interface ListedSpend {
+  spent_usd: string;
+  stale: boolean;
+}
+
 export interface RunItem {
   run: RunRecord;
   summary: RunSummary | null;
+  live?: ListedSpend;
 }
 
 export interface Page<T> {

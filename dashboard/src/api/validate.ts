@@ -8,6 +8,7 @@ import type {
   RunControl,
   RunDetail,
   RunEvent,
+  ListedSpend,
   RunItem,
   RunPage,
   RunRecord,
@@ -89,10 +90,22 @@ function summary(value: unknown, runId: string): RunSummary | null {
   return record as unknown as RunSummary;
 }
 
+function listedSpend(value: unknown): ListedSpend | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { spent_usd: spent, stale } = value as Obj;
+  if (typeof spent !== "string" || !MONEY.test(spent) || typeof stale !== "boolean") return null;
+  return { spent_usd: spent, stale };
+}
+
 function runItem(value: unknown): RunItem {
   const item = obj(value, "a run");
   const record = run(item["run"]);
-  return { run: record, summary: summary(item["summary"], record.run_id) };
+  const live = listedSpend(item["live"]);
+  return {
+    run: record,
+    summary: summary(item["summary"], record.run_id),
+    ...(live === null ? {} : { live }),
+  };
 }
 
 /** The ids of runs the API could not load, or an empty list when the key is missing or not a list of ids. */
