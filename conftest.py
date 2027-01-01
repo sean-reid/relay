@@ -1,7 +1,9 @@
 """With -n, a test file stays on one worker and every docker test shares one worker."""
 
 import signal
+import sys
 import threading
+import traceback
 from collections.abc import Generator, Iterator
 from pathlib import Path
 from typing import Any
@@ -9,6 +11,8 @@ from typing import Any
 import pytest
 
 _WATCHED_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+_running: list[str] = []
+_reporters: list[pytest.TerminalReporter] = []
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -25,7 +29,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption("--shard-record", metavar="PATH", help="write the seconds each file took")
 
 
+@pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
+    if reporter := config.pluginmanager.get_plugin("terminalreporter"):
+        _reporters[:] = [reporter]
     if spec := config.getoption("shard"):
         from ci_shard_plugin import Shard
 
@@ -94,3 +101,23 @@ def pytest_runtest_makereport(
         except Exception:
             pass
     return report
+
+
+def pytest_runtest_logstart(nodeid: str) -> None:
+    _running[:] = [*_running[-1:], nodeid]
+
+
+def pytest_keyboard_interrupt(excinfo: pytest.ExceptionInfo[BaseException]) -> None:
+    """An interrupt ends the session without failing any test, so this names where it landed."""
+    names = {thread.ident: thread.name for thread in threading.enumerate()}
+    lines = [
+        f"KeyboardInterrupt. The last tests started: {', '.join(_running) or 'none'}",
+        f"SIGINT handler: {signal.getsignal(signal.SIGINT)!r}",
+        *"".join(traceback.format_exception(excinfo.value)).splitlines(),
+    ]
+    for ident, frame in sys._current_frames().items():
+        lines.append(f"Thread {names.get(ident, ident)}:")
+        lines += "".join(traceback.format_stack(frame)).splitlines()
+    for reporter in _reporters:
+        for line in lines:
+            reporter.write_line(line)

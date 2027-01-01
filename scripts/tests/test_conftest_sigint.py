@@ -1,4 +1,5 @@
-"""The root conftest gives a run started with SIGINT ignored the default handler back."""
+"""What the root conftest does about SIGINT: a run started with it ignored gets the default
+handler back, and one that an interrupt ends says which test was running."""
 
 import os
 import subprocess
@@ -45,3 +46,41 @@ def test_a_run_started_with_sigint_ignored_gets_the_default_handler(tmp_path: Pa
         check=False,
     )
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+INTERRUPTED = """
+import _thread
+import time
+
+
+def test_is_cut_short():
+    _thread.interrupt_main()
+    time.sleep(1)
+"""
+
+
+def test_a_run_ended_by_an_interrupt_names_the_test_and_shows_the_stacks(tmp_path: Path) -> None:
+    (tmp_path / "test_inner.py").write_text(INTERRUPTED)
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "conftest",
+            "-p",
+            "no:cacheprovider",
+            tmp_path,
+        ],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "The last tests started: " in done.stdout
+    assert "test_inner.py::test_is_cut_short" in done.stdout
+    assert "Thread MainThread:" in done.stdout
