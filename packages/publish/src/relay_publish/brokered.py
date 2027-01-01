@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from relay_domain.commandline import FROM_CLONE, relay_command
+from relay_domain.publishing import WAITS_FOR_OWNER
 from relay_publish.publish import PublishError, RefusedError
 from relay_publish.tokens import REFRESH_MARGIN_SECONDS, _expiry
 from relay_store.clients import lambda_client
@@ -63,16 +64,15 @@ COMMAND = relay_command("cloud up")
 NO_APP = (
     f"No GitHub App is set up, so this run can't be published. Run `{COMMAND}` to set one up, "
     "or store its id and key in /relay/secrets/github-app-id and /relay/secrets/github-app-key. "
-    f"{FROM_CLONE} "
-    "Publishing is tried again every hour by itself; Try again does it now."
+    f"{FROM_CLONE} {WAITS_FOR_OWNER}"
 )
-# `up` refuses an install in the owner's own stack, which edits the parameter. The whole sentence
-# has 300 characters, 140 of them the longest repository's name.
+# The whole sentence has 300 characters, 140 of them the longest repository's name.
 NOT_LISTED = (
-    "Publishing to {repository} is not allowed yet. Install the App, run "
-    f"`{COMMAND} --github-allow NAME`, or add it to /relay/config/broker_repositories. "
-    "In clones, uv run."
+    "Publishing to {repository} is not allowed. Install the App, run "
+    f"`{COMMAND} --github-allow NAME` (own stack: cloud finish; clone: uv run). {WAITS_FOR_OWNER}"
 )
+# The function's other refusal that no wait changes: both facts it compares are kept as written.
+OTHER_REPOSITORY = f"the token function refused a token (manifest_repository). {WAITS_FOR_OWNER}"
 
 
 def _reason(raw: object) -> str:
@@ -127,7 +127,9 @@ class BrokeredTokens:
             if reason == "no_app":
                 raise RefusedError(NO_APP)
             if reason == "repository_not_listed":
-                raise PublishError(NOT_LISTED.format(repository=self._repository))
+                raise RefusedError(NOT_LISTED.format(repository=self._repository))
+            if reason == "manifest_repository":
+                raise RefusedError(OTHER_REPOSITORY)
             raise PublishError(f"the token function refused a token ({reason})")
         token, repository = reply.get("token"), reply.get("repository")
         expires_at = _expiry(reply.get("expires_at"))

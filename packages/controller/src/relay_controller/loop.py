@@ -46,7 +46,12 @@ from relay_controller.worker import Worker
 from relay_controller.workspace import Workspace
 from relay_domain.control import Wanted
 from relay_domain.events import StaleVersionError
-from relay_domain.publishing import PublishRequest, late_problem, opened_late, unchecked_problem
+from relay_domain.publishing import (
+    PublishRequest,
+    late_problem,
+    opened_late,
+    unchecked_problem,
+)
 from relay_domain.runs import RunRecord
 from relay_domain.states import RunState, is_terminal
 from relay_domain.work import NOT_HELD, Due, Why, next_work

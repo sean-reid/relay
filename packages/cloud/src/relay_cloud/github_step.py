@@ -247,8 +247,7 @@ def closing(step: Step) -> list[str]:
         where = ", ".join(outcome.repositories)
         return [
             f"GitHub App: '{outcome.name}' is set up. relay can open pull requests in {where}. "
-            "A publish that was waiting for it is tried again within the hour, or at once with "
-            "Try again on the run."
+            "A publish that was waiting for it waits for you. Press Try again on the run."
         ]
     return [_missing[outcome.status].format(name=outcome.name, again=again())]
 
