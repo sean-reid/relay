@@ -105,6 +105,13 @@ describe("cardText", () => {
     expect(cardText(held, NOW).money).toBe("Spent at least $0.48 of the $1.00 budget so far.");
   });
 
+  it("counts a review under way while its task is verifying", () => {
+    const checking = summary({ tasks: { ...summary().tasks, verifying: 1 } });
+    const read = { ...item("running", checking), live: { spent_usd: "0.42", stale: false } };
+    expect(cardText(read, NOW).money).toBe("Spent $0.64 of the $1.00 budget so far.");
+    expect(cardText(item("running", checking), NOW).money).toBe("$0.22 of $1.00");
+  });
+
   it("keeps the short line for a busy run the API did not read", () => {
     expect(cardText(item("running", busy), NOW).money).toBe("$0.22 of $1.00");
   });

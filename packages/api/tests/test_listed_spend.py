@@ -3,12 +3,14 @@
 import json
 import time
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
 from idp_fixture import FakeIdp
+from spend_fixture import evidence
 
 from api_server import access_token, make_app, serve
 from bundle_fixture import Bundle
@@ -102,6 +104,84 @@ def test_only_the_newest_busy_runs_are_read(stored: Backend, bundle: Bundle) -> 
     for run_id in ids:
         work(stored, run_id, api=timedelta())
     assert set(spend(stored)) == set(ids[2:])
+
+
+def said(run_id: str, attempt: int, step: LiveStep, nanos: int, task_id: str = "api") -> LiveStatus:
+    now = datetime.now(UTC)
+    return LiveStatus(
+        schema_version="1.0",
+        run_id=run_id,
+        task_id=task_id,
+        attempt=attempt,
+        step=step,
+        started_at=now,
+        at=now,
+        requests=1,
+        spent_nanos=nanos,
+    )
+
+
+def recorded(backend: Backend, run_id: str, number: int, settled: str) -> None:
+    item = evidence(run_id, "api", number, settled=settled)
+    backend.evidence.write(run_id, "api", item.attempt_id, item.model_dump_json().encode())
+
+
+def total(backend: Backend, run_id: str) -> Decimal:
+    """What the card adds up: the saved summary and the live spend the list sends."""
+    live = spend(backend).get(run_id, {}).get("spent_usd", "0")
+    return backend.records.summaries([run_id])[run_id].settled_usd + Decimal(live)
+
+
+def test_a_review_under_way_is_counted_while_its_task_is_verifying(
+    stored: Backend, bundle: Bundle
+) -> None:
+    records = stored.records
+    run_id = queued(stored, bundle, 0)
+    move(records, records.run(run_id), RunState.RUNNING)
+    task = make_task(records, run_id, "api")
+    worked = move(records, make_attempt(records, task, 1), AttemptState.RUNNING)
+    recorded(stored, run_id, 1, "0.22")
+    move(records, worked, AttemptState.SUBMITTED)
+    task = move(records, move(records, task, TaskState.READY), TaskState.RUNNING)
+    move(records, task, TaskState.VERIFYING)
+    move(records, make_attempt(records, task, 2), AttemptState.RUNNING)
+    records.save_live(said(run_id, 2, LiveStep.REVIEWING, 420_000_000))
+    assert refresh(records, stored.evidence, run_id) is None
+
+    assert spend(stored) == {run_id: {"spent_usd": "0.42", "stale": False}}
+    assert total(stored, run_id) == Decimal("0.64")
+
+
+def test_an_attempt_is_counted_once_from_its_start_to_its_end(
+    stored: Backend, bundle: Bundle
+) -> None:
+    records = stored.records
+    run_id = queued(stored, bundle, 0)
+    move(records, records.run(run_id), RunState.RUNNING)
+    task = make_task(records, run_id, "api")
+    attempt = move(records, make_attempt(records, task, 1), AttemptState.RUNNING)
+    move(records, move(records, task, TaskState.READY), TaskState.RUNNING)
+
+    def totals() -> Decimal:
+        assert refresh(records, stored.evidence, run_id) is None
+        return total(stored, run_id)
+
+    records.save_live(said(run_id, 1, LiveStep.WORKING, 420_000_000))
+    assert totals() == Decimal("0.42")
+    recorded(stored, run_id, 1, "0.42")
+    assert totals() == Decimal("0.42")
+    records.save_live(said(run_id, 1, LiveStep.FINISHED, 420_000_000))
+    assert totals() == Decimal("0.42")
+    move(records, attempt, AttemptState.SUBMITTED)
+    assert totals() == Decimal("0.42")
+
+
+def test_a_finished_record_is_never_called_stale(stored: Backend, bundle: Bundle) -> None:
+    run_id = queued(stored, bundle, 0)
+    work(stored, run_id, api=timedelta())
+    last = said(run_id, 1, LiveStep.FINISHED, 420_000_000)
+    stored.records.save_live(last.model_copy(update={"at": last.at - STALE_AFTER * 2}))
+    assert spend(stored) == {run_id: {"spent_usd": "0.42", "stale": False}}
 
 
 def listed(api: str, idp: FakeIdp) -> dict[str, dict[str, Any]]:

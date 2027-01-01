@@ -43,5 +43,6 @@ export function overspent(spent: string, budget: string): boolean {
 
 /** How many tasks have an attempt under way. */
 export function busyTasks(summary: RunSummary): number {
-  return summary.tasks.running + summary.tasks.splitting;
+  const { running, verifying, splitting } = summary.tasks;
+  return running + verifying + splitting;
 }

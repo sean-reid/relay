@@ -13,7 +13,8 @@ from relay_store.records import Records
 
 # One page of the list reads live records for this many runs at most, the newest first.
 LIVE_RUNS = 10
-BUSY_TASKS = (TaskState.RUNNING, TaskState.SPLITTING)
+# The task states in which an attempt can be under way: a worker's, a reviewer's or a planner's.
+BUSY_TASKS = (TaskState.RUNNING, TaskState.VERIFYING, TaskState.SPLITTING)
 
 
 def live_view(data: dict[str, Any], held: Iterable[LiveStatus]) -> list[dict[str, Any]]:
@@ -54,7 +55,9 @@ def listed_live(
     return {
         run_id: {
             "spent_usd": format_usd(from_nanos(sum(status.spent_nanos for status in found))),
-            "stale": any(status.stale(now) for status in found),
+            "stale": any(
+                status.step is not LiveStep.FINISHED and status.stale(now) for status in found
+            ),
         }
         for run_id, found in records.live_under_way(busy[:LIVE_RUNS]).items()
     }
