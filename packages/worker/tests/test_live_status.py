@@ -5,15 +5,18 @@ import logging
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from scripted import ScriptedSandbox, writes
 
+from relay_controller.container import DockerSandbox
+from relay_controller.container_start import Finished
 from relay_controller.scripted import WorkerCrashError
-from relay_controller.work_copy import show
 from relay_controller.worker import Assignment
 from relay_domain.progress import (
     REPEAT_EVERY,
@@ -219,6 +222,25 @@ def test_an_attempt_says_which_step_it_is(
     assert saved[0].step == step
 
 
+def containers(
+    monkeypatch: pytest.MonkeyPatch, behave: Callable[[Path, Path], None]
+) -> DockerSandbox:
+    """A real sandbox whose container is `behave`, given the copy and the output directory."""
+
+    @contextmanager
+    def network(self: DockerSandbox, port: int | None) -> Iterator[None]:
+        yield None
+
+    def launch(self: DockerSandbox, argv: Any, mounts: Any, *rest: Any) -> Finished:
+        at = {mount.target: mount.source for mount in mounts}
+        behave(at["/work"], at["/relay/out"])
+        return Finished(0)
+
+    monkeypatch.setattr(DockerSandbox, "network", network)
+    monkeypatch.setattr(DockerSandbox, "_launch", launch)
+    return DockerSandbox("image")
+
+
 STAT = Diffstat(files=1, added=2, removed=0)
 CALLS = (ToolCall(kind=CallKind.RUN, text="ran npm test"),)
 
@@ -266,20 +288,17 @@ def test_an_attempt_writes_what_its_session_has_changed_and_done(
     saved: list[LiveStatus] = []
     held: list[str] = []
 
-    def behave(tree: Path, out: Path) -> int | None:
+    def behave(tree: Path, out: Path) -> None:
         token = (out / "attempt-token").read_text()
         held.append(token)
-        show(tree)
         writes()(tree, out)
         calls = {"calls": [{"tool": "Bash", "argument": f"echo {token}"}]}
         (out / "progress.json").write_text(json.dumps(calls))
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and not any(s.diff and s.diff.files for s in saved):
             time.sleep(0.01)
-        show(None)
-        return 0
 
-    make_worker(ScriptedSandbox(behave), live=saved.append).work(assignment)
+    make_worker(containers(monkeypatch, behave), live=saved.append).work(assignment)
     diff = next(s.diff for s in saved if s.diff and s.diff.files)
     assert [each.path for each in diff.paths] == ["src/reach.txt"]
     (call,) = saved[-2].calls
@@ -306,15 +325,16 @@ def test_an_interrupted_attempt_leaves_no_diffstat_directory(
     saved: list[LiveStatus] = []
     made: list[str] = []
 
-    def behave(tree: Path, out: Path) -> int | None:
-        show(tree)
+    def behave(tree: Path, out: Path) -> None:
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and not any(status.diff for status in saved):
             time.sleep(0.01)
         made.extend(path.name for path in scratch.glob("relay-diffstat-*"))
         raise error("cut")
 
-    worker = make_worker(ScriptedSandbox(behave), live=saved.append, host_stopped=lambda: stopped)
+    worker = make_worker(
+        containers(monkeypatch, behave), live=saved.append, host_stopped=lambda: stopped
+    )
     with pytest.raises(error, match="cut"):
         worker.work(assignment)
     assert made

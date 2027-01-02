@@ -1,27 +1,29 @@
-"""Tells a caller where a sandbox put its copy of the tree, for as long as the copy is there."""
+"""Tells a caller where a sandbox put its copy of the tree, while a container has it."""
 
-import contextlib
-import contextvars
-from collections.abc import Callable, Iterator, Sequence
+import copy
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
+
+from relay_controller.container import DockerSandbox, Mount
+from relay_controller.container_start import Finished
 
 Receive = Callable[[Path | None, Sequence[str]], None]
 
-_receive: contextvars.ContextVar[Receive | None] = contextvars.ContextVar("work_copy", default=None)
 
+def told(sandbox: DockerSandbox, receive: Receive) -> DockerSandbox:
+    """A sandbox like `sandbox` that calls `receive` with its copy and the paths it discards
+    from it as a container starts on the copy, and with None once the container is over."""
+    found = copy.copy(sandbox)
+    launch = found._launch
 
-@contextlib.contextmanager
-def telling(receive: Receive) -> Iterator[None]:
-    """Sandboxes run by this thread inside the block call `receive` with their copy and the
-    paths they discard from it, and with None when the copy is about to go."""
-    token = _receive.set(receive)
-    try:
-        yield
-    finally:
-        _receive.reset(token)
+    def launched(argv: Sequence[str], mounts: Sequence[Mount], *rest: Any) -> Finished:
+        work = next(mount.source for mount in mounts if mount.target == "/work")
+        receive(work, found._discard)
+        try:
+            return launch(argv, mounts, *rest)
+        finally:
+            receive(None, ())
 
-
-def show(copy: Path | None, discard: Sequence[str] = ()) -> None:
-    receive = _receive.get()
-    if receive is not None:
-        receive(copy, discard)
+    found._launch = launched  # type: ignore[method-assign,assignment]
+    return found

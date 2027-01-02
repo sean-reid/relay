@@ -23,7 +23,6 @@ from claude_agent_sdk import (
     StreamEvent,
     SystemMessage,
     TextBlock,
-    ToolUseBlock,
     query,
 )
 
@@ -510,7 +509,13 @@ class Recent:
         self._calls: list[dict[str, str]] = []
 
     def add(self, message: AssistantMessage) -> None:
-        made = [call_of(b) for b in message.content if isinstance(b, ToolUseBlock)]
+        # A tool use is the block that has a name and an input.
+        blocks = ((getattr(b, "name", None), getattr(b, "input", None)) for b in message.content)
+        made = [
+            call_of(name, given)
+            for name, given in blocks
+            if isinstance(name, str) and isinstance(given, dict)
+        ]
         if not made:
             return
         self._calls = [*self._calls, *made][-KEPT_CALLS:]
@@ -523,12 +528,12 @@ class Recent:
             return
 
 
-def call_of(block: ToolUseBlock) -> dict[str, str]:
-    value = block.input.get(ARGUMENTS.get(block.name, ""))
+def call_of(name: str, given: dict[str, Any]) -> dict[str, str]:
+    value = given.get(ARGUMENTS.get(name, ""))
     text = value.strip() if isinstance(value, str) else ""
     text = text.removeprefix(f"{os.getcwd()}/")
     first = text.split("\n", 1)[0]
-    return {"tool": block.name[:40], "argument": first[:RAW_ARGUMENT]}
+    return {"tool": name[:40], "argument": first[:RAW_ARGUMENT]}
 
 
 def summary_of(message: ResultMessage, tools: list[str]) -> dict[str, Any]:

@@ -31,7 +31,7 @@ from relay_controller.scripted import (
     SpendLimitError,
     WorkerCrashError,
 )
-from relay_controller.work_copy import telling
+from relay_controller.work_copy import told
 from relay_controller.worker import (
     Assignment,
     AttemptHeldError,
@@ -370,10 +370,9 @@ class SdkWorker:
                 failure: Exception | None = None
                 try:
                     following.start()
-                    with telling(activity.working_copy):
-                        report = self._run(
-                            assignment, route, token, activity, facts, planning, breaking, reviewing
-                        )
+                    report = self._run(
+                        assignment, route, token, activity, facts, planning, breaking, reviewing
+                    )
                 except Exception as error:
                     if self._host_stopped():
                         self._interrupted(assignment, route, stem, binding, facts, error)
@@ -637,6 +636,8 @@ class SdkWorker:
             if assignment.dependencies and isinstance(sandboxes, Sandboxes):
                 sandboxes = sandboxes.bound(assignment.dependencies)
             sandbox = sandbox_of(sandboxes, task.environment)
+            if isinstance(sandbox, DockerSandbox):
+                sandbox = told(sandbox, activity.working_copy)
             discard()
             try:
                 with attempting(attempt_key(assignment.run_id, assignment.attempt_id)):

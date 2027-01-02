@@ -8,19 +8,18 @@ import pytest
 
 from relay_controller.container import DockerSandbox
 from relay_controller.container_start import Finished
-from relay_controller.work_copy import telling
+from relay_controller.work_copy import told
 
 
-def test_the_copy_is_told_while_it_is_there_and_taken_back(
+def test_the_copy_is_told_while_a_container_has_it_and_only_by_that_sandbox(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    told: list[tuple[Path | None, tuple[str, ...]]] = []
+    said: list[tuple[Path | None, tuple[str, ...]]] = []
     during: list[bytes] = []
 
     def launch(self: DockerSandbox, *given: Any) -> Finished:
-        copy = told[-1][0]
-        assert copy is not None
-        during.append((copy / "kept.txt").read_bytes())
+        if said and said[-1][0] is not None:
+            during.append((said[-1][0] / "kept.txt").read_bytes())
         return Finished(0)
 
     monkeypatch.setattr(DockerSandbox, "_launch", launch)
@@ -31,10 +30,10 @@ def test_the_copy_is_told_while_it_is_there_and_taken_back(
     sandbox = DockerSandbox("image", discard=("**/node_modules/**",))
 
     def receive(copy: Path | None, discard: Sequence[str]) -> None:
-        told.append((copy, tuple(discard)))
+        said.append((copy, tuple(discard)))
 
-    def run() -> None:
-        sandbox.run(
+    def run(box: DockerSandbox) -> None:
+        box.run(
             ["true"],
             tree,
             env={},
@@ -45,14 +44,12 @@ def test_the_copy_is_told_while_it_is_there_and_taken_back(
             log=tmp_path / "log",
         )
 
-    with telling(receive):
-        run()
-    run_outside = len(told)
+    run(told(sandbox, receive))
+    of_the_told = len(said)
+    run(sandbox)
 
     assert during == [b"here\n"]
-    assert [entry[1] for entry in told] == [("**/node_modules/**",), ()]
-    assert told[0][0] != tree
-    assert told[1][0] is None
-    monkeypatch.setattr(DockerSandbox, "_launch", lambda self, *given: Finished(0))
-    run()
-    assert len(told) == run_outside
+    assert [entry[1] for entry in said] == [("**/node_modules/**",), ()]
+    assert said[0][0] != tree
+    assert said[1][0] is None
+    assert len(said) == of_the_told
