@@ -12,7 +12,8 @@ measurement, and a pin for a file that is gone is dropped. Failed runs and files
 measurement are left as they are, and the newer version only re-times the files it already has.
 
 The pins are then recorded as measured with the runner's SIDE_BY_SIDE files at once, so the logs
-must come from jobs run at that number.
+must come from jobs run at that number. A job that ran fewer says so on each file's line, and
+those seconds are scaled up by the runner's estimate of what another file at once costs.
 
 With --raise-only a measurement below a file's pin leaves the pin as it is, for logs of one run.
 
@@ -29,7 +30,7 @@ from pathlib import Path
 
 import ci_cloud_tests as runner
 
-LINE = re.compile(r"##\[group\]packages/cloud/tests/(\S+) \((\d+) s, exit 0\)")
+LINE = re.compile(r"##\[group\]packages/cloud/tests/(\S+) \((\d+) s, exit 0(?:, (\d+) at once)?\)")
 
 
 def longest(lines: Iterable[str]) -> dict[str, int]:
@@ -38,7 +39,10 @@ def longest(lines: Iterable[str]) -> dict[str, int]:
     for line in lines:
         if match := LINE.search(line):
             unit = match[1].replace("packages/cloud/tests/", "")
-            found[unit] = max(found.get(unit, 0), int(match[2]))
+            took = int(match[2])
+            if match[3]:
+                took = round(took * runner.cost(runner.SIDE_BY_SIDE) / runner.cost(int(match[3])))
+            found[unit] = max(found.get(unit, 0), took)
     return found
 
 

@@ -12,7 +12,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 TESTS = ROOT / "packages" / "cloud" / "tests"
-SIZES = (13, 14)
+SIZES = (18, 19)
 
 
 def jobs() -> dict[str, Any]:
@@ -86,53 +86,65 @@ def test_the_unit_that_proves_the_build_is_in_one_group_and_names_are_unique(cou
     names = [(row["group"], row["tofu"]) for row in rows(count)]
     assert len(set(names)) == len(names)
     for row in rows(count):
-        units = row["paths"].split()
-        assert row["parallel"] == str(min(runner.SIDE_BY_SIDE, len(units)))
+        assert row["parallel"] == str(runner.side_by_side(pairs(row)))
 
 
-def test_the_groups_are_balanced_by_seconds() -> None:
-    for count in SIZES:
-        sums = [
-            sum(runner.weight(unit) for unit in row["paths"].split())
-            for row in rows(count)
-            if row["tofu"] == times()["pinned"]["tofu"]
-        ]
-        assert max(sums) - min(sums) <= max(runner.SECONDS.values())
+def pairs(row: dict[str, str]) -> list[tuple[str, int]]:
+    """A row's units with the seconds pinned for its OpenTofu."""
+    version = "pinned" if row["tofu"] == times()["pinned"]["tofu"] else "newer"
+    seconds = dict(runner.merged(times()[version]["seconds"], times()["joined"]))
+    return [(unit, seconds[unit]) for unit in row["paths"].split()]
 
 
-# Fitted to one pair of numbers (661 s among five, 350 s alone); re-fit it from the timing
-# lines of the first runs on three lanes.
-CONTENTION = 0.225
-
-
-def slower(lanes: int) -> float:
-    """A file's time on `lanes` at once, against its time on the pinned number of lanes.
-
-    A file takes 1.9 times as long among five as alone, the 661 s against 350 s of
-    test_old_addresses.py, so each added lane costs it about a fifth of its time alone."""
-    return (1 + CONTENTION * (lanes - 1)) / (1 + CONTENTION * (runner.PINNED_SIDE_BY_SIDE - 1))
-
-
-def finish(units: list[str]) -> float:
-    """When a group ends if its longest units start first on `SIDE_BY_SIDE` lanes."""
-    count = min(runner.SIDE_BY_SIDE, len(units))
-    lanes = [0.0] * count
-    for took in sorted((runner.weight(unit) for unit in units), reverse=True):
-        lanes[lanes.index(min(lanes))] += took * slower(count)
-    return max(lanes)
-
-
-@pytest.mark.parametrize("count", SIZES)
-def test_every_pinned_group_ends_before_the_deadline_with_room_to_spare(count: int) -> None:
+def deadline() -> int:
     command = next(
         step["run"]
         for step in jobs()["cloud"]["steps"]
         if "ci_cloud_tests.py" in step.get("run", "")
     )
-    deadline = int(re.search(r"--deadline (\d+)", command)[1])  # type: ignore[index]
+    return int(re.search(r"--deadline (\d+)", command)[1])  # type: ignore[index]
+
+
+def test_the_runner_plans_for_the_deadline_the_workflow_sets() -> None:
+    assert deadline() == runner.DEADLINE
+
+
+@pytest.mark.parametrize("count", SIZES)
+def test_every_group_leaves_room_under_the_deadline_for_a_slow_runner(count: int) -> None:
+    limit = deadline() / runner.HEADROOM
     for row in rows(count):
-        if row["tofu"] == times()["pinned"]["tofu"]:
-            assert finish(row["paths"].split()) <= deadline - 20, row["group"]
+        took = runner.predicted(pairs(row))
+        assert took <= limit, (
+            f"cloud shard {row['group']} on tofu {row['tofu']} of {count} is predicted to run "
+            f"{took:.0f} s, over {limit:.0f} s ({row['paths']}). Re-pin its "
+            "seconds with scripts/ci_cloud_times.py if they are stale. Otherwise add a shard "
+            "(jobs= in ci.yml and SIZES here), or split the file if it is over the limit alone."
+        )
+
+
+def test_a_group_with_a_file_too_long_for_three_lanes_runs_two() -> None:
+    long, short = int(runner.LIMIT) + 1, 10
+    assert runner.side_by_side([("a", long), ("b", short), ("c", short)]) == 2
+    assert runner.side_by_side([("a", int(runner.LIMIT)), ("b", short), ("c", short)]) == 3
+    assert runner.side_by_side([("a", long)]) == 1
+
+
+def test_a_prediction_starts_the_build_first_and_fills_the_first_free_lane() -> None:
+    units = [("x", 100), ("y", 90), ("z", 80), ("w", 70)]
+    assert runner.predicted(units) == 150
+    assert runner.predicted([*units, (runner.OWNS_THE_BUILD, 5)]) == 155
+
+
+def test_a_prediction_speeds_up_a_job_that_runs_fewer_files_at_once() -> None:
+    assert runner.predicted([("a", 145)]) == pytest.approx(100)
+    assert runner.predicted([("a", 145), ("b", 29)]) == pytest.approx(122.5)
+    long = [("a", 580), ("b", 10), ("c", 10)]
+    assert runner.predicted(long) == pytest.approx(490)
+
+
+def test_a_unit_joins_the_group_it_leaves_ending_soonest_not_the_lightest() -> None:
+    units = [("a", 300), ("b", 200), ("c", 200), ("d", 50)]
+    assert runner.pack(units, 2) == [["a"], ["b", "c", "d"]]
 
 
 def test_a_list_that_cannot_fill_the_groups_or_misses_a_joined_file_is_an_error(
@@ -162,10 +174,10 @@ def test_seconds_for_a_file_that_is_not_there_are_an_error(tmp_path: Path) -> No
 def test_asking_for_a_matrix_prints_json_and_a_failure_prints_nothing() -> None:
     script = str(ROOT / "scripts" / "ci_cloud_tests.py")
     done = subprocess.run(
-        [sys.executable, script, "--matrix", "14"], capture_output=True, text=True, check=False
+        [sys.executable, script, "--matrix", "19"], capture_output=True, text=True, check=False
     )
     assert done.returncode == 0
-    assert json.loads(done.stdout) == runner.matrix(14)
+    assert json.loads(done.stdout) == runner.matrix(19)
     failed = subprocess.run(
         [sys.executable, script, "--matrix", "99"], capture_output=True, text=True, check=False
     )
@@ -173,23 +185,23 @@ def test_asking_for_a_matrix_prints_json_and_a_failure_prints_nothing() -> None:
     assert failed.stdout == ""
 
 
-def test_the_changes_job_picks_thirteen_cloud_jobs_for_a_heavy_change_and_fourteen_otherwise() -> (
+def test_the_changes_job_picks_eighteen_cloud_jobs_for_a_heavy_change_and_nineteen_otherwise() -> (
     None
 ):
     steps = jobs()["changes"]["steps"]
     step = next(step for step in steps if step.get("id") == "matrix")
     assert step["env"] == {"HEAVY": "${{ steps.paths.outputs.heavy }}"}
     script = step["run"]
-    assert "jobs=13" in script
-    assert 'if [ "$HEAVY" != true ]; then jobs=14; fi' in script
+    assert "jobs=18" in script
+    assert 'if [ "$HEAVY" != true ]; then jobs=19; fi' in script
     assert 'matrix="$(python3 scripts/ci_cloud_tests.py --matrix "$jobs")"' in script
     assert 'test -n "$matrix"' in script
     assert 'echo "cloud_matrix=$matrix" >> "$GITHUB_OUTPUT"' in script
     assert (
         jobs()["changes"]["outputs"]["cloud_matrix"] == "${{ steps.matrix.outputs.cloud_matrix }}"
     )
-    assert len(runner.matrix(13)["include"]) == 14
-    assert len(runner.matrix(14)["include"]) == 15
+    assert len(runner.matrix(18)["include"]) == 19
+    assert len(runner.matrix(19)["include"]) == 20
 
 
 def test_the_cloud_job_takes_its_matrix_from_the_changes_job_and_runs_one_group() -> None:

@@ -13,7 +13,9 @@ Files start longest first. The output of each is printed whole when it ends, and
 nonzero if any process failed. Nothing here changes a plain `pytest` run.
 
 --matrix prints the job matrix as JSON: the units of packages/cloud/ci_times.json packed into
-GROUPS jobs, the longest first into the lightest, and the newer OpenTofu's own units as one more. The pins are seconds with
+GROUPS jobs, each unit, longest first, into the job it leaves ending soonest, and the newer
+OpenTofu's own units as one more. A job with a unit longer than LIMIT
+runs fewer files at once. The pins are seconds with
 PINNED_SIDE_BY_SIDE files at once. Every run ends by printing each file's seconds, passing or not.
 An end-to-end file with no seconds there, or a list that cannot fill GROUPS jobs, is an error.
 """
@@ -38,6 +40,13 @@ OWNS_THE_BUILD = "test_up_install.py"
 TIMES = ROOT / "packages" / "cloud" / "ci_times.json"
 TESTS = "packages/cloud/tests"
 SIDE_BY_SIDE = 3
+LONG_SIDE_BY_SIDE = 2
+DEADLINE = 780
+# The room a job leaves under the deadline for a slower runner.
+HEADROOM = 1.35
+LIMIT = DEADLINE / HEADROOM
+# What each file at once adds to a file's time, against its time alone. An estimate.
+CONTENTION = 0.225
 SECONDS: dict[str, int] = json.loads(TIMES.read_text("utf-8"))["pinned"]["seconds"]
 PINNED_SIDE_BY_SIDE: int = json.loads(TIMES.read_text("utf-8"))["pinned"]["lanes"]
 REGISTRY: frozenset[str] = frozenset(json.loads(TIMES.read_text("utf-8"))["registry"])
@@ -52,6 +61,27 @@ def weight(unit: str) -> int:
 
 def longest_first(units: Sequence[str]) -> list[str]:
     return sorted(units, key=lambda unit: -weight(unit))
+
+
+def cost(at_once: int) -> float:
+    """A file's time with `at_once` files running, against its time alone."""
+    return 1 + CONTENTION * (at_once - 1)
+
+
+def side_by_side(units: Sequence[tuple[str, int]]) -> int:
+    """How many of a job's units, each with its pinned seconds, run at once."""
+    lanes = LONG_SIDE_BY_SIDE if any(took > LIMIT for _, took in units) else SIDE_BY_SIDE
+    return min(lanes, len(units))
+
+
+def predicted(units: Sequence[tuple[str, int]]) -> float:
+    """The seconds a job is predicted to run: the unit that makes the build starts first, then
+    the longest, each on the first free lane. The others' wait for the build is not counted."""
+    count = side_by_side(units)
+    lanes = [0.0] * count
+    for _, took in sorted(units, key=lambda item: (OWNS_THE_BUILD not in item[0], -item[1])):
+        lanes[lanes.index(min(lanes))] += took * cost(count) / cost(PINNED_SIDE_BY_SIDE)
+    return max(lanes)
 
 
 def registry_unit(unit: str) -> bool:
@@ -151,6 +181,8 @@ def run(
     if parallel < 1:
         raise ValueError("--parallel must be at least 1")
     ordered = longest_first(units)
+    at_once = min(parallel, len(units))
+    fewer = f", {at_once} at once" if at_once < SIDE_BY_SIDE else ""
     owner = next(
         (u for u in ordered if OWNS_THE_BUILD in map(os.path.basename, u.split(","))), None
     )
@@ -210,7 +242,7 @@ def run(
                 path, process, output, began = item
                 if process.poll() is None and not late:
                     continue
-                note = ""
+                note = fewer
                 if process.poll() is None:
                     end(process)
                     note = f", ended at the deadline of {deadline:.0f} s"
@@ -263,23 +295,23 @@ def merged(seconds: dict[str, int], joined: Sequence[Sequence[str]]) -> list[tup
 
 
 def pack(units: Sequence[tuple[str, int]], count: int) -> list[list[str]]:
-    """`count` groups, each unit going to the lightest group so far, the longest first."""
+    """`count` groups, the longest unit first, each going to the group it leaves ending soonest."""
     if count < 1 or count > len(units):
         raise ValueError(f"{len(units)} units cannot fill {count} jobs")
-    loads = [0] * count
-    groups: list[list[str]] = [[] for _ in range(count)]
-    for unit, took in sorted(units, key=lambda item: (-item[1], item[0])):
-        lightest = min(range(count), key=lambda i: (loads[i], i))
-        loads[lightest] += took
-        groups[lightest].append(unit)
-    return groups
+    groups: list[list[tuple[str, int]]] = [[] for _ in range(count)]
+    for item in sorted(units, key=lambda item: (-item[1], item[0])):
+        min(
+            groups,
+            key=lambda group: (predicted([*group, item]), sum(took for _, took in group)),
+        ).append(item)
+    return [[unit for unit, _ in group] for group in groups]
 
 
-def row(group: str, tofu: str, units: Sequence[str]) -> dict[str, str]:
+def row(group: str, tofu: str, units: Sequence[str], seconds: dict[str, int]) -> dict[str, str]:
     return {
         "group": group,
         "tofu": tofu,
-        "parallel": str(min(SIDE_BY_SIDE, len(units))),
+        "parallel": str(side_by_side([(unit, seconds[unit]) for unit in units])),
         "paths": " ".join(longest_first(units)),
     }
 
@@ -306,20 +338,24 @@ def matrix(count: int, times: Path = TIMES) -> dict[str, list[dict[str, str]]]:
     """The cloud job's matrix: `count` jobs on the pinned OpenTofu, one on the newer."""
     data = json.loads(times.read_text("utf-8"))
     check_listed(data["pinned"]["seconds"])
-    pinned = pack(merged(data["pinned"]["seconds"], data["joined"]), count)
+    units = merged(data["pinned"]["seconds"], data["joined"])
+    pinned = pack(units, count)
     rows = [
-        row(f"{number} of {count}", data["pinned"]["tofu"], group)
+        row(f"{number} of {count}", data["pinned"]["tofu"], group, dict(units))
         for number, group in enumerate(pinned, start=1)
     ]
-    (newer,) = pack(merged(data["newer"]["seconds"], data["joined"]), 1)
-    rows.append(row("opentofu", data["newer"]["tofu"], newer))
+    others = merged(data["newer"]["seconds"], data["joined"])
+    (newer,) = pack(others, 1)
+    rows.append(row("opentofu", data["newer"]["tofu"], newer, dict(others)))
     return {"include": rows}
 
 
 def main(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--parallel", type=positive, default=3)
-    parser.add_argument("--deadline", type=float, default=600.0, help="seconds before the run ends")
+    parser.add_argument(
+        "--deadline", type=float, default=DEADLINE, help="seconds before the run ends"
+    )
     parser.add_argument(
         "--mirror",
         action="store_true",
