@@ -13,6 +13,7 @@ import pytest
 _WATCHED_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 _running: list[str] = []
 _reporters: list[pytest.TerminalReporter] = []
+_distributing: list[bool] = []
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -33,6 +34,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 def pytest_configure(config: pytest.Config) -> None:
     if reporter := config.pluginmanager.get_plugin("terminalreporter"):
         _reporters[:] = [reporter]
+    _distributing[:] = [True] if getattr(config.option, "numprocesses", None) else []
     if spec := config.getoption("shard"):
         from ci_shard_plugin import Shard
 
@@ -109,6 +111,10 @@ def pytest_runtest_logstart(nodeid: str) -> None:
 
 def pytest_keyboard_interrupt(excinfo: pytest.ExceptionInfo[BaseException]) -> None:
     """An interrupt ends the session without failing any test, so this names where it landed."""
+    # pytest sends its own early exits here too, and with -n this process runs no tests.
+    own = (pytest.Session.Interrupted, pytest.exit.Exception)
+    if isinstance(excinfo.value, own) or _distributing:
+        return
     names = {thread.ident: thread.name for thread in threading.enumerate()}
     lines = [
         f"KeyboardInterrupt. The last tests started: {', '.join(_running) or 'none'}",

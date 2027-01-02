@@ -84,3 +84,28 @@ def test_a_run_ended_by_an_interrupt_names_the_test_and_shows_the_stacks(tmp_pat
     assert "The last tests started: " in done.stdout
     assert "test_inner.py::test_is_cut_short" in done.stdout
     assert "Thread MainThread:" in done.stdout
+
+
+def test_a_run_pytest_ends_itself_is_not_reported_as_an_interrupt(tmp_path: Path) -> None:
+    (tmp_path / "test_inner.py").write_text("import no_such_module\n")
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "conftest",
+            "-p",
+            "no:cacheprovider",
+            tmp_path,
+        ],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "The last tests started" not in done.stdout
