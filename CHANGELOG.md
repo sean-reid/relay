@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.1](https://github.com/sean-reid/relay/compare/v0.17.0...v0.17.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* say at submit when relay can't publish to a repository ([#670](https://github.com/sean-reid/relay/issues/670)) ([bd8c927](https://github.com/sean-reid/relay/commit/bd8c927af3a16c153e520aa4db74d4f6dc0d68c2))
+
 ## [0.17.0](https://github.com/sean-reid/relay/compare/v0.16.2...v0.17.0) (2027-01-01)
 
 
