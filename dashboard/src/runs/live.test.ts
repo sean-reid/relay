@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { lenientLive } from "../api/validate-live.ts";
 import type { AttemptRecord, LiveAttempt, RunTask } from "../api/types.ts";
-import { liveLine, span } from "./live.ts";
+import { liveActivity, liveLine, span } from "./live.ts";
 
 const NOW = Date.parse("2026-11-27T10:00:00Z");
 const ago = (seconds: number): string => new Date(NOW - seconds * 1000).toISOString();
@@ -93,5 +93,69 @@ describe("lenientLive", () => {
     expect(lenientLive([ENTRY, { ...ENTRY, step: "dreaming" }, { task_id: "api" }])).toEqual([
       ENTRY,
     ]);
+  });
+});
+
+describe("liveActivity", () => {
+  const diff = {
+    files: 4,
+    added: 120,
+    removed: 35,
+    paths: [
+      { path: "src/app.ts", added: 100, removed: 30 },
+      { path: "logo.png", added: null, removed: null },
+    ],
+  };
+  const calls = [
+    { kind: "run", text: "ran npm test" },
+    { kind: "read", text: "read src/app.ts" },
+  ];
+  const activity = (changes: Partial<LiveAttempt> = {}) =>
+    liveActivity(task("running", "running"), [{ ...ENTRY, diff, calls, ...changes }]);
+
+  it("says what has changed and the latest call, and keeps the rest for the fold", () => {
+    expect(activity()).toEqual({
+      rows: ["4 files changed, +120 −35", "ran npm test"],
+      paths: ["src/app.ts +100 −30", "logo.png, binary"],
+      calls: ["ran npm test", "read src/app.ts"],
+    });
+  });
+
+  it("marks what a quiet worker said as the last it was heard", () => {
+    expect(activity({ stale: true })?.rows).toEqual([
+      "Last heard: 4 files changed, +120 −35",
+      "Last heard: ran npm test",
+    ]);
+  });
+
+  it("keeps both rows for a working attempt, and counts one file as one", () => {
+    const one = { files: 1, added: 2, removed: 0, paths: [] };
+    expect(liveActivity(task("running", "running"), [{ ...ENTRY, diff: one }])?.rows).toEqual([
+      "1 file changed, +2 −0",
+      "No action yet",
+    ]);
+    expect(liveActivity(task("running", "running"), [{ ...ENTRY, calls }])?.rows).toEqual([
+      "Changes not counted yet",
+      "ran npm test",
+    ]);
+    const reviewing = { ...ENTRY, step: "reviewing" as const, calls };
+    expect(liveActivity(task("running", "running"), [reviewing])?.rows).toEqual(["ran npm test"]);
+    const none = { files: 0, added: 0, removed: 0, paths: [] };
+    expect(liveActivity(task("running", "running"), [{ ...ENTRY, diff: none }])?.rows).toEqual([
+      "No files changed yet",
+      "No action yet",
+    ]);
+  });
+
+  it("says nothing for an older worker, an earlier attempt or one being checked", () => {
+    expect(liveActivity(task("running", "running"), [ENTRY])).toBeNull();
+    expect(liveActivity(task("running", "running", 2), [{ ...ENTRY, diff, calls }])).toBeNull();
+    expect(liveActivity(task("verifying", "submitted"), [{ ...ENTRY, diff, calls }])).toBeNull();
+  });
+
+  it("keeps the status when the API sends a part in an unknown shape", () => {
+    const bad = [{ ...ENTRY, diff: { files: "4" }, calls: [{ kind: "run" }] }];
+    expect(lenientLive(bad)).toEqual([ENTRY]);
+    expect(lenientLive([{ ...ENTRY, diff, calls }])).toEqual([{ ...ENTRY, diff, calls }]);
   });
 });

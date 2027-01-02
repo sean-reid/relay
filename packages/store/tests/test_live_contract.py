@@ -7,7 +7,14 @@ import pytest
 from bundle_fixture import Bundle
 from records_fixture import OWNER, T0, make_attempt, make_task, move, submit_run
 from relay_domain.hints import Hint
-from relay_domain.progress import LiveStatus, LiveStep
+from relay_domain.progress import (
+    CallKind,
+    ChangedPath,
+    Diffstat,
+    LiveStatus,
+    LiveStep,
+    ToolCall,
+)
 from relay_domain.states import AttemptState
 from relay_store.dynamo import DynamoRecords
 from relay_store.errors import UnknownRunError
@@ -62,6 +69,28 @@ def test_a_status_replaces_the_one_before_it(records: Records, run_id: str) -> N
     records.save_live(make(run_id, step=LiveStep.FINISHED))
     records.save_live(make(run_id, "guide"))
     assert records.live(run_id) == (make(run_id, step=LiveStep.FINISHED), make(run_id, "guide"))
+
+
+def test_the_diffstat_and_calls_read_back_and_are_replaced(records: Records, run_id: str) -> None:
+    busy = make(run_id).model_copy(
+        update={
+            "diff": Diffstat(
+                files=2,
+                added=3,
+                removed=1,
+                paths=(
+                    ChangedPath(path="src/é.py", added=3, removed=1),
+                    ChangedPath(path="logo.bin", added=None, removed=None),
+                ),
+            ),
+            "calls": (ToolCall(kind=CallKind.RUN, text="ran npm test"),),
+        }
+    )
+    records.save_live(busy)
+    assert records.live(run_id) == (busy,)
+    assert records.hints_and_live(run_id) == ((), (busy,))
+    records.save_live(make(run_id))
+    assert records.live(run_id) == (make(run_id),)
 
 
 def test_no_other_reader_of_the_run_sees_it(records: Records, run_id: str) -> None:

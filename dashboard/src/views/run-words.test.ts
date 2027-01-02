@@ -168,6 +168,39 @@ describe("the run page's words", () => {
     expect(page.textContent).toContain("latest commit dddddddd");
   });
 
+  it("shows a running task's files and last call in two rows and folds the rest", async () => {
+    const live = {
+      task_id: "guide",
+      attempt: 1,
+      step: "working" as const,
+      started_at: "2026-11-27T09:55:00Z",
+      at: "2026-11-27T09:59:55Z",
+      last_request_at: null,
+      calling: true,
+      spent_usd: "0.42",
+      stale: false,
+      diff: { files: 2, added: 3, removed: 1, paths: [{ path: "a.md", added: 3, removed: 1 }] },
+      calls: [
+        { kind: "run", text: "ran npm test" },
+        { kind: "read", text: "read b.md" },
+      ],
+    };
+    const running = task("guide", "running", [attempt(1, "running", "passed", 0)]);
+    const page = await screen({ ...DETAIL, tasks: [running], live: [live] });
+    expect(shown(page)).toContain("2 files changed, +3 −1");
+    expect(shown(page)).toContain("ran npm test");
+    expect(shown(page)).toContain("More");
+    expect(shown(page)).not.toContain("read b.md");
+    expect(page.textContent).toContain("a.md +3 −1");
+    const older = await screen({
+      ...DETAIL,
+      tasks: [running],
+      live: [{ ...live, diff: undefined, calls: undefined } as never],
+    });
+    expect(older.querySelector('[data-key="activity:guide"]')).toBeNull();
+    expect(older.querySelector('[data-key="live:guide"]')).not.toBeNull();
+  });
+
   it("says what a task starts after only until it has started", async () => {
     const running = { ...task("guide", "running"), depends_on: ["api"] };
     const page = await screen({ ...DETAIL, tasks: [running] });

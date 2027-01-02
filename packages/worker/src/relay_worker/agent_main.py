@@ -58,6 +58,19 @@ os.environ["CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR"] = str(reader)
 os.execv(CLI, [CLI, *sys.argv[1:]])
 """
 KEPT_TEXT = 8000
+PROGRESS_FILE = "progress.json"
+KEPT_CALLS = 6
+# The worker redacts and shortens what is kept here, and drops the last word of a full one.
+RAW_ARGUMENT = 1000
+# The one input of each tool that says what a call did. No other input is kept.
+ARGUMENTS = {
+    "Read": "file_path",
+    "Write": "file_path",
+    "Edit": "file_path",
+    "Glob": "path",
+    "Grep": "path",
+    "Bash": "command",
+}
 OUTPUT_LIMIT = "max_tokens"
 TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]
 PLAN_TOOLS = ["Read", "Glob", "Grep", "Bash"]
@@ -487,6 +500,42 @@ class Transcript:
         }
 
 
+class Recent:
+    """The session's last tool calls, oldest first, written to `progress.json` as they are made.
+    A write that fails is dropped."""
+
+    def __init__(self, out: Path) -> None:
+        self._path = out / PROGRESS_FILE
+        self._calls: list[dict[str, str]] = []
+
+    def add(self, message: AssistantMessage) -> None:
+        # A tool use is the block that has a name and an input.
+        blocks = ((getattr(b, "name", None), getattr(b, "input", None)) for b in message.content)
+        made = [
+            call_of(name, given)
+            for name, given in blocks
+            if isinstance(name, str) and isinstance(given, dict)
+        ]
+        if not made:
+            return
+        self._calls = [*self._calls, *made][-KEPT_CALLS:]
+        try:
+            handle, scratch = tempfile.mkstemp(dir=self._path.parent, prefix=PROGRESS_FILE)
+            with os.fdopen(handle, "w", encoding="utf-8") as file:
+                json.dump({"calls": self._calls}, file)
+            os.replace(scratch, self._path)
+        except (OSError, ValueError):
+            return
+
+
+def call_of(name: str, given: dict[str, Any]) -> dict[str, str]:
+    value = given.get(ARGUMENTS.get(name, ""))
+    text = value.strip() if isinstance(value, str) else ""
+    text = text.removeprefix(f"{os.getcwd()}/")
+    first = text.split("\n", 1)[0]
+    return {"tool": name[:40], "argument": first[:RAW_ARGUMENT]}
+
+
 def summary_of(message: ResultMessage, tools: list[str]) -> dict[str, Any]:
     return {
         "subtype": message.subtype,
@@ -506,6 +555,7 @@ async def session(assignment: dict[str, Any], out: Path, env: dict[str, str]) ->
     tools: list[str] = []
     final: ResultMessage | None = None
     transcript = Transcript()
+    recent = Recent(out)
     report: dict[str, Any] = {"errors": ["the session ended without a result"]}
     raised: str | None = None
     try:
@@ -514,6 +564,7 @@ async def session(assignment: dict[str, Any], out: Path, env: dict[str, str]) ->
                 tools = [str(name) for name in message.data.get("tools", ())]
             elif isinstance(message, AssistantMessage):
                 transcript.add(message)
+                recent.add(message)
             elif isinstance(message, StreamEvent):
                 transcript.stream(message)
             elif isinstance(message, ResultMessage):

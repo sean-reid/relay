@@ -302,6 +302,23 @@ export interface LiveAttempt {
   spent_usd: string;
   /** True when the worker has said nothing for longer than it should. */
   stale: boolean;
+  /** Absent from an older worker, and until the first measure of an attempt that changes files. */
+  diff?: LiveDiff;
+  /** Newest first. Absent until the agent has done something, and from an older worker. */
+  calls?: LiveCall[];
+}
+
+export interface LiveDiff {
+  files: number;
+  added: number;
+  removed: number;
+  /** The few files with the most changed lines. A binary file has no line counts. */
+  paths: { path: string; added: number | null; removed: number | null }[];
+}
+
+export interface LiveCall {
+  kind: string;
+  text: string;
 }
 
 /** The fields of a run that the pause, resume and cancel controls read. */

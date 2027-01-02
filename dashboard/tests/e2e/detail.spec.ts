@@ -406,6 +406,52 @@ test("a running task says what its attempt is doing, and keeps the fold and focu
   await expectAccessible(page);
 });
 
+test("a running task says what it has changed and just did, with the rest folded @layout", async ({
+  page,
+}, info) => {
+  await page.clock.install();
+  const run = await seedLive();
+  await signIn(page, `/runs/${run}`);
+  const block = (task: string) => page.locator(`[data-key="activity:${task}"]`);
+
+  await expect(block("api").locator(".one")).toHaveText([
+    "4 files changed, +120 −35",
+    "ran uv run pytest packages/store/tests …",
+  ]);
+  await expect(block("guide").locator(".one").first()).toHaveText(
+    "Last heard: 4 files changed, +120 −35",
+  );
+  await expect(page.locator('[data-key="live:cli"]')).toBeVisible();
+  await expect(block("cli")).toHaveCount(0);
+  await shot(page, info, "run-live-activity", true);
+
+  const more = page.locator('[data-key="fold:activity:api"]');
+  const height = await more.evaluate((node) => node.getBoundingClientRect().height);
+  expect(height).toBeGreaterThanOrEqual(44);
+  const before = await block("api").boundingBox();
+  await pollRun(page, run);
+  expect(await block("api").boundingBox()).toEqual(before);
+
+  await more.click();
+  await expect(block("api").locator("li")).toHaveText([
+    "src/store/seam.py +96 −30",
+    /test_a_rather_long_module_name_for_the_seam\.py \+24 −5$/,
+    "docs/seam.png, binary",
+    "ran uv run pytest packages/store/tests …",
+    "edited src/store/seam.py",
+    "read src/store/seam.py",
+  ]);
+  await pollRun(page, run);
+  await expect(block("api").locator("details")).toHaveAttribute("open", "");
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+  await expectAccessible(page);
+  await block("api").scrollIntoViewIfNeeded();
+  await shot(page, info, "run-live-activity-open");
+});
+
 test("a task whose worker stopped writing says how long ago that was, and nothing else @layout", async ({
   page,
 }, info) => {

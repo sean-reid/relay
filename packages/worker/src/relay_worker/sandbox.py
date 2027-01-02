@@ -7,6 +7,9 @@ from typing import Protocol
 IN_DIR = "/relay/in"
 OUT_DIR = "/relay/out"
 TOKEN_FILE = "attempt-token"
+# The agent's last tool calls, and the length it cuts each argument to.
+PROGRESS_FILE = "progress.json"
+RAW_ARGUMENT = 1000
 
 
 class Sandbox(Protocol):

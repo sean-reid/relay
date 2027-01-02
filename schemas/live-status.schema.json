@@ -1,5 +1,98 @@
 {
   "$defs": {
+    "CallKind": {
+      "enum": [
+        "read",
+        "edit",
+        "run",
+        "search",
+        "other"
+      ],
+      "title": "CallKind",
+      "type": "string"
+    },
+    "ChangedPath": {
+      "description": "One changed file. A binary file has no line counts.",
+      "properties": {
+        "added": {
+          "anyOf": [
+            {
+              "maximum": 1000000000000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Added"
+        },
+        "path": {
+          "maxLength": 100,
+          "title": "Path",
+          "type": "string"
+        },
+        "removed": {
+          "anyOf": [
+            {
+              "maximum": 1000000000000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Removed"
+        }
+      },
+      "required": [
+        "path",
+        "added",
+        "removed"
+      ],
+      "title": "ChangedPath",
+      "type": "object"
+    },
+    "Diffstat": {
+      "description": "What the attempt's tree differs from its base commit by. The totals count every file;\n`paths` names the few with the most changed lines.",
+      "properties": {
+        "added": {
+          "maximum": 1000000000000,
+          "minimum": 0,
+          "title": "Added",
+          "type": "integer"
+        },
+        "files": {
+          "maximum": 1000000000000,
+          "minimum": 0,
+          "title": "Files",
+          "type": "integer"
+        },
+        "paths": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ChangedPath"
+          },
+          "maxItems": 5,
+          "title": "Paths",
+          "type": "array"
+        },
+        "removed": {
+          "maximum": 1000000000000,
+          "minimum": 0,
+          "title": "Removed",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "files",
+        "added",
+        "removed"
+      ],
+      "title": "Diffstat",
+      "type": "object"
+    },
     "LiveStep": {
       "enum": [
         "working",
@@ -9,6 +102,25 @@
       ],
       "title": "LiveStep",
       "type": "string"
+    },
+    "ToolCall": {
+      "description": "One thing the agent did, in a few words.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/CallKind"
+        },
+        "text": {
+          "maxLength": 100,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "title": "ToolCall",
+      "type": "object"
     }
   },
   "description": "The latest word on a task's attempt, replaced in place and left `finished` when it ends.",
@@ -27,6 +139,26 @@
       "default": false,
       "title": "Calling",
       "type": "boolean"
+    },
+    "calls": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ToolCall"
+      },
+      "maxItems": 6,
+      "title": "Calls",
+      "type": "array"
+    },
+    "diff": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Diffstat"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "last_request_at": {
       "anyOf": [
