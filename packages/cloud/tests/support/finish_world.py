@@ -58,6 +58,14 @@ def env_files(applied: Applied) -> list[Path]:
     return sorted((applied.sandbox.home / ".relay").glob("env*"))
 
 
+def finish(applied: Applied) -> None:
+    """Runs `finish` unless an earlier case has left the install finished."""
+    if user_exists(applied) and dashboard_files(applied) and env_files(applied):
+        return
+    done = run_with_yes(applied.sandbox, finish_args(applied.outputs), command="finish")
+    assert done.code == 0, done.output[-3000:]
+
+
 def undo(applied: Applied) -> None:
     """What `finish` does, taken back, so the next case starts where the first one did."""
     moto, values = applied.moto, applied.values

@@ -192,7 +192,9 @@ class Moto:
         path = self.control / "calls.log"
         if not path.exists():
             return []
-        return [json.loads(line) for line in path.read_text().splitlines() if line]
+        # The server may be partway through its last line.
+        complete = path.read_bytes().rpartition(b"\n")[0]
+        return [json.loads(line) for line in complete.splitlines() if line]
 
     def forget_calls(self) -> None:
         (self.control / "calls.log").unlink(missing_ok=True)
@@ -359,6 +361,16 @@ def end_tree(process: "subprocess.Popen[bytes]") -> None:
 
 OPEN: "list[Terminal]" = []
 
+DOUBLED_RETURN = re.compile("\r{2,}\n")
+
+
+def joined(output: str, more: str) -> str:
+    """`output` with `more` after it. macOS sends a line's carriage return twice when the
+    pseudo-terminal's queue fills between it and the line break, and the two can arrive in
+    different reads."""
+    head = output.rstrip("\r")
+    return head + DOUBLED_RETURN.sub("\r\n", output[len(head) :] + more)
+
 
 def end_open_terminals() -> None:
     """Ends every command a test started and left running, however the test ended."""
@@ -416,7 +428,7 @@ class Terminal:
             data = os.read(self.master, 65536)
         except OSError:
             return False
-        self.output += data.decode(errors="replace")
+        self.output = joined(self.output, data.decode(errors="replace"))
         self._changed = time.monotonic()
         return bool(data)
 

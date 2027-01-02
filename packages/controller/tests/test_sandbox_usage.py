@@ -241,13 +241,23 @@ def launched(
             return str(inspected)
         return "x"
 
+    sampled = threading.Event()
+    sample = sandbox_usage.Sampler.sample
+
+    def noted(self: sandbox_usage.Sampler) -> None:
+        sample(self)
+        if self.usage is not None:
+            sampled.set()
+
     def start(name: str, *args: object, **options: object) -> Finished:
         cgroup(tmp_path, where, 4096, 1_500_000)
-        threading.Event().wait(0.4)
+        if inspected == ID:
+            assert sampled.wait(10), "the sampler never read the cgroup"
         if fails:
             raise SandboxError("the container did not run to the end")
         return Finished(0)
 
+    monkeypatch.setattr(sandbox_usage.Sampler, "sample", noted)
     monkeypatch.setattr(container, "docker", docker)
     monkeypatch.setattr(container, "start", start)
     monkeypatch.setattr(DockerSandbox, "_create", lambda self, *a, **k: None)

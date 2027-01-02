@@ -238,10 +238,17 @@ def test_the_look_does_not_wait_out_a_rate_limit(
     run = shop.records.run(run_id)
     shop.github.script(Reply(429, "slow down", {"Retry-After": "2"}))
     slept = len(shop.wall.slept)
-    started = time.monotonic()
-    with pytest.raises(TimeoutError):
+    asked: list[float] = []
+    refuse = autopublish._refuse_to_wait
+
+    def noted(seconds: float) -> None:
+        asked.append(seconds)
+        refuse(seconds)
+
+    monkeypatch.setattr(autopublish, "_refuse_to_wait", noted)
+    with pytest.raises(TimeoutError, match="GitHub asked to wait"):
         shop.publisher.open_pull(run)
-    assert time.monotonic() - started < 1
+    assert asked == [2.0]
     assert len(shop.wall.slept) == slept
 
 
