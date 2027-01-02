@@ -17,6 +17,7 @@ from finish_world import (
     Applied,
     dashboard_files,
     env_files,
+    finish,
     finish_args,
     make_applied,
     plan_code,
@@ -30,6 +31,7 @@ from module_run import BUCKET, record_of
 from plan_base import unpack
 
 from aws_sandbox import REGION, Sandbox
+from relay_cloud import github_params
 from relay_cloud.checkout import find
 from relay_cloud.standin import StandIn
 from stand_in_world import (
@@ -45,6 +47,13 @@ pytestmark = pytest.mark.tofu
 @pytest.fixture(scope="module")
 def applied(stand_in_server: Moto, tmp_path_factory: pytest.TempPathFactory) -> Applied:
     return make_applied(stand_in_server, tmp_path_factory)
+
+
+@pytest.fixture
+def finished(applied: Applied) -> Applied:
+    """For a case about an install `finish` has already finished."""
+    finish(applied)
+    return applied
 
 
 def test_it_shows_one_screen_then_does_what_up_does_after_its_apply(applied: Applied) -> None:
@@ -84,8 +93,9 @@ def test_it_shows_one_screen_then_does_what_up_does_after_its_apply(applied: App
 
 
 def test_a_second_run_with_nothing_to_do_says_so_asks_nothing_and_asks_the_api_s_health(
-    applied: Applied,
+    finished: Applied,
 ) -> None:
+    applied = finished
     health = Health()
     try:
         env = {**applied.sandbox.env, "RELAY_TEST_HEALTH": health.url}
@@ -180,8 +190,9 @@ def test_outputs_from_a_pipe_and_the_answer_from_the_terminal_work_together(
 
 
 def test_a_run_that_made_nothing_is_not_asked_for_and_checks_the_api_first(
-    applied: Applied,
+    finished: Applied,
 ) -> None:
+    applied = finished
     done = run_without_terminal(applied.sandbox, finish_args(applied.outputs), command="finish")
     assert done.code == 0, done.output[-2000:]
     assert "Type yes" not in done.output
@@ -264,6 +275,10 @@ def test_a_stop_in_the_middle_of_the_app_step_is_finished_by_the_next_run(
         assert stored["Parameter"]["Value"] == app.pem
     finally:
         github.stop()
+        # A key the stopped GitHub made would make every later `finish` ask to replace it.
+        applied.moto.client("ssm").delete_parameters(
+            Names=[github_params.ID_PARAMETER, github_params.KEY_PARAMETER]
+        )
 
 
 UPDATE = ["--profile", "stand-in", "--region", REGION]
@@ -280,8 +295,9 @@ def test_update_for_a_stack_s_install_says_how_to_get_the_outputs_and_stops(
 
 
 def test_update_for_a_stack_s_install_is_content_when_the_digest_and_the_code_match(
-    applied: Applied,
+    finished: Applied,
 ) -> None:
+    applied = finished
     before = plan_code(applied.stack, applied.moto, applied.sandbox, applied.data)
     done = run_without_terminal(
         applied.sandbox, [*UPDATE, "--outputs", str(applied.outputs)], command="update"
